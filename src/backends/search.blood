@@ -26,7 +26,7 @@ pub fn glob_stored(files: Vec<StoredFile>, pattern: str, path: Option<str>) -> s
 }
 
 /// Lines containing the literal `pattern`. Stops at `max_count` matches.
-pub fn grep_stored(files: Vec<StoredFile>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult {
+pub fn grep_stored(files: Vec<StoredFile>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
     let matches: Vec<GrepMatch> = []
     let root = match try normalize_search_path(path) {
         .Ok(r) => r,
@@ -44,7 +44,7 @@ pub fn grep_stored(files: Vec<StoredFile>, pattern: str, path: Option<str>, glob
         let f = files[i]
         if filter is .Some(g) && !g.matches(relative_to_root(f.path, root)) { continue }
         if f.file.encoding == "base64" { continue }
-        let lines = std.text.split(deepagents.py.universal_newlines(f.file.content), "\n")
+        let lines = std.text.split(deepagents.py.universal_newlines(f.usable()?.content), "\n")
         for n in 0..lines.len() {
             let hit = if ignore_case { deepagents.py.casefold(lines[n]).contains(needle) } else { lines[n].contains(needle) }
             if !hit { continue }

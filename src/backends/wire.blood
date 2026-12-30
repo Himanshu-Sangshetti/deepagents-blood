@@ -8,7 +8,7 @@ pub fn FileData.from_value(v: std.json.Value) -> FileData fails { deepagents.py.
         .Some(c) if c.is_array() && all_text(c) => std.text.join(deepagents.py.str_list(v, "content"), "\n"),
         .Some(c) => fail deepagents.py.Raise.type_error(
             "File content must be a string or a legacy list of strings, got ${deepagents.py.type_name(c)}."),
-        .None => fail deepagents.py.Raise.of("KeyError", "'content'"),
+        .None => fail deepagents.py.Raise.of("KeyError", "content"),
     }
     FileData {
         content: content,
@@ -106,12 +106,27 @@ pub fn GrepResult.to_value(r: GrepResult) -> std.json.Value {
     o.finish()
 }
 
+fn StoredFile.from_value(path: str, v: std.json.Value) -> StoredFile {
+    let file: Result<FileData, deepagents.py.Raise> = try FileData.from_value(v)
+    match file {
+        .Ok(f) => StoredFile.of(path, f),
+        .Err(e) => StoredFile {
+            path: path.clone(),
+            file: FileData {
+                content: "", encoding: deepagents.py.str_or(v, "encoding", "utf-8"),
+                created_at: deepagents.py.opt_str(v, "created_at"), modified_at: deepagents.py.opt_str(v, "modified_at"),
+            },
+            malformed: .Some(e.clone()),
+        },
+    }
+}
+
 /// A `{path: FileData}` dict, in insertion order.
-pub fn stored_files(v: std.json.Value) -> Vec<StoredFile> fails { deepagents.py.Raise } {
+pub fn stored_files(v: std.json.Value) -> Vec<StoredFile> {
     let out: Vec<StoredFile> = []
     if v is .Object { keys, values } {
         for i in 0..keys.len() {
-            out.push(StoredFile { path: keys[i].clone(), file: FileData.from_value(values[i])? })
+            out.push(StoredFile.from_value(keys[i], values[i]))
         }
     }
     out

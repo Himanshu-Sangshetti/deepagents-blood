@@ -29,10 +29,10 @@ pub fn utils_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { s
         },
         "glob_can_match_in_hidden_dir" => .Bool(can_match_in_hidden_dir(p.text("pattern"))),
         "glob_search_files" => deepagents.py.text(
-            glob_stored(stored_files(p.raw("files"))?, p.text("pattern"), p.opt_text("path"))?),
+            glob_stored(stored_files(p.raw("files")), p.text("pattern"), p.opt_text("path"))?),
         "grep_matches_from_files" => grep_stored(
-            stored_files(p.raw("files"))?, p.text("pattern"), p.opt_text("path"), p.opt_text("glob"),
-            p.opt_uint("max_count"), p.flag("ignore_case")).to_value(),
+            stored_files(p.raw("files")), p.text("pattern"), p.opt_text("path"), p.opt_text("glob"),
+            p.opt_uint("max_count"), p.flag("ignore_case"))?.to_value(),
         "format_grep_matches" => deepagents.py.text(format_grep_matches(matches_param(p), p.text("output_mode"))),
         "looks_like_regex" => .Bool(looks_like_regex(p.text("pattern"))),
         "regex_literal_hint" => deepagents.py.opt_text(regex_literal_hint(p.text("pattern"))),

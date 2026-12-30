@@ -1,0 +1,234 @@
+/// Files kept in the agent's own state, so they last as long as its thread.
+namespace deepagents.backends
+
+/// One change to the `files` state key. `.None` removes the file.
+pub struct FileUpdate { pub path: str, pub file: Option<FileData> }
+
+/// The `files` key of a running agent's state. The agent runtime provides this; nothing else reads or writes state.
+pub shareable service StateFiles {
+    /// Every file, with the updates already sent in this step applied.
+    fn read_files() -> Vec<StoredFile> fails { deepagents.py.Raise };
+    /// Queues one update. Files it does not name stay as they are.
+    fn send_files_update(update: Vec<FileUpdate>) fails { deepagents.py.Raise };
+}
+
+fn no_graph() -> deepagents.py.Raise {
+    deepagents.py.Raise.of("RuntimeError",
+        "StateBackend must be used inside a LangGraph graph execution (e.g. via create_deep_agent). It cannot read or write state outside of a graph context. To pre-populate files, pass them on invoke: agent.invoke({\"messages\": [...], \"files\": {...}})")
+}
+
+fn no_channel() -> deepagents.py.Raise {
+    deepagents.py.Raise.of("RuntimeError",
+        "StateBackend requires CONFIG_KEY_READ / CONFIG_KEY_SEND in the LangGraph config. Make sure the backend is used inside a graph node or tool, not called directly. To pre-populate files, pass them on invoke: agent.invoke({\"messages\": [...], \"files\": {...}})")
+}
+
+/// No agent is running, so there is no state to use.
+pub layer StateFiles.Detached: StateFiles {
+    fn read_files() -> Vec<StoredFile> fails { deepagents.py.Raise } { fail no_graph() }
+    fn send_files_update(update: Vec<FileUpdate>) fails { deepagents.py.Raise } { fail no_graph() }
+}
+
+/// The state key that holds the files.
+pub const FILES_CHANNEL: str = "files"
+
+/// Where a caller stands relative to the agent's state.
+@derive(Copy, Eq)
+pub enum StateReach {
+    /// No graph is running.
+    Detached
+    /// A graph is running, but the caller was not handed the means to read and write its state.
+    Unwired
+    Wired
+}
+
+/// Refuses a caller that cannot reach the state.
+pub fn StateReach.check(r: StateReach) fails { deepagents.py.Raise } {
+    match r {
+        .Detached => fail no_graph(),
+        .Unwired => fail no_channel(),
+        .Wired => (),
+    }
+}
+
+/// State without an agent: the files a step starts with, and the updates it has sent.
+pub struct StateStep { pub files: Vec<StoredFile>, pub sent: Vec<FileUpdate> }
+
+fn apply_update(files: Vec<StoredFile>, update: Vec<FileUpdate>) -> Vec<StoredFile> {
+    let out = files.clone()
+    for u in update {
+        let at = out.find_index({ f => f.path == u.path })
+        match u.file {
+            .Some(file) => match at {
+                .Some(i) => out[i] = StoredFile.of(u.path, file),
+                .None => out.push(StoredFile.of(u.path, file)),
+            },
+            .None => out = out.filter({ f => f.path != u.path }),
+        }
+    }
+    out
+}
+
+/// Holds one step in memory, for tests and for callers that keep the state themselves.
+pub layer StateFiles.Memory(move step: std.sync.Shared<std.sync.Mutex<StateStep>>): StateFiles {
+    fn read_files() -> Vec<StoredFile> {
+        std.sync.Shared.with_mutex(step) { mut s => apply_update(s.files, s.sent) }
+    }
+    fn send_files_update(update: Vec<FileUpdate>) {
+        std.sync.Shared.with_mutex(step) { mut s => for u in update { s.sent.push(u.clone()) } }
+    }
+}
+
+fn find_file(files: Vec<StoredFile>, path: str) -> Option<StoredFile> { files.find({ f => f.path == path }) }
+
+fn file_info(f: StoredFile) -> FileInfo fails { deepagents.py.Raise } {
+    FileInfo {
+        path: f.path.clone(), is_dir: false, size: .Some(f.usable()?.content.len()),
+        modified_at: .Some(f.file.modified_at.clone() ?? ""),
+    }
+}
+
+fn send_file(path: str, file: FileData) needs { StateFiles } fails { deepagents.py.Raise } {
+    StateFiles.send_files_update([FileUpdate { path: path.clone(), file: .Some(file.clone()) }])?
+}
+
+pub layer StateBackend: BackendProtocol needs { StateFiles, std.sys.Clock } {
+    /// Direct children only. A directory's path ends in `/`.
+    fn ls(path: str) -> LsResult fails { deepagents.py.Raise } {
+        let prefix = if path.ends_with("/") { path.clone() } else { "$path/" }
+        let infos: Vec<FileInfo> = []
+        let subdirs: std.Set<str> = std.Set.new()
+        for f in StateFiles.read_files()? {
+            if !f.path.starts_with(prefix) { continue }
+            let relative = deepagents.py.cut(f.path, prefix.len(), f.path.len())
+            match try std.text.find(relative, "/") {
+                .Ok(at) => { subdirs.insert("$prefix${deepagents.py.cut(relative, 0, at)}/") },
+                .Err(_) => infos.push(file_info(f)?),
+            }
+        }
+        for d in subdirs.items_view() { infos.push(FileInfo { path: d.clone(), is_dir: true, size: .Some(0), modified_at: .Some("") }) }
+        infos.sort_by_key({ i => i.path.clone() })
+        LsResult { error: .None, entries: .Some(infos) }
+    }
+
+    fn read(file_path: str, offset: i64, limit: i64) -> ReadResult fails { deepagents.py.Raise } {
+        match find_file(StateFiles.read_files()?, file_path) {
+            .None => ReadResult.failed("File '$file_path' not found"),
+            .Some(f) => if backend_file_type(file_path) != "text" {
+                read_ok(f.usable()?, .None, false)
+            } else {
+                slice_read_response(f.usable()?, offset, limit)
+            },
+        }
+    }
+
+    /// Creates the file, or replaces its content and keeps its creation time.
+    fn write(file_path: str, content: str) -> WriteResult fails { deepagents.py.Raise } {
+        let file = match find_file(StateFiles.read_files()?, file_path) {
+            .Some(f) => update_file_data(f.file, content),
+            .None => create_file_data(content, .None, "utf-8"),
+        }
+        file.encoding = "utf-8"
+        send_file(file_path, file)?
+        WriteResult.ok(file_path)
+    }
+
+    fn edit(file_path: str, old_string: str, new_string: str, replace_all: bool) -> EditResult fails { deepagents.py.Raise } {
+        match find_file(StateFiles.read_files()?, file_path) {
+            .None => EditResult.failed("Error: File '$file_path' not found"),
+            .Some(f) => {
+                if f.file.encoding == "base64" {
+                    return EditResult.failed("Error: Cannot edit binary files with text replacements.")
+                }
+                match replace_string(f.usable()?.content, old_string, new_string, replace_all) {
+                    .Err(message) => EditResult.failed(message),
+                    .Ok(r) => {
+                        send_file(file_path, update_file_data(f.file, r.content))?
+                        EditResult { error: .None, path: .Some(file_path.clone()), occurrences: .Some(r.occurrences) }
+                    },
+                }
+            },
+        }
+    }
+
+    fn delete(file_path: str) -> DeleteResult fails { deepagents.py.Raise } {
+        let base = deepagents.py.rstrip(file_path, '/')
+        let update: Vec<FileUpdate> = []
+        for f in StateFiles.read_files()? {
+            if f.path == base || f.path.starts_with("$base/") { update.push(FileUpdate { path: f.path.clone(), file: .None }) }
+        }
+        if update.is_empty() { return DeleteResult { error: .Some("Error: File '$file_path' not found"), path: .None } }
+        StateFiles.send_files_update(update)?
+        DeleteResult { error: .None, path: .Some(file_path.clone()) }
+    }
+
+    fn supports_delete() -> bool { true }
+
+    fn grep(pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
+        grep_stored(StateFiles.read_files()?, pattern, .Some(path.clone() ?? "/"), glob, max_count, ignore_case)?
+    }
+
+    fn glob(pattern: str, path: Option<str>) -> GlobResult fails { deepagents.py.Raise } {
+        let files = StateFiles.read_files()?
+        let found: Result<str, deepagents.py.Raise> = try glob_stored(files, pattern, path)
+        match found {
+            // Only a refused pattern is the caller's to fix. A bad path still fails.
+            .Err(e) => if e.kind == "InvalidGlobPatternError" {
+                GlobResult { error: .Some(e.message.clone()), matches: .None, truncation: .None }
+            } else {
+                fail e.clone()
+            },
+            .Ok("No files found") => GlobResult { error: .None, matches: .Some([]), truncation: .None },
+            .Ok(paths) => {
+                let by_path: std.Map<str, u64> = std.Map.new()
+                for i in 0..files.len() { by_path.insert(files[i].path.clone(), i) }
+                let infos: Vec<FileInfo> = []
+                for p in std.text.split(paths, "\n") {
+                    infos.push(match by_path.get_cloned_str(p) {
+                        .Some(i) => file_info(files[i])?,
+                        // Half of a path that holds a line break.
+                        .None => FileInfo { path: p.clone(), is_dir: false, size: .Some(0), modified_at: .Some("") },
+                    })
+                }
+                GlobResult { error: .None, matches: .Some(infos), truncation: .None }
+            },
+        }
+    }
+
+    /// Bytes that are not UTF-8 are kept as base64.
+    fn upload_files(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } {
+        let existing = StateFiles.read_files()?
+        let out: Vec<FileUploadResponse> = []
+        let update: Vec<FileUpdate> = []
+        for (path, bytes) in files {
+            let created_at: Option<str> = match find_file(existing, path) {
+                .Some(f) => f.file.created_at.clone(),
+                .None => .None,
+            }
+            let decoded: Result<str, std.Malformed> = try std.text.from_utf8_slice(bytes.view_of())
+            let file = match decoded {
+                .Ok(text) => create_file_data(text, created_at, "utf-8"),
+                .Err(_) => create_file_data(std.enc.base64_str(bytes.view_of(), .Standard), created_at, "base64"),
+            }
+            update.push(FileUpdate { path: path.clone(), file: .Some(file) })
+            out.push(FileUploadResponse { path: path.clone(), error: .None })
+        }
+        if !update.is_empty() { StateFiles.send_files_update(update)? }
+        out
+    }
+
+    fn download_files(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } {
+        let files = StateFiles.read_files()?
+        let out: Vec<FileDownloadResponse> = []
+        for path in paths {
+            out.push(match find_file(files, path) {
+                .None => FileDownloadResponse { path: path.clone(), content: .None, error: .Some(FILE_NOT_FOUND) },
+                .Some(f) => {
+                    let file = f.usable()?
+                    let bytes = if file.encoding == "utf-8" { std.bytes.of_str(file.content) } else { deepagents.py.b64decode(file.content)? }
+                    FileDownloadResponse { path: path.clone(), content: .Some(bytes), error: .None }
+                },
+            })
+        }
+        out
+    }
+}

@@ -1,0 +1,119 @@
+/// The state backend over a step held in memory.
+namespace deepagents.backends
+
+fn old_file(content: str, encoding: str) -> FileData {
+    FileData { content: content.clone(), encoding: encoding.clone(), created_at: .Some("2020"), modified_at: .Some("2021") }
+}
+
+fn step_with(files: Vec<(str, FileData)>) -> std.sync.Shared<std.sync.Mutex<StateStep>> {
+    let stored: Vec<StoredFile> = []
+    for (path, file) in files { stored.push(StoredFile.of(path, file)) }
+    std.sync.Shared.new_mutex(StateStep { files: stored, sent: [] })
+}
+
+fn paths_of(infos: Option<Vec<FileInfo>>) -> str {
+    let out: Vec<str> = []
+    if infos is .Some(is) { for i in is { out.push(i.path.clone()) } }
+    std.text.join(out, " ")
+}
+
+test "a write is visible to the next operation of the same step" {
+    let step = step_with([])
+    defer std.sync.Shared.release_mutex(move step)
+    provide { StateFiles.Memory(step.share()), std.sys.Clock.Live, StateBackend } {
+        assert BackendProtocol.write("/a/x.txt", "one\ntwo\n")?.error.is_none()
+        let r = BackendProtocol.read("/a/x.txt", 1, 1)?
+        assert r.file is .Some(f) && f.content == "two\n"
+        let e = BackendProtocol.edit("/a/x.txt", "two", "three")?
+        assert e.occurrences == .Some(1)
+        let g = BackendProtocol.grep("three")?
+        assert g.matches is .Some(ms) && ms.len() == 1 && ms[0].line == 2
+    }
+    assert std.sync.Shared.with_mutex(step) { mut s => s.sent.len() } == 2
+}
+
+test "overwriting keeps the creation time and drops base64" {
+    let step = step_with([("/b.bin", old_file("/w==", "base64"))])
+    defer std.sync.Shared.release_mutex(move step)
+    provide { StateFiles.Memory(step.share()), std.sys.Clock.Live, StateBackend } {
+        let refused = BackendProtocol.edit("/b.bin", "a", "b")?
+        assert refused.error == .Some("Error: Cannot edit binary files with text replacements.")
+        BackendProtocol.write("/b.bin", "text")?
+        let files = StateFiles.read_files()?
+        assert files.len() == 1 && files[0].file.encoding == "utf-8"
+        assert files[0].file.created_at == .Some("2020") && files[0].file.modified_at != .Some("2021")
+    }
+}
+
+test "ls shows direct children and sizes in bytes" {
+    let step = step_with([
+        ("/d/z.txt", old_file("é", "utf-8")), ("/d/sub/one.txt", old_file("", "utf-8")),
+        ("/d/sub/two.txt", old_file("", "utf-8")), ("/dd.txt", old_file("", "utf-8"))])
+    defer std.sync.Shared.release_mutex(move step)
+    provide { StateFiles.Memory(step.share()), std.sys.Clock.Live, StateBackend } {
+        let r = BackendProtocol.ls("/d")?
+        assert paths_of(r.entries) == "/d/sub/ /d/z.txt"
+        assert r.entries is .Some(es) && es[1].size == .Some(2)
+        assert paths_of(BackendProtocol.glob("*.txt", .Some("/d"))?.matches) == "/d/z.txt /d/sub/one.txt /d/sub/two.txt"
+        let refused = BackendProtocol.glob("../*")?
+        assert refused.error.is_some() && refused.matches.is_none()
+    }
+}
+
+test "delete removes a directory and nothing beside it" {
+    let step = step_with([
+        ("/d/a", old_file("", "utf-8")), ("/d/e/b", old_file("", "utf-8")), ("/dx", old_file("", "utf-8"))])
+    defer std.sync.Shared.release_mutex(move step)
+    provide { StateFiles.Memory(step.share()), std.sys.Clock.Live, StateBackend } {
+        assert BackendProtocol.supports_delete()
+        assert BackendProtocol.delete("/d/")?.path == .Some("/d/")
+        let left = StateFiles.read_files()?
+        assert left.len() == 1 && left[0].path == "/dx"
+        assert BackendProtocol.delete("/d")?.error == .Some("Error: File '/d' not found")
+    }
+}
+
+test "uploads come back byte for byte" {
+    let raw: Vec<u8> = [0xff, 0x00, 0x41]
+    let step = step_with([])
+    defer std.sync.Shared.release_mutex(move step)
+    provide { StateFiles.Memory(step.share()), std.sys.Clock.Live, StateBackend } {
+        let ups = BackendProtocol.upload_files([("/raw", raw.clone()), ("/text", std.bytes.of_str("hé"))])?
+        assert ups.len() == 2 && ups[0].error.is_none()
+        let downs = BackendProtocol.download_files(["/raw", "/text", "/none"])?
+        assert downs[0].content == .Some(raw) && downs[1].content == .Some(std.bytes.of_str("hé"))
+        assert downs[2].error == .Some("file_not_found") && downs[2].content.is_none()
+        BackendProtocol.upload_files([])?
+    }
+    assert std.sync.Shared.with_mutex(step) { mut s => s.sent.len() } == 2
+}
+
+test "without an agent there is no state" {
+    provide { StateFiles.Detached, std.sys.Clock.Live, StateBackend } {
+        let r: Result<WriteResult, deepagents.py.Raise> = try BackendProtocol.write("/a", "b")
+        assert r is .Err(e) && e.kind == "RuntimeError" && e.message.starts_with("StateBackend must be used inside")
+    }
+}
+
+test "a file without content fails only when its content is needed" {
+    let bad = StoredFile {
+        path: "/bad.txt", file: old_file("", "utf-8"), malformed: .Some(deepagents.py.Raise.of("KeyError", "content")),
+    }
+    let step = std.sync.Shared.new_mutex(StateStep { files: [bad], sent: [] })
+    defer std.sync.Shared.release_mutex(move step)
+    provide { StateFiles.Memory(step.share()), std.sys.Clock.Live, StateBackend } {
+        assert glob_stored(StateFiles.read_files()?, "*.txt", .None)? == "/bad.txt"
+        let r: Result<ReadResult, deepagents.py.Raise> = try BackendProtocol.read("/bad.txt")
+        assert r is .Err(e) && e.kind == "KeyError"
+        BackendProtocol.write("/bad.txt", "mended")?
+        assert BackendProtocol.read("/bad.txt")?.file is .Some(f) && f.content == "mended"
+    }
+}
+
+test "only a caller wired into a graph reaches the state" {
+    let outside: Result<(), deepagents.py.Raise> = try StateReach.Detached.check()
+    assert outside is .Err(e) && e.kind == "RuntimeError" && e.message.contains("inside a LangGraph graph execution")
+    let unwired: Result<(), deepagents.py.Raise> = try StateReach.Unwired.check()
+    assert unwired is .Err(e2) && e2.message.starts_with("StateBackend requires CONFIG_KEY_READ / CONFIG_KEY_SEND")
+    StateReach.Wired.check()?
+}

@@ -48,7 +48,22 @@ pub fn GrepResult.failed(error: str) -> GrepResult {
 }
 
 /// A path and its file, in insertion order: what the state and store backends search.
-pub struct StoredFile { pub path: str, pub file: FileData }
+pub struct StoredFile {
+    pub path: str
+    pub file: FileData
+    /// Why the content cannot be used. Reported when something needs the content, not when the file is only listed.
+    pub malformed: Option<deepagents.py.Raise>
+}
+
+pub fn StoredFile.of(path: str, file: FileData) -> StoredFile {
+    StoredFile { path: path.clone(), file: file.clone(), malformed: .None }
+}
+
+/// The file, for a caller that needs its content.
+pub fn StoredFile.usable(s: StoredFile) -> FileData fails { deepagents.py.Raise } {
+    if s.malformed is .Some(e) { fail e.clone() }
+    s.file.clone()
+}
 
 pub struct FileInfo {
     pub path: str

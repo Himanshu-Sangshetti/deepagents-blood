@@ -21,6 +21,8 @@ fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { std.s
     if version is .Some(name) { return deepagents._version_rpc(name, p)? }
     let protocol: Option<str> = try std.text.strip_prefix(method, "backends.protocol.")
     if protocol is .Some(name) { return deepagents.backends.protocol_rpc(name, p)? }
+    let state: Option<str> = try std.text.strip_prefix(method, "backends.state.")
+    if state is .Some(name) { return deepagents.backends.state_rpc(name, p)? }
     fail deepagents.py.Raise.not_ported(method)
 }
 

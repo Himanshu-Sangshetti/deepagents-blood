@@ -1,0 +1,59 @@
+/// Python's lenient base64 decoder.
+namespace deepagents.py
+
+fn sextet(b: u8) -> Option<u32> {
+    match b {
+        x if x >= 'A' && x <= 'Z' => .Some((x - 'A').to_u32()),
+        x if x >= 'a' && x <= 'z' => .Some((x - 'a').to_u32() + 26),
+        x if x >= '0' && x <= '9' => .Some((x - '0').to_u32() + 52),
+        '+' => .Some(62),
+        '/' => .Some(63),
+        _ => .None,
+    }
+}
+
+/// `base64.standard_b64decode(s)`: skips bytes outside the alphabet and stops at the padding.
+pub fn b64decode(s: str) -> Vec<u8> fails { Raise } {
+    for i in 0..s.len() {
+        if s.byte(i) >= 0x80 { fail Raise.value_error("string argument should contain only ASCII characters") }
+    }
+    let out: Vec<u8> = []
+    let bits: u32 = 0
+    let digits: u64 = 0
+    let pads: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '=' {
+            if digits % 4 >= 2 {
+                pads += 1
+                if digits % 4 + pads >= 4 { return out }
+            }
+            continue
+        }
+        if sextet(b) is .Some(v) {
+            pads = 0
+            bits = ((bits << 6) | v) & 0xffff
+            digits += 1
+            if digits % 4 != 1 { out.push(((bits >> (6 - 2 * ((digits + 3) % 4)).to_u32()) & 0xff).to_u8()) }
+        }
+    }
+    if digits % 4 == 0 { return out }
+    fail Raise.of("Error", if digits % 4 == 1 {
+        "Invalid base64-encoded string: number of data characters ($digits) cannot be 1 more than a multiple of 4"
+    } else {
+        "Incorrect padding"
+    })
+}
+
+test "base64 decodes as Python does" {
+    assert b64decode("/wBB")? == [0xff, 0x00, 0x41]
+    assert b64decode("a%G\nk=")? == std.bytes.of_str("hi")
+    assert b64decode("aA==ignored")? == std.bytes.of_str("h")
+    assert b64decode("%%")?.is_empty()
+    let wide: Result<Vec<u8>, Raise> = try b64decode("aGk=é")
+    assert wide is .Err(w) && w.kind == "ValueError"
+    let short: Result<Vec<u8>, Raise> = try b64decode("aGk")
+    assert short is .Err(e) && e.message == "Incorrect padding"
+    let odd: Result<Vec<u8>, Raise> = try b64decode("aGkhY")
+    assert odd is .Err(e2) && e2.message.contains("(5) cannot be 1 more")
+}

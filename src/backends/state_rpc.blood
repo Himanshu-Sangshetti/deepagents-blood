@@ -1,0 +1,33 @@
+/// `backends.state.*` over RPC. The caller holds the state: a request carries `files`, and the reply carries the
+/// operation's `result` with the `update` to apply, or null when nothing changed.
+namespace deepagents.backends
+
+fn update_to_value(sent: Vec<FileUpdate>) -> std.json.Value {
+    if sent.is_empty() { return .Null }
+    let o = std.json.object()
+    for u in sent { o.push(u.path, match u.file { .Some(f) => f.to_value(), .None => .Null }) }
+    o.finish()
+}
+
+pub fn state_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { std.sys.Clock } fails { deepagents.py.Raise } {
+    // The host's graph holds the state. This answers whether the caller can reach it, and which channel to use.
+    if name == "reach_state" {
+        let reach: StateReach = if !p.flag("in_graph") { .Detached } else if !p.flag("wired") { .Unwired } else { .Wired }
+        reach.check()?
+        let o = std.json.object()
+        o.push("channel", deepagents.py.text(FILES_CHANNEL))
+        // Reads see the updates this step has already sent.
+        o.push("fresh", .Bool(true))
+        return o.finish()
+    }
+    let step = std.sync.Shared.new_mutex(StateStep { files: stored_files(p.raw("files")), sent: [] })
+    defer std.sync.Shared.release_mutex(move step)
+    // `upload_files` has a `files` of its own.
+    let result = provide { StateFiles.Memory(step.share()), StateBackend } {
+        backend_rpc(name, deepagents.py.Params.of(p.raw("arguments")))?
+    }
+    let o = std.json.object()
+    o.push("result", result)
+    o.push("update", update_to_value(std.sync.Shared.with_mutex(step) { mut s => s.sent.clone() }))
+    o.finish()
+}
