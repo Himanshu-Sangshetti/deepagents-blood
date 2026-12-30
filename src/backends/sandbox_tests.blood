@@ -134,7 +134,7 @@ test "a torn last glob line is dropped only when the transport cut it" {
 test "an edit payload is what json.dumps writes" {
     let shell = shell_of([said("{\"count\": 2}\n", 0)])
     defer std.sync.Shared.release_mutex(move shell)
-    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 2, ""), ShellLog.Log(shell), std.sys.Random.Live, BaseSandbox([]) } {
+    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 2, ""), ShellLog.Log(shell), std.sys.Random.Live, SandboxPreflight.MakeParents, BaseSandbox([]) } {
         assert BackendProtocol.edit("/f", "é\n", "😀", true)?.occurrences == .Some(2)
     }
     let payload = sandbox_b64("{\"path\": \"/f\", \"old\": \"\\u00e9\\n\", \"new\": \"\\ud83d\\ude00\", \"replace_all\": true}")
@@ -144,7 +144,7 @@ test "an edit payload is what json.dumps writes" {
 test "a large edit uploads its text and cleans up when the script never ran" {
     let shell = shell_of([said("sh: python3: not found", 127), said("busy", 1)])
     defer std.sync.Shared.release_mutex(move shell)
-    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 2, ""), ShellLog.Log(shell), std.sys.Random.Live, BaseSandbox([]) } {
+    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 2, ""), ShellLog.Log(shell), std.sys.Random.Live, SandboxPreflight.MakeParents, BaseSandbox([]) } {
         let r = BackendProtocol.edit("/f", "x".repeat(EDIT_INLINE_MAX_BYTES), "y", false)?
         assert r.error == .Some("Error editing file '/f': unexpected server response: sh: python3: not found")
     }
@@ -156,7 +156,7 @@ test "a large edit uploads its text and cleans up when the script never ran" {
 test "an edit at the inline limit uploads nothing" {
     let shell = shell_of([said("{\"count\": 1}", 0)])
     defer std.sync.Shared.release_mutex(move shell)
-    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 2, ""), ShellLog.Log(shell), std.sys.Random.Live, BaseSandbox([]) } {
+    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 2, ""), ShellLog.Log(shell), std.sys.Random.Live, SandboxPreflight.MakeParents, BaseSandbox([]) } {
         BackendProtocol.edit("/f", "x".repeat(EDIT_INLINE_MAX_BYTES - 1), "y", false)?
     }
     assert std.sync.Shared.with_mutex(shell) { mut s => s.uploads.len() } == 0
@@ -165,7 +165,7 @@ test "an edit at the inline limit uploads nothing" {
 test "a write stops at a failed preflight and reports a failed upload" {
     let shell = shell_of([said("PermissionError: no", 0)])
     defer std.sync.Shared.release_mutex(move shell)
-    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 1, "disk full"), ShellLog.Log(shell), std.sys.Random.Live, BaseSandbox([]) } {
+    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 1, "disk full"), ShellLog.Log(shell), std.sys.Random.Live, SandboxPreflight.MakeParents, BaseSandbox([]) } {
         assert BackendProtocol.write("/f", "x")?.error == .Some("PermissionError: no")
         assert std.sync.Shared.with_mutex(shell) { mut s => s.uploads.len() } == 0
         assert BackendProtocol.write("/f", "x")?.error == .Some("Failed to write file '/f': disk full")
@@ -176,7 +176,7 @@ test "delete tries when the probe's status is unknown" {
     let unknown = ExecuteResponse { output: "", exit_code: .None, truncated: false }
     let shell = shell_of([unknown, said("", 0), said("", 1)])
     defer std.sync.Shared.release_mutex(move shell)
-    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 0, ""), ShellLog.Log(shell), std.sys.Random.Live, BaseSandbox([]) } {
+    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 0, ""), ShellLog.Log(shell), std.sys.Random.Live, SandboxPreflight.MakeParents, BaseSandbox([]) } {
         assert BackendProtocol.delete("/a b")?.path == .Some("/a b")
         assert BackendProtocol.delete("/gone")?.error == .Some("Error: '/gone' not found")
     }
@@ -203,4 +203,27 @@ test "capture output without a sound first line is returned whole" {
         assert r.offloaded && r.response.truncated && r.response.exit_code == .Some(3) && !r.preview_has_truncation_marker
     }
     assert logs_of(shell).len() == 4
+}
+
+test "a name that is not UTF-8 is left out and reported, never respelled" {
+    let bad = "{\"path\": \"/d/v\\udcff\", \"is_dir\": false}"
+    let ls = sandbox_ls_output("{\"path\": \"/d/v\\ufffd\", \"is_dir\": false}\n$bad", "/d")?
+    assert ls.entries is .Some(es) && es.len() == 1
+    assert ls.error == .Some("Path '/d': left out 1 name(s) that are not UTF-8")
+    let shell = shell_of([])
+    defer std.sync.Shared.release_mutex(move shell)
+    provide { ShellLog.Log(shell) } {
+        let glob = sandbox_glob_output(said(bad, 0), "/d")?
+        assert glob.matches is .Some(ms) && ms.is_empty() && glob.truncation == .Some("unreadable")
+    }
+    assert logs_of(shell).len() == 1
+}
+
+test "a response of the wrong type is refused, not read as success" {
+    for bad in ["{\"output\": null, \"exit_code\": 0}", "{\"output\": \"\", \"exit_code\": true}", "{\"output\": \"\", \"exit_code\": \"1\"}",
+        "{\"output\": \"\", \"exit_code\": 1.0}", "{\"output\": \"\", \"exit_code\": 1180591620717411303424}"] {
+        assert (try execute_result(std.json.Value.parse(bad)?)) is .Err(e) && e.kind == "TypeError"
+    }
+    assert reported_error(std.json.Value.parse("{\"error\": 5}")?) == .Some("5")
+    assert reported_error(std.json.Value.parse("{\"error\": \"\"}")?).is_none()
 }

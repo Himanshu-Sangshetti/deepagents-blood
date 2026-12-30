@@ -27,3 +27,20 @@ test "a suffix may follow leading dots" {
 }
 
 test "dumps escapes DEL" { assert dumps(.Str("\x7f")) == "\"\\u007f\"" }
+
+test "half of a surrogate pair is found, a pair or an escaped backslash is not" {
+    for lone in ["\\udcff", "\\uD83D", "\\ud83d\\ud83d", "\\ud83dx\\ude00", "\\\\\\udcff", "\\ud83d\\ude00\\uDE00"] {
+        assert escapes_lone_surrogate("\"$lone\"")
+    }
+    for fine in ["\\ud83d\\ude00", "\\\\udcff", "\\u00ff\\ufffd", "\\ud7ff\\ue000", "\\"] { assert !escapes_lone_surrogate(fine) }
+}
+
+test "to_int follows int" {
+    let cases: Vec<(str, i64)> = [("3", 3), ("2.7", 2), ("-2.7", -2), ("true", 1), ("\" 4\\n\"", 4), ("\"-5\"", -5),
+        ("9223372036854775808", std.i64.MAX), ("\"99999999999999999999\"", std.i64.MAX), ("-99999999999999999999", std.i64.MIN)]
+    for (text, want) in cases {
+        assert to_int(std.json.Value.parse(text)?)? == want
+    }
+    assert (try to_int(.Str("2.5"))) is .Err(e) && e.message == "invalid literal for int() with base 10: '2.5'"
+    assert (try to_int(.Null)) is .Err(e) && e.kind == "TypeError"
+}

@@ -15,5 +15,6 @@ python3 conformance/scripted/run.py
 conformance/setup.sh
 .venv/bin/python conformance/check_rpc.py
 .venv/bin/python conformance/check_shell.py
+.venv/bin/python conformance/check_sandbox.py
 .venv/bin/python conformance/fuzz_glob.py
 python3 conformance/run.py

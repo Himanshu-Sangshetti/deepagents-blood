@@ -96,6 +96,57 @@ pub fn type_name(v: std.json.Value) -> str {
     }
 }
 
+/// Whether JSON text escapes half of a surrogate pair, as Python does for a file name that is not UTF-8. The parser
+/// reads one as U+FFFD, which would name another file.
+pub fn escapes_lone_surrogate(json: str) -> bool {
+    let b: [u8] = json
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        if b[i] != 92 { i += 1; continue }
+        let half = surrogate_at(b, i)
+        if half == 0 { i += 2; continue }
+        if half != 1 || surrogate_at(b, i + 6) != 2 { return true }
+        i += 12
+    }
+    false
+}
+
+/// 1 for the escape of a high surrogate at `i`, 2 for a low one, 0 for anything else.
+fn surrogate_at(b: [u8], i: u64) -> u8 {
+    if i + 6 > b.len() || b[i] != 92 || b[i + 1] != 117 || (b[i + 2] | 32) != 100 { return 0 }
+    let c = b[i + 3] | 32
+    if c == 56 || c == 57 || c == 97 || c == 98 { 1 } else if c >= 99 && c <= 102 { 2 } else { 0 }
+}
+
+/// `int(v)`, held to the range of an `i64`.
+pub fn to_int(v: std.json.Value) -> i64 fails { Raise } {
+    match v {
+        .Bool(b) => if b { 1 } else { 0 },
+        .Number(n) => whole(n.text, v.as_f64() ?? 0.0),
+        .Str(s) => {
+            let digits = strip_space(s)
+            let parsed: Option<i64> = try std.num.parse_i64(digits)
+            if parsed is .Some(n) { return n }
+            let float: Option<f64> = try std.num.parse_f64(digits)
+            let body = digits.replace("-", "").replace("+", "")
+            if float is .Some(f) && body != "" && all_digits(body) { return whole(digits, f) }
+            fail Raise.value_error("invalid literal for int() with base 10: ${repr(s)}")
+        },
+        _ => fail Raise.type_error("int() argument must be a string, a bytes-like object or a real number, not '${type_name(v)}'"),
+    }
+}
+
+fn all_digits(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < 48 || s.byte(i) > 57 { return false } }
+    true
+}
+
+fn whole(text: str, float: f64) -> i64 {
+    let exact: Option<i64> = try std.num.parse_i64(text)
+    if exact is .Some(n) { return n }
+    if float >= 9.2e18 { std.i64.MAX } else if float <= -9.2e18 { std.i64.MIN } else { float.to_i64() }
+}
+
 /// `bool(v)`.
 pub fn truthy(v: std.json.Value) -> bool {
     match v {

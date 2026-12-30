@@ -94,6 +94,7 @@ fn sandbox_glob_output(r: ExecuteResponse, root: str) -> GlobResult needs { Sand
     let infos: Vec<FileInfo> = []
     let error: Option<str> = .None
     let unexpected: Vec<str> = []
+    let unnamed: u64 = 0
     let lines = output.split("\n")
     for i in 0..lines.len() {
         let line = lines[i]
@@ -109,6 +110,7 @@ fn sandbox_glob_output(r: ExecuteResponse, root: str) -> GlobResult needs { Sand
                 reason = .Some("unreadable")
             } else if !reason.is_some() { reason = .Some("budget") }
         } else if deepagents.py.opt_str(v, "path") is .Some(rel) {
+            if deepagents.py.escapes_lone_surrogate(line) { unnamed += 1; continue }
             let path = if rel.starts_with("/") { rel.clone() } else { "${deepagents.py.rstrip(root, 47)}/$rel" }
             infos.push(sandbox_info(path, v))
         } else if r.truncated && i + 1 == lines.len() {
@@ -121,6 +123,10 @@ fn sandbox_glob_output(r: ExecuteResponse, root: str) -> GlobResult needs { Sand
     if !unexpected.is_empty() {
         SandboxLog.warning("Sandbox glob emitted ${unexpected.len()} unparseable line(s) for path $label; first: ${unexpected[0]}")?
         return glob_failure("Path '$root': glob helper emitted unexpected output: ${unexpected[0]}")
+    }
+    if unnamed > 0 {
+        SandboxLog.warning("Sandbox glob left out $unnamed path(s) under $label that are not UTF-8; results are incomplete.")?
+        reason = .Some("unreadable")
     }
     GlobResult { error: .None, matches: .Some(infos), truncation: reason }
 }

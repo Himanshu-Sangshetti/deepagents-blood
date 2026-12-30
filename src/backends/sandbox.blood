@@ -10,6 +10,15 @@ pub shareable service SandboxLog {
     fn debug(message: str) fails { deepagents.py.Raise }
 }
 
+/// What `write` does before it uploads. A service because a Python sandbox may override it.
+pub shareable service SandboxPreflight {
+    fn check(path: str) -> Option<WriteResult> fails { deepagents.py.Raise }
+}
+
+pub layer SandboxPreflight.MakeParents: SandboxPreflight needs { SandboxBackendProtocol } {
+    fn check(path: str) -> Option<WriteResult> fails { deepagents.py.Raise } { write_preflight(path)? }
+}
+
 fn sandbox_b64(s: str) -> str { std.enc.base64_str(std.bytes.of_str(s), .Standard) }
 
 fn python_flag(b: bool) -> str { if b { "True" } else { "False" } }
@@ -47,18 +56,22 @@ fn sandbox_error(data: std.json.Value) -> Option<str> {
     if e.is_null() { .None } else { .Some(deepagents.py.display(e)) }
 }
 
+/// A name that is not UTF-8 cannot be told exactly, so it is left out and the error says so. The other entries stay.
 fn sandbox_ls_output(output: str, path: str) -> LsResult fails { deepagents.py.Raise } {
     let entries: Vec<FileInfo> = []
     let error: Option<str> = .None
+    let unnamed: u64 = 0
     for line in deepagents.py.strip_space(output).split("\n") {
         let v = match try std.json.Value.parse(line) { .Ok(value) => value, .Err(_) => continue }
         if !v.is_object() { fail not_a_dict(v) }
         if v.get_view("error").is_some() { error = sandbox_error(v); continue }
         for key in ["path", "is_dir"] { if v.get_view(key).is_none() { fail deepagents.py.Raise.of("KeyError", key) } }
+        if deepagents.py.escapes_lone_surrogate(line) { unnamed += 1; continue }
         entries.push(sandbox_info(deepagents.py.display(deepagents.py.field(v, "path")), v))
     }
     if error is .Some(e) { return LsResult.failed("Path '$path': $e") }
-    LsResult { entries: .Some(entries), error: .None }
+    let partial: Option<str> = if unnamed == 0 { .None } else { .Some("Path '$path': left out $unnamed name(s) that are not UTF-8") }
+    LsResult { entries: .Some(entries), error: partial }
 }
 
 fn sandbox_read_cmd(path: str, offset: i64, limit: i64) -> str {
@@ -80,6 +93,7 @@ fn sandbox_read_output(output: str, path: str) -> ReadResult {
     if !v.is_object() { return ReadResult.failed("$prefix${sandbox_detail(output)}") }
     if v.get_view("error") is .Some(e) { return ReadResult.failed("File '$path': ${deepagents.py.display(e)}") }
     if v.get_view("content").is_none() { return ReadResult.failed("${prefix}'content'") }
+    if deepagents.py.escapes_lone_surrogate(output) { return ReadResult.failed("${prefix}content is not UTF-8") }
     let .Some(content) = deepagents.py.opt_str(v, "content") else { return ReadResult.failed("${prefix}invalid content") }
     for key in ["start_line", "end_line", "next_offset", "total_lines"] {
         if v.get_view(key) is .Some(x) && !x.is_null() && !x.as_i64().is_some() {
@@ -185,7 +199,7 @@ fn sandbox_edit(path: str, old: str, new: str, all: bool) -> EditResult
 
 fn grep_root(path: Option<str>) -> str { if path is .Some(p) && p != "" { p.clone() } else { "." } }
 
-pub layer BaseSandbox(move exclude_dirs: Vec<str>): BackendProtocol needs { SandboxBackendProtocol, SandboxTransfers, SandboxLog, std.sys.Random } {
+pub layer BaseSandbox(move exclude_dirs: Vec<str>): BackendProtocol needs { SandboxBackendProtocol, SandboxPreflight, SandboxTransfers, SandboxLog, std.sys.Random } {
     fn ls(path: str) -> LsResult fails { deepagents.py.Raise } {
         let cmd = expand_script(LS_COMMAND_TEMPLATE, [("path_b64", sandbox_b64(path))])
         sandbox_ls_output(SandboxBackendProtocol.execute(cmd)?.output, path)?
@@ -195,7 +209,7 @@ pub layer BaseSandbox(move exclude_dirs: Vec<str>): BackendProtocol needs { Sand
         sandbox_read_output(SandboxBackendProtocol.execute(cmd)?.output, file_path)
     }
     fn write(file_path: str, content: str) -> WriteResult fails { deepagents.py.Raise } {
-        if write_preflight(file_path)? is .Some(err) { return err.clone() }
+        if SandboxPreflight.check(file_path)? is .Some(err) { return err.clone() }
         let responses = SandboxTransfers.upload([(file_path.clone(), std.bytes.of_str(content))])?
         if responses.is_empty() {
             fail deepagents.py.Raise.of("AssertionError", "Responses was expected to return 1 result, but it returned 0 with type <class 'list'>")

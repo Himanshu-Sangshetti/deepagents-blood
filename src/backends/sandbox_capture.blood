@@ -4,6 +4,8 @@ pub struct ExecuteOffloadResult {
     pub offloaded: bool
     pub response: ExecuteResponse
     pub preview_has_truncation_marker: bool
+    /// `response` is the sandbox's own, not one read out of the capture wrapper's output.
+    pub untouched: bool
 }
 
 /// Stands where a preview leaves lines out.
@@ -31,7 +33,7 @@ fn capture_cmd(command: str, path: str, budget: i64, cap: i64) -> str needs { st
 }
 
 fn unoffloaded(r: ExecuteResponse) -> ExecuteOffloadResult {
-    ExecuteOffloadResult { offloaded: false, response: r.clone(), preview_has_truncation_marker: false }
+    ExecuteOffloadResult { offloaded: false, response: r.clone(), preview_has_truncation_marker: false, untouched: true }
 }
 
 fn capture_output(r: ExecuteResponse) -> ExecuteOffloadResult needs { SandboxLog } fails { deepagents.py.Raise } {
@@ -58,7 +60,7 @@ fn capture_output(r: ExecuteResponse) -> ExecuteOffloadResult needs { SandboxLog
     }
     let offloaded = parts[2] == "1"
     ExecuteOffloadResult {
-        offloaded: offloaded, preview_has_truncation_marker: offloaded && (surplus ?? 0) > 0,
+        offloaded: offloaded, untouched: false, preview_has_truncation_marker: offloaded && (surplus ?? 0) > 0,
         response: ExecuteResponse { output: pair.1.clone(), exit_code: .Some(code), truncated: parts[3] == "1" || r.truncated },
     }
 }

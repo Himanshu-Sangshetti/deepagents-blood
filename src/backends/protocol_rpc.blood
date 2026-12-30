@@ -17,13 +17,16 @@ fn uploads_param(p: deepagents.py.Params) -> Vec<(str, Vec<u8>)> fails { deepage
 pub fn backend_rpc(op: str, p: deepagents.py.Params) -> std.json.Value needs { BackendProtocol } fails { deepagents.py.Raise } {
     match op {
         "ls" => BackendProtocol.ls(p.text("path"))?.to_value(),
-        "read" => BackendProtocol.read(p.text("file_path"), p.int("offset", 0), p.int("limit", 2000))?.to_value(),
+        "read" => BackendProtocol.read(p.text("file_path"), deepagents.py.to_int(p.raw("offset"))?, deepagents.py.to_int(p.raw("limit"))?)?.to_value(),
         "write" => BackendProtocol.write(p.text("file_path"), p.text("content"))?.to_value(),
         "edit" => BackendProtocol.edit(
             p.text("file_path"), p.text("old_string"), p.text("new_string"), p.flag("replace_all"))?.to_value(),
         "delete" => BackendProtocol.delete(p.text("file_path"))?.to_value(),
-        "grep" => BackendProtocol.grep(
-            p.text("pattern"), p.opt_text("path"), p.opt_text("glob"), p.opt_uint("max_count"), p.flag("ignore_case"))?.to_value(),
+        "grep" => {
+            p.whole("max_count")?
+            BackendProtocol.grep(
+                p.text("pattern"), p.opt_text("path"), p.opt_text("glob"), p.opt_uint("max_count"), p.flag("ignore_case"))?.to_value()
+        },
         "glob" => BackendProtocol.glob(p.text("pattern"), p.opt_text("path"))?.to_value(),
         "upload_files" => {
             let out: Vec<std.json.Value> = []
