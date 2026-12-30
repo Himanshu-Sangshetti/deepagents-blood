@@ -1,0 +1,64 @@
+{
+  "files": {
+    "requests": 5,
+    "tool_results": {
+      "do the task": [
+        "Updated file /notes.txt",
+        "@@ lines 1-1 of 1 @@\nhello blood",
+        "['/a.txt', '/notes.txt', '/sub/']",
+        "Successfully replaced 1 instance(s) of the string in '/notes.txt'"
+      ]
+    },
+    "files": {
+      "a.txt": "one\ntwo needle\nthree\nfour\n",
+      "notes.txt": "hi blood\n",
+      "sub/b.txt": "needle\n",
+      "sub/c.md": "none\n"
+    }
+  },
+  "tools": {
+    "requests": 6,
+    "tool_results": {
+      "do the task": [
+        "['/a.txt', '/sub/b.txt']",
+        "/a.txt:\n  2: two needle\n/sub/b.txt:\n  1: needle",
+        "/a.txt\n/sub/b.txt",
+        "@@ lines 2-3 of 4 | next offset 3 @@\ntwo needle\nthree",
+        "['/sub/b.txt', '/sub/c.md']"
+      ]
+    },
+    "files": {
+      "a.txt": "one\ntwo needle\nthree\nfour\n",
+      "sub/b.txt": "needle\n",
+      "sub/c.md": "none\n"
+    }
+  },
+  "parallel": {
+    "requests": 10,
+    "tool_results": {
+      "SUBAGENT_MARK job 0": [
+        "['/a.txt', '/sub/']"
+      ],
+      "SUBAGENT_MARK job 1": [
+        "['/a.txt', '/sub/']"
+      ],
+      "SUBAGENT_MARK job 2": [
+        "['/a.txt', '/sub/']"
+      ],
+      "SUBAGENT_MARK job 3": [
+        "['/a.txt', '/sub/']"
+      ],
+      "do the task": [
+        "sub done",
+        "sub done",
+        "sub done",
+        "sub done"
+      ]
+    },
+    "files": {
+      "a.txt": "one\ntwo needle\nthree\nfour\n",
+      "sub/b.txt": "needle\n",
+      "sub/c.md": "none\n"
+    }
+  }
+}
