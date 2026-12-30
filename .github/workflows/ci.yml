@@ -1,0 +1,20 @@
+# Origin CI (origin.ci.ts) is the gate and only has Linux x64. This covers Linux arm64 and macOS when the repository
+# is mirrored to GitHub.
+name: platforms
+on:
+  push: { branches: [main] }
+  pull_request:
+jobs:
+  blood:
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/setup.sh
+      - run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood check && blood lint && blood test && blood build
+          python3 conformance/scripted/run.py
