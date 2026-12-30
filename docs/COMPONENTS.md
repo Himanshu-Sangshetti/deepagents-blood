@@ -35,7 +35,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | `backends/state.py` | 380 | ported | `src/backends/state*.blood`; the `StateFiles` service stands in for LangGraph's state, which the agent runtime will provide. The 16 `StateBackend` tests in `test_file_format.py` also need `FilesystemState` from the middleware |
 | `backends/store.py` | 744 | to do | |
 | `backends/composite.py` | 1024 | to do | |
-| `backends/local_shell.py`, `_posix_process.py` | 820 | partial | `src/backends/local_shell*.blood`, `posix_process.blood`; 76 of 96 tests pass. Native commands run in their own session with bounded capture. Python-owned process handles and repeated cancellation bookkeeping are not ported. See below. |
+| `backends/local_shell.py`, `_posix_process.py` | 820 | partial | `src/backends/local_shell*.blood`, `posix_process.blood`; 76 of 96 tests pass. Native commands run in their own session with bounded capture, and a guard process kills them if the Blood worker dies. The 20 other tests replace Python internals, see below. Gaps: see "Shell gaps". |
 | `backends/sandbox.py` | 2182 | to do | `test_local_sandbox_operations.py` uses its own `LocalSubprocessSandbox` subclass of `BaseSandbox`, not `LocalShellBackend` |
 | `backends/langsmith.py` | 352 | to do | hosted; becomes a local equivalent |
 | `backends/context_hub.py` | 729 | to do | hosted; becomes a local equivalent |
@@ -93,10 +93,21 @@ checked by a Blood test instead, or named here as unchecked.
 
 | upstream tests, in `backends/test_local_shell_backend.py`, `test_local_shell.py`, `backends/test_posix_process.py` | what they replace | covered by |
 |---|---|---|
-| `test_*cleanup_shares_one_deadline*`, `*_already_exited_group_*`, `*_timeout_reports_incomplete_cleanup*`, `*_interrupt_cleans_up_*`, `*_cleanup_errors_preserve_interrupt`, `*_timeout_after_complete_cleanup[True]` | `time.monotonic`, `os.killpg`, `subprocess.Popen`, `_IS_WINDOWS` | `local_shell_tests.blood`: the timeout, process group, own-session and leak tests; log messages and the Windows branch are unchecked |
+| `test_*cleanup_shares_one_deadline*`, `*_already_exited_group_*`, `*_timeout_reports_incomplete_cleanup*`, `*_timeout_after_complete_cleanup[True]` | `time.monotonic`, `os.killpg`, `subprocess.Popen`, `_IS_WINDOWS` | `local_shell_tests.blood`: the timeout, process group, own-session and leak tests; log messages and the Windows branch are unchecked |
+| `*_interrupt_cleans_up_*`, `*_cleanup_errors_preserve_interrupt` | `subprocess.Popen`, `os.killpg`, `PosixProcessReader` | `conformance/check_shell.py`, run by `scripts/check.sh`, not a Blood test: a real SIGINT to the caller or its process group, and SIGINT, SIGTERM or SIGKILL to the worker, each stop the command. `local_shell_tests.blood` checks the guard on its own. Cleanup that itself fails during an interrupt is unchecked |
 | `*_timeout_drains_output_buffered_during_termination*`, `test_posix_process.py` (all 4) | the pipes and `selectors` of a Python `PosixProcessReader` | `local_shell_tests.blood`: "the reader keeps partial characters and newlines across polls", "closed pipes still wait for the shell to exit", "a command printing far past the budget is read to the end but not kept" |
 | `*_unexpected_failure_is_reported_and_logged` | `subprocess.Popen` | `local_shell_tests.blood`: "the backend's own failures come back as text", and the timeout messages; logging is unchecked |
-| `*_cancellation_after_output_stops_descendant`, `*_async_execute_wrapper_keeps_legacy_behavior*`, `*_repeated_cancellation_still_tracks_the_worker` | `_communicate`, `threading.Event.is_set`, `_ASYNC_CANCELLATION_GRACE_PERIOD` | `local_shell_tests.blood`: "cancellation stops the command and its descendants"; the shim's grace-period bookkeeping is unchecked |
+| `*_cancellation_after_output_stops_descendant`, `*_async_execute_wrapper_keeps_legacy_behavior*`, `*_repeated_cancellation_still_tracks_the_worker` | `_communicate`, `threading.Event.is_set`, `_ASYNC_CANCELLATION_GRACE_PERIOD` | `local_shell_tests.blood`: "cancellation stops the command and its descendants"; `conformance/check_shell.py`: one and repeated cancellations of `aexecute`, and an event set while the command runs. The warnings upstream logs when cleanup outlasts the grace period are not ported |
+
+### Shell gaps
+
+- Bytes that are not UTF-8, and lone surrogates, in a command or an environment (`inherit_env` included) reach the
+  command as U+FFFD. Upstream passes the bytes on and answers a lone surrogate with a `UnicodeEncodeError` response. The
+  cause is the RPC encoding all modules share, and `std.sys.spawn_io` takes only text.
+- `env` given as a list of pairs with `inherit_env=True` is a `TypeError`; upstream's `dict.update` accepts it.
+- Upstream leaves the command running when a timeout is an integer too large for a float. The port stops it.
+- Output encodings other than UTF-8, ASCII, Latin-1, ISO 8859-15 and code page 1252 are a `LookupError` response.
+- `logging` records of the backend are not passed to Python.
 
 ## Phase 2
 
