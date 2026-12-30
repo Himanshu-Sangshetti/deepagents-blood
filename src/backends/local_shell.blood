@@ -123,7 +123,7 @@ fn cancelled() -> deepagents.py.Raise { deepagents.py.Raise.of("CancelledError",
 /// Run `command` with `/bin/sh -c` in the root, in a new session, with stdin closed and only `env` set.
 ///
 /// A timeout or a cancellation kills the command's whole process group. A descendant that leaves the group, as
-/// `setsid` does, survives. Fails with `ValueError` when the timeout is not positive and `CancelledError` when
+/// `setsid` does, survives. The group is also killed if this process dies first. Fails with `ValueError` when the timeout is not positive and `CancelledError` when
 /// cancelled; every other problem comes back in the response.
 pub fn LocalShell.execute(b: LocalShell, command: str, timeout: Option<Seconds> = .None) -> ExecuteResponse
     needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.Log, ShellCancel }
@@ -133,15 +133,27 @@ pub fn LocalShell.execute(b: LocalShell, command: str, timeout: Option<Seconds> 
     if command == "" { return failure("Error: Command must be a non-empty string.") }
     let seconds = timeout ?? b.timeout
     seconds.check()?
+    let started: Result<CommandGuard, std.sys.IoError> = try CommandGuard.start()
+    let guard = match started {
+        .Ok(g) => g,
+        .Err(e) => return b.broke(spawn_error(e)),
+    }
     let child = match try b.start(command) {
         .Ok(c) => c,
-        .Err(e) => return b.broke(e),
+        .Err(e) => {
+            guard.release()
+            return b.broke(e)
+        },
     }
+    let watched: Result<(), std.sys.IoError> = try guard.watch(child.pid())
+    if watched is .Err(_) { std.Log.warn("Failed to guard local shell process ${child.pid()}") }
     let limit: Option<u64> = if b.max_output_bytes < 0 { .None } else {
         .Some(std.u64.saturating_add(std.u64.saturating_mul(b.max_output_bytes.to_u64(), 2), 64))
     }
     let reader = PosixProcessReader.new(move child, Capture.new(limit, false), Capture.new(limit, true))
-    b.collect(move reader, seconds, timeout is .Some(_))?
+    let collected: Result<ExecuteResponse, deepagents.py.Raise> = try b.collect(move reader, seconds, timeout is .Some(_))
+    guard.release()
+    collected?
 }
 
 /// The answer when the backend itself fails. The log leaves out the message, which may repeat the command.

@@ -1,0 +1,35 @@
+/// Kills a command when this process dies before it can.
+///
+/// A command runs in its own session, so nothing that stops this process, whether Ctrl-C, `SIGKILL` or a crash, reaches
+/// it, and its timeout would die with us. The guard is a small shell in a session of its own that waits on a pipe only
+/// we hold. When the pipe ends without word that the command is over, it kills the command's process group.
+namespace deepagents.backends
+
+/// Reads the process group, then waits for the end of the pipe.
+const GUARD_SCRIPT: str = "read -r group && { read -r _; kill -9 \"-$$group\"; }"
+
+pub struct CommandGuard { child: std.sys.IoChild }
+
+/// Started before the command, so that all that is left to do once the command exists is to write down its id.
+///
+/// The guard keeps our stdout open, so whoever reads it to the end knows the command has been killed too.
+pub fn CommandGuard.start() -> CommandGuard needs { std.sys.Process } fails { std.sys.IoError } {
+    let shell = std.sys.command("/bin/sh")
+    std.sys.arg(mut shell, "-c")
+    std.sys.arg(mut shell, GUARD_SCRIPT)
+    let bare: Vec<str> = []
+    shell.env = .Some(move bare)
+    let child = std.sys.spawn_io(shell, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Inherit, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true,
+    })?
+    CommandGuard { child: child }
+}
+
+/// Protect the command that leads process group `group`.
+pub fn CommandGuard.watch(mut g: CommandGuard, group: u32) fails { std.sys.IoError } { g.child.write_all("$group\n")? }
+
+/// The command is over, or no longer ours to stop. The guard is killed, so it cannot act on a group id used again.
+pub fn CommandGuard.release(move g: CommandGuard) needs { std.sys.Process } {
+    let CommandGuard { child } = g
+    child.abort()
+}

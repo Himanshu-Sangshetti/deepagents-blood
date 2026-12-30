@@ -267,6 +267,55 @@ test "cancellation stops the command and its descendants" {
     }
 }
 
+/// Starts a background loop in a guarded group whose shell has exited, then lets the guard go or, with `orphaned`,
+/// ends its pipe as the kernel does when this process dies. Whether the loop was stopped before and after.
+fn guarded_heartbeat(dir: str, orphaned: bool) -> (bool, bool)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError }
+{
+    let shell = std.sys.command("/bin/sh")
+    std.sys.arg(mut shell, "-c")
+    std.sys.arg(mut shell, heartbeat(dir, "sleep 0.2; exit 0"))
+    let command = std.sys.spawn_io(shell, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true,
+    })?
+    let guard = match try CommandGuard.start() {
+        .Ok(g) => g,
+        .Err(e) => {
+            command.abort()
+            fail e
+        },
+    }
+    let watched: Result<(), std.sys.IoError> = try guard.watch(command.pid())
+    let exited: Result<Option<std.sys.Exit>, std.sys.IoError> = try command.wait_within(5_000_000_000)
+    let before = heartbeat_stopped("$dir/beat") ?? true
+    if orphaned {
+        guard.child.close_stdin()
+        let _ = guard.child.wait_within(5_000_000_000) ?? .None
+    }
+    guard.release()
+    let after = heartbeat_stopped("$dir/beat") ?? !orphaned
+    command.abort()
+    let _ = watched?
+    let _ = exited?
+    (before, after)
+}
+
+test "a guard whose owner is gone kills the command's process group" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null } {
+        std.test.with_temp_dir("shell", |dir| { assert guarded_heartbeat(dir, true)? == (false, true) })?
+    }
+}
+
+test "a released guard leaves the command alone" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        std.test.with_temp_dir("shell", |dir| {
+            assert guarded_heartbeat(dir, false)? == (false, false)
+            let _ = run("pkill -f $dir/beat")?
+        })?
+    }
+}
+
 test "the reader keeps partial characters and newlines across polls" {
     provide { std.sys.Host, std.sys.ProcSys, std.Log.Null } {
         let shell = std.sys.command("/bin/sh")

@@ -49,8 +49,10 @@ def text_encoding() -> str:
 
 
 def _close(process: subprocess.Popen[bytes]) -> None:
+    """Kill a process and wait until its output ends, which is after the guard of a command it was running is done."""
     with process:
         process.kill()
+        process.stdout.read()
 
 
 @atexit.register
@@ -64,7 +66,8 @@ def _shutdown() -> None:
 
 
 def _spawn() -> subprocess.Popen[bytes]:
-    return subprocess.Popen([str(BINARY), "rpc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    """In a session of its own, so Ctrl-C in a terminal interrupts this process and not the idle ones it keeps."""
+    return subprocess.Popen([str(BINARY), "rpc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
 
 
 def _well_formed(text: str) -> str:
