@@ -152,6 +152,24 @@ fn infos_to_value(items: Option<Vec<FileInfo>>) -> std.json.Value {
     }
 }
 
+fn FileInfo.from_value(v: std.json.Value) -> FileInfo {
+    let size: Option<u64> = match deepagents.py.opt_i64(v, "size") { .Some(n) if n >= 0 => .Some(n.to_u64()), _ => .None }
+    FileInfo {
+        path: deepagents.py.str_or(v, "path", ""), is_dir: deepagents.py.bool_or(v, "is_dir", false), size: size,
+        modified_at: deepagents.py.opt_str(v, "modified_at"),
+    }
+}
+
+pub fn LsResult.from_value(v: std.json.Value) -> LsResult {
+    let entries: Option<Vec<FileInfo>> = .None
+    if v.get_view("entries") is .Some(xs) && xs.is_array() {
+        let found: Vec<FileInfo> = []
+        for i in 0..xs.len() { if xs.at_view(i) is .Some(x) { found.push(FileInfo.from_value(x.to_owned())) } }
+        entries = .Some(move found)
+    }
+    LsResult { error: deepagents.py.opt_str(v, "error"), entries: move entries }
+}
+
 pub fn LsResult.to_value(r: LsResult) -> std.json.Value {
     let o = std.json.object()
     o.push("error", deepagents.py.opt_text(r.error))

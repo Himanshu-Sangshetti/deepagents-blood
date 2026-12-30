@@ -1,4 +1,4 @@
-/// The one glob contract every backend shares: wcmatch with BRACE and GLOBSTAR.
+/// The one glob contract every backend shares: wcmatch with BRACE and GLOBSTAR. Permission rules add DOTGLOB.
 ///
 /// A pattern without `/` matches the file name at any depth; one with `/` matches the path relative
 /// to the search root. A segment must name a leading dot to match it.
@@ -8,17 +8,39 @@ namespace deepagents.backends
 
 fn Range.of(lo: u32, hi: u32) -> Range { Range { lo: lo, hi: hi } }
 
+/// What a wildcard at the start of a segment must not match.
+@derive(Copy)
+enum Guard {
+    /// Not at the start of a segment.
+    None,
+    /// Any name with a leading dot.
+    Hidden,
+    /// Only `.` and `..`.
+    Traversal,
+}
+
+fn Guard.blocks(g: Guard, text: Vec<u32>, at: u64) -> bool {
+    if g is .None { return false }
+    if at >= text.len() { return !text.is_empty() }
+    if text[at] == SLASH { return true }
+    if text[at] != DOT { return false }
+    if g is .Hidden { return true }
+    let end = at + 1
+    if end < text.len() && text[end] == DOT { end += 1 }
+    end == text.len() || text[end] == SLASH
+}
+
 enum Token {
     Lit(u32),
-    /// `?`; `guard` marks the start of a segment, where a dot must be written out.
-    Any { guard: bool },
-    Set { guard: bool, negated: bool, ranges: Vec<Range> },
-    Star { guard: bool },
+    /// `?`
+    Any { guard: Guard },
+    Set { guard: Guard, negated: bool, ranges: Vec<Range> },
+    Star { guard: Guard },
     /// One or more `/`.
     Sep,
     /// The `/` before a `**`, left for the `**` to consume.
     SepAhead,
-    GlobStar { last: bool },
+    GlobStar { last: bool, guard: Guard },
     /// The text so far ends in `/`: a pattern written with a final slash after `**`.
     AfterSep,
 }
@@ -81,7 +103,7 @@ fn posix_at(p: Vec<u32>, at: u64) -> Option<(Vec<Range>, u64)> {
 }
 
 /// A bracket expression starting at `at`, or `.None` when it is unclosed or spans a `/`: then `[` is literal.
-fn parse_set(p: Vec<u32>, at: u64, guard: bool) -> Option<(Token, u64)> {
+fn parse_set(p: Vec<u32>, at: u64, guard: Guard) -> Option<(Token, u64)> {
     let i = at + 1
     let negated = i < p.len() && (p[i] == 33 || p[i] == 94)
     if negated { i += 1 }
@@ -121,7 +143,7 @@ fn after_slash(p: Vec<u32>, at: u64) -> u64 {
     i
 }
 
-fn tokenize(pattern: str) -> Vec<Token> {
+fn tokenize(pattern: str, dots: bool) -> Vec<Token> {
     let p = code_points(pattern)
     // A final backslash escapes nothing and is dropped.
     let slashes: u64 = 0
@@ -129,7 +151,8 @@ fn tokenize(pattern: str) -> Vec<Token> {
     if slashes % 2 == 1 { p.truncate(p.len() - 1) }
     let out: Vec<Token> = []
     let i: u64 = 0
-    let guard = true
+    let start = if dots { Guard.Traversal } else { Guard.Hidden }
+    let guard = start
     while i < p.len() {
         let c = p[i]
         if c == BACKSLASH {
@@ -137,7 +160,7 @@ fn tokenize(pattern: str) -> Vec<Token> {
             c = p[i]
             if c != SLASH {
                 out.push(Token.Lit(c))
-                guard = false
+                guard = Guard.None
                 i += 1
                 continue
             }
@@ -145,25 +168,25 @@ fn tokenize(pattern: str) -> Vec<Token> {
         if c == SLASH {
             while i < p.len() && p[i] == SLASH { i += 1 }
             out.push(Token.Sep)
-            guard = true
+            guard = start
             continue
         }
         if c == STAR {
             let from = i
             while i < p.len() && p[i] == STAR { i += 1 }
-            if guard && i - from == 2 && (i == p.len() || after_slash(p, i) > i) {
+            if !(guard is .None) && i - from == 2 && (i == p.len() || after_slash(p, i) > i) {
                 i = after_slash(p, i)
                 // `**/**` is one `**`.
                 while i + 1 < p.len() && p[i] == STAR && p[i + 1] == STAR && (i + 2 == p.len() || after_slash(p, i + 2) > i + 2) {
                     i = after_slash(p, i + 2)
                 }
                 if out.len() > 0 { out[out.len() - 1] = Token.SepAhead }
-                out.push(Token.GlobStar { last: i == p.len() })
+                out.push(Token.GlobStar { last: i == p.len(), guard: guard })
                 if i == p.len() && p[i - 1] == SLASH { out.push(Token.AfterSep) }
                 continue
             }
             out.push(Token.Star { guard: guard })
-            guard = false
+            guard = Guard.None
             continue
         }
         if c == BRACKET {
@@ -171,14 +194,14 @@ fn tokenize(pattern: str) -> Vec<Token> {
                 .Some(set) => {
                     i = set.1
                     out.push(set.0.clone())
-                    guard = false
+                    guard = Guard.None
                     continue
                 },
                 .None => (),
             }
         }
         out.push(if c == 63 { Token.Any { guard: guard } } else { Token.Lit(c) })
-        guard = false
+        guard = Guard.None
         i += 1
     }
     out
@@ -204,14 +227,13 @@ fn match_from(tokens: Vec<Token>, ti: u64, text: Vec<u32>, si: u64, mut failed: 
     if failed[key] { return false }
     let hit = match tokens[ti] {
         .Lit(c) => si < n && text[si] == c && match_from(tokens, ti + 1, text, si + 1, mut failed),
-        .Any { guard } => si < n && text[si] != SLASH && !(guard && text[si] == DOT)
+        .Any { guard } => si < n && text[si] != SLASH && !guard.blocks(text, si)
             && match_from(tokens, ti + 1, text, si + 1, mut failed),
-        .Set { guard, negated, ranges } => si < n && text[si] != SLASH && !(guard && text[si] == DOT)
+        .Set { guard, negated, ranges } => si < n && text[si] != SLASH && !guard.blocks(text, si)
             && set_has(ranges, text[si]) != negated && match_from(tokens, ti + 1, text, si + 1, mut failed),
         .Star { guard } => {
             let found = false
-            let blocked = guard && (if si < n { text[si] == SLASH || text[si] == DOT } else { n > 0 })
-            if !blocked {
+            if !guard.blocks(text, si) {
                 let k = si
                 while true {
                     if match_from(tokens, ti + 1, text, k, mut failed) { found = true; break }
@@ -233,7 +255,7 @@ fn match_from(tokens: Vec<Token>, ti: u64, text: Vec<u32>, si: u64, mut failed: 
             found
         },
         .SepAhead => si < n && text[si] == SLASH && match_from(tokens, ti + 1, text, si, mut failed),
-        .GlobStar { last } => {
+        .GlobStar { last, guard } => {
             let found = false
             let k = si
             while true {
@@ -251,8 +273,7 @@ fn match_from(tokens: Vec<Token>, ti: u64, text: Vec<u32>, si: u64, mut failed: 
                     if found { break }
                 }
                 if k >= n { break }
-                let into_hidden = if text[k] == SLASH { k + 1 < n && text[k + 1] == DOT } else { k == 0 && text[k] == DOT }
-                if into_hidden { break }
+                if (k == 0 || text[k] == SLASH) && next < n && guard.blocks(text, next) { break }
                 k += 1
             }
             found
@@ -273,8 +294,33 @@ pub fn Glob.compile(pattern: str) -> Glob fails { deepagents.py.Raise } {
         .Err(e) => fail deepagents.py.Raise.of("InvalidGlobPatternError", "Invalid glob pattern ${deepagents.py.repr(pattern)}: ${e.message}"),
     }
     let alternatives: Vec<Vec<Token>> = []
-    for one in expanded { alternatives.push(tokenize(one)) }
+    for one in expanded { alternatives.push(tokenize(one, false)) }
     Glob { anchored: pattern.contains("/"), alternatives: move alternatives }
+}
+
+/// `/private/**/` is meant to cover files, though to wcmatch a final slash asks for a directory. The slashes may be
+/// escaped. Any other pattern is left alone.
+fn permission_pattern(pattern: str) -> str {
+    let end = pattern.len()
+    while end > 0 && pattern.byte(end - 1) == '/' {
+        end -= 1
+        if end > 0 && pattern.byte(end - 1) == '\\' { end -= 1 }
+    }
+    let bare = deepagents.py.cut(pattern, 0, end)
+    if bare == "**" || bare.ends_with("/**") { bare } else { pattern.clone() }
+}
+
+/// Compile the pattern of a permission rule: it matches absolute paths, and wildcards match hidden names. Fails
+/// `ValueError` on too many brace alternatives.
+pub fn Glob.permission(pattern: str) -> Glob fails { deepagents.py.Raise } {
+    let expanded = match try expand_braces(pattern) {
+        .Ok(xs) => xs,
+        .Err(_) => fail deepagents.py.Raise.value_error(
+            "Permission path pattern exceeds the $PATTERN_LIMIT expansion limit: ${deepagents.py.repr(pattern)}"),
+    }
+    let alternatives: Vec<Vec<Token>> = []
+    for one in expanded { alternatives.push(tokenize(permission_pattern(one), true)) }
+    Glob { anchored: true, alternatives: move alternatives }
 }
 
 /// Whether `rel_path`, relative to the search root, matches.

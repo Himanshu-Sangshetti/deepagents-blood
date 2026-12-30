@@ -1,0 +1,206 @@
+/// Which paths the filesystem tools may touch: upstream's `FilesystemPermission` rules.
+///
+/// Rules are tried in order and the first match decides. A path that leads through links is checked under both names.
+namespace deepagents.middleware
+
+@derive(Copy, Eq)
+enum Mode { Allow, Deny, Interrupt }
+
+fn Mode.name(mode: Mode) -> str {
+    match mode { .Allow => "allow", .Deny => "deny", .Interrupt => "interrupt" }
+}
+
+/// Compiled once per rule. A pattern with too many brace alternatives fails only when a check reaches it.
+struct Pattern { text: str, glob: Result<deepagents.backends.Glob, deepagents.py.Raise> }
+
+fn Pattern.of(text: str) -> Pattern {
+    Pattern { text: text.clone(), glob: try deepagents.backends.Glob.permission(text) }
+}
+
+fn Pattern.matches(p: Pattern, path: str) -> bool fails { deepagents.py.Raise } {
+    match p.glob {
+        .Ok(glob) => glob.matches(path),
+        .Err(e) => fail e.clone(),
+    }
+}
+
+struct Rule { operations: Vec<str>, patterns: Vec<Pattern>, mode: Mode }
+
+/// Refuses a pattern that is relative or could climb out of its root.
+fn check_pattern(path: str) fails { deepagents.py.Raise } {
+    if !path.starts_with("/") {
+        fail deepagents.py.Raise.value_error("Permission path must start with '/': ${deepagents.py.repr(path)}")
+    }
+    let parts = deepagents.py.path_parts(deepagents.backends.to_posix_path(path))
+    if parts.contains("..") {
+        fail deepagents.py.Raise.value_error("Permission path must not contain '..': ${deepagents.py.repr(path)}")
+    }
+    if parts.contains("~") {
+        fail deepagents.py.Raise.of("NotImplementedError", "Permission path must not contain '~': ${deepagents.py.repr(path)}")
+    }
+}
+
+/// What the first matching rule says about `path`.
+fn decision(rules: Vec<Rule>, op: str, path: str) -> Mode fails { deepagents.py.Raise } {
+    for rule in rules {
+        if !rule.operations.contains(op) { continue }
+        for pattern in rule.patterns {
+            if pattern.matches(path)? { return rule.mode }
+        }
+    }
+    .Allow
+}
+
+/// Whether a recursive delete of `target` could remove, or change the contents of, something `pattern` matches.
+fn recursive_overlap(pattern: Pattern, target: str) -> bool fails { deepagents.py.Raise } {
+    let text = pattern.text.clone()
+    let anchor = deepagents.backends.glob_anchor(text)
+    let overlap = deepagents.backends.paths_overlap(target, anchor)
+    if !(text.contains("*") || text.contains("?") || text.contains("[") || text.contains("{")) { return overlap }
+    if anchor == "/" { return true }
+    if pattern.matches(target)? { return true }
+    if !overlap { return false }
+    let depth = deepagents.py.path_parts(anchor).len()
+    let parts = deepagents.py.path_parts(target)
+    if depth >= parts.len() { return true }
+    // Below the anchor, only a pattern that ends one level further down can rule the target out.
+    let pattern_parts = deepagents.py.path_parts(text)
+    if pattern_parts.len() != depth + 1 || pattern_parts[depth].contains("**") { return true }
+    for i in depth..parts.len() {
+        if pattern.matches(deepagents.py.join_parts(parts.slice(0, i)))? { return true }
+    }
+    false
+}
+
+/// The deny patterns that block deleting `target`. A tree is refused for any overlap, whatever the rule order, since a
+/// later deny may still cover something inside it. A plain file follows the first matching rule.
+fn delete_denials(rules: Vec<Rule>, target: str, recursive: bool) -> Vec<str> fails { deepagents.py.Raise } {
+    let denied: Vec<str> = []
+    for rule in rules {
+        if !rule.operations.contains("write") || (recursive && rule.mode != .Deny) { continue }
+        for pattern in rule.patterns {
+            if recursive {
+                if !denied.contains(pattern.text) && recursive_overlap(pattern, target)? { denied.push(pattern.text.clone()) }
+            } else if pattern.matches(target)? {
+                denied.push(pattern.text.clone())
+            }
+        }
+        if !recursive && !denied.is_empty() {
+            return if rule.mode == .Deny { denied } else { [] }
+        }
+    }
+    denied
+}
+
+/// Whether `target` may hold other files, so that deleting it needs the recursive check. Only a backend that says it is
+/// a file makes it one: an empty listing is settled by the parent's.
+fn may_have_descendants(target: str) -> bool needs { deepagents.backends.BackendProtocol } fails { deepagents.py.Raise } {
+    let .Some(own) = listing(target)? else { return true }
+    if own.error is .Some(e) { return !e.contains("not_a_directory") }
+    if own.entries is .Some(found) && !found.is_empty() { return true }
+    let parts = deepagents.py.path_parts(target)
+    if parts.len() > 1 { parts.truncate(parts.len() - 1) }
+    let .Some(parent) = listing(deepagents.py.join_parts(parts))? else { return true }
+    if parent.error.is_some() { return true }
+    let listed = false
+    if parent.entries is .Some(siblings) {
+        for entry in siblings {
+            if deepagents.py.rstrip(entry.path, '/') != deepagents.py.rstrip(target, '/') { continue }
+            if entry.is_dir { return true }
+            listed = true
+        }
+    }
+    !listed
+}
+
+/// `.None` when the backend cannot list.
+fn listing(path: str) -> Option<deepagents.backends.LsResult> needs { deepagents.backends.BackendProtocol } fails { deepagents.py.Raise } {
+    match try deepagents.backends.BackendProtocol.ls(path) {
+        .Ok(found) => .Some(found),
+        .Err(e) => if e.kind == "NotImplementedError" { .None } else { fail e },
+    }
+}
+
+/// Where a backend's paths lead after links.
+shareable service PermissionPaths {
+    fn resolve(path: str) -> str fails { deepagents.py.Raise };
+}
+
+enum Check {
+    Access(str),
+    /// Only where the path leads: the path itself was already checked.
+    Resolved(str),
+    Delete { recursive: bool },
+}
+
+/// Why the call must not touch `path`, in the words the model sees.
+fn permission_error(rules: Vec<Rule>, check: Check, path: str) -> Option<str> needs { PermissionPaths } fails { deepagents.py.Raise } {
+    if rules.is_empty() { return .None }
+    let operation = match check {
+        .Access(op) => {
+            if decision(rules, op, path)? == .Deny { return .Some("Error: permission denied for $op on $path") }
+            op.clone()
+        },
+        .Resolved(op) => op.clone(),
+        .Delete { recursive } => {
+            let patterns = delete_denials(rules, path, recursive)?
+            if !patterns.is_empty() {
+                return .Some("Error: permission denied for write on $path (matches deny rule(s): ${std.text.join(patterns, ", ")})")
+            }
+            "write"
+        },
+    }
+    let real = match try PermissionPaths.resolve(path) {
+        .Ok(v) => v,
+        .Err(_) => return .Some("Error: cannot resolve $path"),
+    }
+    if real == path { return .None }
+    let denied = match check {
+        .Delete { recursive } => !delete_denials(rules, real, recursive)?.is_empty(),
+        _ => decision(rules, operation, real)? == .Deny,
+    }
+    if denied { .Some("Error: permission denied for $operation on $path (resolves to $real)") } else { .None }
+}
+
+fn inside(path: str, roots: Vec<str>) -> bool {
+    let depth = deepagents.py.path_parts(path).len()
+    for root in roots {
+        if deepagents.py.path_parts(root).len() <= depth && deepagents.backends.paths_overlap(root, path) { return true }
+    }
+    false
+}
+
+/// Whether a result must be left out. `resolve` also checks where the path leads, and a path that cannot be resolved is
+/// left out. With `scope`, the roots an approval covered, so is anything outside them that needs its own approval.
+fn hidden(rules: Vec<Rule>, op: str, path: str, resolve: bool, scope: Option<Vec<str>>) -> bool needs { PermissionPaths } fails { deepagents.py.Raise } {
+    let direct = decision(rules, op, path)?
+    if direct == .Deny { return true }
+    let targets: Vec<str> = []
+    if resolve {
+        let real = match try PermissionPaths.resolve(path) {
+            .Ok(v) => v,
+            .Err(_) => return true,
+        }
+        if path.ends_with("/") { targets.push("${deepagents.py.rstrip(real, '/')}/") }
+        targets.push(move real)
+    }
+    let outside = false
+    if scope is .Some(roots) { outside = direct == .Interrupt && !inside(path, roots) }
+    for target in targets {
+        let mode = decision(rules, op, target)?
+        if mode == .Deny { return true }
+        if scope is .Some(roots) && mode == .Interrupt && !inside(target, roots) { outside = true }
+    }
+    outside
+}
+
+/// Whether every rule stays below a route of a composite backend, whose default backend may then be unrestricted.
+fn scoped_to_routes(rules: Vec<Rule>, prefixes: Vec<str>) -> bool {
+    if prefixes.is_empty() { return false }
+    for rule in rules {
+        for pattern in rule.patterns {
+            if !prefixes.any({ prefix => pattern.text.starts_with(prefix) }) { return false }
+        }
+    }
+    true
+}

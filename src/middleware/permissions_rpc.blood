@@ -1,0 +1,160 @@
+/// `middleware.permissions.*` over RPC.
+namespace deepagents.middleware
+
+/// The values Python would get by iterating over a field: a list's items, or a text's characters.
+fn iterated(p: deepagents.py.Params, key: str) -> Vec<std.json.Value> fails { deepagents.py.Raise } {
+    let v = p.raw(key)
+    if v.is_array() { return p.items(key) }
+    let .Some(s) = v.as_str() else {
+        fail deepagents.py.Raise.type_error("'${deepagents.py.type_name(v)}' object is not iterable")
+    }
+    let out: Vec<std.json.Value> = []
+    for c in s.chars() {
+        let one = std.text.Builder.with_capacity(4)
+        one.push_char(c)
+        out.push(.Str(one.finish()))
+    }
+    out
+}
+
+fn mode_param(p: deepagents.py.Params) -> Mode fails { deepagents.py.Raise } {
+    match p.text("mode") {
+        "allow" => .Allow,
+        "deny" => .Deny,
+        "interrupt" => .Interrupt,
+        _ => fail deepagents.py.Raise.value_error(
+            "Permission mode must be 'allow', 'deny', or 'interrupt': ${deepagents.py.repr_value(p.raw("mode"))}"),
+    }
+}
+
+/// The checks of a new rule, in upstream's order.
+fn check_rule(p: deepagents.py.Params) fails { deepagents.py.Raise } {
+    mode_param(p)?
+    if p.opt_text("operations").is_some() {
+        fail deepagents.py.Raise.type_error("Permission operations must be a list, not a string; use ['read'] or ['write']")
+    }
+    if p.is_null("operations") || (p.is_list("operations") && p.items("operations").is_empty()) {
+        fail deepagents.py.Raise.value_error("Permission operations must not be empty")
+    }
+    for op in iterated(p, "operations")? {
+        if op.as_str() != .Some("read") && op.as_str() != .Some("write") {
+            fail deepagents.py.Raise.value_error("Permission operation must be 'read' or 'write': ${deepagents.py.repr_value(op)}")
+        }
+    }
+    for path in iterated(p, "paths")? {
+        let .Some(text) = path.as_str() else {
+            fail deepagents.py.Raise.of("AttributeError", "'${deepagents.py.type_name(path)}' object has no attribute 'startswith'")
+        }
+        check_pattern(text)?
+    }
+}
+
+/// Rules are checked when they are made, not on every use.
+fn rules_param(p: deepagents.py.Params) -> Vec<Rule> fails { deepagents.py.Raise } {
+    let rules: Vec<Rule> = []
+    for item in p.items("rules") {
+        let r = deepagents.py.Params.of(item)
+        let patterns: Vec<Pattern> = []
+        for path in iterated(r, "paths")? { patterns.push(Pattern.of(path.as_str() ?? "")) }
+        rules.push(Rule { operations: r.texts("operations"), patterns: move patterns, mode: mode_param(r)? })
+    }
+    rules
+}
+
+/// Resolves `path` in the backend the client described. Only files on this machine have links.
+fn real_path(backend: deepagents.py.Params, path: str) -> str needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    match backend.text("kind") {
+        "disk" => deepagents.backends.validate_path(deepagents.backends.disk_param(backend)?.real_path(path)?, .None)?,
+        "composite" => {
+            for route in backend.items("routes") {
+                let prefix = deepagents.py.str_or(route, "prefix", "")
+                let bare = deepagents.py.rstrip(prefix, '/')
+                let folder = if prefix.ends_with("/") { prefix.clone() } else { "$prefix/" }
+                if path != bare && !path.starts_with(folder) { continue }
+                let rest = if path == bare { "" } else { deepagents.py.cut(path, folder.len(), path.len()) }
+                let resolved = real_path(deepagents.py.Params.of(deepagents.py.field(route, "backend")), "/$rest")?
+                return deepagents.backends.validate_path("$bare$resolved", .None)?
+            }
+            real_path(deepagents.py.Params.of(backend.raw("default")), path)?
+        },
+        _ => path.clone(),
+    }
+}
+
+layer PermissionPaths.Backend(move backend: deepagents.py.Params): PermissionPaths needs { std.sys.Fs } {
+    fn resolve(path: str) -> str fails { deepagents.py.Raise } { real_path(backend, path)? }
+}
+
+/// A backend that lives in the client.
+layer ClientBackend: deepagents.backends.BackendProtocol needs { deepagents.rpc.Host } {
+    fn ls(path: str) -> deepagents.backends.LsResult fails { deepagents.py.Raise } {
+        let params = std.json.object()
+        params.push("path", deepagents.py.text(path))
+        deepagents.backends.LsResult.from_value(deepagents.rpc.Host.call("ls", params.finish())?)
+    }
+}
+
+fn scope_param(p: deepagents.py.Params) -> Option<Vec<str>> {
+    if p.is_null("scope") { .None } else { .Some(p.texts("scope")) }
+}
+
+/// The items that may be shown: paths, or dicts with a `path`. Repeated paths, common in grep results, are checked once.
+fn visible(rules: Vec<Rule>, op: str, p: deepagents.py.Params, paths_only: bool) -> std.json.Value needs { PermissionPaths } fails { deepagents.py.Raise } {
+    let scope = scope_param(p)
+    let out: Vec<std.json.Value> = []
+    let known = Map.new<str, bool>()
+    for item in p.items("items") {
+        let path = item.as_str() ?? deepagents.py.str_or(item, "path", "")
+        let hide = match known.lookup(path) {
+            .Some(v) => v,
+            .None => {
+                let v = !rules.is_empty() && hidden(rules, op, path, !p.is_null("backend"), scope)?
+                known.insert(path.clone(), v)
+                v
+            },
+        }
+        if !hide { out.push(if paths_only { deepagents.py.text(path) } else { item.clone() }) }
+    }
+    deepagents.py.list(move out)
+}
+
+fn rules_rpc(name: str, rules: Vec<Rule>, p: deepagents.py.Params) -> std.json.Value needs { PermissionPaths } fails { deepagents.py.Raise } {
+    let op = p.text("operation")
+    let path = p.text("path")
+    match name {
+        "check" => deepagents.py.text(decision(rules, op, path)?.name()),
+        "delete_denials" => deepagents.py.texts(delete_denials(rules, path, p.flag("has_descendants"))?),
+        "resolve" => deepagents.py.text(PermissionPaths.resolve(path)?),
+        "permission_error" => deepagents.py.opt_text(permission_error(rules, Check.Access(op), path)?),
+        "resolved_error" => deepagents.py.opt_text(permission_error(rules, Check.Resolved(op), path)?),
+        "delete_error" => deepagents.py.opt_text(permission_error(rules, Check.Delete { recursive: p.flag("has_descendants") }, path)?),
+        "is_denied" => .Bool(hidden(rules, op, path, !p.is_null("backend"), scope_param(p))?),
+        "filter" => visible(rules, op, p, false)?,
+        "result_paths" => visible(rules, "read", p, true)?,
+        "scoped_to_routes" => {
+            let prefixes: Vec<str> = []
+            for route in deepagents.py.Params.of(p.raw("backend")).items("routes") {
+                prefixes.push(deepagents.py.str_or(route, "prefix", ""))
+            }
+            .Bool(scoped_to_routes(rules, prefixes))
+        },
+        _ => fail deepagents.py.Raise.not_ported("middleware.permissions.$name"),
+    }
+}
+
+pub fn permissions_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.rpc.Host, std.sys.Fs } fails { deepagents.py.Raise } {
+    match name {
+        "check_rule" => {
+            check_rule(p)?
+            return .Null
+        },
+        "may_have_descendants" => {
+            // Without rules nothing is protected, so the backend is not asked.
+            if !p.flag("permissions_configured") { return .Bool(false) }
+            return provide { ClientBackend } { .Bool(may_have_descendants(p.text("path"))?) }
+        },
+        _ => (),
+    }
+    let rules = rules_param(p)?
+    provide { PermissionPaths.Backend(deepagents.py.Params.of(p.raw("backend"))) } { rules_rpc(name, rules, p)? }
+}

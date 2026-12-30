@@ -11,7 +11,7 @@ fn seconds(p: deepagents.py.Params, key: str, fallback: i64) -> std.time.Duratio
     }
 }
 
-fn disk_param(p: deepagents.py.Params) -> Disk needs { std.sys.Fs } fails { deepagents.py.Raise } {
+pub fn disk_param(p: deepagents.py.Params) -> Disk needs { std.sys.Fs } fails { deepagents.py.Raise } {
     let given = p.opt_text("root_dir") ?? "."
     let cwd = std.path.resolve(".") ?? "/"
     let root = deepagents.py.resolve_path(if given.starts_with("/") { given } else { "$cwd/$given" })?

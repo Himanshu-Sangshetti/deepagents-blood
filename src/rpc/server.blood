@@ -29,6 +29,8 @@ fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Host,
     if shell is .Some(name) { return deepagents.backends.local_shell_rpc(name, p)? }
     let sandbox: Option<str> = try std.text.strip_prefix(method, "backends.sandbox.")
     if sandbox is .Some(name) { return deepagents.backends.sandbox_rpc(name, p)? }
+    let permissions: Option<str> = try std.text.strip_prefix(method, "middleware.permissions.")
+    if permissions is .Some(name) { return deepagents.middleware.permissions_rpc(name, p)? }
     fail deepagents.py.Raise.not_ported(method)
 }
 

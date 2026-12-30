@@ -1,0 +1,119 @@
+namespace deepagents.middleware
+
+fn rule(mode: Mode, pattern: str) -> Rule {
+    Rule { mode: mode, patterns: [Pattern.of(pattern)], operations: ["read", "write"] }
+}
+
+layer Aliases: PermissionPaths {
+    fn resolve(path: str) -> str fails { deepagents.py.Raise } {
+        match path {
+            "/work/alias" => "/private/.env",
+            "/work/link/" => "/private",
+            "/escape" => fail deepagents.py.Raise.value_error("outside root"),
+            _ => path.clone(),
+        }
+    }
+}
+
+test "permission globs preserve absolute anchors and distinguish hidden names from dot segments" {
+    let rules: Vec<Rule> = [rule(.Deny, "/{private/**/,secrets/**\\/}")]
+    assert decision(rules, "read", "/private/.ssh/key")? == .Deny
+    assert decision(rules, "read", "/secrets/.env")? == .Deny
+    assert decision(rules, "read", "/private/./key")? == .Allow
+    assert decision(rules, "read", "private/.env")? == .Allow
+    assert !deepagents.backends.Glob.compile("**/key")?.matches(".ssh/key")
+}
+
+test "permission expansion fails only when a matching operation reaches the oversized pattern" {
+    let rules: Vec<Rule> = [rule(.Allow, "/public/**"), rule(.Deny, "/{1..1001}")]
+    assert decision(rules, "read", "/public/.env")? == .Allow
+    let .Err(e) = try decision(rules, "read", "/other") else { assert false; return }
+    assert e.kind == "ValueError"
+    assert e.message == "Permission path pattern exceeds the 1000 expansion limit: '/{1..1001}'"
+}
+
+test "recursive deletion protects denied descendants even after an earlier allow" {
+    let rules: Vec<Rule> = [rule(.Allow, "/work/**"), rule(.Deny, "/work/*.log"), rule(.Deny, "/work/*.log")]
+    assert delete_denials(rules, "/work/server.log", false)? == []
+    assert delete_denials(rules, "/work/server.log/child", true)? == ["/work/*.log"]
+    assert delete_denials(rules, "/work/server.txt", true)? == []
+}
+
+test "permission checks deny aliases and unresolved paths without disclosing the root" {
+    provide { Aliases } {
+        let rules: Vec<Rule> = [rule(.Deny, "/private/**")]
+        assert permission_error(rules, Check.Access("read"), "/work/alias")? == .Some("Error: permission denied for read on /work/alias (resolves to /private/.env)")
+        assert permission_error(rules, Check.Delete { recursive: false }, "/work/alias")? == .Some("Error: permission denied for write on /work/alias (resolves to /private/.env)")
+        assert permission_error(rules, Check.Access("write"), "/escape")? == .Some("Error: cannot resolve /escape")
+        assert permission_error([], Check.Access("write"), "/escape")? == .None
+        assert hidden(rules, "read", "/work/link/", true, .None)?
+        assert hidden([rule(.Deny, "/private")], "read", "/work/link/", true, .None)?
+        assert hidden(rules, "read", "/escape", true, .None)?
+    }
+}
+
+test "bulk results keep approved paths but not aliases outside approved roots" {
+    provide { Aliases } {
+        let rules: Vec<Rule> = [rule(.Interrupt, "/private/**")]
+        assert hidden(rules, "read", "/work/alias", true, .Some(["/work"]))?
+        assert !hidden(rules, "read", "/work/alias", true, .Some(["/work", "/private"]))?
+        assert !hidden(rules, "read", "/work/alias", true, .None)?
+    }
+}
+
+test "a pattern given as text is read one character at a time, as Python would" {
+    let given = std.json.Value.parse(r#"{"operations": ["read"], "paths": "/secrets/**", "mode": "deny"}"#)?
+    let .Err(e) = try check_rule(deepagents.py.Params.of(given)) else { assert false; return }
+    assert e.kind == "ValueError" && e.message == "Permission path must start with '/': 's'"
+}
+
+test "a rule names the value it refuses" {
+    let cases: Vec<(str, str, str)> = [
+        (r#"{"operations": ["read"], "paths": []}"#, "ValueError", "Permission mode must be 'allow', 'deny', or 'interrupt': None"),
+        (r#"{"operations": 5, "paths": [], "mode": "deny"}"#, "TypeError", "'int' object is not iterable"),
+        (r#"{"operations": [["read"]], "paths": [], "mode": "deny"}"#, "ValueError", "Permission operation must be 'read' or 'write': ['read']"),
+        (r#"{"operations": ["read"], "paths": [null], "mode": "deny"}"#, "AttributeError", "'NoneType' object has no attribute 'startswith'"),
+    ]
+    for (given, kind, message) in cases {
+        let .Err(e) = try check_rule(deepagents.py.Params.of(std.json.Value.parse(given)?)) else { assert false; return }
+        assert e.kind == kind && e.message == message
+    }
+}
+
+test "a composite backend resolves links below the longest route and puts the route back" {
+    let backend = std.json.Value.parse(r#"{"kind": "composite", "default": {"kind": "virtual"}, "routes": [{"prefix": "/d/", "backend": {"kind": "disk", "root_dir": "/", "virtual_mode": true}}]}"#)?
+    let p = deepagents.py.Params.of(backend)
+    provide { std.sys.Host } {
+        assert real_path(p, "/d")? == "/d"
+        assert real_path(p, "/dd/x")? == "/dd/x"
+        assert real_path(p, "/d/no-such-file")? == "/d/no-such-file"
+    }
+}
+
+/// Lists `/w` with the file `/w/f` and the folder `/w/sub`; `/w/f` and `/w/sub` look alike when listed themselves.
+layer Flat: deepagents.backends.BackendProtocol {
+    fn ls(path: str) -> deepagents.backends.LsResult fails { deepagents.py.Raise } {
+        let listed = match path {
+            "/w" => r#"{"entries": [{"path": "/w/f"}, {"path": "/w/sub/", "is_dir": true}]}"#,
+            "/plain" => r#"{"error": "Path '/plain': not_a_directory"}"#,
+            "/broken" => r#"{"error": "timed out"}"#,
+            "/refused" => fail deepagents.py.Raise.of("PermissionError", "no"),
+            _ => r#"{"entries": []}"#,
+        }
+        match try std.json.Value.parse(listed) {
+            .Ok(v) => deepagents.backends.LsResult.from_value(v),
+            .Err(_) => fail deepagents.py.Raise.value_error("bad fixture"),
+        }
+    }
+}
+
+test "only a target the backend calls a file escapes the recursive delete check" {
+    provide { Flat } {
+        assert !may_have_descendants("/w/f")?
+        assert !may_have_descendants("/plain")?
+        for target in ["/w", "/w/sub", "/w/unlisted", "/broken", "/"] { assert may_have_descendants(target)? }
+        let .Err(e) = try may_have_descendants("/refused") else { assert false; return }
+        assert e.kind == "PermissionError"
+    }
+    provide { deepagents.backends.BackendProtocol.Bare } { assert may_have_descendants("/w/f")? }
+}
