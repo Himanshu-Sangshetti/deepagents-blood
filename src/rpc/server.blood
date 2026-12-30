@@ -37,6 +37,8 @@ fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Host,
     if store is .Some(name) { return deepagents.backends.store_rpc(name, p)? }
     let middleware: Option<str> = try std.text.strip_prefix(method, "middleware.")
     if middleware is .Some(name) { return middleware_rpc(name, p)? }
+    let graph: Option<str> = try std.text.strip_prefix(method, "graph.")
+    if graph is .Some(name) { return graph_rpc(name, p)? }
     fail deepagents.py.Raise.not_ported(method)
 }
 

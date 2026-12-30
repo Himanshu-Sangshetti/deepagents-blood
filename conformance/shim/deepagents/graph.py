@@ -1,0 +1,89 @@
+"""`deepagents.graph`, answered by Blood. Declarations and marshalling only; see `_agent.py`."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Annotated, Any, Required
+
+from langchain.agents import AgentState
+from langchain.agents.middleware.types import AgentMiddleware
+from langchain_core.messages import AnyMessage, SystemMessage
+from langgraph.channels.delta import DeltaChannel
+from langgraph.graph.message import _messages_delta_reducer
+
+import deepagents._agent as _agent
+from deepagents import _blood, _stubs
+
+__getattr__ = _stubs.attribute(__name__)
+
+
+class DeepAgentState(AgentState):
+    """AgentState with `DeltaChannel` on messages to reduce checkpoint growth from O(N²) to O(N)."""
+
+    messages: Required[Annotated[list[AnyMessage], DeltaChannel(_messages_delta_reducer, snapshot_frequency=50)]]  # ty: ignore[invalid-argument-type]
+
+
+def _apply_custom_middleware(
+    base: list[AgentMiddleware[Any, Any, Any]],
+    custom: Sequence[AgentMiddleware[Any, Any, Any]],
+    *,
+    core_names: set[str] | None = None,
+) -> list[AgentMiddleware[Any, Any, Any]]:
+    """Merge custom middleware into the base stack by name."""
+    picks = _blood.call(
+        "graph.apply_custom_middleware",
+        base=[m.name for m in base],
+        custom=[m.name for m in custom],
+        core_names=None if core_names is None else sorted(core_names),
+    )
+    return [(base if pick["from"] == "base" else custom)[pick["at"]] for pick in picks]
+
+
+def create_deep_agent(
+    model: Any = None,
+    tools: Sequence[Any] | None = None,
+    *,
+    system_prompt: str | SystemMessage | None = None,
+    middleware: Sequence[Any] = (),
+    subagents: Sequence[Any] | None = None,
+    skills: list[str] | None = None,
+    memory: list[str] | None = None,
+    permissions: list[Any] | None = None,
+    backend: Any | None = None,
+    interrupt_on: dict[str, Any] | None = None,
+    response_format: Any | None = None,
+    state_schema: type[Any] | None = None,
+    context_schema: type[Any] | None = None,
+    checkpointer: Any | None = None,
+    store: Any | None = None,
+    debug: bool = False,
+    name: str | None = None,
+    cache: Any | None = None,
+) -> _agent.Agent:
+    """Create a deep agent."""
+    unported = {
+        "model=None or a model name": model is None or isinstance(model, str),
+        "subagents": subagents is not None,
+        "skills": skills is not None,
+        "memory": memory is not None,
+        "permissions": permissions is not None,
+        "backend": backend is not None,
+        "interrupt_on": interrupt_on is not None,
+        "response_format": response_format is not None,
+        "checkpointer": checkpointer is not None,
+    }
+    for option, given in unported.items():
+        if given:
+            raise _blood.NotPortedError(f"create_deep_agent({option}) is not ported to Blood")
+    wire = _agent.Wire(_blood.Host())
+    agent = _blood.call(
+        "graph.create_deep_agent",
+        host=wire.host,
+        model=wire.host.keep(model),
+        tools=[wire.tool(t) for t in tools or []],
+        system_prompt=_agent.dump_message(system_prompt) if isinstance(system_prompt, SystemMessage) else system_prompt,
+        middleware=[wire.middleware(m) for m in middleware],
+        channels=wire.channels(state_schema if state_schema is not None else DeepAgentState),
+        name=name,
+    )
+    return _agent.Agent(wire, agent, store, context_schema)

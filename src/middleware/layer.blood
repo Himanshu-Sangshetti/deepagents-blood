@@ -1,0 +1,14 @@
+/// The deep agent's own middleware, as one `Middleware` layer that answers for each by name.
+namespace deepagents.middleware
+
+pub layer deepagents.langchain.Middleware.Deep: deepagents.langchain.Middleware needs { deepagents.langchain.Middleware } {
+    fn before_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        if name == PATCH_TOOL_CALLS { return patched(state.messages) }
+        deepagents.langchain.Middleware.before_agent(name, state)?
+    }
+    fn after_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        if name == PARENT_NOTIFIER { return .None }
+        deepagents.langchain.Middleware.after_agent(name, state)?
+    }
+    ..
+}

@@ -15,6 +15,7 @@ pub struct Agent {
     /// What can run here. A later tool replaces an earlier one with its name.
     node_tools: Vec<ToolSpec> = []
     pub middleware: Vec<MiddlewareSpec> = []
+    pub missing_middleware: Option<str> = .None
     pub channels: Vec<Channel> = []
     /// LangGraph counts every node as a step.
     pub recursion_limit: u64 = 10_000
@@ -252,6 +253,7 @@ fn tools_step(agent: Agent, state: State) -> Vec<Update> needs { Middleware, Too
 /// Run an agent until it is done, and return its final state.
 pub fn invoke(agent: Agent, move input: Update, run: Run) -> State
     needs { ChatModel, Middleware, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    if agent.missing_middleware is .Some(name) { fail deepagents.py.Raise.not_ported(name) }
     let state = State.new(agent.channels)
     state.apply([move input])?
     let node = first(agent, .BeforeAgent) ?? loop_entry(agent)

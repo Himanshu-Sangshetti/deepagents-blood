@@ -1,0 +1,132 @@
+/// `deepagents/graph.py`: `create_deep_agent` puts the deep agent's middleware stack around the caller's and builds the
+/// agent with `create_agent`.
+///
+/// The stack keeps a slot for every middleware upstream puts there, so the caller's middleware lands where it would
+/// upstream. The first unfilled slot blocks invocation until its middleware is ported or replaced.
+namespace deepagents.graph
+
+/// What the caller passed to `create_deep_agent`, with Python's objects as the client's tags.
+pub struct Options {
+    pub model: std.json.Value = .Null
+    pub tools: Vec<deepagents.langchain.ToolSpec> = []
+    pub system_prompt: Option<deepagents.langchain.Message> = .None
+    pub middleware: Vec<deepagents.langchain.MiddlewareSpec> = []
+    /// The state schema's channels; upstream's `DeepAgentState` when the caller gave none.
+    pub channels: Vec<deepagents.langchain.Channel> = []
+    pub name: Option<str> = .None
+}
+
+/// One place in the stack.
+enum Slot {
+    /// Ported: the spec Blood's own middleware layer answers for.
+    Built { spec: deepagents.langchain.MiddlewareSpec }
+    /// Upstream has a middleware here that Blood does not have yet.
+    Missing { name: str }
+}
+
+fn Slot.name(s: Slot) -> str {
+    match s {
+        .Built { spec } => spec.name.clone(),
+        .Missing { name } => name.clone(),
+    }
+}
+
+/// Where an entry of the merged stack comes from: the base stack or the caller's middleware, by index.
+@derive(Copy)
+pub enum Pick { Base { at: u64 }, Custom { at: u64 } }
+
+/// `_apply_custom_middleware`, by name: a caller's middleware replaces each one of its name in place, the last of a
+/// name winning; a new one goes after the last of `core`, or at the end when `core` is `.None` or names none of them.
+pub fn apply_custom(base: Vec<str>, custom: Vec<str>, core: Option<Vec<str>>) -> Vec<Pick> {
+    let out: Vec<Pick> = []
+    for i in 0..base.len() {
+        let pick: Pick = .Base { at: i }
+        for k in 0..custom.len() { if custom[k] == base[i] { pick = .Custom { at: k } } }
+        out.push(pick)
+    }
+    let added: Vec<Pick> = []
+    for k in 0..custom.len() { if !base.contains(custom[k]) { added.push(.Custom { at: k }) } }
+    if added.len() == 0 { return out }
+    let at = base.len()
+    if core is .Some(names) {
+        let last: Option<u64> = .None
+        for i in 0..base.len() { if names.contains(base[i]) { last = .Some(i) } }
+        if last is .Some(i) { at = i + 1 }
+    }
+    let merged: Vec<Pick> = []
+    for i in 0..out.len() {
+        if i == at { for p in added { merged.push(p) } }
+        merged.push(out[i])
+    }
+    if at == out.len() { for p in move added { merged.push(move p) } }
+    merged
+}
+
+fn merge(move base: Vec<Slot>, custom: Vec<deepagents.langchain.MiddlewareSpec>, core: Vec<str>) -> Vec<Slot> {
+    let names: Vec<str> = []
+    for s in base { names.push(s.name()) }
+    let custom_names: Vec<str> = []
+    for m in custom { custom_names.push(m.name.clone()) }
+    let out: Vec<Slot> = []
+    for pick in apply_custom(names, custom_names, .Some(core.clone())) {
+        out.push(match pick {
+            .Base { at } => base[at].clone(),
+            .Custom { at } => .Built { spec: custom[at].clone() },
+        })
+    }
+    out
+}
+
+fn built(spec: deepagents.langchain.MiddlewareSpec) -> Slot { .Built { spec: spec.clone() } }
+
+fn missing(name: str) -> Slot { .Missing { name: name.clone() } }
+
+/// The main agent's stack, before the caller's middleware: the core, then the tail.
+fn main_stack() -> (Vec<Slot>, Vec<str>) {
+    let core: Vec<Slot> = [
+        missing("FilesystemMiddleware"),
+        missing("SubAgentMiddleware"),
+        built(deepagents.middleware.parent_notifier()),
+        missing("SummarizationMiddleware"),
+        built(deepagents.middleware.patch_tool_calls()),
+    ]
+    let names: Vec<str> = []
+    for s in core { names.push(s.name()) }
+    let stack = move core
+    for name in ["AnthropicPromptCachingMiddleware", "BedrockPromptCachingMiddleware",
+        "FireworksPromptCachingMiddleware", "OpenAIPromptCachingMiddleware", "UnsupportedContentMiddleware",
+        "ModelRefusalMiddleware"] {
+        stack.push(missing(name))
+    }
+    (move stack, move names)
+}
+
+/// The system prompt: the caller's, since the default harness profile adds no base prompt. Upstream drops an empty
+/// one, which some OpenAI-compatible hosts refuse.
+fn system_prompt(prompt: Option<deepagents.langchain.Message>) -> Option<deepagents.langchain.Message> {
+    let .Some(m) = prompt else { return .None }
+    if m.content is .Str(s) && s.is_empty() { return .None }
+    .Some(m.clone())
+}
+
+/// `create_deep_agent`, for the options Blood has so far.
+pub fn create_deep_agent(move options: Options) -> deepagents.langchain.Agent fails { deepagents.py.Raise } {
+    let (stack, core) = main_stack()
+    let slots = merge(move stack, options.middleware, core)
+    let middleware: Vec<deepagents.langchain.MiddlewareSpec> = []
+    let missing_middleware: Option<str> = .None
+    for s in move slots {
+        if s is .Built { spec } { middleware.push(spec.clone()) }
+        if s is .Missing { name } && missing_middleware.is_none() { missing_middleware = .Some(name.clone()) }
+    }
+    deepagents.langchain.create_agent(deepagents.langchain.Agent {
+        name: options.name.clone(),
+        model: options.model.clone(),
+        system: system_prompt(options.system_prompt),
+        tools: options.tools.clone(),
+        middleware: move middleware,
+        missing_middleware: move missing_middleware,
+        channels: options.channels.clone(),
+        recursion_limit: 9_999,
+    })?
+}

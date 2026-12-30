@@ -1,0 +1,80 @@
+/// `deepagents.graph` over RPC. The client keeps the agent `create_deep_agent` answers and sends it back with each run.
+namespace deepagents.rpc
+
+fn tool_specs(p: deepagents.py.Params, key: str) -> Vec<deepagents.langchain.ToolSpec> {
+    let out: Vec<deepagents.langchain.ToolSpec> = []
+    for v in p.items(key) { out.push(deepagents.langchain.ToolSpec.from_value(v)) }
+    out
+}
+
+fn middleware_specs(p: deepagents.py.Params) -> Vec<deepagents.langchain.MiddlewareSpec> fails { deepagents.py.Raise } {
+    let out: Vec<deepagents.langchain.MiddlewareSpec> = []
+    for v in p.items("middleware") { out.push(deepagents.langchain.MiddlewareSpec.from_value(v)?) }
+    out
+}
+
+fn channel_specs(p: deepagents.py.Params) -> Vec<deepagents.langchain.Channel> fails { deepagents.py.Raise } {
+    let out: Vec<deepagents.langchain.Channel> = []
+    for v in p.items("channels") { out.push(deepagents.langchain.Channel.from_value(v)?) }
+    out
+}
+
+/// A system prompt as the caller gave it: text, or a `SystemMessage`.
+fn system_prompt(v: std.json.Value) -> Option<deepagents.langchain.Message> fails { deepagents.py.Raise } {
+    match v {
+        .Null => .None,
+        .Str(s) => .Some(deepagents.langchain.Message.system(s)),
+        _ => .Some(deepagents.langchain.Message.coerce(v)?),
+    }
+}
+
+fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let options = deepagents.graph.Options {
+        model: p.raw("model"),
+        tools: tool_specs(p, "tools"),
+        system_prompt: system_prompt(p.raw("system_prompt"))?,
+        middleware: middleware_specs(p)?,
+        channels: channel_specs(p)?,
+        name: p.opt_text("name"),
+    }
+    deepagents.graph.create_deep_agent(move options)?.to_value()
+}
+
+fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, std.sys.Random } fails { deepagents.py.Raise } {
+    let agent = deepagents.langchain.Agent.from_value(p.raw("agent"))?
+    let config = p.raw("config")
+    if deepagents.py.opt_i64(config, "recursion_limit") is .Some(n) { agent.recursion_limit = n.to_u64() }
+    let input = deepagents.langchain.Update.from_value(p.raw("input"))?
+    let hosted = Hosted.of(agent)
+    let run = deepagents.langchain.Run {}
+    let state = provide {
+        deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host, deepagents.langchain.Middleware.None,
+        deepagents.langchain.Middleware.Deep, deepagents.langchain.Middleware.Host(hosted), std.tasks.Tasks.Deterministic,
+    } {
+        deepagents.langchain.invoke(agent, move input, run)?
+    }
+    state.output()
+}
+
+fn apply_custom_middleware(p: deepagents.py.Params) -> std.json.Value {
+    let core: Option<Vec<str>> = if p.is_null("core_names") { .None } else { .Some(p.texts("core_names")) }
+    let picks: Vec<std.json.Value> = []
+    for pick in deepagents.graph.apply_custom(p.texts("base"), p.texts("custom"), core) {
+        let o = std.json.object()
+        match pick {
+            .Base { at } => { o.push("from", .Str("base")); o.push("at", deepagents.py.uint(at)) },
+            .Custom { at } => { o.push("from", .Str("custom")); o.push("at", deepagents.py.uint(at)) },
+        }
+        picks.push(o.finish())
+    }
+    deepagents.py.list(move picks)
+}
+
+pub fn graph_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { Host, std.sys.Random } fails { deepagents.py.Raise } {
+    match name {
+        "create_deep_agent" => create_deep_agent(p)?,
+        "invoke" => invoke(p)?,
+        "apply_custom_middleware" => apply_custom_middleware(p),
+        _ => fail deepagents.py.Raise.not_ported("graph.$name"),
+    }
+}

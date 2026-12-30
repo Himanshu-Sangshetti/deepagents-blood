@@ -1,0 +1,10 @@
+/// `deepagents/middleware/_parent_notifier.py`: lets a deep agent started as an async subagent wake the agent that started
+/// it. Reporting only happens on the async path inside an Agent Server run that carries a parent reference; every
+/// other run passes through, which is all this port does so far.
+namespace deepagents.middleware
+
+pub const PARENT_NOTIFIER: str = "_ParentNotifierMiddleware"
+
+pub fn parent_notifier() -> deepagents.langchain.MiddlewareSpec {
+    deepagents.langchain.MiddlewareSpec { name: PARENT_NOTIFIER, hooks: [.AfterAgent, .WrapModelCall] }
+}

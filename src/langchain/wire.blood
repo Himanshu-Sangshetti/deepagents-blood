@@ -193,6 +193,7 @@ pub fn Agent.to_value(a: Agent) -> std.json.Value {
     let mws: Vec<std.json.Value> = []
     for m in a.middleware { mws.push(m.to_value()) }
     o.push("middleware", deepagents.py.list(move mws))
+    o.push("missing_middleware", deepagents.py.opt_text(a.missing_middleware))
     o.push("channels", channels_value(a.channels))
     o.push("recursion_limit", deepagents.py.uint(a.recursion_limit))
     o.finish()
@@ -209,6 +210,7 @@ pub fn Agent.from_value(v: std.json.Value) -> Agent fails { deepagents.py.Raise 
         tools: tools_of(deepagents.py.field(v, "tools")),
         node_tools: tools_of(deepagents.py.field(v, "node_tools")),
         middleware: move mws,
+        missing_middleware: deepagents.py.opt_str(v, "missing_middleware"),
         channels: channels_of(deepagents.py.field(v, "channels"))?,
         recursion_limit: match deepagents.py.opt_i64(v, "recursion_limit") { .Some(n) => n.to_u64(), .None => 10_000 },
     }

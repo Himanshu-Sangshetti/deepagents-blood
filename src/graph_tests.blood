@@ -1,0 +1,42 @@
+namespace deepagents.graph
+
+fn shown(picks: Vec<Pick>) -> str {
+    let parts: Vec<str> = []
+    for p in picks {
+        parts.push(match p { .Base { at } => "b$at", .Custom { at } => "c$at" })
+    }
+    std.text.join(parts, " ")
+}
+
+test "a caller's middleware replaces its namesake in place and the rest go after the core" {
+    let none: Vec<str> = []
+    assert shown(apply_custom(["A", "B", "C"], ["B"], .None)) == "b0 c0 b2"
+    assert shown(apply_custom(["A", "B"], ["Z", "Y"], .None)) == "b0 b1 c0 c1"
+    assert shown(apply_custom(["A", "B"], none, .None)) == "b0 b1"
+    assert shown(apply_custom(["A", "B", "C"], ["A", "C", "A"], .None)) == "c2 b1 c1"
+    assert shown(apply_custom(["A", "B", "C"], ["Z"], .Some(["A"]))) == "b0 c0 b1 b2"
+    assert shown(apply_custom(["A", "B"], ["Z"], .Some(none))) == "b0 b1 c0"
+}
+
+fn names(agent: deepagents.langchain.Agent) -> str {
+    let parts: Vec<str> = []
+    for m in agent.middleware { parts.push(m.name.clone()) }
+    std.text.join(parts, " ")
+}
+
+test "the deep agent's stack: the ported core, then the caller's middleware" {
+    let plain = create_deep_agent(Options {})?
+    assert plain.missing_middleware == .Some("FilesystemMiddleware")
+    assert names(plain) == "_ParentNotifierMiddleware PatchToolCallsMiddleware"
+    assert plain.recursion_limit == 9_999
+    let mine = deepagents.langchain.MiddlewareSpec { name: "Mine", hooks: [.BeforeModel] }
+    let own_patch = deepagents.langchain.MiddlewareSpec { name: "PatchToolCallsMiddleware", hooks: [.BeforeAgent], tag: .Str("ref") }
+    let custom = create_deep_agent(Options { middleware: [mine, own_patch] })?
+    assert names(custom) == "_ParentNotifierMiddleware PatchToolCallsMiddleware Mine"
+    assert custom.middleware[1].tag.as_str() == .Some("ref")
+}
+
+test "an empty system prompt is dropped" {
+    assert create_deep_agent(Options { system_prompt: .Some(deepagents.langchain.Message.system("")) })?.system.is_none()
+    assert create_deep_agent(Options { system_prompt: .Some(deepagents.langchain.Message.system("x")) })?.system.is_some()
+}
