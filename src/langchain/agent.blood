@@ -37,13 +37,15 @@ fn put_tool(mut tools: Vec<ToolSpec>, tool: ToolSpec) {
     tools.push(tool.clone())
 }
 
-/// A later declaration of a key wins and moves to the end, as when Python merges the state schemas.
+/// A later declaration of a key wins and keeps the place of the first, as when LangChain merges the state schemas.
 fn put_channel(mut channels: Vec<Channel>, channel: Channel) {
-    let kept: Vec<Channel> = []
-    let old = std.mem.take(mut channels)
-    for c in move old { if c.key != channel.key { kept.push(move c) } }
-    kept.push(channel.clone())
-    channels = move kept
+    for i in 0..channels.len() {
+        if channels[i].key == channel.key {
+            channels[i] = channel.clone()
+            return
+        }
+    }
+    channels.push(channel.clone())
 }
 
 /// Puts an agent together. `agent.tools` are the caller's; those of the middleware come before them. The channels of
