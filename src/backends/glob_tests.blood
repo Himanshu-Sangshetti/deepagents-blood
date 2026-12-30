@@ -24,6 +24,13 @@ test "braces expand like bash" {
     assert expand_braces("{a,b{1..2}}x")? == ["ax", "b1x", "b2x"]
     assert expand_braces("$${a,b}{01..3..2}")? == ["$${a,b}01", "$${a,b}03"]
     assert expand_braces("{a")? == ["{a"]
+    // At the top level a `}` before any comma closes nothing.
+    assert expand_braces("{x}\\{a,b}")? == ["x}\\{a", "b"]
+    assert expand_braces("{},}")? == ["{},}"] && expand_braces("{a}{},}")? == ["a}{}"]
+    assert expand_braces("{{a,b}}")? == ["{a}", "{b}"]
+    assert expand_braces("{,a}")? == ["a"] && expand_braces("{,}")? == [""]
+    assert expand_braces("{-01..1}")? == ["-01", "000", "001"]
+    assert expand_braces("{9223372036854775807..9223372036854775808}")?.len() == 1
 }
 
 test "many stars stay fast" {
@@ -46,4 +53,10 @@ test "long patterns match without deep recursion" {
     let n: u64 = 100000
     assert hit("a".repeat(n), "a".repeat(n))?
     assert hit("?*".repeat(2000), "a".repeat(n))?
+    assert hit("{".repeat(n), "{".repeat(n))?
+    assert hit("{1..1}".repeat(20000), "1".repeat(20000))?
+    assert hit("${"{".repeat(n)}a${"}".repeat(n)}", "${"{".repeat(n)}a${"}".repeat(n)}")?
+    // Too deep to expand, so read as written.
+    assert !hit("${"{a,".repeat(20000)}${"}".repeat(20000)}", "a")?
+    assert (try Glob.permission("/${"{a,".repeat(20000)}")) is .Err(_)
 }

@@ -1,140 +1,380 @@
-/// Bash brace expansion, as `bracex` does it for wcmatch: `{a,b}`, `{1..3}`, `{a..e..2}`.
+/// Bash brace expansion, as bracex does it for wcmatch: `{a,b}`, `{1..3}`, `{a..e..2}`.
+///
+/// What counts as a group is subtle. In `{x}\{a,b}` the first `}` closes nothing, since no comma came before it, and
+/// the group is `x}\{a` or `b`. This follows bracex 2's own reader step by step, so that a rule covers the same paths.
 namespace deepagents.backends
 
 /// wcmatch refuses a pattern that expands to more alternatives than this.
 const PATTERN_LIMIT: u64 = 1000
 
+/// Groups nested deeper than this fail, as they do in Python, which gives up at about this depth.
+const NESTING_LIMIT: u64 = 490
+
 fn too_many() -> deepagents.py.Raise {
     deepagents.py.Raise.of("PatternLimitException", "Pattern limit exceeded the limit of $PATTERN_LIMIT")
 }
 
-/// Index of the `}` closing the `{` at `open`, with the top-level commas inside.
-fn brace_group(s: [u8], open: u64) -> Option<(u64, Vec<u64>)> {
-    let commas: Vec<u64> = []
-    let depth: u64 = 0
-    let i = open
+/// `count`, unless it is over the limit.
+fn within_limit(count: u64) -> u64 fails { deepagents.py.Raise } {
+    if count > PATTERN_LIMIT { fail too_many() }
+    count
+}
+
+/// One expansion so far. A slot with nothing in it is `blank`; bracex drops a result made only of those.
+struct Word { text: str, blank: bool }
+
+fn Word.of(text: str) -> Word { Word { text: text.clone(), blank: false } }
+
+/// Every way to follow a word of `heads` with one of `tails`.
+fn joined(heads: Vec<Word>, tails: Vec<Word>) -> Vec<Word> fails { deepagents.py.Raise } {
+    within_limit(heads.len() * tails.len())?
+    let out: Vec<Word> = []
+    for head in heads {
+        for tail in tails { out.push(Word { text: "${head.text}${tail.text}", blank: head.blank && tail.blank }) }
+    }
+    out
+}
+
+/// Appends each part in turn to `words`.
+fn followed_by(move words: Vec<Word>, parts: Vec<Vec<Word>>) -> Vec<Word> fails { deepagents.py.Raise } {
+    let out = move words
+    for part in parts {
+        if part.len() == 1 {
+            // The usual case, done in place so that a long pattern is not copied for each of its groups.
+            for k in 0..out.len() {
+                out[k].text.push(part[0].text)
+                out[k].blank = out[k].blank && part[0].blank
+            }
+        } else {
+            out = joined(out, part)?
+        }
+    }
+    out
+}
+
+@derive(Copy) struct Scan { close: Option<u64>, is_sequence: bool }
+
+/// How far a pattern has been read, as a byte index. Every character that matters is ASCII.
+struct Braces { at: u64, last_dots: Option<u64>, nested: u64, scans: std.Map<u64, Scan> }
+
+fn Braces.of(text: str, nested: u64) -> Braces {
+    let dots: Option<u64> = try std.text.rfind(text, "..")
+    Braces { at: 0, last_dots: dots, nested: nested, scans: std.Map.new() }
+}
+
+/// The byte at `at`, or 0 past the end.
+fn byte_at(s: [u8], at: u64) -> u8 { if at < s.len() { s[at] } else { 0 } }
+
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// The next byte, or `.None` at the end.
+fn Braces.take(mut b: Braces, text: str) -> Option<u8> {
+    let s: [u8] = text
+    if b.at >= s.len() { return .None }
+    b.at += 1
+    .Some(s[b.at - 1])
+}
+
+/// A slot being scanned: where it starts, and whether a comma or `..` that lets a `}` close it has been seen.
+@derive(Copy) struct OpenSlot { start: u64, variable: bool, splits: bool, is_sequence: bool }
+
+/// Looks ahead for the `}` that ends the group whose content starts at `start`, and whether the group is split by `..`
+/// and not by a comma. `bounded` groups lie inside another, and their results are remembered along the way.
+fn Braces.scan(mut b: Braces, text: str, start: u64, bounded: bool) -> Scan {
+    if bounded && b.scans.get_cloned(start) is .Some(known) { return known }
+    let s: [u8] = text
+    let open: Vec<OpenSlot> = [OpenSlot { start: start, variable: false, splits: false, is_sequence: false }]
+    let i = start
     while i < s.len() {
         let c = s[i]
-        if c == '\\' { i += 2; continue }
-        if c == '{' { depth += 1 }
-        if c == ',' && depth == 1 { commas.push(i) }
-        if c == '}' {
-            depth -= 1
-            if depth == 0 { return .Some((i, move commas)) }
+        let top = open.len() - 1
+        if c == '\\' {
+            i += 1
+        } else if c == '$' && byte_at(s, i + 1) == '{' {
+            open.push(OpenSlot { start: i + 2, variable: true, splits: false, is_sequence: false })
+            i += 1
+        } else if c == '{' {
+            open.push(OpenSlot { start: i + 1, variable: false, splits: false, is_sequence: false })
+        } else if c == '}' {
+            if top == 0 {
+                if open[0].splits { return Scan { close: .Some(i), is_sequence: open[0].is_sequence } }
+                if bounded { break }
+            } else {
+                if !open[top].variable {
+                    let split = open[top].splits
+                    b.scans.insert(open[top].start, Scan { close: if split { .Some(i) } else { .None }, is_sequence: split && open[top].is_sequence })
+                }
+                open.truncate(top)
+            }
+        } else if c == ',' || (c == '.' && byte_at(s, i + 1) == '.' && byte_at(s, i + 2) != '}') {
+            if !open[top].variable && (c == ',' || !open[top].splits) {
+                open[top].splits = true
+                open[top].is_sequence = c == '.'
+            }
         }
         i += 1
     }
-    .None
+    Scan { close: .None, is_sequence: false }
 }
 
-fn is_int(s: str) -> bool {
-    let b: [u8] = s
-    let from: u64 = if b.len() > 0 && (b[0] == '-' || b[0] == '+') { 1 } else { 0 }
-    if b.len() == from || b.len() > 18 { return false }
-    for i in from..b.len() {
-        if b[i] < '0' || b[i] > '9' { return false }
+/// Bash's loose check that a group is meant as a sequence: both sides of the `..` start with a number, or both are
+/// letters. `group` ends with its `}`.
+fn looks_like_sequence(group: str) -> bool {
+    let s: [u8] = group
+    let found: Option<u64> = try std.text.find(group, "..")
+    let .Some(dots) = found else { return false }
+    if dots == 0 { return false }
+    let right = dots + 2
+    let numbers = starts_number(s, 0) && starts_number(s, right)
+    numbers || (is_letter(s[0]) && s[1] == '.' && is_letter(byte_at(s, right)) && (byte_at(s, right + 1) == '.' || byte_at(s, right + 1) == '}'))
+}
+
+fn is_sign(b: u8) -> bool { b == '-' || b == '+' }
+
+fn starts_number(s: [u8], at: u64) -> bool { is_digit(byte_at(s, if is_sign(byte_at(s, at)) { at + 1 } else { at })) }
+
+/// A number as written in a sequence.
+struct Number { sign: u8, zeros: u64, digits: str, end: u64 }
+
+fn number_at(text: str, at: u64) -> Option<Number> {
+    let s: [u8] = text
+    let sign: u8 = if is_sign(byte_at(s, at)) { s[at] } else { 0 }
+    let from = if sign == 0 { at } else { at + 1 }
+    let i = from
+    while byte_at(s, i) == '0' && is_digit(byte_at(s, i + 1)) { i += 1 }
+    let end = i
+    while is_digit(byte_at(s, end)) { end += 1 }
+    if end == i { return .None }
+    .Some(Number { sign: sign, zeros: i - from, digits: deepagents.py.cut(text, i, end), end: end })
+}
+
+/// The size of the number, or `.None` when it does not fit in 64 bits with its sign.
+fn Number.size(n: Number) -> Option<u64> {
+    if n.digits.len() > 19 { return .None }
+    let size: u64 = 0
+    let s: [u8] = n.digits
+    for i in 0..s.len() { size = size * 10 + (s[i] - '0').to_u64() }
+    let most: u64 = if n.sign == '-' { 1 << 63 } else { (1 << 63) - 1 }
+    if size > most { .None } else { .Some(size) }
+}
+
+/// The length of the number without its padding. A `+` counts.
+fn Number.width(n: Number) -> u64 { n.zeros + n.digits.len() + (if n.sign == 0 { 0 } else { 1 }) }
+
+fn signed(n: Number, size: u64) -> i64 {
+    if n.sign != '-' || size == 0 { return size.to_i64() }
+    -(size - 1).to_i64() - 1
+}
+
+/// `x..y` or `x..y..step` at the reading position, when a `}` follows. Reads past the `}`.
+fn Braces.sequence(mut b: Braces, text: str) -> Option<Vec<Word>> fails { deepagents.py.Raise } {
+    let s: [u8] = text
+    let start = b.at
+    let letters = is_letter(byte_at(s, start))
+    let first = number_at(text, start)
+    let after_first = if letters { start + 1 } else if first is .Some(n) { n.end } else { return .None }
+    if byte_at(s, after_first) != '.' || byte_at(s, after_first + 1) != '.' { return .None }
+    let last = number_at(text, after_first + 2)
+    let end = if letters && is_letter(byte_at(s, after_first + 2)) { after_first + 3 }
+        else if !letters && last is .Some(n) { n.end }
+        else { return .None }
+    let step: u64 = 1
+    if byte_at(s, end) == '.' && byte_at(s, end + 1) == '.' {
+        let .Some(given) = number_at(text, end + 2) else { return .None }
+        end = given.end
+        // The sign of a step is ignored.
+        given.sign = 0
+        let .Some(size) = given.size() else { return .None }
+        step = std.num.max(size, 1)
     }
-    true
-}
-
-fn is_letter(s: str) -> bool {
-    let b: [u8] = s
-    b.len() == 1 && ((b[0] >= 'a' && b[0] <= 'z') || (b[0] >= 'A' && b[0] <= 'Z'))
-}
-
-fn int_of(s: str) -> i64 {
-    let b: [u8] = s
-    let n: i64 = 0
-    for i in 0..b.len() {
-        if b[i] >= '0' && b[i] <= '9' { n = n * 10 + (b[i] - '0').to_i64() }
+    if byte_at(s, end) != '}' { return .None }
+    let (from, up, distance, width): (i64, bool, u64, u64) = (0, true, 0, 0)
+    if letters {
+        let (x, y) = (s[start], s[after_first + 2])
+        from = x.to_i64()
+        up = x < y
+        distance = if up { (y - x).to_u64() } else { (x - y).to_u64() }
+    } else {
+        let .Some(x) = first else { return .None }
+        let .Some(y) = last else { return .None }
+        let .Some(x_size) = x.size() else { return .None }
+        let .Some(y_size) = y.size() else { return .None }
+        from = signed(x, x_size)
+        let to = signed(y, y_size)
+        up = from < to
+        distance = if (from < 0) != (to < 0) { x_size + y_size } else if x_size > y_size { x_size - y_size } else { y_size - x_size }
+        if distance > (1 << 63) - 1 { return .None }
+        if (x.zeros > 0 && x.sign != '+') || (y.zeros > 0 && y.sign != '+') { width = std.num.max(x.width(), y.width()) }
     }
-    if s.starts_with("-") { -n } else { n }
-}
-
-/// Digits in `s` when it is zero padded (`01`), else 0.
-fn pad_width(s: str) -> u64 {
-    let digits = deepagents.py.lstrip(s, '-').replace("+", "")
-    if digits.len() > 1 && digits.starts_with("0") { s.replace("+", "").len() } else { 0 }
-}
-
-fn padded(n: i64, width: u64) -> str {
-    let size = if n < 0 { -n } else { n }
-    let digits = "$size"
-    let sign = if n < 0 { "-" } else { "" }
-    let zeros = ""
-    while sign.len() + zeros.len() + digits.len() < width { zeros = "0$zeros" }
-    "$sign$zeros$digits"
-}
-
-/// The values of a `x..y[..step]` body, or `.None` when it is not a sequence.
-fn sequence(body: str) -> Option<Vec<str>> fails { deepagents.py.Raise } {
-    let parts = std.text.split(body, "..")
-    if parts.len() < 2 || parts.len() > 3 { return .None }
-    if parts.len() == 3 && !is_int(parts[2]) { return .None }
-    let step: i64 = if parts.len() == 3 { int_of(parts[2]) } else { 1 }
-    if step < 0 { step = -step }
-    if step == 0 { step = 1 }
-    let ints = is_int(parts[0]) && is_int(parts[1])
-    if !ints && !(is_letter(parts[0]) && is_letter(parts[1])) { return .None }
-    let first: i64 = if ints { int_of(parts[0]) } else { std.bytes.of_str(parts[0])[0].to_i64() }
-    let last: i64 = if ints { int_of(parts[1]) } else { std.bytes.of_str(parts[1])[0].to_i64() }
-    let width = if ints { std.num.max(pad_width(parts[0]), pad_width(parts[1])) } else { 0 }
-    let out: Vec<str> = []
-    let n = first
-    while (first <= last && n <= last) || (first > last && n >= last) {
-        if out.len() >= PATTERN_LIMIT { fail too_many() }
-        if ints {
-            out.push(padded(n, width))
-        } else if n == 92 {
-            // bracex leaves the backslash out of `{A..z}`.
-            out.push("")
-        } else {
-            out.push(deepagents.py.ascii(n.to_u8()))
-        }
-        n += if first <= last { step } else { -step }
+    let count = within_limit(distance / step + 1)?
+    let out: Vec<Word> = []
+    for k in 0..count {
+        let moved = (k * step).to_i64()
+        let n = if up { from + moved } else { from - moved }
+        if !letters { out.push(Word.of(padded(n, width))) }
+        // bracex leaves the backslash out of `{A..z}`.
+        else if n == 92 { out.push(Word.of("")) }
+        else { out.push(Word.of(deepagents.py.ascii(n.to_u8()))) }
     }
+    b.at = end + 1
     .Some(move out)
 }
 
-/// Every expansion of `pattern`, in bash order. Escapes are kept.
-fn expand_braces(pattern: str) -> Vec<str> fails { deepagents.py.Raise } {
-    let s: [u8] = pattern
-    let i: u64 = 0
+fn padded(n: i64, width: u64) -> str {
+    let digits = deepagents.py.lstrip("$n", '-')
+    let sign = if n < 0 { "-" } else { "" }
+    let missing = if width > sign.len() + digits.len() { width - sign.len() - digits.len() } else { 0 }
+    "$sign${"0".repeat(missing)}$digits"
+}
+
+/// What a stretch of pattern expands to: parts that follow each other, each with its alternatives.
+struct Literals { parts: Vec<Vec<Word>>, count: u64, dots: bool }
+
+/// Reads text and the groups in it from the byte before the reading position. Inside a group (`depth` over 0) it stops
+/// before the comma or `}` that ends the slot. `ignore_end` passes over one `}`, for a group that has no comma yet.
+fn Braces.literals(mut b: Braces, text: str, depth: u64, ignore_end: bool) -> Literals fails { deepagents.py.Raise } {
+    let s: [u8] = text
+    let parts: Vec<Vec<Word>> = []
+    let skip_end = ignore_end
+    let word_start: u64 = 0
+    let after_dollar = false
+    let variables: u64 = 0
+    let count: u64 = 1
+    let dots = false
+    // Text not yet in `parts` starts here.
+    let from = b.at - 1
+    let i = from
     while i < s.len() {
-        if s[i] == '\\' { i += 2; continue }
-        if s[i] == '$' && i + 1 < s.len() && s[i + 1] == '{' {
-            // A shell variable: `${a,b}` is not a list.
-            i = match brace_group(s, i + 1) { .Some(g) => g.0 + 1, .None => i + 2 }
+        let c = s[i]
+        b.at = i + 1
+        let variable = after_dollar
+        after_dollar = c == '$'
+        if c == '\\' {
+            b.at = std.num.min(i + 2, s.len())
+        } else if c == '{' && variable {
+            variables += 1
+        } else if c == '}' && variables > 0 {
+            variables -= 1
+        } else if c == '{' {
+            if i + 1 >= s.len() { break }
+            if i > from { parts.push([Word.of(deepagents.py.cut(text, from, i))]) }
+            let group = b.group(text, depth + 1, word_start)?
+            if group.expanded { word_start = b.at }
+            count = within_limit(count * group.count)?
+            parts.push(group.words.clone())
+            from = b.at
+        } else if depth > 0 && variables == 0 && (c == ',' || (c == '}' && !skip_end)) {
+            b.at = i
+            break
+        } else if variables == 0 && c == '.' && byte_at(s, i + 1) == '.' && byte_at(s, i + 2) != '}' {
+            // A `..` allows the next `}` to end the group, as a comma does.
+            skip_end = false
+            dots = true
+            b.at = i + 2
+        }
+        i = b.at
+    }
+    let end = if i < s.len() && s[i] == '{' { s.len() } else { i }
+    if end > from { parts.push([Word.of(deepagents.py.cut(text, from, end))]) }
+    Literals { parts: move parts, count: count, dots: dots }
+}
+
+struct Expanded { words: Vec<Word>, count: u64, expanded: bool }
+
+/// Reads the group whose `{` was just read. One that turns out not to be a list or a sequence is text, though the groups
+/// in it still expand.
+fn Braces.group(mut b: Braces, text: str, depth: u64, word_start: u64) -> Expanded fails { deepagents.py.Raise } {
+    b.nested += 1
+    if b.nested > NESTING_LIMIT { fail deepagents.py.Raise.of("RecursionError", "maximum recursion depth exceeded") }
+    let out = b.group_body(text, depth, word_start)?
+    b.nested -= 1
+    out
+}
+
+fn Braces.group_body(mut b: Braces, text: str, depth: u64, word_start: u64) -> Expanded fails { deepagents.py.Raise } {
+    let start = b.at
+    if b.sequence(text)? is .Some(words) { return Expanded { count: words.len(), words: words.clone(), expanded: true } }
+    let scan = if b.last_dots is .Some(dots) && dots >= start { b.scan(text, start, depth > 1) } else { Scan { close: .None, is_sequence: false } }
+    if scan.is_sequence && scan.close is .Some(close) {
+        let content = deepagents.py.cut(text, start, close + 1)
+        if looks_like_sequence(content) {
+            b.at = close + 1
+            return Expanded { words: [Word.of("{$content")], count: 1, expanded: false }
+        }
+        if depth == 1 { return Expanded { words: [Word.of("{")], count: 1, expanded: false } }
+        b.at = close + 1
+        let inner = Braces.of(content, b.nested)
+        inner.at = 1
+        let read = inner.literals(content, 0, false)?
+        return Expanded { words: followed_by([Word.of("{")], read.parts)?, count: read.count, expanded: false }
+    }
+    let slots: Vec<Vec<Vec<Word>>> = []
+    let counts: Vec<u64> = []
+    let blank: Vec<Vec<Word>> = [[Word { text: "", blank: true }]]
+    let (comma, dots, is_blank) = (false, false, true)
+    while true {
+        let .Some(c) = b.take(text) else { break }
+        // At the top level a `}` before any comma closes nothing, except in a `{}` that starts a word.
+        let keep_looking = depth == 1 && !comma && !dots
+        if c == '}' && (!keep_looking || b.at == word_start + 2) {
+            if is_blank {
+                slots.push(blank.clone())
+                if comma { counts.push(1) }
+            }
+            if !comma {
+                let words: Vec<Word> = [Word.of("{")]
+                for slot in slots { words = followed_by(move words, slot)? }
+                return Expanded { words: followed_by(move words, [[Word.of("}")]])?, count: product(counts)?, expanded: false }
+            }
+            let words: Vec<Word> = []
+            for slot in slots { words.append_move(followed_by([Word { text: "", blank: true }], slot)?) }
+            let total: u64 = 0
+            for n in counts { total += n }
+            return Expanded { words: move words, count: within_limit(total)?, expanded: true }
+        }
+        if c == ',' {
+            comma = true
+            if is_blank {
+                slots.push(blank.clone())
+                counts.push(1)
+            }
+            is_blank = true
             continue
         }
-        if s[i] != '{' { i += 1; continue }
-        let group = match brace_group(s, i) {
-            .Some(g) => g,
-            .None => { i += 1; continue },
-        }
-        let close = group.0
-        let items: Vec<str> = []
-        if group.1.len() > 0 {
-            let from = i + 1
-            for comma in group.1 {
-                items.append_move(expand_braces(deepagents.py.cut(pattern, from, comma))?)
-                from = comma + 1
-            }
-            items.append_move(expand_braces(deepagents.py.cut(pattern, from, close))?)
-        } else {
-            match sequence(deepagents.py.cut(pattern, i + 1, close))? {
-                .Some(values) => { items = values },
-                .None => { i += 1; continue },
-            }
-        }
-        let head = deepagents.py.cut(pattern, 0, i)
-        let tails = expand_braces(deepagents.py.cut(pattern, close + 1, s.len()))?
-        if items.len() * tails.len() > PATTERN_LIMIT { fail too_many() }
-        let out: Vec<str> = []
-        for item in items {
-            for tail in tails { out.push("$head$item$tail") }
-        }
-        return out
+        let slot = b.literals(text, depth, keep_looking)?
+        dots = slot.dots
+        counts.push(slot.count)
+        slots.push(slot.parts.clone())
+        is_blank = false
     }
-    [pattern.clone()]
+    // Nothing closed the group.
+    if comma && is_blank { slots.push(blank.clone()) }
+    let words: Vec<Word> = [Word.of("{")]
+    for k in 0..slots.len() {
+        if k > 0 { words = followed_by(move words, [[Word.of(",")]])? }
+        words = followed_by(move words, slots[k])?
+    }
+    Expanded { words: move words, count: product(counts)?, expanded: false }
+}
+
+fn product(counts: Vec<u64>) -> u64 fails { deepagents.py.Raise } {
+    let out: u64 = 1
+    for n in counts { out = within_limit(out * n)? }
+    out
+}
+
+/// Every expansion of `pattern`, in bash order. Escapes are kept. Fails `PatternLimitException`, or `RecursionError` on
+/// groups nested too deep.
+fn expand_braces(pattern: str) -> Vec<str> fails { deepagents.py.Raise } {
+    if !pattern.contains("{") { return [pattern.clone()] }
+    let b = Braces.of(pattern, 0)
+    b.at = 1
+    let read = b.literals(pattern, 0, false)?
+    let out: Vec<str> = []
+    for word in followed_by([Word { text: "", blank: true }], read.parts)? {
+        if !word.blank { out.push(word.text.clone()) }
+    }
+    if out.is_empty() { [""] } else { out }
 }
