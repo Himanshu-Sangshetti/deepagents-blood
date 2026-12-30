@@ -1,0 +1,30 @@
+/// Lenient reads of model-supplied JSON arguments.
+namespace deepagents.agent
+
+fn vstr(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => x.as_str() ?? "",
+        .None => "",
+    }
+}
+
+fn vstr_or(v: std.json.Value, key: str, fallback: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => x.as_str() ?? fallback,
+        .None => fallback,
+    }
+}
+
+fn vint(v: std.json.Value, key: str, fallback: i64) -> i64 {
+    match v.get_view(key) {
+        .Some(x) => x.as_i64() ?? fallback,
+        .None => fallback,
+    }
+}
+
+fn vbool(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .Some(x) => x.as_bool() ?? false,
+        .None => false,
+    }
+}

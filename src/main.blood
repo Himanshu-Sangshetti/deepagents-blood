@@ -1,0 +1,7 @@
+/// The `deepagents` binary.
+namespace deepagents
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: deepagents run")
+    2
+}

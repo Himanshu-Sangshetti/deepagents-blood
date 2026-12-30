@@ -1,0 +1,356 @@
+/// The built-in file and planning tools, rooted at a virtual `/`.
+namespace deepagents.agent
+
+struct State {
+    todos: str,
+}
+
+fn atat() -> str { std.text.concat("@", "@") }
+
+fn host_path(root: str, vpath: str) -> str {
+    let p = vpath
+    if p == "" || p == "/" { return root.clone() }
+    let rel = std.text.strip_prefix(p, "/") ?? p
+    let base = std.text.strip_suffix(root, "/") ?? root
+    "${base}/${rel}"
+}
+
+fn virt_path(root: str, host: str) -> str {
+    let base = std.text.strip_suffix(root, "/") ?? root
+    let rel = std.text.strip_prefix(host, base) ?? host
+    if rel == "" { "/" } else { rel }
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.list(path) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+fn py_repr(s: str) -> str {
+    let has_single = std.text.contains(s, "'")
+    let has_double = std.text.contains(s, "\"")
+    let body = std.text.replace(s, "\\", "\\\\")
+    if has_single && !has_double {
+        return "\"${body}\""
+    }
+    "'${std.text.replace(body, "'", "\\'")}'"
+}
+
+fn py_list(items: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for it in items { parts.push(py_repr(it)) }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+fn sorted_strings(items: Vec<str>) -> Vec<str> {
+    let out = items.clone()
+    std.slice.sort(mut out)
+    out
+}
+
+fn tool_ls(root: str, args: std.json.Value) -> str needs { std.sys.Fs } {
+    let vp = vstr_or(args, "path", "/")
+    let hp = host_path(root, vp)
+    let entries = match try std.sys.Fs.list(hp) {
+        .Ok(e) => e,
+        .Err(_) => return "No such directory: ${vp}",
+    }
+    if entries.len() == 0 { return "No files found" }
+    let names: Vec<str> = []
+    for e in entries {
+        let child = "${std.text.strip_suffix(hp, "/") ?? hp}/${e.name}"
+        let v = virt_path(root, child)
+        if is_dir(child) { names.push("${v}/") } else { names.push(v) }
+    }
+    py_list(sorted_strings(names))
+}
+
+fn tool_read(root: str, args: std.json.Value) -> str needs { std.sys.Fs } {
+    let vp = vstr(args, "file_path")
+    let hp = host_path(root, vp)
+    let read_hp: Option<str> = try std.sys.Fs.read_text(hp)
+    let text = match read_hp {
+        .Some(t) => t,
+        .None => return "Error: File '${vp}' not found",
+    }
+    if text == "" {
+        return "<system-reminder>File exists but has empty contents</system-reminder>"
+    }
+    let offset = vint(args, "offset", 0)
+    let limit = vint(args, "limit", 1000)
+    let lines: Vec<str> = std.text.lines(text)
+    let total = lines.len().to_i64()
+    let start = if offset < 0 { 0 } else { offset }
+    if start >= total {
+        return "Error: offset ${start} is beyond the end of the file (${total} lines)"
+    }
+    let end_i = if start + limit < total { start + limit } else { total }
+    let picked: Vec<str> = []
+    for i in start..end_i { picked.push(lines[i.to_u64()].clone()) }
+    let body = std.text.join(picked, "\n")
+    let header = if end_i < total {
+        "${atat()} lines ${start + 1}-${end_i} of ${total} | next offset ${end_i} @@"
+    } else {
+        "${atat()} lines ${start + 1}-${end_i} of ${total} @@"
+    }
+    "${header}\n${body}"
+}
+
+/// `mkdir -p` for the parent of `hp`.
+fn ensure_parent(hp: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent: Option<str> = try std.path.parent(hp)
+    if parent is .Some(p) && p != "" && !is_dir(p) {
+        ensure_parent(p)?
+        std.sys.Fs.create_dir(p)?
+    }
+}
+
+/// Create or overwrite `hp`, making its parent directories.
+fn write_file(hp: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    ensure_parent(hp)?
+    std.sys.write_text(hp, content)?
+}
+
+fn tool_write(root: str, args: std.json.Value) -> str needs { std.sys.Fs } {
+    let vp = vstr(args, "file_path")
+    let hp = host_path(root, vp)
+    match try write_file(hp, vstr(args, "content")) {
+        .Ok(_) => "Updated file ${vp}",
+        .Err(_) => "Error: could not write ${vp}",
+    }
+}
+
+
+fn replace_first(text: str, old: str, new: str) -> str {
+    match try std.text.find(text, old) {
+        .Ok(i) => {
+            let before = std.text.get_view(text, 0, i) ?? ""
+            let after = std.text.get_view(text, i + std.text.len(old), std.text.len(text)) ?? ""
+            "${before}${new}${after}"
+        },
+        .Err(_) => text,
+    }
+}
+
+fn tool_edit(root: str, args: std.json.Value) -> str needs { std.sys.Fs } {
+    let vp = vstr(args, "file_path")
+    let hp = host_path(root, vp)
+    let old = vstr(args, "old_string")
+    let new = vstr(args, "new_string")
+    let all = vbool(args, "replace_all")
+    let read_hp: Option<str> = try std.sys.Fs.read_text(hp)
+    let text = match read_hp {
+        .Some(t) => t,
+        .None => return "Error: File '${vp}' not found",
+    }
+    let n = if old == "" { 0 } else { std.text.count(text, old) }
+    if n == 0 { return "Error: old_string not found in '${vp}'" }
+    if n > 1 && !all { return "Error: old_string is not unique in '${vp}' (${n} occurrences); set replace_all to true or use a more specific string" }
+    let updated = if all { std.text.replace(text, old, new) } else { replace_first(text, old, new) }
+    match try std.sys.write_text(hp, updated) {
+        .Ok(_) => "Successfully replaced ${if all { n } else { 1 }} instance(s) of the string in '${vp}'",
+        .Err(_) => "Error: could not write ${vp}",
+    }
+}
+
+fn tool_delete(root: str, args: std.json.Value) -> str needs { std.sys.Fs } {
+    let vp = vstr(args, "file_path")
+    let hp = host_path(root, vp)
+    match try std.sys.Fs.remove(hp) {
+        .Ok(_) => "Deleted ${vp}",
+        .Err(_) => "Error: could not delete ${vp}",
+    }
+}
+
+fn glob_match(pattern: str, path: str) -> bool {
+    let p: [u8] = pattern
+    let s: [u8] = path
+    gm(p, 0, s, 0)
+}
+
+fn gm(p: [u8], pi0: u64, s: [u8], si0: u64) -> bool {
+    let pi = pi0
+    let si = si0
+    while pi < p.len() {
+        let c = p[pi]
+        if c == 42 {
+            let double = pi + 1 < p.len() && p[pi + 1] == 42
+            if double {
+                let next = pi + 2
+                if next < p.len() && p[next] == 47 {
+                    if gm(p, next + 1, s, si) { return true }
+                }
+                let k = si
+                while k <= s.len() {
+                    if gm(p, next, s, k) { return true }
+                    k += 1
+                }
+                return false
+            }
+            let k = si
+            while true {
+                if gm(p, pi + 1, s, k) { return true }
+                if k >= s.len() || s[k] == 47 { return false }
+                k += 1
+            }
+        }
+        if si >= s.len() { return false }
+        if c == 63 {
+            if s[si] == 47 { return false }
+            pi += 1
+            si += 1
+            continue
+        }
+        if c == 91 {
+            let close = pi + 1
+            while close < p.len() && p[close] != 93 { close += 1 }
+            if close >= p.len() { return false }
+            let ok = false
+            let k = pi + 1
+            while k < close {
+                if k + 2 < close && p[k + 1] == 45 {
+                    if s[si] >= p[k] && s[si] <= p[k + 2] { ok = true }
+                    k += 3
+                } else {
+                    if s[si] == p[k] { ok = true }
+                    k += 1
+                }
+            }
+            if !ok || s[si] == 47 { return false }
+            pi = close + 1
+            si += 1
+            continue
+        }
+        if c != s[si] { return false }
+        pi += 1
+        si += 1
+    }
+    si == s.len()
+}
+
+fn glob_hits(root: str, pattern: str, base_v: str) -> Vec<str> needs { std.sys.Fs } {
+    let base_h = host_path(root, base_v)
+    let base_trim = std.text.strip_suffix(base_h, "/") ?? base_h
+    let entries = match try std.fs_ops.walk_dir(base_h) {
+        .Ok(e) => e,
+        .Err(_) => [],
+    }
+    let pat = std.text.strip_prefix(pattern, "/") ?? pattern
+    let anchored = std.text.starts_with(pattern, "/")
+    let any_depth = !std.text.contains(pat, "/")
+    let hits: Vec<str> = []
+    for e in entries {
+        if e.is_dir { continue }
+        let rel = std.text.strip_prefix(e.path, "${base_trim}/") ?? e.path
+        let name = std.path.file_name(rel) ?? rel
+        let ok = if any_depth && !anchored { glob_match(pat, name) } else { glob_match(pat, rel) }
+        if ok { hits.push(virt_path(root, e.path)) }
+    }
+    sorted_strings(hits)
+}
+
+fn tool_glob(root: str, args: std.json.Value) -> str needs { std.sys.Fs } {
+    let pattern = vstr(args, "pattern")
+    let base = vstr_or(args, "path", "/")
+    let hits = glob_hits(root, pattern, base)
+    if hits.len() == 0 { return "No files found" }
+    py_list(hits)
+}
+
+fn tool_grep(root: str, args: std.json.Value) -> str needs { std.sys.Fs } {
+    let pattern = vstr(args, "pattern")
+    let base_v = vstr_or(args, "path", "/")
+    let mode = vstr_or(args, "output_mode", "files_with_matches")
+    let filter = vstr_or(args, "glob", "")
+    let ignore_case = vbool(args, "ignore_case")
+    let base_h = host_path(root, base_v)
+    let files: Vec<str> = []
+    if !is_dir(base_h) {
+        files.push(base_h)
+    } else {
+        let entries = match try std.fs_ops.walk_dir(base_h) {
+            .Ok(e) => e,
+            .Err(_) => [],
+        }
+        for e in entries {
+            if !e.is_dir { files.push(e.path.clone()) }
+        }
+    }
+    files = sorted_strings(files)
+    let needle = if ignore_case { std.text.lower(pattern) } else { pattern }
+    let out: Vec<str> = []
+    for f in files {
+        let v = virt_path(root, f)
+        if filter != "" {
+            let name = std.path.file_name(f) ?? f
+            let rel = std.text.strip_prefix(v, "/") ?? v
+            let ok = if std.text.contains(filter, "/") { glob_match(filter, rel) } else { glob_match(filter, name) }
+            if !ok { continue }
+        }
+        let read_f: Option<str> = try std.sys.Fs.read_text(f)
+        let text = match read_f {
+            .Some(t) => t,
+            .None => continue,
+        }
+        let lines: Vec<str> = std.text.lines(text)
+        let matched: Vec<str> = []
+        let count: u64 = 0
+        for i in 0..lines.len() {
+            let line = lines[i]
+            let hay = if ignore_case { std.text.lower(line) } else { line.clone() }
+            if std.text.contains(hay, needle) {
+                count += 1
+                matched.push("  ${i + 1}: ${line}")
+            }
+        }
+        if count == 0 { continue }
+        match mode {
+            "content" => {
+                out.push("${v}:")
+                for m in matched { out.push(m.clone()) }
+            },
+            "count" => out.push("${v}: ${count}"),
+            _ => out.push(v),
+        }
+    }
+    if out.len() == 0 { return "No matches found" }
+    std.text.join(out, "\n")
+}
+
+fn tool_todos(args: std.json.Value, mut st: State) -> str {
+    let todos = match args.get_view("todos") {
+        .Some(t) => t.encode(),
+        .None => "[]",
+    }
+    let parsed = match try std.json.Value.parse(todos) {
+        .Ok(v) => v,
+        .Err(_) => return "Error: bad todos",
+    }
+    let items: Vec<str> = []
+    for i in 0..parsed.len() {
+        let t = match parsed.at_view(i) { .Some(x) => x, .None => continue }
+        items.push("{'content': ${py_repr(vstr(t, "content"))}, 'status': ${py_repr(vstr(t, "status"))}}")
+    }
+    st.todos = todos
+    "Updated todo list to [${std.text.join(items, ", ")}]"
+}
+
+fn run_tool(root: str, name: str, args_text: str, mut st: State) -> str needs { std.sys.Fs } {
+    let args = match try std.json.Value.parse(args_text) {
+        .Ok(a) => a,
+        .Err(_) => return "Error: bad arguments",
+    }
+    match name {
+        "ls" => tool_ls(root, args),
+        "read_file" => tool_read(root, args),
+        "write_file" => tool_write(root, args),
+        "edit_file" => tool_edit(root, args),
+        "delete" => tool_delete(root, args),
+        "glob" => tool_glob(root, args),
+        "grep" => tool_grep(root, args),
+        "write_todos" => tool_todos(args, mut st),
+        _ => "Error: unknown tool ${name}",
+    }
+}
