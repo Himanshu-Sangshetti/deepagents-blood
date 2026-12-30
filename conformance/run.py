@@ -119,11 +119,14 @@ def main() -> int:
     results = run_pytest(args.targets, verbose=bool(args.targets))
     now = {test: results.get(test, "fail") for test in board if not args.targets or test in results}
     regressed = [test for test, status in now.items() if board[test] == "pass" and status != "pass"]
+    flaky = []
     if regressed and not args.targets:
         # One retry, alone, so a timing-sensitive test on a busy machine does not block the queue.
-        retry = run_pytest(regressed)
-        now.update({test: retry.get(test, "fail") for test in regressed})
-        regressed = [test for test in regressed if now[test] != "pass"]
+        failed = list(regressed)
+        retry = run_pytest(failed)
+        now.update({test: retry.get(test, "fail") for test in failed})
+        flaky = [test for test in failed if now[test] == "pass"]
+        regressed = [test for test in failed if now[test] != "pass"]
     gained = [test for test, status in now.items() if status == "pass" and board[test] != "pass"]
     if args.record:
         for test, status in now.items():
@@ -132,6 +135,8 @@ def main() -> int:
         save(board)
     before = passed(flat(load())) if not args.record else passed(board) - len(gained)
     print(f"Scoreboard: {before} -> {before + len(gained) - len(regressed)} of {len(board)}")
+    for test in flaky:
+        print(f"FLAKY {test}")
     for test in regressed:
         print(f"REGRESSED {test}")
     if gained and not args.record and not args.targets:
