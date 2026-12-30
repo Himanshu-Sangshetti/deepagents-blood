@@ -9,6 +9,7 @@ import asyncio
 import atexit
 import builtins
 import contextlib
+import inspect
 import json
 import os
 import queue
@@ -100,11 +101,27 @@ def _send(process: subprocess.Popen[bytes], frame: bytes) -> None:
     process.stdin.flush()
 
 
+class ProtocolError(RuntimeError):
+    """The peer did not return an RPC frame."""
+
+
 def _read(process: subprocess.Popen[bytes]) -> dict[str, Any]:
     line = process.stdout.readline()
     if not line:
-        raise RuntimeError(f"Blood exited with {process.wait()}")
-    return json.loads(line)
+        raise ProtocolError("Blood closed its output before answering")
+    try:
+        reply = json.loads(line)
+    except ValueError as error:
+        raise ProtocolError("Invalid RPC JSON") from error
+    match reply:
+        case {"result": _} if len(reply) == 1:
+            return reply
+        case {"error": {"type": str(), "message": str()}} if len(reply) == 1:
+            return reply
+        case {"callback": str(), "params": _} if len(reply) == 2:
+            return reply
+        case _:
+            raise ProtocolError("Invalid RPC frame")
 
 
 def _value(reply: dict[str, Any], host: Host) -> Any:
@@ -127,6 +144,8 @@ def _converse(process: subprocess.Popen[bytes], frame: bytes, host: Host) -> dic
     while "callback" in (reply := _read(process)):
         try:
             answer = _encode({"result": host.operations[reply["callback"]](reply["params"], handler)})
+        except ProtocolError:
+            raise
         except Exception as error:  # noqa: BLE001  # Blood decides what an error in a callback means.
             answer = _encode(host.failure(error))
         _send(process, answer)
@@ -137,14 +156,16 @@ async def _aconverse(process: subprocess.Popen[bytes], frame: bytes, host: Host)
     async def handler(request: Any) -> Any:
         return _value(await _aconverse(process, _encode({"next": request}), host), host)
 
-    _send(process, frame)
+    await asyncio.to_thread(_send, process, frame)
     while "callback" in (reply := await asyncio.to_thread(_read, process)):
         try:
             result: Any | Awaitable[Any] = host.operations[reply["callback"]](reply["params"], handler)
-            answer = _encode({"result": await result if asyncio.iscoroutine(result) else result})
+            answer = _encode({"result": await result if inspect.isawaitable(result) else result})
+        except ProtocolError:
+            raise
         except Exception as error:  # noqa: BLE001
             answer = _encode(host.failure(error))
-        _send(process, answer)
+        await asyncio.to_thread(_send, process, answer)
     return reply
 
 
