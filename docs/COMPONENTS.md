@@ -13,16 +13,16 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 
 | part | status | notes |
 |---|---|---|
-| Model and tool loop | partial | `src/agent/loop.blood`; no middleware, no message types |
+| Model and tool loop | partial | `src/langchain`: `create_agent`'s graph, its model node and tool node, with LangChain's error texts; no structured output. `src/agent/loop.blood` still drives `deepagents run` |
 | OpenAI-compatible chat model | partial | `src/agent/wire.blood`; fake key only, no retries, timeouts or errors |
 | Anthropic chat model | to do | |
 | Model replay layer | to do | for tests and benchmarks |
-| State, reducers, message merging | to do | |
+| State, reducers, message merging | ported | `src/langchain/state.blood`, `reducers.blood`: LangGraph's channels, `add_messages` and the delta reducer; checkpoints are not kept |
 | Checkpoints and resume | to do | `bsqlite` for the durable one |
 | Interrupts for human approval | to do | |
 | Streaming of steps and tokens | to do | |
-| Middleware hooks | to do | needed by almost everything below |
-| Host callbacks over RPC | to do | lets upstream's Python fake models and tools drive Blood |
+| Middleware hooks | ported | the six hooks, `jump_to`, middleware tools and state; Blood middleware is a `Middleware` layer |
+| Host callbacks over RPC | ported | `src/rpc/host.blood`, `host_layers.blood`: Python models, tools, middleware and reducers answer the runtime's services; `conformance/shim/deepagents/_agent.py` marshals |
 | Python text, time and value semantics | ported | `src/py` |
 
 ## Backends
@@ -45,18 +45,19 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 
 | upstream module | lines | status | notes |
 |---|---|---|---|
-| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | to do | |
+| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context. `create_deep_agent` refuses `subagents`, `skills`, `memory`, `permissions`, `backend`, `interrupt_on`, `response_format`, `checkpointer` and model names. No `stream`, `get_state` or graph introspection |
 | `_models.py` | 212 | to do | |
 | `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | partial | the tools run in `src/agent/tools.blood`. The permission rules and approval predicates are ported in `src/middleware`, but no tool or graph uses them yet; gaps below. No eviction |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | to do | |
 | `middleware/_video.py`, `unsupported_content.py` | 619 | to do | |
 | `middleware/subagents.py` | 1191 | partial | parallel `task` calls in the loop; one built-in subagent type |
-| `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | to do | |
+| `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `_parent_notifier.py` is in the stack and passes through; it only reports on the async path of an Agent Server run |
 | `middleware/summarization.py` | 2715 | to do | |
 | `middleware/skills.py`, `_skill_tools.py` | 1790 | to do | |
 | `middleware/memory.py` | 434 | to do | |
 | `middleware/rubric.py` | 1439 | to do | |
-| `middleware/patch_tool_calls.py`, `_tool_disclosure.py`, `_tool_exclusion.py`, `_prompt_caching.py` | 592 | to do | |
+| `middleware/patch_tool_calls.py` | 52 | ported | `src/middleware/patch_tool_calls.blood` |
+| `middleware/_tool_disclosure.py`, `_tool_exclusion.py`, `_prompt_caching.py` | 540 | to do | |
 | `middleware/_state.py`, `_utils.py` | 134 | to do | |
 
 Gaps in the permission rules:
@@ -172,6 +173,9 @@ because the replaced name can belong to another file:
   backend's `read`, `edit`, `write` and any `grep` that reaches it. Upstream allows these. `delete` still removes it
 - a namespace component that holds one raises `UnicodeEncodeError`, a `ValueError`, with other text than upstream's
 - command output that a sandbox decoded with `surrogateescape` raises `UnicodeEncodeError`, after the command has run
+
+`test_messages_reducer.py` builds a `StateGraph` of LangGraph's own and never calls the SDK, so its 6 tests stay
+`vacuous`. `src/langchain/state_tests.blood` checks the same message ids and removals on Blood's reducer.
 
 ## Phase 2
 
