@@ -1,0 +1,98 @@
+/// Harness profiles at run time: the prompt they give a stack, and how one is layered on another.
+namespace deepagents.profiles
+
+/// `HarnessProfileConfig.to_harness_profile`. A config has no extra middleware to carry over.
+fn runtime_profile(config: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    check_exclusions(members(deepagents.py.field(config, "excluded_middleware")) ?? [], true)?
+    let out = std.json.object()
+    for key in config_fields() { out.push(key, deepagents.py.field(config, key)) }
+    out.push("extra_middleware", deepagents.py.list([]))
+    out.finish()
+}
+
+fn apply_prompt(profile: std.json.Value, base: str) -> str {
+    let prompt = deepagents.py.str_or(profile, "base_system_prompt", base)
+    let .Some(suffix) = deepagents.py.opt_str(profile, "system_prompt_suffix") else { return prompt }
+    if prompt.is_empty() { suffix } else { "$prompt\n\n$suffix" }
+}
+
+/// `base` with what `patch` sets on top, key by key. Null means unset.
+fn overlay(base: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    if patch.is_null() { return base.clone() }
+    let out = std.json.object()
+    if base is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let replacement = deepagents.py.field(patch, keys[i])
+            if replacement.is_null() { out.push(keys[i], values[i]) }
+            else { out.push(keys[i], replacement) }
+        }
+    }
+    if patch is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if base.get_view(keys[i]).is_none() { out.push(keys[i], values[i]) }
+        }
+    }
+    out.finish()
+}
+
+fn union_entries(base: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    let seen: std.Set<str> = std.Set.new()
+    for source in [base.clone(), patch.clone()] {
+        for entry in members(source) ?? [] {
+            if seen.insert(entry.encode()) { out.push(entry.clone()) }
+        }
+    }
+    deepagents.py.list(move out)
+}
+
+/// Extra middleware is Python's: a sequence of instances, or a factory of one. It crosses as a handle that says which it
+/// is, and whether it is truthy.
+fn is_factory(extra: std.json.Value) -> bool { deepagents.py.bool_or(extra, "callable", false) }
+
+fn has_extra(extra: std.json.Value) -> bool { deepagents.py.bool_or(extra, "filled", false) }
+
+/// One of the two handles, or `{"merge": [base, patch]}`: a factory that resolves both each time it is called.
+fn merge_extra(base: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    if !has_extra(patch) { return base.clone() }
+    if !has_extra(base) { return patch.clone() }
+    let plan = std.json.object()
+    plan.push("merge", deepagents.py.list([base.clone(), patch.clone()]))
+    plan.finish()
+}
+
+/// An instance and its exact class, both by handle.
+@derive(Copy)
+struct Instance { id: i64, class: i64 }
+
+/// Which instances run, in order. An override takes the place of the first instance of its class, and later ones of that
+/// class are dropped.
+fn merge_instances(base: Vec<Instance>, patch: Vec<Instance>) -> Vec<i64> {
+    let replacements: Map<i64, i64> = Map.new()
+    for m in patch { replacements.insert(m.class, m.id) }
+    let replaced: std.Set<i64> = std.Set.new()
+    let out: Vec<i64> = []
+    for m in base {
+        if replacements.lookup(m.class) is .Some(id) {
+            if replaced.insert(m.class) { out.push(id) }
+        } else { out.push(m.id) }
+    }
+    for m in patch { if !replaced.contains(m.class) { out.push(m.id) } }
+    out
+}
+
+fn merge_profiles(base: std.json.Value, patch: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    for key in ["base_system_prompt", "system_prompt_suffix"] {
+        let v = deepagents.py.field(patch, key)
+        out.push(key, if v.is_null() { deepagents.py.field(base, key) } else { v })
+    }
+    for key in ["tool_description_overrides", "general_purpose_subagent"] {
+        out.push(key, overlay(deepagents.py.field(base, key), deepagents.py.field(patch, key)))
+    }
+    for key in ["excluded_tools", "excluded_middleware"] {
+        out.push(key, union_entries(deepagents.py.field(base, key), deepagents.py.field(patch, key)))
+    }
+    out.push("extra_middleware", merge_extra(deepagents.py.field(base, "extra_middleware"), deepagents.py.field(patch, "extra_middleware")))
+    out.finish()
+}

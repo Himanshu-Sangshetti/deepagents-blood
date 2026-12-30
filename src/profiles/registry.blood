@@ -1,0 +1,98 @@
+/// The harness profiles registered so far, by `provider` or `provider:model`, and which one a model gets.
+namespace deepagents.profiles
+
+pub shareable service HarnessRegistry {
+    fn read(key: str) -> Option<std.json.Value>;
+    fn write(key: str, profile: std.json.Value);
+    fn keys() -> Vec<str>;
+}
+
+/// Holds the registry in memory for as long as `profiles` lives.
+pub layer HarnessRegistry.Memory(move profiles: std.sync.Shared<std.sync.Mutex<Map<str, std.json.Value>>>): HarnessRegistry {
+    fn read(key: str) -> Option<std.json.Value> {
+        std.sync.Shared.with_mutex(profiles) { mut m => m.lookup(key) }
+    }
+    fn write(key: str, profile: std.json.Value) {
+        std.sync.Shared.with_mutex(profiles) { mut m => m.insert(key.clone(), profile.clone()) }
+    }
+    fn keys() -> Vec<str> {
+        std.sync.Shared.with_mutex(profiles) { mut m => m.keys_view().to_vec() }
+    }
+}
+
+/// A profile, null when there is none, and what to log about how it was found.
+struct Found {
+    profile: std.json.Value
+    logs: Vec<str>
+}
+
+fn quiet(profile: Option<std.json.Value>) -> Found { Found { profile: profile.clone() ?? .Null, logs: [] } }
+
+/// Stores a profile or config under `key`, on top of what is there. Answers what is stored now.
+fn register(key: str, profile: std.json.Value) -> Found needs { HarnessRegistry } fails { deepagents.py.Raise } {
+    validate_profile_key(key)?
+    let runtime = if profile.get_view("extra_middleware").is_none() { runtime_profile(profile)? } else { profile.clone() }
+    let stored = match HarnessRegistry.read(key) {
+        .None => quiet(.Some(runtime)),
+        .Some(existing) => Found {
+            profile: merge_profiles(existing, runtime),
+            logs: ["Merging HarnessProfile under ${deepagents.py.repr(key)} on top of existing registration; set and middleware fields union, scalar fields prefer the new value."],
+        },
+    }
+    HarnessRegistry.write(key, stored.profile)
+    stored
+}
+
+/// Whether anything was registered besides the keys that came with the SDK and its plugins.
+fn has_custom(bootstrap: Vec<str>) -> bool needs { HarnessRegistry } {
+    HarnessRegistry.keys().any({ k => !bootstrap.contains(k) })
+}
+
+/// The profile for a model spec: the exact one on top of its provider's, or whichever of the two exists.
+fn lookup(spec: str) -> Found needs { HarnessRegistry } {
+    if spec.is_empty() { return quiet(.None) }
+    let .Some((provider, model)) = deepagents.py.partition(spec, ":") else { return quiet(HarnessRegistry.read(spec)) }
+    if provider.is_empty() || model.is_empty() { return quiet(.None) }
+    let exact = HarnessRegistry.read(spec)
+    let .Some(base) = HarnessRegistry.read(provider) else { return quiet(exact) }
+    if exact is .Some(e) { return quiet(.Some(merge_profiles(base, e))) }
+    Found { profile: base, logs: ["No exact HarnessProfile for ${deepagents.py.repr(spec)}; using provider ${deepagents.py.repr(provider)} profile."] }
+}
+
+/// The empty profile, for a model nothing matches.
+fn miss(subject: str) -> Found {
+    Found { profile: std.json.object().finish(), logs: ["No harness profile matched $subject; using defaults. If you registered a profile for this model, ensure the key matches the model's resolved provider and identifier."] }
+}
+
+fn for_spec(spec: str) -> Found needs { HarnessRegistry } {
+    let hit = lookup(spec)
+    if hit.profile.is_null() { miss("spec ${deepagents.py.repr(spec)}") } else { hit }
+}
+
+fn repr_opt(s: Option<str>) -> str {
+    match s { .Some(v) => deepagents.py.repr(v), .None => "None" }
+}
+
+/// The profile for a model built elsewhere, by what it says about itself. Both exact keys come before any fallback, and
+/// a known provider is the only fallback.
+fn for_built_model(provider: Option<str>, identifier: Option<str>, type_name: str) -> Found needs { HarnessRegistry } {
+    let candidates: Vec<str> = []
+    if provider is .Some(p) && identifier is .Some(id) && !p.is_empty() && !id.is_empty() { candidates.push("$p:$id") }
+    if identifier is .Some(id) && id.contains(":") { candidates.push(id.clone()) }
+    let details = "(identifier=${repr_opt(identifier)}, provider=${repr_opt(provider)})"
+    for key in candidates {
+        if HarnessRegistry.read(key).is_none() { continue }
+        let hit = lookup(key)
+        if hit.profile.is_null() { continue }
+        hit.logs.push("Using exact HarnessProfile ${deepagents.py.repr(key)} for pre-built model $details.")
+        return hit
+    }
+    let fallback: Vec<str> = match provider { .Some(p) => [p.clone()], .None => candidates }
+    for key in fallback {
+        let hit = lookup(key)
+        if hit.profile.is_null() { continue }
+        hit.logs.push("No exact HarnessProfile for pre-built model $details; using provider defaults.")
+        return hit
+    }
+    miss("pre-built model $type_name $details")
+}

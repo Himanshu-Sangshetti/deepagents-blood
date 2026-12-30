@@ -1,0 +1,66 @@
+/// `profiles.harness.*` over RPC.
+namespace deepagents.profiles
+
+fn reply(found: Found) -> std.json.Value {
+    let out = std.json.object()
+    out.push("profile", found.profile)
+    out.push("logs", deepagents.py.texts(found.logs))
+    out.finish()
+}
+
+fn instances_param(p: deepagents.py.Params, key: str) -> Vec<Instance> {
+    p.items(key).map({ x => Instance { id: deepagents.py.i64_or(x, "id", 0), class: deepagents.py.i64_or(x, "class", 0) } })
+}
+
+fn registry_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { HarnessRegistry } fails { deepagents.py.Raise } {
+    match name {
+        "register" => reply(register(p.text("key"), p.raw("profile"))?),
+        "get" => reply(lookup(p.text("spec"))),
+        "has_any" => deepagents.py.flag(has_custom(p.texts("bootstrap"))),
+        "for_model" => match p.opt_text("spec") {
+            .Some(spec) => reply(for_spec(spec)),
+            .None if !p.flag("inspected") => {
+                let ask = std.json.object()
+                ask.push("inspect", .Bool(true))
+                ask.finish()
+            },
+            .None => reply(for_built_model(p.opt_text("provider"), p.opt_text("identifier"), p.text("model_type"))),
+        },
+        _ => fail deepagents.py.Raise.not_ported("profiles.harness.$name"),
+    }
+}
+
+/// The client holds the profiles between calls, because each call may reach another process.
+fn registry_param(p: deepagents.py.Params) -> Map<str, std.json.Value> {
+    let out: Map<str, std.json.Value> = Map.new()
+    if p.raw("registry") is .Object { keys, values } {
+        for i in 0..keys.len() { out.insert(keys[i].clone(), values[i].clone()) }
+    }
+    out
+}
+
+pub fn harness_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        "validate_key" => { validate_profile_key(p.text("key"))?; .Null },
+        "check_exclusions" => { check_exclusions(p.items("entries"), p.flag("runtime"))?; .Null },
+        "subagent_parse" => parse_subagent(p.raw("data"))?,
+        "subagent_dump" => set_fields(p.raw("data"), subagent_fields()),
+        "config_parse" => parse_config(p.raw("data"), p.items("tool_keys"))?,
+        "config_dump" => dump_config(p.raw("data"), p.items("tool_keys"))?,
+        "config_export" => export_config(p.raw("data"), p.items("tool_keys"))?,
+        "runtime" => runtime_profile(p.raw("data"))?,
+        "prompt" => deepagents.py.text(apply_prompt(p.raw("profile"), p.text("base"))),
+        "merge" => merge_profiles(p.raw("base"), p.raw("patch")),
+        "merge_extra" => merge_extra(p.raw("base"), p.raw("patch")),
+        "merge_instances" => {
+            deepagents.py.list(merge_instances(instances_param(p, "base"), instances_param(p, "patch")).map({ id => deepagents.py.int(id) }))
+        },
+        "is_factory" => deepagents.py.flag(is_factory(p.raw("extra"))),
+        "summarization_name" => deepagents.py.text(if p.flag("is_base") { "SummarizationMiddleware" } else { p.text("class_name") }),
+        _ => {
+            let profiles = std.sync.Shared.new_mutex(registry_param(p))
+            defer std.sync.Shared.release_mutex(move profiles)
+            provide { HarnessRegistry.Memory(profiles.share()) } { registry_rpc(name, p)? }
+        },
+    }
+}

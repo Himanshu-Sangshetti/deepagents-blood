@@ -1,0 +1,42 @@
+/// Python values as the profiles see them. What JSON cannot carry crosses as an object tagged `__host__`, with its type
+/// name, its `repr`, its `__name__` and `serialized_name` when it has them, and its items when it is a tuple or set.
+namespace deepagents.profiles
+
+fn is_host(v: std.json.Value) -> bool { v.get_view("__host__").is_some() }
+
+fn is_mapping(v: std.json.Value) -> bool { v.is_object() && !is_host(v) }
+
+/// `type(x).__name__`.
+fn type_of(v: std.json.Value) -> str {
+    if is_host(v) { deepagents.py.str_or(v, "type", "object") } else { deepagents.py.type_name(v) }
+}
+
+/// `repr(x)`.
+fn repr_of(v: std.json.Value) -> str {
+    if is_host(v) { return deepagents.py.str_or(v, "repr", "") }
+    match v {
+        .Null => "None",
+        .Bool(b) => if b { "True" } else { "False" },
+        .Number(n) => n.text.clone(),
+        .Str(s) => deepagents.py.repr(s),
+        .List(_) => {
+            let parts: Vec<str> = []
+            for i in 0..v.len() { if v.at_view(i) is .Some(x) { parts.push(repr_of(x)) } }
+            "[${std.text.join(parts, ", ")}]"
+        },
+        .Object { keys, values } => {
+            let parts: Vec<str> = []
+            for i in 0..keys.len() { parts.push("${deepagents.py.repr(keys[i])}: ${repr_of(values[i])}") }
+            "{${std.text.join(parts, ", ")}}"
+        },
+    }
+}
+
+/// The members of a list, tuple or set; `.None` for anything else.
+fn members(v: std.json.Value) -> Option<Vec<std.json.Value>> {
+    let items = if is_host(v) { deepagents.py.field(v, "items") } else { v.clone() }
+    if !items.is_array() { return .None }
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.len() { if items.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    .Some(out)
+}

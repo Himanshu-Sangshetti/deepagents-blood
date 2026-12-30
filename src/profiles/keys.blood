@@ -1,0 +1,27 @@
+namespace deepagents.profiles
+
+fn padded(s: str) -> bool {
+    let last = false
+    let first = true
+    for c in s.chars() {
+        last = deepagents.py.is_space(c)
+        if first && last { return true }
+        first = false
+    }
+    last
+}
+
+pub fn validate_profile_key(key: str) fails { deepagents.py.Raise } {
+    if key.is_empty() { fail deepagents.py.Raise.value_error("Profile key must be a non-empty string.") }
+    if padded(key) {
+        fail deepagents.py.Raise.value_error("Profile key ${deepagents.py.repr(key)} has leading or trailing whitespace; expected 'provider' or 'provider:model'.")
+    }
+    if deepagents.py.partition(key, ":") is .Some((provider, model)) {
+        if provider.is_empty() || model.is_empty() {
+            fail deepagents.py.Raise.value_error("Profile key ${deepagents.py.repr(key)} has an empty provider or model half; expected 'provider:model'.")
+        }
+        if padded(provider) || padded(model) {
+            fail deepagents.py.Raise.value_error("Profile key ${deepagents.py.repr(key)} has whitespace adjacent to ':'; expected 'provider:model' with no spaces around the first ':'.")
+        }
+    }
+}

@@ -1,0 +1,173 @@
+/// What upstream's tests leave open: exact error text, values JSON cannot carry, and the registry by itself.
+namespace deepagents.profiles
+
+fn json(s: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(s)? }
+
+/// The error as Python prints it, or "ok".
+fn outcome(r: Result<std.json.Value, deepagents.py.Raise>) -> str {
+    match r { .Ok(_) => "ok", .Err(e) => "${e.kind}: ${e.message}" }
+}
+
+fn parsed(s: str) -> str fails { std.json.Bad } {
+    let data = json(s)?
+    outcome(try parse_config(data, []))
+}
+
+fn key_error(key: str) -> str {
+    try { validate_profile_key(key)?; "ok" } catch { deepagents.py.Raise { message, .. } => message }
+}
+
+fn exclusion_error(entries: str, runtime: bool) -> str fails { std.json.Bad } {
+    let list = members(json(entries)?) ?? []
+    try { check_exclusions(list, runtime)?; "ok" } catch { deepagents.py.Raise { kind, message, .. } => "$kind: $message" }
+}
+
+fn empty_registry() -> std.sync.Shared<std.sync.Mutex<Map<str, std.json.Value>>> { std.sync.Shared.new_mutex(Map.new()) }
+
+fn suffix(text: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push("system_prompt_suffix", deepagents.py.text(text))
+    out.finish()
+}
+
+fn suffix_of(found: Found) -> str { deepagents.py.str_or(found.profile, "system_prompt_suffix", "-") }
+
+test "a key needs a provider and a model without space around them" {
+    for key in ["openai", "a::", "a:b:", "a:b :c", "arn:aws::x/y"] { assert key_error(key) == "ok" }
+    assert key_error("") == "Profile key must be a non-empty string."
+    assert key_error("\ta:b") == "Profile key '\\ta:b' has leading or trailing whitespace; expected 'provider' or 'provider:model'."
+    assert key_error("a:b\u{2003}").contains("has leading or trailing whitespace")
+    assert key_error("a: b") == "Profile key 'a: b' has whitespace adjacent to ':'; expected 'provider:model' with no spaces around the first ':'."
+    assert key_error("::") == "Profile key '::' has an empty provider or model half; expected 'provider:model'."
+}
+
+test "a config names the Python type and repr of what it refuses" {
+    let tuple = "{\"__host__\":1,\"type\":\"tuple\",\"repr\":\"('a',)\",\"items\":[\"a\"]}"
+    assert parsed("{\"base_system_prompt\":$tuple}")? == "TypeError: `base_system_prompt` must be str or None, got tuple"
+    assert parsed("{\"tool_description_overrides\":$tuple}")? == "TypeError: `tool_description_overrides` must be a mapping, got tuple"
+    assert parsed("{\"excluded_tools\":$tuple}")? == "ok"
+    assert parsed("{\"excluded_tools\":\"abc\"}")? == "TypeError: `excluded_tools` must be a list/set of strings, got str"
+    assert parsed("{\"excluded_tools\":[[null,true,1.5,\"it's\",{\"k\":[]}]]}")?
+        == "TypeError: `excluded_tools` entries must be strings, got list ([None, True, 1.5, \"it's\", {'k': []}])"
+    assert parsed("{\"general_purpose_subagent\":[]}")? == "TypeError: `general_purpose_subagent` must be a mapping, got list"
+    assert parsed("{\"general_purpose_subagent\":{\"enabled\":0}}")? == "TypeError: `enabled` must be bool or None, got int"
+}
+
+test "unknown keys are sorted and reported before anything else" {
+    assert parsed("{\"z\":1,\"base_system_prompt\":2,\"extra_middleware\":[]}")?
+        == "TypeError: Unknown keys in HarnessProfileConfig dict: ['extra_middleware', 'z']"
+    assert parsed("{\"general_purpose_subagent\":{\"q\":1},\"excluded_middleware\":[\"_x\"]}")?
+        == "TypeError: Unknown keys in GeneralPurposeSubagentProfile dict: ['q']"
+}
+
+test "tool descriptions keep Python's key types in view" {
+    let tools = json("{\"1\":\"text\"}")?
+    assert outcome(try { check_tools(tools, [deepagents.py.text("1")])?; std.json.Value.Null }) == "ok"
+    assert outcome(try { check_tools(tools, [deepagents.py.int(1)])?; std.json.Value.Null })
+        == "TypeError: `tool_description_overrides` keys and values must be strings"
+}
+
+test "excluded middleware must be a public name outside the scaffolding" {
+    assert exclusion_error("[\"\u{a0}\"]", false)? == "ValueError: `excluded_middleware` entries must be non-empty, non-whitespace strings"
+    assert exclusion_error("[\"_a:b\"]", true)?.contains("(`module:Class`) entries are not currently supported, got '_a:b'.")
+    assert exclusion_error("[\"_a\"]", true)?.contains("entry '_a' cannot start with '_'")
+    let class = "{\"__host__\":1,\"type\":\"type\",\"repr\":\"<class>\",\"name\":\"FilesystemMiddleware\",\"class\":true}"
+    let all = "[\"SubAgentMiddleware\",$class,\"FilesystemMiddleware\",$class]"
+    assert exclusion_error(all, true)?.contains("cannot be excluded: 'FilesystemMiddleware' (string), 'SubAgentMiddleware' (string), FilesystemMiddleware (back")
+    assert exclusion_error("[$class]", false)? == "TypeError: `excluded_middleware` entries must be strings, got type (<class>)"
+    assert exclusion_error("[{\"__host__\":1,\"name\":\"FilesystemMiddleware\",\"class\":false}]", true)? == "ok"
+}
+
+test "a dumped config is sorted by code point and drops what is unset" {
+    let out = dump_config(json("{\"base_system_prompt\":null,\"system_prompt_suffix\":\"\",\"tool_description_overrides\":{},\"excluded_tools\":[\"é\",\"b\",\"Z\"],\"excluded_middleware\":[],\"general_purpose_subagent\":{\"enabled\":null}}")?, [])?
+    assert out.encode() == json("{\"system_prompt_suffix\":\"\",\"excluded_tools\":[\"Z\",\"b\",\"é\"],\"general_purpose_subagent\":{}}")?.encode()
+}
+
+test "a runtime profile exports only what a file can hold" {
+    let factory = json("{\"extra_middleware\":{\"__host__\":1,\"callable\":true,\"filled\":false}}")?
+    assert outcome(try export_config(factory, [])).contains("cannot export `extra_middleware`")
+    let aliased = json("{\"excluded_middleware\":[{\"__host__\":1,\"name\":\"_Impl\",\"alias\":\"Public\",\"class\":true}]}")?
+    assert deepagents.py.str_list(export_config(aliased, [])?, "excluded_middleware") == ["Public"]
+    let private = json("{\"excluded_middleware\":[{\"__host__\":1,\"name\":\"Impl\",\"alias\":\"\",\"class\":true}]}")?
+    assert outcome(try export_config(private, [])).contains("`excluded_middleware` class 'Impl': it has no public")
+}
+
+test "merging lets false and empty text win but not null" {
+    let base = json("{\"base_system_prompt\":\"b\",\"system_prompt_suffix\":\"s\",\"tool_description_overrides\":{\"x\":\"1\",\"y\":\"2\"},\"general_purpose_subagent\":{\"enabled\":true,\"description\":\"d\"}}")?
+    let patch = json("{\"base_system_prompt\":\"\",\"system_prompt_suffix\":null,\"tool_description_overrides\":{\"z\":\"3\",\"x\":\"\"},\"general_purpose_subagent\":{\"enabled\":false,\"description\":null}}")?
+    let merged = merge_profiles(base, patch)
+    assert deepagents.py.opt_str(merged, "base_system_prompt") == .Some("")
+    assert deepagents.py.opt_str(merged, "system_prompt_suffix") == .Some("s")
+    assert deepagents.py.field(merged, "tool_description_overrides").encode() == json("{\"x\":\"\",\"y\":\"2\",\"z\":\"3\"}")?.encode()
+    assert deepagents.py.field(merged, "general_purpose_subagent").encode() == json("{\"enabled\":false,\"description\":\"d\"}")?.encode()
+    assert apply_prompt(merged, "ignored") == "s"
+    assert apply_prompt(base, "ignored") == "b\n\ns"
+}
+
+test "an overriding instance takes the first place of its class" {
+    let base: Vec<Instance> = [Instance { id: 1, class: 7 }, Instance { id: 2, class: 8 }, Instance { id: 3, class: 7 }]
+    let patch: Vec<Instance> = [Instance { id: 4, class: 9 }, Instance { id: 5, class: 7 }, Instance { id: 6, class: 7 }, Instance { id: 4, class: 9 }]
+    assert merge_instances(base, patch) == [6, 2, 4, 4]
+    assert merge_instances(base, []) == [1, 2, 3]
+}
+
+test "registering again layers on what is there" {
+    let profiles = empty_registry()
+    defer std.sync.Shared.release_mutex(move profiles)
+    provide { HarnessRegistry.Memory(profiles.share()) } {
+        assert !has_custom([])
+        assert register("p", json("{\"excluded_tools\":[\"a\"],\"system_prompt_suffix\":\"one\"}")?)?.logs.is_empty()
+        let again = register("p", json("{\"excluded_tools\":[\"b\",\"a\"]}")?)?
+        assert again.logs == ["Merging HarnessProfile under 'p' on top of existing registration; set and middleware fields union, scalar fields prefer the new value."]
+        let now = lookup("p")
+        assert suffix_of(now) == "one" && deepagents.py.str_list(now.profile, "excluded_tools") == ["a", "b"]
+        assert has_custom([]) && !has_custom(["p", "q"])
+    }
+}
+
+test "a refused registration leaves the registry alone" {
+    let profiles = empty_registry()
+    defer std.sync.Shared.release_mutex(move profiles)
+    provide { HarnessRegistry.Memory(profiles.share()) } {
+        let bad_key: Result<Found, deepagents.py.Raise> = try register("p:", suffix("x"))
+        let bad_profile: Result<Found, deepagents.py.Raise> = try register("p", json("{\"excluded_middleware\":[\"_x\"]}")?)
+        assert bad_key.is_err() && bad_profile.is_err()
+        assert HarnessRegistry.keys().is_empty()
+    }
+}
+
+test "a spec finds its exact profile on top of its provider's" {
+    let profiles = empty_registry()
+    defer std.sync.Shared.release_mutex(move profiles)
+    provide { HarnessRegistry.Memory(profiles.share()) } {
+        register("p", json("{\"base_system_prompt\":\"base\",\"system_prompt_suffix\":\"provider\"}")?)?
+        register("p:m:v1", suffix("exact"))?
+        let exact = lookup("p:m:v1")
+        assert suffix_of(exact) == "exact" && deepagents.py.str_or(exact.profile, "base_system_prompt", "") == "base" && exact.logs.is_empty()
+        let other = lookup("p:m")
+        assert suffix_of(other) == "provider" && other.logs == ["No exact HarnessProfile for 'p:m'; using provider 'p' profile."]
+        for spec in ["", "p:", ":m", "m", "q:m"] { assert lookup(spec).profile.is_null() }
+        assert for_spec("q:it's").logs == ["No harness profile matched spec \"q:it's\"; using defaults. If you registered a profile for this model, ensure the key matches the model's resolved provider and identifier."]
+    }
+}
+
+test "a model built elsewhere is found by what it reports" {
+    let profiles = empty_registry()
+    defer std.sync.Shared.release_mutex(move profiles)
+    provide { HarnessRegistry.Memory(profiles.share()) } {
+        register("p", suffix("provider"))?
+        register("q:m", suffix("exact"))?
+        assert suffix_of(for_built_model(.Some("q"), .Some("m"), "Chat")) == "exact"
+        // An exact identifier beats the fallback to the reported provider.
+        assert suffix_of(for_built_model(.Some("p"), .Some("q:m"), "Chat")) == "exact"
+        assert suffix_of(for_built_model(.Some("p"), .None, "Chat")) == "provider"
+        // A known provider is the only fallback, and a bare identifier is never taken for a provider.
+        assert suffix_of(for_built_model(.Some("z"), .Some("p:x"), "Chat")) == "-"
+        assert for_built_model(.None, .Some("p"), "Chat").logs[0].contains("matched pre-built model Chat (identifier='p', provider=None); using defaults.")
+        let guessed = for_built_model(.None, .Some("p:x"), "Chat")
+        assert guessed.logs == [
+            "No exact HarnessProfile for 'p:x'; using provider 'p' profile.",
+            "No exact HarnessProfile for pre-built model (identifier='p:x', provider=None); using provider defaults.",
+        ]
+    }
+}

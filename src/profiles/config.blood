@@ -1,0 +1,196 @@
+/// Checks and conversions of harness profiles: the declarative form kept in YAML or JSON, and what construction refuses.
+namespace deepagents.profiles
+
+fn subagent_fields() -> Vec<str> { ["enabled", "description", "system_prompt"] }
+
+fn config_fields() -> Vec<str> {
+    ["base_system_prompt", "system_prompt_suffix", "tool_description_overrides", "excluded_tools", "excluded_middleware", "general_purpose_subagent"]
+}
+
+fn check_keys(data: std.json.Value, allowed: Vec<str>, name: str) fails { deepagents.py.Raise } {
+    let unknown: Vec<str> = []
+    if data is .Object { keys, .. } {
+        for i in 0..keys.len() { if !allowed.contains(keys[i]) { unknown.push(keys[i].clone()) } }
+    }
+    if !unknown.is_empty() {
+        unknown.sort()
+        fail deepagents.py.Raise.type_error("Unknown keys in $name dict: ${deepagents.py.repr_list(unknown)}")
+    }
+}
+
+/// `data[key]`, which must have the Python type `expected` or be null.
+fn typed_field(data: std.json.Value, key: str, expected: str) -> std.json.Value fails { deepagents.py.Raise } {
+    let v = deepagents.py.field(data, key)
+    if !v.is_null() && type_of(v) != expected {
+        fail deepagents.py.Raise.type_error("`$key` must be $expected or None, got ${type_of(v)}")
+    }
+    v
+}
+
+/// Drops what is unset, as a serialized profile does.
+fn set_fields(data: std.json.Value, names: Vec<str>) -> std.json.Value {
+    let out = std.json.object()
+    for key in names {
+        let v = deepagents.py.field(data, key)
+        if !v.is_null() { out.push(key, v) }
+    }
+    out.finish()
+}
+
+fn parse_subagent(data: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    check_keys(data, subagent_fields(), "GeneralPurposeSubagentProfile")?
+    typed_field(data, "enabled", "bool")?
+    typed_field(data, "description", "str")?
+    typed_field(data, "system_prompt", "str")?
+    set_fields(data, subagent_fields())
+}
+
+fn check_middleware_name(name: str) fails { deepagents.py.Raise } {
+    if deepagents.py.is_blank(name) {
+        fail deepagents.py.Raise.value_error("`excluded_middleware` entries must be non-empty, non-whitespace strings")
+    }
+    if name.contains(":") {
+        fail deepagents.py.Raise.value_error("`excluded_middleware` entries must be plain middleware names; class-path (`module:Class`) entries are not currently supported, got ${deepagents.py.repr(name)}.")
+    }
+    if name.starts_with("_") {
+        fail deepagents.py.Raise.value_error("`excluded_middleware` entry ${deepagents.py.repr(name)} cannot start with '_' (underscore-prefixed names refer to private middleware classes not part of the public exclusion surface).")
+    }
+}
+
+fn not_text(key: str, entry: std.json.Value) -> deepagents.py.Raise {
+    deepagents.py.Raise.type_error("`$key` entries must be strings, got ${type_of(entry)} (${repr_of(entry)})")
+}
+
+/// Middleware the agent cannot run without. `graph.py` owns this list upstream.
+fn is_scaffolding(name: str) -> bool { name == "FilesystemMiddleware" || name == "SubAgentMiddleware" }
+
+/// Refuses exclusions no profile may hold. Only a runtime profile may name middleware by class.
+fn check_exclusions(entries: Vec<std.json.Value>, runtime: bool) fails { deepagents.py.Raise } {
+    let violations: Vec<str> = []
+    for entry in entries {
+        let label = match entry.as_str() {
+            .Some(name) => {
+                check_middleware_name(name)?
+                if is_scaffolding(name) { "${deepagents.py.repr(name)} (string)" } else { "" }
+            },
+            .None if runtime => {
+                let name = deepagents.py.str_or(entry, "name", "")
+                if deepagents.py.bool_or(entry, "class", false) && is_scaffolding(name) { name } else { "" }
+            },
+            .None => fail not_text("excluded_middleware", entry),
+        }
+        if !label.is_empty() && !violations.contains(label) { violations.push(move label) }
+    }
+    if !violations.is_empty() {
+        violations.sort()
+        fail deepagents.py.Raise.value_error("HarnessProfile.excluded_middleware is invalid:\n  - required scaffolding cannot be excluded: ${std.text.join(violations, ", ")} (back filesystem tools, subagent dispatch, and permission enforcement — use excluded_tools for per-tool visibility or adjust profile settings instead of stripping scaffolding)")
+    }
+}
+
+/// `tool_keys` holds the keys as they were in Python, since JSON turns every key into text.
+fn check_tools(tools: std.json.Value, tool_keys: Vec<std.json.Value>) fails { deepagents.py.Raise } {
+    if tools.is_null() { return }
+    if !is_mapping(tools) {
+        fail deepagents.py.Raise.type_error("`tool_description_overrides` must be a mapping, got ${type_of(tools)}")
+    }
+    let ok = tool_keys.all({ k => k.is_str() })
+    if tools is .Object { values, .. } {
+        for i in 0..values.len() { if !values[i].is_str() { ok = false } }
+    }
+    if !ok { fail deepagents.py.Raise.type_error("`tool_description_overrides` keys and values must be strings") }
+}
+
+fn parse_names(data: std.json.Value, key: str) -> Vec<str> fails { deepagents.py.Raise } {
+    let raw = deepagents.py.field(data, key)
+    let out: Vec<str> = []
+    if raw.is_null() { return out }
+    let .Some(entries) = members(raw) else {
+        fail deepagents.py.Raise.type_error("`$key` must be a list/set of strings, got ${type_of(raw)}")
+    }
+    for entry in entries {
+        let .Some(name) = entry.as_str() else { fail not_text(key, entry) }
+        if !out.contains(name) { out.push(name.clone()) }
+    }
+    out
+}
+
+/// `HarnessProfileConfig.from_dict`.
+fn parse_config(data: std.json.Value, tool_keys: Vec<std.json.Value>) -> std.json.Value fails { deepagents.py.Raise } {
+    check_keys(data, config_fields(), "HarnessProfileConfig")?
+    let out = std.json.object()
+    for key in ["base_system_prompt", "system_prompt_suffix"] { out.push(key, typed_field(data, key, "str")?) }
+    let tools = deepagents.py.field(data, "tool_description_overrides")
+    check_tools(tools, tool_keys)?
+    out.push("tool_description_overrides", if tools.is_null() { std.json.object().finish() } else { tools })
+    out.push("excluded_tools", deepagents.py.texts(parse_names(data, "excluded_tools")?))
+    let middleware = deepagents.py.texts(parse_names(data, "excluded_middleware")?)
+    let sub = deepagents.py.field(data, "general_purpose_subagent")
+    if !sub.is_null() && !is_mapping(sub) {
+        fail deepagents.py.Raise.type_error("`general_purpose_subagent` must be a mapping, got ${type_of(sub)}")
+    }
+    let nested = if sub.is_null() { std.json.Value.Null } else { parse_subagent(sub)? }
+    check_exclusions(members(middleware) ?? [], false)?
+    out.push("excluded_middleware", middleware)
+    out.push("general_purpose_subagent", nested)
+    out.finish()
+}
+
+/// Text in code point order. Upstream does not check the type of tool names here, so other entries keep their place.
+fn sorted_entries(entries: Vec<std.json.Value>) -> std.json.Value {
+    let names: Vec<str> = []
+    for entry in entries { if entry.as_str() is .Some(s) { names.push(s.clone()) } }
+    if names.len() != entries.len() { return deepagents.py.list(entries.clone()) }
+    names.sort()
+    deepagents.py.texts(names)
+}
+
+/// `HarnessProfileConfig.to_dict`: what is set, and nothing else.
+fn dump_config(data: std.json.Value, tool_keys: Vec<std.json.Value>) -> std.json.Value fails { deepagents.py.Raise } {
+    let out = std.json.object()
+    for key in ["base_system_prompt", "system_prompt_suffix"] {
+        let v = deepagents.py.field(data, key)
+        if !v.is_null() { out.push(key, v) }
+    }
+    let tools = deepagents.py.field(data, "tool_description_overrides")
+    if tools.len() > 0 {
+        check_tools(tools, tool_keys)?
+        out.push("tool_description_overrides", tools)
+    }
+    for key in ["excluded_tools", "excluded_middleware"] {
+        let entries = members(deepagents.py.field(data, key)) ?? []
+        if !entries.is_empty() { out.push(key, sorted_entries(entries)) }
+    }
+    let sub = deepagents.py.field(data, "general_purpose_subagent")
+    if !sub.is_null() { out.push("general_purpose_subagent", set_fields(sub, subagent_fields())) }
+    out.finish()
+}
+
+fn serialized_name(entry: std.json.Value) -> str fails { deepagents.py.Raise } {
+    if entry.as_str() is .Some(s) { return s.clone() }
+    let alias = deepagents.py.str_or(entry, "alias", "")
+    if !alias.is_empty() { return alias }
+    let .Some(name) = deepagents.py.opt_str(entry, "name") else {
+        fail deepagents.py.Raise.of("AttributeError", "'${type_of(entry)}' object has no attribute '__name__'")
+    }
+    fail deepagents.py.Raise.value_error("HarnessProfileConfig.from_harness_profile() cannot serialize `excluded_middleware` class ${deepagents.py.repr(name)}: it has no public `serialized_name` alias, and arbitrary class-path serialization is not currently supported. Either add a `serialized_name: ClassVar[str]` to the class for stable round-trips, or exclude it by `.name` instead.")
+}
+
+/// `HarnessProfileConfig.from_harness_profile`.
+fn export_config(data: std.json.Value, tool_keys: Vec<std.json.Value>) -> std.json.Value fails { deepagents.py.Raise } {
+    let extra = deepagents.py.field(data, "extra_middleware")
+    if is_factory(extra) || has_extra(extra) {
+        fail deepagents.py.Raise.value_error("HarnessProfileConfig.from_harness_profile() cannot export `extra_middleware`. Middleware instances and factories are runtime-only; keep them in `HarnessProfile`.")
+    }
+    check_tools(deepagents.py.field(data, "tool_description_overrides"), tool_keys)?
+    let names: Vec<std.json.Value> = []
+    for entry in members(deepagents.py.field(data, "excluded_middleware")) ?? [] {
+        names.push(deepagents.py.text(serialized_name(entry)?))
+    }
+    check_exclusions(names, false)?
+    let out = std.json.object()
+    for key in config_fields() {
+        if key != "excluded_middleware" { out.push(key, deepagents.py.field(data, key)) }
+    }
+    out.push("excluded_middleware", deepagents.py.list(move names))
+    out.finish()
+}

@@ -1,0 +1,12 @@
+/// `profiles.provider.*` over RPC.
+namespace deepagents.profiles
+
+/// Lets OpenRouter route to Azure again, which the SDK turns off by default.
+const OPENROUTER_ALLOW_AZURE_ENV: str = "DEEPAGENTS_OPENROUTER_ALLOW_AZURE"
+
+pub fn provider_rpc(name: str) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        "openrouter_allow_azure_env" => deepagents.py.text(OPENROUTER_ALLOW_AZURE_ENV),
+        _ => fail deepagents.py.Raise.not_ported("profiles.provider.$name"),
+    }
+}
