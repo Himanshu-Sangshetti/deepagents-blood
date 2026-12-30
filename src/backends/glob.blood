@@ -214,74 +214,80 @@ fn set_has(ranges: Vec<Range>, c: u32) -> bool {
     false
 }
 
-/// Match `tokens[ti..]` against `text[si..]`. `failed` remembers dead ends, so the work is bounded by
-/// tokens x text instead of growing exponentially with the number of stars.
-fn match_from(tokens: Vec<Token>, ti: u64, text: Vec<u32>, si: u64, mut failed: Vec<bool>) -> bool {
-    let n = text.len()
-    if ti == tokens.len() {
-        let i = si
-        while i < n && text[i] == SLASH { i += 1 }
-        return i == n && (tokens.len() > 0 || n == 0)
+/// The positions a step can reach, in order and without repeats.
+struct Reached { at: Vec<u64>, next: u64 }
+
+/// Adds `from..=to`. Ranges come in order, so whatever lies below `next` is already there.
+fn Reached.add(mut r: Reached, from: u64, to: u64) {
+    let k = std.num.max(from, r.next)
+    while k <= to {
+        r.at.push(k)
+        k += 1
     }
-    let key = ti * (n + 1) + si
-    if failed[key] { return false }
-    let hit = match tokens[ti] {
-        .Lit(c) => si < n && text[si] == c && match_from(tokens, ti + 1, text, si + 1, mut failed),
-        .Any { guard } => si < n && text[si] != SLASH && !guard.blocks(text, si)
-            && match_from(tokens, ti + 1, text, si + 1, mut failed),
-        .Set { guard, negated, ranges } => si < n && text[si] != SLASH && !guard.blocks(text, si)
-            && set_has(ranges, text[si]) != negated && match_from(tokens, ti + 1, text, si + 1, mut failed),
-        .Star { guard } => {
-            let found = false
-            if !guard.blocks(text, si) {
+    r.next = std.num.max(r.next, k)
+}
+
+/// The end of the run of slashes at `at`, which is `at` itself when there is none.
+fn slashes_end(text: Vec<u32>, at: u64) -> u64 {
+    let k = at
+    while k < text.len() && text[k] == SLASH { k += 1 }
+    k
+}
+
+/// Every position a token can lead to from the positions `from`.
+fn step(token: Token, text: Vec<u32>, from: Vec<u64>) -> Vec<u64> {
+    let n = text.len()
+    let out = Reached { at: [], next: 0 }
+    // The last run of slashes or walk looked at ends here, so that no stretch of text is read once per position.
+    let seen: u64 = 0
+    for si in from {
+        match token {
+            .Lit(c) => if si < n && text[si] == c { out.add(si + 1, si + 1) },
+            .Any { guard } => if si < n && text[si] != SLASH && !guard.blocks(text, si) { out.add(si + 1, si + 1) },
+            .Set { guard, negated, ranges } => if si < n && text[si] != SLASH && !guard.blocks(text, si) && set_has(ranges, text[si]) != negated {
+                out.add(si + 1, si + 1)
+            },
+            .Star { guard } => {
+                if si < out.next || guard.blocks(text, si) { continue }
                 let k = si
+                while k < n && text[k] != SLASH { k += 1 }
+                out.add(si, k)
+            },
+            .Sep => {
+                // `/\/` is two separators, so the first must leave a slash for the second.
+                if si >= seen { seen = slashes_end(text, si) }
+                if seen > si { out.add(si + 1, seen) }
+            },
+            .SepAhead => if si < n && text[si] == SLASH { out.add(si, si) },
+            .GlobStar { last, guard } => {
+                if si < seen { continue }
+                let k = si
+                let next = si
                 while true {
-                    if match_from(tokens, ti + 1, text, k, mut failed) { found = true; break }
-                    if k >= n || text[k] == SLASH { break }
+                    if next <= k { next = slashes_end(text, k) }
+                    // Like `Sep`, it may have to leave a slash for an escaped one after it.
+                    if k == 0 || next > k || (last && k == n) { out.add(if k == 0 || next == k { k } else { k + 1 }, next) }
+                    if k >= n { break }
+                    if (k == 0 || text[k] == SLASH) && next < n && guard.blocks(text, next) { break }
                     k += 1
                 }
-            }
-            found
-        },
-        .Sep => {
-            let k = si
-            while k < n && text[k] == SLASH { k += 1 }
-            // `/\/` is two separators, so the first must leave a slash for the second.
-            let found = false
-            while k > si && !found {
-                found = match_from(tokens, ti + 1, text, k, mut failed)
-                k -= 1
-            }
-            found
-        },
-        .SepAhead => si < n && text[si] == SLASH && match_from(tokens, ti + 1, text, si, mut failed),
-        .GlobStar { last, guard } => {
-            let found = false
-            let k = si
-            while true {
-                let next = k
-                while next < n && text[next] == SLASH { next += 1 }
-                if k == 0 || next > k || (last && k == n) {
-                    // Like `Sep`, it may have to leave a slash for an escaped one after it.
-                    let least = if k == 0 || next == k { k } else { k + 1 }
-                    let from = next
-                    while true {
-                        found = match_from(tokens, ti + 1, text, from, mut failed)
-                        if found || from == least { break }
-                        from -= 1
-                    }
-                    if found { break }
-                }
-                if k >= n { break }
-                if (k == 0 || text[k] == SLASH) && next < n && guard.blocks(text, next) { break }
-                k += 1
-            }
-            found
-        },
-        .AfterSep => si > 0 && text[si - 1] == SLASH && match_from(tokens, ti + 1, text, si, mut failed),
+                seen = k + 1
+            },
+            .AfterSep => if si > 0 && text[si - 1] == SLASH { out.add(si, si) },
+        }
     }
-    if !hit { failed[key] = true }
-    hit
+    out.at
+}
+
+/// Follows every way to match at once, so the work is bounded by tokens x text and the stack by nothing in the pattern.
+fn matches_tokens(tokens: Vec<Token>, text: Vec<u32>) -> bool {
+    if tokens.is_empty() { return text.is_empty() }
+    let at: Vec<u64> = [0]
+    for token in tokens {
+        at = step(token, text, at)
+        if at.is_empty() { return false }
+    }
+    slashes_end(text, at[at.len() - 1]) == text.len()
 }
 
 /// Compile an include glob. Fails `InvalidGlobPatternError` on a `..` segment or too many brace alternatives.
@@ -327,8 +333,7 @@ pub fn Glob.permission(pattern: str) -> Glob fails { deepagents.py.Raise } {
 pub fn Glob.matches(g: Glob, rel_path: str) -> bool {
     let text = code_points(if g.anchored { rel_path.clone() } else { deepagents.py.path_name(rel_path) })
     for tokens in g.alternatives {
-        let failed = std.Vec.filled((tokens.len() + 1) * (text.len() + 1), false)
-        if match_from(tokens, 0, text, 0, mut failed) { return true }
+        if matches_tokens(tokens, text) { return true }
     }
     false
 }

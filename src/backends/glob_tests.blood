@@ -41,3 +41,9 @@ test "an escaped slash separates segments like a plain one" {
     assert hit("a/\\/b", "a//b")?
     assert !hit("a/\\/b", "a/b")?
 }
+
+test "long patterns match without deep recursion" {
+    let n: u64 = 100000
+    assert hit("a".repeat(n), "a".repeat(n))?
+    assert hit("?*".repeat(2000), "a".repeat(n))?
+}
