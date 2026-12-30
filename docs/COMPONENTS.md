@@ -65,8 +65,11 @@ Gaps in the permission rules:
   the sandbox backend, subagents or `create_deep_agent`. None fails on the rules themselves.
 - Nothing upstream runs here covers resolving links behind a composite backend, or the check for whether a delete target
   has descendants. `permissions_tests.blood` does.
-- A bracket range written backwards before a `^`, as in `[b-a^x]`, is a negated set to wcmatch and a plain one here, for
-  include globs too.
+- Where wcmatch writes a regular expression that Python's `re` refuses, as for `[a-[:alpha:][:alpha:]]`, Blood fails with
+  the same reason but without `re`'s position in that expression. The shim raises it as `RuntimeError`, not `re.error`.
+- A bracket with a backwards range right after another whose end was escaped, such as `[b-\a-A]`, loses its `[` in wcmatch
+  and is read as an arbitrary regular expression. Blood refuses the pattern, so a check fails instead of allowing.
+- Python gives up on braces nested about 490 deep, and on about 990 groups in a row. Blood keeps the first limit only.
 - A rule's fields must be JSON values to cross the shim, so `operations={"read"}` raises `TypeError` there.
 
 ## Profiles and the rest
