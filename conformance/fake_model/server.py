@@ -7,6 +7,10 @@ client that runs the same scenario gets the same conversation.
     server.py [--port N] [--scenario files|tools|parallel] [--tasks N] [--delay SECONDS]
 
 `GET /log` returns one entry per request (timings, messages); `POST /reset` clears it.
+
+A test can pass `script` instead of a scenario: `{text: [step, ...]}`. A conversation follows the entry whose text is
+in its latest user message. A step is the final text, or the list of `(tool, arguments)` to call. Call ids carry the
+position in the script, so the model finds its place again after a summary or a resume.
 """
 
 import argparse
@@ -35,16 +39,56 @@ SCENARIOS = {
 }
 
 
+SUMMARY_MARK = "<messages>"
+SUMMARY = "The user asked for a task. The work so far is in the conversation history."
+
+Script = dict[str, list[str | list[tuple[str, dict]]]]
+
+
+def script_step(script: Script, messages: list[dict]) -> tuple[str, str | list[tuple[str, dict]]]:
+    """The id prefix and the content of the next scripted reply."""
+    names = list(script)
+    for message in reversed(messages):
+        calls = message.get("tool_calls") or []
+        if calls and calls[0]["id"].startswith("call_"):
+            _, key, step, _ = calls[0]["id"].split("_")
+            place = int(key), int(step) + 1
+            break
+        if message.get("role") == "user":
+            text = str(message.get("content"))
+            if SUMMARY_MARK in text:
+                return "", SUMMARY
+            found = [i for i, name in enumerate(names) if name in text]
+            if found:
+                place = found[0], 0
+                break
+    else:
+        return "", "no script for this conversation"
+    key, step = place
+    steps = script[names[key]]
+    return f"call_{key}_{step}", steps[step] if step < len(steps) else "finished"
+
+
+def estimate_tokens(value: object) -> int:
+    """Four characters to a token. Only for comparing two clients, not for billing."""
+    return len(json.dumps(value, sort_keys=True, ensure_ascii=False)) // 4
+
+
 class Model(ThreadingHTTPServer):
     # 50 agents connect at once in the fan-out benchmark.
     request_queue_size = 512
     daemon_threads = True
 
-    def __init__(self, port: int, scenario: str, tasks: int, delay: float) -> None:
+    def __init__(self, port: int, scenario: str, tasks: int, delay: float, script: Script | None = None) -> None:
         super().__init__(("127.0.0.1", port), Handler)
         self.scenario = scenario
         self.tasks = tasks
         self.delay = delay
+        self.script = script
+        # Request number `hold_at` never gets a reply; `held` is set when it arrives, so a test can kill the client.
+        self.hold_at = 0
+        self.held = threading.Event()
+        self.received = 0
         self.log: list[dict] = []
         self.lock = threading.Lock()
         self.ids = itertools.count(1)
@@ -52,6 +96,35 @@ class Model(ThreadingHTTPServer):
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.server_port}/v1"
+
+    def respond(self, request: dict) -> tuple[int, dict]:
+        """The status and body of a non-streaming chat completion."""
+        return 200, self.completion(request)
+
+    def completion(self, request: dict) -> dict:
+        messages = request.get("messages", [])
+        prefix = ""
+        if self.script is None:
+            step = self.next_calls(messages)
+        else:
+            prefix, step = script_step(self.script, messages)
+        message: dict = {"role": "assistant", "content": step if isinstance(step, str) else None}
+        if not isinstance(step, str):
+            message["tool_calls"] = [
+                {
+                    "id": f"{prefix}_{i}" if prefix else f"call_{next(self.ids)}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)},
+                }
+                for i, (name, args) in enumerate(step)
+            ]
+        usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        if self.script is not None:
+            sent, got = estimate_tokens([messages, request.get("tools")]), estimate_tokens(message)
+            usage = {"prompt_tokens": sent, "completion_tokens": got, "total_tokens": sent + got}
+        choice = {"index": 0, "message": message, "finish_reason": "stop" if isinstance(step, str) else "tool_calls"}
+        base = {"id": "chatcmpl-fake", "created": 0, "model": request.get("model", "fake")}
+        return {**base, "object": "chat.completion", "choices": [choice], "usage": usage}
 
     def next_calls(self, messages: list[dict]) -> list[tuple[str, dict]] | str:
         """The tool calls to make next, or the final text."""
@@ -98,45 +171,41 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.log.clear()
             return self.reply(b"{}")
         request = json.loads(body)
-        messages = request.get("messages", [])
+        with self.server.lock:
+            self.server.received += 1
+            hold = self.server.received == self.server.hold_at
+        entry = {"received": received, "messages": request.get("messages", []), "request": request, "held": hold}
+        if hold:
+            with self.server.lock:
+                self.server.log.append(entry)
+            self.close_connection = True
+            return self.server.held.set()
         time.sleep(self.server.delay)
-        step = self.server.next_calls(messages)
-        message: dict = {"role": "assistant", "content": step if isinstance(step, str) else None}
-        if not isinstance(step, str):
-            message["tool_calls"] = [
-                {
-                    "id": f"call_{next(self.server.ids)}",
-                    "type": "function",
-                    "function": {"name": name, "arguments": json.dumps(args)},
-                }
-                for name, args in step
-            ]
-        finish = "stop" if isinstance(step, str) else "tool_calls"
-        base = {"id": "chatcmpl-fake", "created": 0, "model": request.get("model", "fake")}
-        usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
-        if request.get("stream"):
-            delta = dict(message)
+        status, completion = self.server.respond(request)
+        if status == 200 and request.get("stream"):
+            choice = completion["choices"][0]
+            delta = dict(choice["message"])
             if "tool_calls" in delta:
                 delta["tool_calls"] = [{**call, "index": i} for i, call in enumerate(delta["tool_calls"])]
             chunks = [
                 {"index": 0, "delta": delta, "finish_reason": None},
-                {"index": 0, "delta": {}, "finish_reason": finish},
+                {"index": 0, "delta": {}, "finish_reason": choice["finish_reason"]},
             ]
+            base = {key: completion[key] for key in ("id", "created", "model")}
             events = [{**base, "object": "chat.completion.chunk", "choices": [chunk]} for chunk in chunks]
             text = "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
             self.reply(text.encode(), "text/event-stream")
         else:
-            choice = {"index": 0, "message": message, "finish_reason": finish}
-            self.reply(json.dumps({**base, "object": "chat.completion", "choices": [choice], "usage": usage}).encode())
-        entry = {"received": received, "sent": time.perf_counter(), "messages": messages}
+            self.reply(json.dumps(completion).encode(), status=status)
+        entry |= {"sent": time.perf_counter(), "status": status, "completion": completion}
         with self.server.lock:
             self.server.log.append(entry)
 
 
-def start(scenario: str = "files", *, port: int = 0, tasks: int = 4, delay: float = 0.0) -> Model:
+def start(scenario: str = "files", *, port: int = 0, tasks: int = 4, delay: float = 0.0, script: Script | None = None) -> Model:
     """Serve on a background thread. `port=0` picks a free one."""
-    model = Model(port, scenario, tasks, delay)
-    threading.Thread(target=model.serve_forever, daemon=True).start()
+    model = Model(port, scenario, tasks, delay, script)
+    threading.Thread(target=model.serve_forever, args=(0.02,), daemon=True).start()
     return model
 
 
