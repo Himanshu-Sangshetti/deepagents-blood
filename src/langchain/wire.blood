@@ -1,0 +1,317 @@
+/// The JSON form of the runtime's types, for an RPC client that holds the models, tools and middleware.
+///
+/// Every `tag` is the client's own reference to an object, carried and handed back unread.
+namespace deepagents.langchain
+
+fn texts(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.as_str() ?? "") } }
+    out
+}
+
+fn text_list(items: Vec<str>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for s in items { out.push(.Str(s.clone())) }
+    deepagents.py.list(move out)
+}
+
+pub fn ToolSpec.to_value(t: ToolSpec) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", deepagents.py.text(t.name))
+    o.push("description", deepagents.py.text(t.description))
+    o.push("definition", deepagents.py.text(t.definition))
+    o.push("return_direct", .Bool(t.return_direct))
+    o.push("hosted", .Bool(t.hosted))
+    o.push("concurrent", .Bool(t.concurrent))
+    o.push("tag", t.tag)
+    o.finish()
+}
+
+pub fn ToolSpec.from_value(v: std.json.Value) -> ToolSpec {
+    ToolSpec {
+        name: deepagents.py.str_or(v, "name", ""),
+        description: deepagents.py.str_or(v, "description", ""),
+        definition: deepagents.py.str_or(v, "definition", ""),
+        return_direct: deepagents.py.bool_or(v, "return_direct", false),
+        hosted: deepagents.py.bool_or(v, "hosted", false),
+        concurrent: deepagents.py.bool_or(v, "concurrent", true),
+        tag: deepagents.py.field(v, "tag"),
+    }
+}
+
+fn tools_value(tools: Vec<ToolSpec>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for t in tools { out.push(t.to_value()) }
+    deepagents.py.list(move out)
+}
+
+fn tools_of(v: std.json.Value) -> Vec<ToolSpec> {
+    let out: Vec<ToolSpec> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(t) { out.push(ToolSpec.from_value(t)) } }
+    out
+}
+
+/// The hook's method name on `AgentMiddleware`.
+pub fn Hook.name(h: Hook) -> str {
+    match h {
+        .BeforeAgent => "before_agent",
+        .BeforeModel => "before_model",
+        .AfterModel => "after_model",
+        .AfterAgent => "after_agent",
+        .WrapModelCall => "wrap_model_call",
+        .WrapToolCall => "wrap_tool_call",
+    }
+}
+
+fn hook_of(name: str) -> Option<Hook> {
+    match name {
+        "before_agent" => .Some(.BeforeAgent),
+        "before_model" => .Some(.BeforeModel),
+        "after_model" => .Some(.AfterModel),
+        "after_agent" => .Some(.AfterAgent),
+        "wrap_model_call" => .Some(.WrapModelCall),
+        "wrap_tool_call" => .Some(.WrapToolCall),
+        _ => .None,
+    }
+}
+
+fn hooks_value(hooks: Vec<Hook>) -> std.json.Value {
+    let names: Vec<str> = []
+    for h in hooks { names.push(h.name()) }
+    text_list(names)
+}
+
+fn hooks_of(v: std.json.Value) -> Vec<Hook> fails { deepagents.py.Raise } {
+    let out: Vec<Hook> = []
+    for name in texts(v) {
+        let .Some(h) = hook_of(name) else { fail deepagents.py.Raise.value_error("no hook named '$name'") }
+        out.push(h)
+    }
+    out
+}
+
+fn kind_text(k: ChannelKind) -> str {
+    match k {
+        .Last => "last",
+        .Ephemeral => "ephemeral",
+        .Untracked => "untracked",
+        .Messages => "messages",
+        .MessagesDelta => "messages_delta",
+        .Fold => "fold",
+    }
+}
+
+fn channel_kind(name: str) -> Option<ChannelKind> {
+    match name {
+        "last" => .Some(.Last),
+        "ephemeral" => .Some(.Ephemeral),
+        "untracked" => .Some(.Untracked),
+        "messages" => .Some(.Messages),
+        "messages_delta" => .Some(.MessagesDelta),
+        "fold" => .Some(.Fold),
+        _ => .None,
+    }
+}
+
+pub fn Channel.to_value(c: Channel) -> std.json.Value {
+    let o = std.json.object()
+    o.push("key", deepagents.py.text(c.key))
+    o.push("kind", .Str(kind_text(c.kind)))
+    if c.initial is .Some(v) { o.push("initial", v) }
+    o.push("input", .Bool(c.input))
+    o.push("output", .Bool(c.output))
+    o.push("tag", c.tag)
+    o.finish()
+}
+
+pub fn Channel.from_value(v: std.json.Value) -> Channel fails { deepagents.py.Raise } {
+    let name = deepagents.py.str_or(v, "kind", "last")
+    let .Some(kind) = channel_kind(name) else { fail deepagents.py.Raise.value_error("no channel kind '$name'") }
+    Channel {
+        key: deepagents.py.str_or(v, "key", ""),
+        kind,
+        initial: match v.get_view("initial") { .Some(x) => .Some(x.to_owned()), .None => .None },
+        input: deepagents.py.bool_or(v, "input", true),
+        output: deepagents.py.bool_or(v, "output", true),
+        tag: deepagents.py.field(v, "tag"),
+    }
+}
+
+fn channels_value(channels: Vec<Channel>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for c in channels { out.push(c.to_value()) }
+    deepagents.py.list(move out)
+}
+
+fn channels_of(v: std.json.Value) -> Vec<Channel> fails { deepagents.py.Raise } {
+    let out: Vec<Channel> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(c) { out.push(Channel.from_value(c)?) } }
+    out
+}
+
+pub fn MiddlewareSpec.to_value(m: MiddlewareSpec) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", deepagents.py.text(m.name))
+    o.push("hooks", hooks_value(m.hooks))
+    o.push("jumps", hooks_value(m.jumps))
+    o.push("tools", tools_value(m.tools))
+    o.push("channels", channels_value(m.channels))
+    o.push("tag", m.tag)
+    o.finish()
+}
+
+pub fn MiddlewareSpec.from_value(v: std.json.Value) -> MiddlewareSpec fails { deepagents.py.Raise } {
+    MiddlewareSpec {
+        name: deepagents.py.str_or(v, "name", ""),
+        hooks: hooks_of(deepagents.py.field(v, "hooks"))?,
+        jumps: hooks_of(deepagents.py.field(v, "jumps"))?,
+        tools: tools_of(deepagents.py.field(v, "tools")),
+        channels: channels_of(deepagents.py.field(v, "channels"))?,
+        tag: deepagents.py.field(v, "tag"),
+    }
+}
+
+fn opt_message(m: Option<Message>) -> std.json.Value {
+    match m { .Some(x) => x.to_value(), .None => .Null }
+}
+
+fn message_of(v: std.json.Value) -> Option<Message> fails { deepagents.py.Raise } {
+    if v.is_null() { return .None }
+    .Some(Message.coerce(v)?)
+}
+
+/// An agent after `create_agent`, whole, so a client can keep it and send it back with each run.
+pub fn Agent.to_value(a: Agent) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", deepagents.py.opt_text(a.name))
+    o.push("model", a.model)
+    o.push("system", opt_message(a.system))
+    o.push("tools", tools_value(a.tools))
+    o.push("node_tools", tools_value(a.node_tools))
+    let mws: Vec<std.json.Value> = []
+    for m in a.middleware { mws.push(m.to_value()) }
+    o.push("middleware", deepagents.py.list(move mws))
+    o.push("channels", channels_value(a.channels))
+    o.push("recursion_limit", deepagents.py.uint(a.recursion_limit))
+    o.finish()
+}
+
+pub fn Agent.from_value(v: std.json.Value) -> Agent fails { deepagents.py.Raise } {
+    let mws: Vec<MiddlewareSpec> = []
+    let raw = deepagents.py.field(v, "middleware")
+    for i in 0..raw.len() { if raw.at_view(i) is .Some(m) { mws.push(MiddlewareSpec.from_value(m)?) } }
+    Agent {
+        name: deepagents.py.opt_str(v, "name"),
+        model: deepagents.py.field(v, "model"),
+        system: message_of(deepagents.py.field(v, "system"))?,
+        tools: tools_of(deepagents.py.field(v, "tools")),
+        node_tools: tools_of(deepagents.py.field(v, "node_tools")),
+        middleware: move mws,
+        channels: channels_of(deepagents.py.field(v, "channels"))?,
+        recursion_limit: match deepagents.py.opt_i64(v, "recursion_limit") { .Some(n) => n.to_u64(), .None => 10_000 },
+    }
+}
+
+pub fn ChatRequest.to_value(r: ChatRequest) -> std.json.Value {
+    let o = std.json.object()
+    o.push("model", r.model)
+    o.push("system", opt_message(r.system))
+    o.push("messages", messages_value(r.messages))
+    o.push("tools", tools_value(r.tools))
+    o.push("tool_choice", r.tool_choice)
+    o.push("settings", r.settings)
+    o.push("stream", .Bool(r.stream))
+    o.push("lane", deepagents.py.text(r.lane))
+    o.finish()
+}
+
+pub fn ChatRequest.from_value(v: std.json.Value) -> ChatRequest fails { deepagents.py.Raise } {
+    ChatRequest {
+        model: deepagents.py.field(v, "model"),
+        system: message_of(deepagents.py.field(v, "system"))?,
+        messages: coerce_messages(deepagents.py.field(v, "messages"))?,
+        tools: tools_of(deepagents.py.field(v, "tools")),
+        tool_choice: deepagents.py.field(v, "tool_choice"),
+        settings: deepagents.py.field(v, "settings"),
+        stream: deepagents.py.bool_or(v, "stream", false),
+        lane: deepagents.py.str_or(v, "lane", ""),
+    }
+}
+
+pub fn Command.to_value(c: Command) -> std.json.Value {
+    let o = std.json.object()
+    o.push("update", c.update.to_value())
+    o.push("goto", c.goto)
+    o.push("resume", c.resume)
+    o.push("graph", deepagents.py.opt_text(c.graph))
+    o.push("tag", c.tag)
+    o.finish()
+}
+
+pub fn Command.from_value(v: std.json.Value) -> Command fails { deepagents.py.Raise } {
+    let update = deepagents.py.field(v, "update")
+    Command {
+        update: if update.is_null() { Update.none() } else { Update.from_value(update)? },
+        goto: deepagents.py.field(v, "goto"),
+        resume: deepagents.py.field(v, "resume"),
+        graph: deepagents.py.opt_str(v, "graph"),
+        tag: deepagents.py.field(v, "tag"),
+    }
+}
+
+pub fn ChatResponse.to_value(r: ChatResponse) -> std.json.Value {
+    let o = std.json.object()
+    o.push("result", messages_value(r.messages))
+    let commands: Vec<std.json.Value> = []
+    for c in r.commands { commands.push(c.to_value()) }
+    o.push("commands", deepagents.py.list(move commands))
+    o.finish()
+}
+
+pub fn ChatResponse.from_value(v: std.json.Value) -> ChatResponse fails { deepagents.py.Raise } {
+    let commands: Vec<Command> = []
+    let raw = deepagents.py.field(v, "commands")
+    for i in 0..raw.len() { if raw.at_view(i) is .Some(c) { commands.push(Command.from_value(c)?) } }
+    ChatResponse { messages: coerce_messages(deepagents.py.field(v, "result"))?, commands: move commands }
+}
+
+pub fn ToolRequest.to_value(r: ToolRequest) -> std.json.Value {
+    let o = std.json.object()
+    o.push("call", r.call.to_value())
+    o.push("tool", match r.tool { .Some(t) => t.to_value(), .None => .Null })
+    o.finish()
+}
+
+pub fn ToolRequest.from_value(v: std.json.Value) -> ToolRequest {
+    let tool = deepagents.py.field(v, "tool")
+    ToolRequest {
+        call: ToolCall.from_value(deepagents.py.field(v, "call")),
+        tool: if tool.is_null() { .None } else { .Some(ToolSpec.from_value(tool)) },
+    }
+}
+
+pub fn ToolReply.to_value(r: ToolReply) -> std.json.Value {
+    let o = std.json.object()
+    match r {
+        .Message { message } => o.push("message", message.to_value()),
+        .Command { command } => o.push("command", command.to_value()),
+        .Many { replies } => {
+            let out: Vec<std.json.Value> = []
+            for x in replies { out.push(x.to_value()) }
+            o.push("many", deepagents.py.list(move out))
+        },
+        .Unexpected { type_name } => o.push("unexpected", deepagents.py.text(type_name)),
+    }
+    o.finish()
+}
+
+pub fn ToolReply.from_value(v: std.json.Value) -> ToolReply fails { deepagents.py.Raise } {
+    if v.get_view("message") is .Some(m) { return .Message(Message.coerce(m)?) }
+    if v.get_view("command") is .Some(c) { return .Command(Command.from_value(c)?) }
+    if v.get_view("many") is .Some(xs) {
+        let out: Vec<ToolReply> = []
+        for i in 0..xs.len() { if xs.at_view(i) is .Some(x) { out.push(ToolReply.from_value(x)?) } }
+        return .Many(out)
+    }
+    .Unexpected(deepagents.py.str_or(v, "unexpected", deepagents.py.type_name(v)))
+}

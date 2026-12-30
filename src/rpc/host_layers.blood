@@ -1,0 +1,169 @@
+/// The runtime's services answered by the RPC client: upstream's Python models, tools and middleware.
+///
+/// Each layer sends what the runtime holds as JSON and reads the answer back. The client keeps the objects; the
+/// runtime only carries their tags.
+namespace deepagents.rpc
+
+/// How `create_agent` binds the model for a call: with the tools when there are any, else with the settings alone.
+fn binding(request: deepagents.langchain.ChatRequest) -> str {
+    if request.tools.len() > 0 { return "tools" }
+    if request.settings.len() > 0 { return "settings" }
+    "none"
+}
+
+fn model_params(request: deepagents.langchain.ChatRequest) -> std.json.Value {
+    let o = std.json.object()
+    if request.to_value() is .Object { keys, values } {
+        for i in 0..keys.len() { o.push(keys[i], values[i]) }
+    }
+    o.push("bind", .Str(binding(request)))
+    o.finish()
+}
+
+pub layer deepagents.langchain.ChatModel.Host: deepagents.langchain.ChatModel needs { Host } {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+        -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        deepagents.langchain.Message.coerce(Host.call("model.invoke", model_params(request))?)?
+    }
+}
+
+fn tool_params(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State) -> std.json.Value {
+    let o = std.json.object()
+    o.push("request", request.to_value())
+    o.push("state", state.to_value())
+    o.finish()
+}
+
+/// LangGraph's `ToolInvocationError` text: the errors of the arguments the model wrote, without the ones the runtime
+/// fills in.
+fn invalid_arguments(reply: std.json.Value) -> str {
+    let injected = deepagents.py.str_list(reply, "injected")
+    let lines: Vec<str> = []
+    let errors = deepagents.py.field(reply, "invalid")
+    for i in 0..errors.len() {
+        let .Some(e) = errors.at_view(i) else { continue }
+        let loc = deepagents.py.str_list(e, "loc")
+        if loc.len() == 0 || injected.contains(loc[0]) { continue }
+        lines.push("${std.text.join(loc, ".")}: ${deepagents.py.str_or(e, "msg", "Unknown error")}")
+    }
+    std.text.join(lines, "\n")
+}
+
+pub layer deepagents.langchain.Tools.Host: deepagents.langchain.Tools needs { Host } {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        let reply = Host.call("tool.invoke", tool_params(request, state))?
+        if reply.get_view("invalid").is_some() { fail deepagents.py.Raise.of("ValidationError", invalid_arguments(reply)) }
+        deepagents.langchain.ToolReply.from_value(reply)?
+    }
+}
+
+/// The client's middleware and reducers, by name: what the client gave as each one's tag.
+pub struct Hosted {
+    pub middleware: Map<str, std.json.Value> = Map.new()
+    pub reducers: Map<str, std.json.Value> = Map.new()
+}
+
+/// What a client tagged in an agent: its middleware, and the reducers of their state channels and the agent's.
+pub fn Hosted.of(agent: deepagents.langchain.Agent) -> Hosted {
+    let h = Hosted {}
+    for m in agent.middleware {
+        if !m.tag.is_null() { h.middleware.insert(m.name.clone(), m.tag.clone()) }
+    }
+    for c in agent.channels {
+        if c.kind == .Fold && !c.tag.is_null() { h.reducers.insert(c.key.clone(), c.tag.clone()) }
+    }
+    h
+}
+
+fn hook_params(tag: std.json.Value, state: deepagents.langchain.State) -> std.json.Value {
+    let o = std.json.object()
+    o.push("middleware", tag)
+    o.push("state", state.to_value())
+    o.finish()
+}
+
+fn update_of(v: std.json.Value) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+    if v.is_null() { return .None }
+    .Some(deepagents.langchain.Update.from_value(v)?)
+}
+
+fn run_hook(op: str, tag: std.json.Value, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update>
+    needs { Host } fails { deepagents.py.Raise } {
+    update_of(Host.call(op, hook_params(tag, state))?)?
+}
+
+fn model_next(v: std.json.Value, next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    -> Result<std.json.Value, deepagents.py.Raise> {
+    let request = match try deepagents.langchain.ChatRequest.from_value(v) {
+        .Ok(r) => r,
+        .Err(e) => return .Err(e.clone()),
+    }
+    match next(request) {
+        .Ok(response) => .Ok(response.to_value()),
+        .Err(e) => .Err(e.clone()),
+    }
+}
+
+fn tool_next(v: std.json.Value, next: deepagents.langchain.ToolRequest -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise>)
+    -> Result<std.json.Value, deepagents.py.Raise> {
+    match next(deepagents.langchain.ToolRequest.from_value(v)) {
+        .Ok(reply) => .Ok(reply.to_value()),
+        .Err(e) => .Err(e.clone()),
+    }
+}
+
+pub layer deepagents.langchain.Middleware.Host(hosted: Hosted): deepagents.langchain.Middleware needs { deepagents.langchain.Middleware, Host } {
+    fn before_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        let .Some(tag) = hosted.middleware.get_view(name) else { return deepagents.langchain.Middleware.before_agent(name, state)? }
+        run_hook("middleware.before_agent", tag, state)?
+    }
+    fn before_model(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        let .Some(tag) = hosted.middleware.get_view(name) else { return deepagents.langchain.Middleware.before_model(name, state)? }
+        run_hook("middleware.before_model", tag, state)?
+    }
+    fn after_model(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        let .Some(tag) = hosted.middleware.get_view(name) else { return deepagents.langchain.Middleware.after_model(name, state)? }
+        run_hook("middleware.after_model", tag, state)?
+    }
+    fn after_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        let .Some(tag) = hosted.middleware.get_view(name) else { return deepagents.langchain.Middleware.after_agent(name, state)? }
+        run_hook("middleware.after_agent", tag, state)?
+    }
+    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+        -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+        let .Some(tag) = hosted.middleware.get_view(name) else {
+            return deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)?
+        }
+        let o = std.json.object()
+        o.push("middleware", tag)
+        o.push("request", request.to_value())
+        o.push("state", state.to_value())
+        let reply = Host.wrap("middleware.wrap_model_call", o.finish(), |v| model_next(v, next))?
+        deepagents.langchain.ChatResponse.from_value(reply)?
+    }
+    fn wrap_tool_call(name: str, request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State,
+        next: deepagents.langchain.ToolRequest -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise>)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        let .Some(tag) = hosted.middleware.get_view(name) else {
+            return deepagents.langchain.Middleware.wrap_tool_call(name, request, state, next)?
+        }
+        let o = std.json.object()
+        o.push("middleware", tag)
+        o.push("request", request.to_value())
+        o.push("state", state.to_value())
+        let reply = Host.wrap("middleware.wrap_tool_call", o.finish(), |v| tool_next(v, next))?
+        deepagents.langchain.ToolReply.from_value(reply)?
+    }
+    fn reduce(channel: str, old: Option<std.json.Value>, write: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        let .Some(tag) = hosted.reducers.get_view(channel) else { return deepagents.langchain.Middleware.reduce(channel, old, write)? }
+        let o = std.json.object()
+        o.push("reducer", tag)
+        o.push("key", deepagents.py.text(channel))
+        o.push("old", old ?? .Null)
+        o.push("has_old", .Bool(old.is_some()))
+        o.push("write", write)
+        Host.call("state.reduce", o.finish())?
+    }
+}

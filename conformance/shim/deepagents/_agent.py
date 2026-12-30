@@ -1,0 +1,425 @@
+"""Marshalling for the agent runtime in Blood: langchain's Python objects to JSON and back.
+
+Blood runs the agent: the order of the hooks, the model and the tools, the state and its reducers, and every error
+text. What Python keeps is the objects a test hands in. Their methods are called here when Blood asks, and their
+results go back as JSON.
+"""
+
+from __future__ import annotations
+
+import inspect
+import typing
+from collections.abc import Callable
+from typing import Any
+
+from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse, OmitFromSchema, ToolCallRequest
+from langchain.tools import ToolRuntime
+from langchain_core.messages import AIMessage, BaseMessage, BaseMessageChunk, message_chunk_to_message, messages_from_dict
+from langchain_core.tools import BaseTool
+from langchain_core.tools import tool as as_tool
+from langgraph.channels.delta import DeltaChannel
+from langgraph.channels.ephemeral_value import EphemeralValue
+from langgraph.channels.untracked_value import UntrackedValue
+from langgraph.graph.message import _messages_delta_reducer, add_messages
+from langgraph.runtime import Runtime
+from langgraph.types import Command
+from pydantic import ValidationError
+
+from deepagents import _blood
+
+HOOKS = ("before_agent", "before_model", "after_model", "after_agent", "wrap_model_call", "wrap_tool_call")
+JUMPING_HOOKS = ("before_agent", "before_model", "after_model", "after_agent")
+
+
+def _async_name(hook: str) -> str:
+    return f"a{hook}"
+
+
+def _overrides(middleware: AgentMiddleware, method: str) -> bool:
+    return getattr(type(middleware), method, None) is not getattr(AgentMiddleware, method, None)
+
+
+def dump_message(message: BaseMessage) -> dict[str, Any]:
+    if isinstance(message, BaseMessageChunk):
+        message = message_chunk_to_message(message)
+    return {**message.model_dump(), "type": message.type}
+
+
+def load_message(raw: dict[str, Any]) -> BaseMessage:
+    data = {k: v for k, v in raw.items() if not (raw.get("type") == "remove" and k == "content")}
+    return messages_from_dict([{"type": raw["type"], "data": data}])[0]
+
+
+class Wire:
+    """One agent's objects, and the JSON they cross as."""
+
+    def __init__(self, host: _blood.Host) -> None:
+        self.host = host
+
+    def encode(self, value: Any) -> Any:
+        if isinstance(value, BaseMessage):
+            return dump_message(value)
+        if isinstance(value, dict):
+            return {str(k): self.encode(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self.encode(v) for v in value]
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        return self.host.keep(value)
+
+    def decode(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            if set(value) == {"__host__"}:
+                return self.host.kept(value)
+            return {k: self.decode(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.decode(v) for v in value]
+        return value
+
+    def messages(self, raw: list[dict[str, Any]] | None) -> list[BaseMessage]:
+        return [load_message(m) for m in raw or []]
+
+    def state(self, raw: dict[str, Any]) -> dict[str, Any]:
+        return {k: self.messages(v) if k == "messages" else self.decode(v) for k, v in raw.items()}
+
+    def update(self, value: Any) -> Any:
+        return None if value is None else self.encode(value)
+
+    # Specs
+
+    def tool(self, tool: Any) -> dict[str, Any]:
+        if isinstance(tool, dict):
+            return {"name": str(tool.get("name") or tool.get("type") or ""), "hosted": True, "tag": self.host.keep(tool)}
+        if not isinstance(tool, BaseTool):
+            tool = as_tool(tool)
+        return {
+            "name": tool.name,
+            "description": tool.description or "",
+            "return_direct": bool(getattr(tool, "return_direct", False)),
+            "tag": self.host.keep(tool),
+        }
+
+    def channels(self, schema: type) -> list[dict[str, Any]]:
+        out = []
+        for key, hint in typing.get_type_hints(schema, include_extras=True).items():
+            while typing.get_origin(hint) in (typing.Required, typing.NotRequired):
+                hint = typing.get_args(hint)[0]
+            metadata = list(getattr(hint, "__metadata__", ()))
+            channel: dict[str, Any] = {"key": key, "kind": "last"}
+            for meta in metadata:
+                if isinstance(meta, OmitFromSchema):
+                    channel["input"] = channel.get("input", True) and not meta.input
+                    channel["output"] = channel.get("output", True) and not meta.output
+                elif isinstance(meta, DeltaChannel):
+                    if meta.reducer is _messages_delta_reducer:
+                        channel["kind"] = "messages_delta"
+                    else:
+                        channel["kind"] = "fold"
+                        channel["tag"] = self.host.keep(("batch", meta.reducer))
+                elif meta is EphemeralValue or isinstance(meta, EphemeralValue):
+                    channel["kind"] = "ephemeral"
+                elif meta is UntrackedValue or isinstance(meta, UntrackedValue):
+                    channel["kind"] = "untracked"
+                elif meta is add_messages:
+                    channel["kind"] = "messages"
+                elif callable(meta) and not isinstance(meta, type):
+                    channel["kind"] = "fold"
+                    channel["tag"] = self.host.keep(("binary", meta, typing.get_origin(hint.__origin__) or hint.__origin__))
+            out.append(channel)
+        return out
+
+    def middleware(self, middleware: AgentMiddleware) -> dict[str, Any]:
+        hooks = [h for h in HOOKS if _overrides(middleware, h) or _overrides(middleware, _async_name(h))]
+        jumps = [h for h in JUMPING_HOOKS if h in hooks and _can_jump(middleware, h)]
+        return {
+            "name": middleware.name,
+            "hooks": hooks,
+            "jumps": jumps,
+            "tools": [self.tool(t) for t in getattr(middleware, "tools", None) or []],
+            "channels": self.channels(middleware.state_schema),
+            "tag": self.host.keep(middleware),
+        }
+
+
+def _can_jump(middleware: AgentMiddleware, hook: str) -> bool:
+    for method in (hook, _async_name(hook)):
+        if _overrides(middleware, method) and getattr(getattr(type(middleware), method), "__can_jump_to__", None):
+            return True
+    return False
+
+
+def _injected(tool: BaseTool) -> dict[str, str]:
+    """The parameters of a tool the runtime fills in, by name: `runtime`, `state` or `store`."""
+    func = getattr(tool, "func", None) or getattr(tool, "coroutine", None)
+    if func is None:
+        return {}
+    out = {}
+    for name, hint in typing.get_type_hints(func, include_extras=True).items():
+        base = typing.get_origin(hint) or hint
+        if inspect.isclass(base) and issubclass(base, ToolRuntime):
+            out[name] = "runtime"
+        for meta in getattr(hint, "__metadata__", ()):
+            kind = type(meta).__name__ if not inspect.isclass(meta) else meta.__name__
+            if kind == "InjectedState":
+                out[name] = "state"
+            elif kind == "InjectedStore":
+                out[name] = "store"
+    return out
+
+
+class Session:
+    """What the operations Blood calls back into share during one run."""
+
+    def __init__(self, agent: Agent, config: dict[str, Any] | None, *, is_async: bool) -> None:
+        self.agent = agent
+        self.wire = agent.wire
+        self.config = config or {}
+        self.is_async = is_async
+
+    def runtime(self) -> Runtime:
+        return Runtime(context=self.config.get("context"), store=self.agent.store)
+
+    def tool_runtime(self, state: dict[str, Any], call_id: str | None) -> ToolRuntime:
+        return ToolRuntime(
+            state=state,
+            context=None,
+            config=self.config,
+            stream_writer=lambda _chunk: None,
+            tool_call_id=call_id,
+            store=self.agent.store,
+        )
+
+    # Callbacks. Each takes Blood's params and `next`.
+
+    def model_invoke(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+        model, messages = self._bound(params)
+        if self.is_async:
+            return self._then(model.ainvoke(messages), dump_message)
+        return dump_message(model.invoke(messages))
+
+    def _bound(self, params: dict[str, Any]) -> tuple[Any, list[BaseMessage]]:
+        model = self.wire.decode(params["model"])
+        messages = self.wire.messages(params["messages"])
+        if params.get("system"):
+            messages = [load_message(params["system"]), *messages]
+        settings = params.get("settings") or {}
+        tools = [self.wire.decode(t["tag"]) for t in params.get("tools") or []]
+        if params.get("bind") == "tools":
+            model = model.bind_tools(tools, tool_choice=params.get("tool_choice"), **settings)
+        elif params.get("bind") == "settings":
+            model = model.bind(**settings)
+        return model, messages
+
+    def tool_invoke(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+        request = params["request"]
+        tool = self.wire.decode(request["tool"]["tag"])
+        state = self.wire.state(params["state"])
+        call = request["call"]
+        injected = _injected(tool)
+        args = dict(call.get("args") or {})
+        for name, kind in injected.items():
+            if kind == "runtime":
+                args[name] = self.tool_runtime(state, call.get("id"))
+            elif kind == "state":
+                args[name] = state
+            elif kind == "store":
+                args[name] = self.agent.store
+        call_args = {**call, "args": args, "type": "tool_call"}
+        if self.is_async:
+            return self._guard(tool.ainvoke(call_args, self.config), injected)
+        try:
+            return self.reply(tool.invoke(call_args, self.config))
+        except ValidationError as error:
+            return self.invalid(error, injected)
+
+    async def _guard(self, pending: Any, injected: dict[str, str]) -> Any:
+        try:
+            return self.reply(await pending)
+        except ValidationError as error:
+            return self.invalid(error, injected)
+
+    def invalid(self, error: ValidationError, injected: dict[str, str]) -> dict[str, Any]:
+        details = [{"loc": [str(part) for part in e["loc"]], "msg": e.get("msg", "Unknown error")} for e in error.errors()]
+        return {"invalid": details, "injected": list(injected)}
+
+    def reply(self, value: Any) -> dict[str, Any]:
+        if isinstance(value, BaseMessage):
+            return {"message": dump_message(value)}
+        if isinstance(value, Command):
+            return {"command": self.command(value)}
+        if isinstance(value, list) and all(isinstance(v, (BaseMessage, Command)) for v in value):
+            return {"many": [self.reply(v) for v in value]}
+        return {"unexpected": type(value).__name__}
+
+    def command(self, command: Command) -> dict[str, Any]:
+        update = command.update
+        if isinstance(update, (list, tuple)):
+            update = dict(update)
+        return {
+            "update": self.wire.update(update),
+            "goto": self.wire.encode(command.goto) if command.goto else None,
+            "resume": self.wire.encode(command.resume),
+            "graph": command.graph,
+            "tag": self.wire.host.keep(command),
+        }
+
+    def hook(self, hook: str) -> Callable[..., Any]:
+        def run(params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+            middleware = self.wire.decode(params["middleware"])
+            state = self.wire.state(params["state"])
+            if self.is_async and _overrides(middleware, _async_name(hook)):
+                return self._then(getattr(middleware, _async_name(hook))(state, self.runtime()), self.wire.update)
+            return self.wire.update(getattr(middleware, hook)(state, self.runtime()))
+
+        return run
+
+    def model_request(self, raw: dict[str, Any], state: dict[str, Any]) -> ModelRequest:
+        return ModelRequest(
+            model=self.wire.decode(raw["model"]),
+            messages=self.wire.messages(raw["messages"]),
+            system_message=load_message(raw["system"]) if raw.get("system") else None,
+            tools=[self.wire.decode(t["tag"]) for t in raw.get("tools") or []],
+            tool_choice=raw.get("tool_choice"),
+            model_settings=raw.get("settings") or {},
+            state=state,
+            runtime=self.runtime(),
+        )
+
+    def model_request_value(self, request: ModelRequest) -> dict[str, Any]:
+        return {
+            "model": self.wire.encode(request.model),
+            "system": dump_message(request.system_message) if request.system_message is not None else None,
+            "messages": [dump_message(m) for m in request.messages],
+            "tools": [self.wire.tool(t) for t in request.tools],
+            "tool_choice": request.tool_choice,
+            "settings": request.model_settings or None,
+        }
+
+    def model_response(self, raw: dict[str, Any]) -> ModelResponse:
+        return ModelResponse(result=self.wire.messages(raw.get("result")))
+
+    def model_response_value(self, response: Any) -> dict[str, Any]:
+        if isinstance(response, AIMessage):
+            return {"result": [dump_message(response)]}
+        commands = []
+        if hasattr(response, "model_response") and hasattr(response, "command"):
+            if response.command is not None:
+                commands.append(self.command(response.command))
+            response = response.model_response
+        return {"result": [dump_message(m) for m in response.result], "commands": commands}
+
+    def wrap_model_call(self, params: dict[str, Any], next_: Callable[..., Any]) -> Any:
+        middleware = self.wire.decode(params["middleware"])
+        state = self.wire.state(params["state"])
+        request = self.model_request(params["request"], state)
+        if self.is_async:
+
+            async def ahandler(req: ModelRequest) -> ModelResponse:
+                return self.model_response(await next_(self.model_request_value(req)))
+
+            return self._then(middleware.awrap_model_call(request, ahandler), self.model_response_value)
+
+        def handler(req: ModelRequest) -> ModelResponse:
+            return self.model_response(next_(self.model_request_value(req)))
+
+        return self.model_response_value(middleware.wrap_model_call(request, handler))
+
+    def tool_request(self, raw: dict[str, Any], state: dict[str, Any]) -> ToolCallRequest:
+        tool = raw.get("tool")
+        call = {**raw["call"], "type": "tool_call"}
+        return ToolCallRequest(
+            tool_call=call,
+            tool=self.wire.decode(tool["tag"]) if tool else None,
+            state=state,
+            runtime=self.tool_runtime(state, call.get("id")),
+        )
+
+    def tool_request_value(self, request: Any) -> dict[str, Any]:
+        call = dict(request.tool_call)
+        return {"call": call, "tool": self.wire.tool(request.tool) if request.tool is not None else None}
+
+    def wrap_tool_call(self, params: dict[str, Any], next_: Callable[..., Any]) -> Any:
+        middleware = self.wire.decode(params["middleware"])
+        state = self.wire.state(params["state"])
+        request = self.tool_request(params["request"], state)
+        if self.is_async:
+
+            async def ahandler(req: Any) -> Any:
+                return self.tool_result(await next_(self.tool_request_value(req)))
+
+            return self._then(middleware.awrap_tool_call(request, ahandler), self.reply)
+
+        def handler(req: Any) -> Any:
+            return self.tool_result(next_(self.tool_request_value(req)))
+
+        return self.reply(middleware.wrap_tool_call(request, handler))
+
+    def tool_result(self, raw: dict[str, Any]) -> Any:
+        if "message" in raw:
+            return load_message(raw["message"])
+        if "command" in raw:
+            return self.load_command(raw["command"])
+        if "many" in raw:
+            return [self.tool_result(r) for r in raw["many"]]
+        return None
+
+    def load_command(self, raw: dict[str, Any]) -> Command:
+        fields: dict[str, Any] = {"update": self.wire.state(raw.get("update") or {})}
+        for key in ("goto", "resume", "graph"):
+            if raw.get(key) is not None:
+                fields[key] = self.wire.decode(raw[key])
+        return Command(**fields)
+
+    def reduce(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+        style, reducer, *base = self.wire.decode(params["reducer"])
+        old = self.wire.decode(params["old"]) if params.get("has_old") else None
+        write = self.wire.decode(params["write"])
+        if style == "batch":
+            return self.wire.encode(reducer(old, [write]))
+        if not params.get("has_old"):
+            # LangGraph starts the value at the field type's empty value when it has one.
+            try:
+                old = base[0]()
+            except Exception:  # noqa: BLE001
+                return self.wire.encode(write)
+        return self.wire.encode(reducer(old, write))
+
+    async def _then(self, pending: Any, then: Callable[[Any], Any]) -> Any:
+        return then(await pending)
+
+    def operations(self) -> dict[str, Callable[..., Any]]:
+        ops: dict[str, Callable[..., Any]] = {
+            "model.invoke": self.model_invoke,
+            "tool.invoke": self.tool_invoke,
+            "middleware.wrap_model_call": self.wrap_model_call,
+            "middleware.wrap_tool_call": self.wrap_tool_call,
+            "state.reduce": self.reduce,
+        }
+        for hook in JUMPING_HOOKS:
+            ops[f"middleware.{hook}"] = self.hook(hook)
+        return ops
+
+
+class Agent:
+    """What `create_deep_agent` returns: the agent Blood assembled, and the objects it names."""
+
+    def __init__(self, wire: Wire, agent: dict[str, Any], store: Any) -> None:
+        self.wire = wire
+        self.agent = agent
+        self.store = store
+
+    def _params(self, graph_input: Any, config: dict[str, Any] | None) -> dict[str, Any]:
+        return {"agent": self.agent, "input": self.wire.update(graph_input), "config": self.wire.encode(config or {})}
+
+    def _decode(self, state: dict[str, Any]) -> dict[str, Any]:
+        return self.wire.state(state)
+
+    def invoke(self, graph_input: Any, config: dict[str, Any] | None = None, **_kwargs: Any) -> dict[str, Any]:
+        self.wire.host.operations = Session(self, config, is_async=False).operations()
+        return self._decode(_blood.call("graph.invoke", host=self.wire.host, **self._params(graph_input, config)))
+
+    async def ainvoke(self, graph_input: Any, config: dict[str, Any] | None = None, **_kwargs: Any) -> dict[str, Any]:
+        self.wire.host.operations = Session(self, config, is_async=True).operations()
+        return self._decode(await _blood.acall("graph.invoke", host=self.wire.host, **self._params(graph_input, config)))
+
+

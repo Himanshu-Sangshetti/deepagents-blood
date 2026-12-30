@@ -120,10 +120,14 @@ class Host:
     def __init__(self, operations: dict[str, Callable[..., Any]] | None = None) -> None:
         self.operations = operations or {}
         self._objects: list[object] = []
+        self._index: dict[int, int] = {}
 
     def keep(self, value: object) -> dict[str, int]:
-        self._objects.append(value)
-        return {"__host__": len(self._objects) - 1}
+        """The same object always crosses as the same reference."""
+        if id(value) not in self._index:
+            self._index[id(value)] = len(self._objects)
+            self._objects.append(value)
+        return {"__host__": self._index[id(value)]}
 
     def kept(self, reference: dict[str, Any]) -> Any:
         return self._objects[reference["__host__"]]

@@ -26,6 +26,8 @@ pub struct Channel {
     pub input: bool = true
     /// Callers get it back.
     pub output: bool = true
+    /// For whoever answers `Middleware.reduce`. The runtime only carries it.
+    pub tag: std.json.Value = .Null
 }
 
 /// One node's writes. Messages are kept apart because the runtime reads them.

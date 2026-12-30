@@ -1,0 +1,111 @@
+namespace deepagents.rpc
+
+/// Runs `agent` on one user message against a client that answers with `answers`, and what Blood sent it.
+fn run_hosted(agent: deepagents.langchain.Agent, answers: Vec<str>) -> (Result<std.json.Value, deepagents.py.Raise>, Vec<str>)
+    needs { std.sys.Random } {
+    let reversed: Vec<str> = []
+    for i in 0..answers.len() { reversed.push(answers[answers.len() - 1 - i].clone()) }
+    let script = std.sync.Shared.new_mutex(Script { answers: move reversed, sent: [] })
+    let hosted = Hosted.of(agent)
+    let input = deepagents.langchain.Update { messages: [deepagents.langchain.Message { kind: .Human, content: .Str("go"), id: .Some("h1") }] }
+    let out: Result<std.json.Value, deepagents.py.Raise> = provide {
+        Pipe.Script(script), Host.Client, deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host,
+        deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Host(hosted), std.tasks.Tasks.Deterministic,
+    } {
+        match try deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run {}) {
+            .Ok(state) => .Ok(state.output()),
+            .Err(e) => .Err(e.clone()),
+        }
+    }
+    let sent = std.sync.Shared.with_mutex(script) { mut s => std.mem.take(mut s.sent) }
+    std.sync.Shared.release_mutex(move script)
+    (move out, move sent)
+}
+
+fn tag(n: u64) -> std.json.Value {
+    let o = std.json.object()
+    o.push("__host__", deepagents.py.uint(n))
+    o.finish()
+}
+
+fn hosted_agent(move hooks: Vec<deepagents.langchain.Hook>, move tools: Vec<deepagents.langchain.ToolSpec>) -> deepagents.langchain.Agent fails { deepagents.py.Raise } {
+    deepagents.langchain.create_agent(deepagents.langchain.Agent {
+        model: tag(0),
+        tools: move tools,
+        middleware: [deepagents.langchain.MiddlewareSpec { name: "M", hooks: move hooks, tag: tag(1) }],
+        channels: [deepagents.langchain.Channel { key: "messages", kind: .MessagesDelta }],
+    })?
+}
+
+fn texts_of(state: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    let messages = deepagents.py.field(state, "messages")
+    for i in 0..messages.len() {
+        if messages.at_view(i) is .Some(m) { parts.push(deepagents.py.str_or(m, "content", "")) }
+    }
+    std.text.join(parts, " / ")
+}
+
+test "a client's hook and model drive a run, and each call names the client's object" {
+    provide { std.sys.Random.Live } {
+        let agent = hosted_agent([.BeforeModel], [])?
+        let (out, sent) = run_hosted(agent, [
+            r#"{"result": {"messages": [{"type": "human", "content": "extra", "id": "h2"}]}}"#,
+            r#"{"result": {"type": "ai", "content": "hi", "id": "a1"}}"#,
+        ])
+        assert texts_of(out?) == "go / extra / hi"
+        let hook = std.json.Value.parse(sent[0])?
+        assert deepagents.py.str_or(hook, "callback", "") == "middleware.before_model"
+        assert deepagents.py.field(hook, "params").get_view("middleware") is .Some(t) && t.encode() == r#"{"__host__":1}"#
+        let model = std.json.Value.parse(sent[1])?
+        assert deepagents.py.str_or(deepagents.py.field(model, "params"), "bind", "") == "none"
+    }
+}
+
+test "a client's wrapper calls the model through Blood and may change its answer" {
+    provide { std.sys.Random.Live } {
+        let agent = hosted_agent([.WrapModelCall], [deepagents.langchain.ToolSpec { name: "echo", tag: tag(2) }])?
+        let (out, sent) = run_hosted(agent, [
+            r#"{"next": {"model": {"__host__": 0}, "messages": [{"type": "human", "content": "go"}], "tools": []}}"#,
+            r#"{"result": {"type": "ai", "content": "raw", "id": "a1"}}"#,
+            r#"{"result": {"result": [{"type": "ai", "content": "wrapped", "id": "a1"}]}}"#,
+        ])
+        assert texts_of(out?) == "go / wrapped"
+        let inner = std.json.Value.parse(sent[1])?
+        assert deepagents.py.str_or(inner, "callback", "") == "model.invoke"
+        assert deepagents.py.str_or(deepagents.py.field(inner, "params"), "bind", "") == "none"
+        let back = std.json.Value.parse(sent[2])?
+        assert texts_of(deepagents.py.field(back, "result")) == ""
+        assert deepagents.py.field(back, "result").get_view("result") is .Some(r) && r.len() == 1
+    }
+}
+
+test "a client's argument errors become LangGraph's text, without the arguments the runtime fills in" {
+    provide { std.sys.Random.Live } {
+        let agent = hosted_agent([], [deepagents.langchain.ToolSpec { name: "strict", tag: tag(2) }])?
+        let (out, _) = run_hosted(agent, [
+            r#"{"result": {"type": "ai", "content": "", "id": "a1", "tool_calls": [{"name": "strict", "args": {"n": "x"}, "id": "c1"}]}}"#,
+            r#"{"result": {"invalid": [{"loc": ["n"], "msg": "bad"}, {"loc": ["runtime"], "msg": "missing"}], "injected": ["runtime"]}}"#,
+            r#"{"result": {"type": "ai", "content": "done", "id": "a2"}}"#,
+        ])
+        assert texts_of(out?) == "go /  / Error invoking tool 'strict' with kwargs {'n': 'x'} with error:\n n: bad\n Please fix the error and try again. / done"
+    }
+}
+
+test "an error the client raises ends the run and keeps its cause" {
+    provide { std.sys.Random.Live } {
+        let agent = hosted_agent([], [])?
+        let (out, _) = run_hosted(agent, [r#"{"error": {"type": "KeyError", "message": "'k'", "cause": {"__host__": 9}}}"#])
+        let .Err(e) = out else { assert false; return }
+        assert e.kind == "KeyError" && e.cause.encode() == r#"{"__host__":9}"#
+    }
+}
+
+test "an agent crosses to the client and back unchanged" {
+    let agent = hosted_agent([.BeforeModel, .WrapToolCall], [deepagents.langchain.ToolSpec { name: "echo", return_direct: true, tag: tag(2) }])?
+    agent.system = .Some(deepagents.langchain.Message.system("be brief"))
+    agent.channels.push(deepagents.langchain.Channel { key: "seen", kind: .Fold, input: false, tag: tag(3) })
+    let once = agent.to_value().encode()
+    assert deepagents.langchain.Agent.from_value(std.json.Value.parse(once)?)?.to_value().encode() == once
+    assert Hosted.of(agent).reducers.contains("seen")
+}
