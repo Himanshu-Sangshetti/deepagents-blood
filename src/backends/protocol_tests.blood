@@ -1,0 +1,89 @@
+/// The backend interface without a backend, and with one that never answers.
+namespace deepagents.backends
+
+layer Slow: BackendProtocol needs { std.tasks.Tasks } {
+    fn grep(pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
+        try { std.tasks.sleep(std.time.Duration { ns: 60_000_000_000 })? } catch {
+            _ => fail deepagents.py.Raise.of("CancelledError", ""),
+        }
+        GrepResult { error: .None, matches: .Some([]), truncated: false }
+    }
+}
+
+/// Ignores the cap, like a backend written before there was one.
+layer Uncapped: BackendProtocol {
+    fn grep(pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
+        let hit = GrepMatch { path: "/a", line: 1, text: pattern.clone(), before: .None, after: .None }
+        GrepResult { error: .None, matches: .Some([hit.clone(), hit.clone(), hit]), truncated: false }
+    }
+}
+
+test "a backend that implements nothing says so" {
+    provide { BackendProtocol.Bare, SandboxBackendProtocol.Bare } {
+        let ls: Result<LsResult, deepagents.py.Raise> = try BackendProtocol.ls("/")
+        assert ls is .Err(e) && e.kind == "NotImplementedError"
+        let grep: Result<GrepResult, deepagents.py.Raise> = try BackendProtocol.grep("x")
+        assert grep is .Err(e2) && e2.kind == "NotImplementedError"
+        let run: Result<ExecuteResponse, deepagents.py.Raise> = try SandboxBackendProtocol.execute("ls")
+        assert run is .Err(e3) && e3.kind == "NotImplementedError"
+        assert !BackendProtocol.supports_delete()
+    }
+}
+
+test "agrep passes a failure on and enforces the cap" {
+    provide { std.tasks.PoolTasks } {
+        provide { BackendProtocol.Bare } {
+            let r: Result<GrepResult, deepagents.py.Raise> = try agrep("x")
+            assert r is .Err(e) && e.kind == "NotImplementedError"
+        }
+        provide { Uncapped } {
+            let r = agrep("x", .None, .None, .Some(2))?
+            assert r.truncated && r.matches is .Some(ms) && ms.len() == 2
+            assert !agrep("x", .None, .None, .Some(3))?.truncated
+        }
+    }
+}
+
+test "agrep gives up on a search that does not end" {
+    provide { std.tasks.PoolTasks, Slow } {
+        let r = agrep_within(std.time.Duration { ns: 5_000_000 }, "x", .None, .None, .None, false)?
+        assert r.error == .Some("Error: grep timed out after 35s. Try a more specific pattern or a narrower path.")
+        assert r.matches.is_none()
+    }
+}
+
+fn exc(types: Vec<str>, errno: Option<i64>, winerror: Option<i64>) -> PyException {
+    PyException { types: types.clone(), errno: errno, winerror: winerror }
+}
+
+test "exceptions map to transfer errors" {
+    let eloop: i64 = std.os.ELOOP.to_i64()
+    assert map_exception_to_standard_error(exc(["FileNotFoundError", "OSError"], .Some(2), .None), []) == .Some(FILE_NOT_FOUND)
+    assert map_exception_to_standard_error(exc(["PermissionError", "OSError"], .Some(13), .None), []) == .Some(PERMISSION_DENIED)
+    assert map_exception_to_standard_error(exc(["OSError"], .Some(eloop), .None), []) == .Some(INVALID_PATH)
+    assert map_exception_to_standard_error(exc(["OSError"], .None, .Some(1921)), []) == .Some(INVALID_PATH)
+    let wrapped = exc(["RuntimeError"], .None, .None)
+    assert map_exception_to_standard_error(wrapped, [exc(["OSError"], .Some(eloop), .None)]) == .Some(INVALID_PATH)
+    // Only an `OSError` carries a loop, and only a `RuntimeError` passes one on.
+    assert map_exception_to_standard_error(wrapped, [exc(["KeyError"], .Some(eloop), .None)]).is_none()
+    assert map_exception_to_standard_error(exc(["OSError"], .None, .None), [exc(["OSError"], .Some(eloop), .None)]).is_none()
+    // A subclass of ValueError counts as one.
+    assert map_exception_to_standard_error(exc(["UnicodeDecodeError", "ValueError"], .None, .None), []) == .Some(INVALID_PATH)
+}
+
+fn claim(start: Option<i64>, end: Option<i64>, next: Option<i64>, total: Option<i64>, none: bool) -> str {
+    let r: Result<(), deepagents.py.Raise> = try ReadClaim {
+        failed: false, start_line: start, end_line: end, next_offset: next, total_lines: total, no_lines_requested: none,
+    }.check()
+    match r { .Ok(_) => "", .Err(e) => e.message.clone() }
+}
+
+test "a read window must hold together" {
+    assert claim(.Some(2), .Some(3), .Some(3), .Some(5), false) == ""
+    assert claim(.None, .None, .None, .None, true) == ""
+    assert claim(.Some(3), .Some(2), .None, .None, false)
+        == "ReadResult window must satisfy 1 <= start_line <= end_line, got start_line=3, end_line=2"
+    assert claim(.Some(1), .Some(3), .Some(9), .None, false)
+        == "ReadResult.next_offset (9) must equal end_line (3), the 0-indexed line after the last shown"
+    assert claim(.None, .None, .Some(5), .None, false) == "ReadResult.next_offset requires start_line and end_line to be set"
+}

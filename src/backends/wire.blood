@@ -152,3 +152,42 @@ pub fn GlobResult.to_value(r: GlobResult) -> std.json.Value {
     o.push("truncation_reason", deepagents.py.opt_text(r.truncation))
     o.finish()
 }
+
+fn outcome_fields(error: Option<str>, path: Option<str>) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    o.push("error", deepagents.py.opt_text(error))
+    o.push("path", deepagents.py.opt_text(path))
+    o
+}
+
+pub fn WriteResult.to_value(r: WriteResult) -> std.json.Value { outcome_fields(r.error, r.path).finish() }
+
+pub fn EditResult.to_value(r: EditResult) -> std.json.Value {
+    let o = outcome_fields(r.error, r.path)
+    o.push("occurrences", match r.occurrences { .Some(n) => deepagents.py.uint(n), .None => .Null })
+    o.finish()
+}
+
+pub fn DeleteResult.to_value(r: DeleteResult) -> std.json.Value { outcome_fields(r.error, r.path).finish() }
+
+pub fn FileUploadResponse.to_value(r: FileUploadResponse) -> std.json.Value {
+    outcome_fields(r.error, .Some(r.path.clone())).finish()
+}
+
+/// `content` is base64.
+pub fn FileDownloadResponse.to_value(r: FileDownloadResponse) -> std.json.Value {
+    let o = outcome_fields(r.error, .Some(r.path.clone()))
+    o.push("content", match r.content {
+        .Some(bytes) => deepagents.py.text(std.enc.base64_str(bytes.view_of(), .Standard)),
+        .None => .Null,
+    })
+    o.finish()
+}
+
+pub fn ExecuteResponse.to_value(r: ExecuteResponse) -> std.json.Value {
+    let o = std.json.object()
+    o.push("output", deepagents.py.text(r.output))
+    o.push("exit_code", match r.exit_code { .Some(n) => deepagents.py.int(n), .None => .Null })
+    o.push("truncated", .Bool(r.truncated))
+    o.finish()
+}

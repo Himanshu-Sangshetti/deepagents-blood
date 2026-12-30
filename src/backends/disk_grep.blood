@@ -271,9 +271,15 @@ priv fn Disk.add_context(d: Disk, mut f: Found, context: u64, needle: str, ignor
 
 fn no_matches(move error: Option<str>) -> GrepResult { GrepResult { error: error, matches: .Some([]), truncated: false } }
 
+/// Whether a search asks for lines around each match. Refuses a negative count.
+pub fn wants_context(context: i64) -> bool fails { deepagents.py.Raise } {
+    if context < 0 { fail deepagents.py.Raise.value_error("context_lines must be non-negative") }
+    context > 0
+}
+
 /// Lines containing the literal pattern, with `context` lines around each when asked.
 pub fn Disk.grep(d: Disk, s: Search, path: Option<str>, context: i64) -> GrepResult needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { deepagents.py.Raise } {
-    if context < 0 { fail deepagents.py.Raise.value_error("context_lines must be non-negative") }
+    let _ = wants_context(context)?
     if s.glob is .Some(g) {
         match try Glob.compile(g) { .Ok(_) => (), .Err(e) => return no_matches(.Some(e.message)) }
     }

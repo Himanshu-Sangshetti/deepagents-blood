@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import functools
 import shutil
@@ -10,11 +11,13 @@ from typing import Any
 
 from deepagents import _blood, _stubs
 from deepagents.backends.protocol import (
+    ASYNC_GREP_TIMEOUT,
     DEFAULT_GREP_TIMEOUT,
     BackendProtocol,
     DeleteResult,
     EditResult,
     FileDownloadResponse,
+    FileOperationError,
     FileUploadResponse,
     GlobResult,
     GrepResult,
@@ -121,6 +124,26 @@ class FilesystemBackend(BackendProtocol):
             )
         )
 
+    async def agrep(
+        self,
+        pattern: str,
+        path: str | None = None,
+        glob: str | None = None,
+        *,
+        max_count: int | None = None,
+        context_lines: int = 0,
+        ignore_case: bool = False,
+    ) -> GrepResult:
+        if not _blood.call("backends.filesystem.wants_context", context_lines=context_lines):
+            return await super().agrep(pattern, path, glob, max_count=max_count, ignore_case=ignore_case)
+        search = functools.partial(
+            self.grep, pattern, path, glob, max_count=max_count, context_lines=context_lines, ignore_case=ignore_case
+        )
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(search), timeout=ASYNC_GREP_TIMEOUT)
+        except TimeoutError:
+            return GrepResult(**_blood.call("backends.protocol.grep_timed_out", seconds=str(ASYNC_GREP_TIMEOUT)))
+
     def _ripgrep_search(
         self,
         pattern: str,
@@ -190,5 +213,21 @@ class FilesystemBackend(BackendProtocol):
 
 
 _RIPGREP_SEARCH = FilesystemBackend._ripgrep_search
+
+
+def _describe(exc: BaseException) -> dict[str, Any]:
+    return {
+        "types": [cls.__name__ for cls in type(exc).__mro__],
+        "errno": getattr(exc, "errno", None),
+        "winerror": getattr(exc, "winerror", None),
+    }
+
+
+def _map_exception_to_standard_error(exc: Exception) -> FileOperationError | None:
+    return _blood.call(
+        "backends.protocol.map_exception_to_standard_error",
+        exception=_describe(exc),
+        chained=[_describe(e) for e in (exc.__cause__, exc.__context__) if e is not None],
+    )
 
 __getattr__ = _stubs.attribute(__name__)

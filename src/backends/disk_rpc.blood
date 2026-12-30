@@ -54,6 +54,7 @@ fn searched_to_value(move s: Option<Searched>) -> std.json.Value {
 }
 
 pub fn disk_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { deepagents.py.Raise } {
+    if name == "wants_context" { return .Bool(wants_context(p.int("context_lines", 0))?) }
     if name == "only_skipped_paths" { return .Bool(only_skipped_paths(p.text("stderr"), p.text("search_path"))) }
     let d = disk_param(p)?
     let key = p.text("file_path")

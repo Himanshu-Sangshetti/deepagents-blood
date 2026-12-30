@@ -1,0 +1,132 @@
+/// `backends.protocol.*` over RPC: the operations of whichever backend is provided, and the rules for backends that a
+/// Python program wrote.
+namespace deepagents.backends
+
+fn uploads_param(p: deepagents.py.Params) -> Vec<(str, Vec<u8>)> fails { deepagents.py.Raise } {
+    let out: Vec<(str, Vec<u8>)> = []
+    for f in p.items("files") {
+        match try std.enc.base64_decode_vec(deepagents.py.str_or(f, "content", ""), .Standard) {
+            .Ok(bytes) => out.push((deepagents.py.str_or(f, "path", ""), bytes)),
+            .Err(e) => fail deepagents.py.Raise.value_error("upload content is not base64: $e"),
+        }
+    }
+    out
+}
+
+/// One operation of the provided backend.
+pub fn backend_rpc(op: str, p: deepagents.py.Params) -> std.json.Value needs { BackendProtocol } fails { deepagents.py.Raise } {
+    match op {
+        "ls" => BackendProtocol.ls(p.text("path"))?.to_value(),
+        "read" => BackendProtocol.read(p.text("file_path"), p.int("offset", 0), p.int("limit", 2000))?.to_value(),
+        "write" => BackendProtocol.write(p.text("file_path"), p.text("content"))?.to_value(),
+        "edit" => BackendProtocol.edit(
+            p.text("file_path"), p.text("old_string"), p.text("new_string"), p.flag("replace_all"))?.to_value(),
+        "delete" => BackendProtocol.delete(p.text("file_path"))?.to_value(),
+        "grep" => BackendProtocol.grep(
+            p.text("pattern"), p.opt_text("path"), p.opt_text("glob"), p.opt_uint("max_count"), p.flag("ignore_case"))?.to_value(),
+        "glob" => BackendProtocol.glob(p.text("pattern"), p.opt_text("path"))?.to_value(),
+        "upload_files" => {
+            let out: Vec<std.json.Value> = []
+            for r in BackendProtocol.upload_files(uploads_param(p)?)? { out.push(r.to_value()) }
+            deepagents.py.list(move out)
+        },
+        "download_files" => {
+            let out: Vec<std.json.Value> = []
+            for r in BackendProtocol.download_files(p.texts("paths"))? { out.push(r.to_value()) }
+            deepagents.py.list(move out)
+        },
+        _ => fail deepagents.py.Raise.not_ported("backend operation $op"),
+    }
+}
+
+fn exception_of(p: deepagents.py.Params) -> PyException {
+    PyException { types: p.texts("types"), errno: opt_int_param(p, "errno"), winerror: opt_int_param(p, "winerror") }
+}
+
+fn ints_param(p: deepagents.py.Params, key: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for v in p.items(key) { if v.as_i64() is .Some(n) { out.push(n) } }
+    out
+}
+
+fn opt_int_param(p: deepagents.py.Params, key: str) -> Option<i64> { p.raw(key).as_i64() }
+
+struct Accepts { yes: bool, warning: Option<str> }
+
+/// Whether a Python method takes an optional keyword that older backends lack. `parameters` holds a `[name, kind]` pair
+/// for each one, or null when Python could not inspect the method.
+fn accepts(p: deepagents.py.Params, keyword: str) -> Accepts {
+    let method = "${p.text("owner")}.${p.text("function")}"
+    if p.is_null("parameters") {
+        let advice = match keyword {
+            "max_count" => " The cap will be enforced after the search instead of bounding it, so a huge result set is fully materialized before being trimmed.",
+            "timeout" => " This may indicate a backend packaging issue.",
+            _ => "",
+        }
+        return Accepts {
+            yes: false,
+            warning: .Some("Could not inspect signature of $method; assuming $keyword is not supported.$advice"),
+        }
+    }
+    for q in p.items("parameters") {
+        let name = q.at_view(0) is .Some(n) && n.as_str() == .Some(keyword.clone())
+        // A `**kwargs` search is trusted with new options. A `**kwargs` `execute` is not.
+        let rest = keyword != "timeout" && q.at_view(1) is .Some(k) && k.as_str() == .Some("VAR_KEYWORD")
+        if name || rest { return Accepts { yes: true, warning: .None } }
+    }
+    let warning: Option<str> = if keyword == "ignore_case" {
+        .Some("$method does not accept ignore_case; searching case-sensitively.")
+    } else {
+        .None
+    }
+    Accepts { yes: false, warning: warning }
+}
+
+pub fn protocol_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        "check_read_result" => {
+            ReadClaim {
+                failed: p.flag("failed"), total_lines: opt_int_param(p, "total_lines"),
+                start_line: opt_int_param(p, "start_line"), end_line: opt_int_param(p, "end_line"),
+                next_offset: opt_int_param(p, "next_offset"), no_lines_requested: p.flag("no_lines_requested"),
+            }.check()?
+            .Null
+        },
+        "map_exception_to_standard_error" => {
+            let chained: Vec<PyException> = []
+            for c in p.items("chained") { chained.push(exception_of(deepagents.py.Params.of(c))) }
+            deepagents.py.opt_text(map_exception_to_standard_error(exception_of(deepagents.py.Params.of(p.raw("exception"))), chained))
+        },
+        "grep_timed_out" => grep_timed_out(p.text("seconds")).to_value(),
+        "apply_grep_max_count" => apply_grep_max_count(GrepResult {
+            error: p.opt_text("error"),
+            matches: if p.is_null("matches") { .None } else { .Some(matches_param(p)) },
+            truncated: p.flag("truncated"),
+        }, p.opt_uint("max_count")).to_value(),
+        "grep_call_kwargs" => {
+            let o = std.json.object()
+            if p.flag("accepts_max_count") { o.push("max_count", p.raw("max_count")) }
+            if p.flag("ignore_case") && p.flag("accepts_ignore_case") { o.push("ignore_case", .Bool(true)) }
+            o.finish()
+        },
+        "execute_kwargs" => {
+            let o = std.json.object()
+            if !p.is_null("timeout") && p.flag("accepts_timeout") { o.push("timeout", p.raw("timeout")) }
+            o.finish()
+        },
+        // A Python backend supports `delete` when a class of its own defines it.
+        "supports_delete" => .Bool(p.text("owner") != "deepagents.backends.protocol.BackendProtocol"),
+        "accepts" => {
+            let a = accepts(p, p.text("keyword"))
+            let o = std.json.object()
+            o.push("accepts", .Bool(a.yes))
+            o.push("warning", deepagents.py.opt_text(a.warning))
+            o.finish()
+        },
+        "id" => provide { SandboxBackendProtocol.Bare } { deepagents.py.text(SandboxBackendProtocol.id()?) },
+        "execute" => provide { SandboxBackendProtocol.Bare } {
+            SandboxBackendProtocol.execute(p.text("command"), opt_int_param(p, "timeout"))?.to_value()
+        },
+        _ => provide { BackendProtocol.Bare } { backend_rpc(name, p)? },
+    }
+}

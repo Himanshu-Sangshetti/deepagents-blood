@@ -23,7 +23,7 @@ class NotPortedError(NotImplementedError):
 
 _idle: queue.SimpleQueue[subprocess.Popen[bytes]] = queue.SimpleQueue()
 _calls = 0
-_exceptions: dict[str, type[Exception]] = {"NotImplementedError": NotPortedError}
+_exceptions: dict[str, type[Exception]] = {"NotPortedError": NotPortedError}
 
 
 def calls() -> int:

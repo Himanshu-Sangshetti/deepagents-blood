@@ -1,4 +1,4 @@
-/// The data every backend exchanges with its callers.
+/// The interface every backend implements, and the data it exchanges with its callers.
 namespace deepagents.backends
 
 /// One stored file. `content` is text, or base64 when `encoding` says so.
@@ -70,4 +70,171 @@ pub struct GlobResult {
     pub matches: Option<Vec<FileInfo>>
     /// Why matches are missing: `budget`, `unreadable` or `transport`.
     pub truncation: Option<str>
+}
+
+pub struct WriteResult { pub error: Option<str>, pub path: Option<str> }
+
+pub fn WriteResult.ok(path: str) -> WriteResult { WriteResult { error: .None, path: .Some(path.clone()) } }
+
+pub struct EditResult { pub error: Option<str>, pub path: Option<str>, pub occurrences: Option<u64> }
+
+pub fn EditResult.failed(error: str) -> EditResult {
+    EditResult { error: .Some(error.clone()), path: .None, occurrences: .None }
+}
+
+pub struct DeleteResult { pub error: Option<str>, pub path: Option<str> }
+
+/// `error` is one of the codes below, or the backend's own text when none fits.
+pub struct FileUploadResponse { pub path: str, pub error: Option<str> }
+
+pub struct FileDownloadResponse { pub path: str, pub content: Option<Vec<u8>>, pub error: Option<str> }
+
+pub const FILE_NOT_FOUND: str = "file_not_found"
+pub const PERMISSION_DENIED: str = "permission_denied"
+pub const IS_DIRECTORY: str = "is_directory"
+pub const INVALID_PATH: str = "invalid_path"
+
+/// A Python exception as another process describes it: its class and base classes, and the codes an `OSError` carries.
+pub struct PyException {
+    pub types: Vec<str>
+    pub errno: Option<i64>
+    pub winerror: Option<i64>
+}
+
+/// Win32 `ERROR_CANT_RESOLVE_FILENAME`, which NTFS reports for a cycle of reparse points.
+const WIN32_ERROR_CANT_RESOLVE_FILENAME: i64 = 1921
+
+fn PyException.is_eloop(e: PyException) -> bool {
+    e.types.contains("OSError") && (e.errno == .Some(std.os.ELOOP.to_i64()) || e.winerror == .Some(WIN32_ERROR_CANT_RESOLVE_FILENAME))
+}
+
+/// The transfer error code for an exception, given the exceptions it came from (`__cause__`, `__context__`). `.None`
+/// when its type has none.
+pub fn map_exception_to_standard_error(e: PyException, chained: Vec<PyException>) -> Option<str> {
+    // Python before 3.13 wraps the loop error from `Path.resolve()` in a `RuntimeError`.
+    let loops = e.is_eloop() || (e.types.contains("RuntimeError") && chained.any({ c => c.is_eloop() }))
+    if e.types.contains("FileNotFoundError") { return .Some(FILE_NOT_FOUND) }
+    if loops { return .Some(INVALID_PATH) }
+    if e.types.contains("PermissionError") { return .Some(PERMISSION_DENIED) }
+    if e.types.contains("IsADirectoryError") { return .Some(IS_DIRECTORY) }
+    for t in ["NotADirectoryError", "FileExistsError", "ValueError"] { if e.types.contains(t) { return .Some(INVALID_PATH) } }
+    .None
+}
+
+pub const DEFAULT_GREP_TIMEOUT: i64 = 15
+/// Seconds `agrep` waits: room for a ripgrep that times out and then a built-in search that does.
+pub const ASYNC_GREP_TIMEOUT: i64 = 2 * DEFAULT_GREP_TIMEOUT + 5
+
+/// Python's `NotImplementedError`, which carries no text.
+fn unimplemented() -> deepagents.py.Raise { deepagents.py.Raise.of("NotImplementedError", "") }
+
+/// Where an agent's files live. A layer implements what it can; the rest fails as not implemented.
+pub shareable service BackendProtocol {
+    fn ls(path: str) -> LsResult fails { deepagents.py.Raise } { fail unimplemented() }
+    /// `offset` counts lines from 0. Out-of-range windows are clamped, not refused.
+    fn read(file_path: str, offset: i64 = 0, limit: i64 = 2000) -> ReadResult fails { deepagents.py.Raise } {
+        fail unimplemented()
+    }
+    /// Literal text search. `max_count` caps the matches of all files together.
+    fn grep(pattern: str, path: Option<str> = .None, glob: Option<str> = .None, max_count: Option<u64> = .None, ignore_case: bool = false) -> GrepResult fails { deepagents.py.Raise } {
+        fail unimplemented()
+    }
+    fn glob(pattern: str, path: Option<str> = .None) -> GlobResult fails { deepagents.py.Raise } { fail unimplemented() }
+    fn write(file_path: str, content: str) -> WriteResult fails { deepagents.py.Raise } { fail unimplemented() }
+    fn edit(file_path: str, old_string: str, new_string: str, replace_all: bool = false) -> EditResult fails { deepagents.py.Raise } {
+        fail unimplemented()
+    }
+    /// Removes a path and everything under it.
+    fn delete(file_path: str) -> DeleteResult fails { deepagents.py.Raise } { fail unimplemented() }
+    /// One response per file, in order.
+    fn upload_files(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } { fail unimplemented() }
+    fn download_files(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } { fail unimplemented() }
+    /// A layer that implements `delete` says so here, since nothing can ask which operations it overrides.
+    fn supports_delete() -> bool { false }
+}
+
+/// Implements nothing.
+pub layer BackendProtocol.Bare: BackendProtocol {}
+
+/// Trims a search that could not cap itself.
+pub fn apply_grep_max_count(r: GrepResult, max_count: Option<u64>) -> GrepResult {
+    if max_count is .Some(cap) && r.matches is .Some(ms) && ms.len() > cap {
+        return GrepResult { error: r.error.clone(), matches: .Some(ms.slice(0, cap)), truncated: true }
+    }
+    r.clone()
+}
+
+/// `seconds` as the caller spells it, since a test may set a fraction.
+pub fn grep_timed_out(seconds: str) -> GrepResult {
+    GrepResult.failed("Error: grep timed out after ${seconds}s. Try a more specific pattern or a narrower path.")
+}
+
+/// `agrep` with its own time limit, so a test need not wait for the real one.
+priv fn agrep_within(limit: std.time.Duration, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult needs { BackendProtocol, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let done: GrepResult = try {
+        with_timeout(limit) { BackendProtocol.grep(pattern, path, glob, max_count, ignore_case)? }
+    } catch {
+        std.tasks.Timeout {} => grep_timed_out("$ASYNC_GREP_TIMEOUT"),
+        _ => ?,
+    }
+    apply_grep_max_count(done, max_count)
+}
+
+/// `grep` that gives up after `ASYNC_GREP_TIMEOUT` seconds. The time limit cancels a search that waits on something. It
+/// cannot interrupt one that only computes, so a backend that scans must keep its own limit.
+priv fn agrep(pattern: str, path: Option<str> = .None, glob: Option<str> = .None, max_count: Option<u64> = .None, ignore_case: bool = false) -> GrepResult needs { BackendProtocol, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let limit = std.time.Duration { ns: ASYNC_GREP_TIMEOUT * 1_000_000_000 }
+    agrep_within(limit, pattern, path, glob, max_count, ignore_case)?
+}
+
+pub const ASYNC_GLOB_TIMEOUT: i64 = 30
+
+pub struct ExecuteResponse { pub output: str, pub exit_code: Option<i64>, pub truncated: bool }
+
+/// A backend that can also run shell commands. A sandbox layer provides this next to `BackendProtocol`.
+pub shareable service SandboxBackendProtocol {
+    fn id() -> str fails { deepagents.py.Raise } { fail unimplemented() }
+    /// `timeout` is in seconds. `.None` takes the backend's own default.
+    fn execute(command: str, timeout: Option<i64> = .None) -> ExecuteResponse fails { deepagents.py.Raise } {
+        fail unimplemented()
+    }
+}
+
+/// Implements nothing.
+pub layer SandboxBackendProtocol.Bare: SandboxBackendProtocol {}
+
+/// The parts of a read result as another process states them. `ReadResult` cannot hold most wrong combinations.
+pub struct ReadClaim {
+    pub failed: bool
+    pub total_lines: Option<i64>
+    pub start_line: Option<i64>
+    pub end_line: Option<i64>
+    pub next_offset: Option<i64>
+    pub no_lines_requested: bool
+}
+
+fn refuse(why: str) -> deepagents.py.Raise { deepagents.py.Raise.value_error("ReadResult$why") }
+
+/// Refuses a window that would make a reader skip or repeat lines.
+pub fn ReadClaim.check(c: ReadClaim) fails { deepagents.py.Raise } {
+    if c.start_line.is_some() != c.end_line.is_some() {
+        fail refuse(".start_line and end_line must be set together or both left unset")
+    }
+    if c.no_lines_requested && (c.failed || c.start_line.is_some() || c.next_offset.is_some() || c.total_lines.is_some()) {
+        fail refuse(".no_lines_requested describes an uninspected window; it cannot be combined with error or pagination fields")
+    }
+    if c.start_line is .Some(start) && c.end_line is .Some(end) {
+        if start < 1 || end < start {
+            fail refuse(" window must satisfy 1 <= start_line <= end_line, got start_line=$start, end_line=$end")
+        }
+        if c.total_lines is .Some(total) && total < end {
+            fail refuse(".total_lines ($total) cannot be less than end_line ($end)")
+        }
+        if c.next_offset is .Some(next) && next != end {
+            fail refuse(".next_offset ($next) must equal end_line ($end), the 0-indexed line after the last shown")
+        }
+        return
+    }
+    if c.next_offset.is_some() { fail refuse(".next_offset requires start_line and end_line to be set") }
+    if c.total_lines.is_some() { fail refuse(".total_lines requires start_line and end_line to be set") }
 }
