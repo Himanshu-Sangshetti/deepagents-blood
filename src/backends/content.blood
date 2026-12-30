@@ -1,0 +1,186 @@
+/// File text: read windows, exact-string edits, line numbering, truncation and file types.
+namespace deepagents.backends
+
+pub const EMPTY_CONTENT_WARNING: str = "System reminder: File exists but has empty contents"
+pub const EMPTY_OLD_STRING_ERROR: str = "Error: old_string cannot be empty. Provide the exact text to replace."
+pub const TRUNCATION_GUIDANCE: str = "... [results truncated, try being more specific with your parameters]"
+/// Longest run of characters shown on one numbered row.
+pub const MAX_LINE_LENGTH: u64 = 5000
+/// Tool results above this many tokens, at four characters each, are cut.
+pub const TOOL_RESULT_TOKEN_LIMIT: u64 = 20000
+
+pub fn check_empty_content(content: str) -> Option<str> {
+    if deepagents.py.is_blank(content) { .Some(EMPTY_CONTENT_WARNING) } else { .None }
+}
+
+/// `text`, `image`, `audio`, `video` or `file`, by extension.
+pub fn file_type(path: str) -> str {
+    match std.text.lower(deepagents.py.path_suffix(path)) {
+        ".png" | ".jpeg" | ".jpg" | ".webp" | ".gif" | ".heic" | ".heif" => "image",
+        ".mp4" | ".mpeg" | ".mov" | ".avi" | ".flv" | ".mpg" | ".webm" | ".wmv" | ".3gpp" => "video",
+        ".wav" | ".mp3" | ".aiff" | ".aac" | ".ogg" | ".flac" => "audio",
+        ".pdf" | ".ppt" | ".pptx" => "file",
+        _ => "text",
+    }
+}
+
+/// `file_type`, plus containers a backend must read as bytes though no model accepts them.
+pub fn backend_file_type(path: str) -> str {
+    if std.text.lower(deepagents.py.path_suffix(path)) == ".mkv" { "video" } else { file_type(path) }
+}
+
+fn content_lines(content: str) -> Vec<str> {
+    let lines = std.text.split(content, "\n")
+    if lines[lines.len() - 1] == "" { lines.truncate(lines.len() - 1) }
+    lines
+}
+
+/// `lines`, or `content` split into lines, without a final empty line.
+pub fn source_block(content: str) -> str { std.text.join(content_lines(content), "\n") }
+
+/// Right-aligned line numbers, two spaces, then the text. Long lines wrap onto `N.1`, `N.2`, ...
+pub fn number_lines(lines: Vec<str>, start_line: i64) -> str {
+    let markers: Vec<str> = []
+    let texts: Vec<str> = []
+    let width: u64 = 0
+    for i in 0..lines.len() {
+        let n = start_line + i.to_i64()
+        let rest = lines[i].clone()
+        let part: u64 = 0
+        while true {
+            let marker = if part == 0 { "$n" } else { "$n.$part" }
+            width = std.num.max(width, marker.len())
+            markers.push(marker)
+            let at = deepagents.py.char_offset(rest, MAX_LINE_LENGTH)
+            texts.push(deepagents.py.cut(rest, 0, at))
+            if at >= rest.len() { break }
+            rest = deepagents.py.cut(rest, at, rest.len())
+            part += 1
+        }
+    }
+    let rows: Vec<str> = []
+    for i in 0..markers.len() {
+        let pad = " ".repeat(width - markers[i].len())
+        rows.push("$pad${markers[i]}  ${texts[i]}")
+    }
+    std.text.join(rows, "\n")
+}
+
+pub fn number_content(content: str, start_line: i64) -> str { number_lines(content_lines(content), start_line) }
+
+fn with_content(f: FileData, content: str) -> FileData {
+    FileData { content: content.clone(), encoding: f.encoding.clone(), created_at: f.created_at.clone(), modified_at: f.modified_at.clone() }
+}
+
+fn read_ok(move file: FileData, page: Option<Page>, no_lines_requested: bool) -> ReadResult {
+    ReadResult { error: .None, file: .Some(move file), no_lines_requested: no_lines_requested, page: page }
+}
+
+pub fn ReadResult.failed(error: str) -> ReadResult {
+    ReadResult { error: .Some(error.clone()), file: .None, no_lines_requested: false, page: .None }
+}
+
+/// Lines `offset..offset + limit` of a text file, with newlines normalized to `\n`.
+pub fn slice_read_response(f: FileData, offset: i64, limit: i64) -> ReadResult {
+    let start = std.num.max(offset, 0).to_u64()
+    let count = std.num.max(limit, 0).to_u64()
+    if deepagents.py.is_blank(f.content) { return read_ok(with_content(f, f.content), .None, false) }
+    if count == 0 { return read_ok(with_content(f, ""), .None, true) }
+    let lines = deepagents.py.splitlines_keep(f.content)
+    let total = lines.len()
+    if start >= total {
+        return ReadResult.failed("Line offset $start exceeds file length ($total lines)")
+    }
+    let end = if count >= total - start { total } else { start + count }
+    let picked = std.text.Builder.new()
+    for i in start..end { picked.push_str(lines[i]) }
+    let page = Page {
+        total_lines: total, start_line: start + 1, end_line: end,
+        next_offset: if end < total { .Some(end) } else { .None },
+    }
+    read_ok(with_content(f, deepagents.py.universal_newlines(picked.finish())), .Some(page), false)
+}
+
+pub struct Replaced { pub content: str, pub occurrences: u64 }
+
+fn is_crlf_only(content: str) -> bool {
+    let crlf = std.text.count(content, "\r\n")
+    crlf > 0 && crlf == std.text.count(content, "\n") && crlf == std.text.count(content, "\r")
+}
+
+/// Replace `old` with `new`. Line endings may differ between `old` and the file; a pure CRLF file stays CRLF.
+/// The error is the message shown to the model.
+pub fn replace_string(content: str, old: str, new: str, replace_all: bool) -> Result<Replaced, str> {
+    if old == "" { return .Err(EMPTY_OLD_STRING_ERROR) }
+    let crlf = is_crlf_only(content)
+    if content.contains(old) || (!content.contains("\r") && !old.contains("\r")) {
+        let text = if crlf { deepagents.py.universal_newlines(new).replace("\n", "\r\n") } else { new.clone() }
+        return replace_exact(content, old, text, replace_all)
+    }
+    let result = replace_exact(
+        deepagents.py.universal_newlines(content), deepagents.py.universal_newlines(old),
+        deepagents.py.universal_newlines(new), replace_all)
+    match result {
+        .Ok(r) if crlf => .Ok(Replaced { content: r.content.replace("\n", "\r\n"), occurrences: r.occurrences }),
+        other => other.clone(),
+    }
+}
+
+fn replace_exact(content: str, old: str, new: str, replace_all: bool) -> Result<Replaced, str> {
+    let n = std.text.count(content, old)
+    if n == 0 {
+        if old.ends_with("\n") && old.len() > 1 {
+            let stripped = deepagents.py.cut(old, 0, old.len() - 1)
+            if content.ends_with(stripped) {
+                let hits = std.text.count(content, stripped)
+                if hits == 1 {
+                    return .Err("Error: old_string ends with a newline, but the file does not end with a newline. Retry with the trailing newline removed from old_string (and from new_string if it also ends with a newline).")
+                }
+                return .Err("Error: old_string ends with a newline, but the file does not end with a newline. With the trailing newline removed, old_string would appear $hits times in the file. Retry with the trailing newline removed and add surrounding context so the match is unique.")
+            }
+        }
+        return .Err("Error: String not found in file: '$old'")
+    }
+    if n > 1 && !replace_all {
+        return .Err("Error: String '$old' appears $n times in file. Use replace_all=True to replace all instances, or provide a more specific string with surrounding context.")
+    }
+    .Ok(Replaced { content: content.replace(old, new), occurrences: n })
+}
+
+/// Cut one long tool result, leaving a hint to narrow the request.
+pub fn truncate_text(text: str) -> str {
+    let limit = TOOL_RESULT_TOKEN_LIMIT * 4
+    if text.len() <= limit || deepagents.py.char_len(text) <= limit { return text.clone() }
+    "${deepagents.py.char_prefix(text, limit - TRUNCATION_GUIDANCE.len() - 1)}\n$TRUNCATION_GUIDANCE"
+}
+
+/// Drop items from the end until the printed list fits.
+pub fn truncate_items(items: Vec<str>) -> Vec<str> {
+    let budget = TOOL_RESULT_TOKEN_LIMIT * 4 - deepagents.py.repr(TRUNCATION_GUIDANCE).len() - 2
+    let used: u64 = 0
+    let kept: Vec<str> = []
+    for item in items {
+        used += deepagents.py.char_len(deepagents.py.repr(item)) + 2
+        if used > budget {
+            kept.push(TRUNCATION_GUIDANCE.clone())
+            return kept
+        }
+        kept.push(item.clone())
+    }
+    kept
+}
+
+/// A new file, stamped now.
+pub fn create_file_data(content: str, created_at: Option<str>, encoding: str) -> FileData needs { std.sys.Clock } {
+    let now = deepagents.py.utc_now_iso()
+    let created = match created_at { .Some(t) if t != "" => t.clone(), _ => now.clone() }
+    FileData { content: content.clone(), encoding: encoding.clone(), created_at: .Some(created), modified_at: .Some(now) }
+}
+
+/// `f` with new content, keeping its creation time.
+pub fn update_file_data(f: FileData, content: str) -> FileData needs { std.sys.Clock } {
+    FileData {
+        content: content.clone(), encoding: f.encoding.clone(),
+        created_at: f.created_at.clone(), modified_at: .Some(deepagents.py.utc_now_iso()),
+    }
+}

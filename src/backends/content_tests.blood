@@ -1,0 +1,30 @@
+namespace deepagents.backends
+
+fn file(content: str) -> FileData {
+    FileData { content: content.clone(), encoding: "utf-8", created_at: .None, modified_at: .None }
+}
+
+test "a read window reports where it sits" {
+    let r = slice_read_response(file("a\r\nb\r\nc"), 1, 1)
+    let page = r.page.get()?
+    assert r.file.get()?.content == "b\n"
+    assert page.next_offset == .Some(2u64)
+}
+
+test "an edit keeps a pure CRLF file CRLF" {
+    match replace_string("a\r\nb\r\n", "a\nb", "x\ny", false) {
+        .Ok(r) => assert r.content == "x\r\ny\r\n",
+        .Err(e) => assert e == "",
+    }
+}
+
+test "long lines wrap onto numbered continuations" {
+    let rows = std.text.split(number_content("é".repeat(MAX_LINE_LENGTH + 1), 9), "\n")
+    assert rows[1] == "9.1  é"
+}
+
+test "paths normalize to absolute and reject traversal" {
+    assert validate_path("a//b/./c", .None)? == "/a/b/c"
+    assert (try validate_path("a/../b", .None)) is .Err(_)
+    assert (try validate_path("/etc/x", .Some(["/data/"]))) is .Err(_)
+}

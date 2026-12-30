@@ -1,0 +1,51 @@
+/// The data every backend exchanges with its callers.
+namespace deepagents.backends
+
+/// One stored file. `content` is text, or base64 when `encoding` says so.
+pub struct FileData {
+    pub content: str
+    pub encoding: str
+    pub created_at: Option<str>
+    pub modified_at: Option<str>
+}
+
+pub struct ReadResult {
+    pub error: Option<str>
+    pub file: Option<FileData>
+    /// The caller asked for zero lines, so empty content is not an empty file.
+    pub no_lines_requested: bool
+    pub page: Option<Page>
+}
+
+/// Where a read window sits in its file. `next_offset` is missing on the last page.
+@derive(Copy)
+pub struct Page {
+    pub total_lines: u64
+    pub start_line: u64
+    pub end_line: u64
+    pub next_offset: Option<u64>
+}
+
+pub struct Line { pub line: u64, pub text: str }
+
+pub struct GrepMatch {
+    pub path: str
+    pub line: u64
+    pub text: str
+    /// Set only when the caller asked for context lines.
+    pub before: Option<Vec<Line>>
+    pub after: Option<Vec<Line>>
+}
+
+pub struct GrepResult {
+    pub error: Option<str>
+    pub matches: Option<Vec<GrepMatch>>
+    pub truncated: bool
+}
+
+pub fn GrepResult.failed(error: str) -> GrepResult {
+    GrepResult { error: .Some(error.clone()), matches: .None, truncated: false }
+}
+
+/// A path and its file, in insertion order: what the state and store backends search.
+pub struct StoredFile { pub path: str, pub file: FileData }

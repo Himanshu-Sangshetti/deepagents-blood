@@ -1,0 +1,118 @@
+/// JSON forms of the backend types: the dicts and dataclasses Python callers see.
+namespace deepagents.backends
+
+/// A `FileData` dict. Legacy files hold `content` as a list of lines.
+pub fn FileData.from_value(v: std.json.Value) -> FileData fails { deepagents.py.Raise } {
+    let content = match v.get_view("content") {
+        .Some(c) if c.is_str() => c.as_str() ?? "",
+        .Some(c) if c.is_array() && all_text(c) => std.text.join(deepagents.py.str_list(v, "content"), "\n"),
+        .Some(c) => fail deepagents.py.Raise.type_error(
+            "File content must be a string or a legacy list of strings, got ${deepagents.py.type_name(c)}."),
+        .None => fail deepagents.py.Raise.of("KeyError", "'content'"),
+    }
+    FileData {
+        content: content,
+        encoding: deepagents.py.str_or(v, "encoding", "utf-8"),
+        created_at: deepagents.py.opt_str(v, "created_at"),
+        modified_at: deepagents.py.opt_str(v, "modified_at"),
+    }
+}
+
+fn all_text(list: std.json.Value) -> bool {
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(x) && !x.is_str() { return false }
+    }
+    true
+}
+
+pub fn FileData.to_value(f: FileData) -> std.json.Value {
+    let o = std.json.object()
+    o.push("content", deepagents.py.text(f.content))
+    o.push("encoding", deepagents.py.text(f.encoding))
+    if f.created_at is .Some(t) { o.push("created_at", deepagents.py.text(t)) }
+    if f.modified_at is .Some(t) { o.push("modified_at", deepagents.py.text(t)) }
+    o.finish()
+}
+
+pub fn ReadResult.to_value(r: ReadResult) -> std.json.Value {
+    let o = std.json.object()
+    o.push("error", deepagents.py.opt_text(r.error))
+    o.push("file_data", match r.file { .Some(f) => f.to_value(), .None => .Null })
+    if r.no_lines_requested { o.push("no_lines_requested", .Bool(true)) }
+    if r.page is .Some(p) {
+        o.push("total_lines", deepagents.py.uint(p.total_lines))
+        o.push("start_line", deepagents.py.uint(p.start_line))
+        o.push("end_line", deepagents.py.uint(p.end_line))
+        o.push("next_offset", match p.next_offset { .Some(n) => deepagents.py.uint(n), .None => .Null })
+    }
+    o.finish()
+}
+
+fn lines_to_value(lines: Vec<Line>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for l in lines {
+        let o = std.json.object()
+        o.push("line", deepagents.py.uint(l.line))
+        o.push("text", deepagents.py.text(l.text))
+        out.push(o.finish())
+    }
+    deepagents.py.list(move out)
+}
+
+fn lines_from_value(v: std.json.Value, key: str) -> Option<Vec<Line>> {
+    let items = match v.get_view(key) { .Some(x) => x, .None => return .None }
+    let out: Vec<Line> = []
+    for i in 0..items.len() {
+        if items.at_view(i) is .Some(l) {
+            out.push(Line { line: deepagents.py.i64_or(l, "line", 0).to_u64(), text: deepagents.py.str_or(l, "text", "") })
+        }
+    }
+    .Some(move out)
+}
+
+pub fn GrepMatch.to_value(m: GrepMatch) -> std.json.Value {
+    let o = std.json.object()
+    o.push("path", deepagents.py.text(m.path))
+    o.push("line", deepagents.py.uint(m.line))
+    o.push("text", deepagents.py.text(m.text))
+    if m.before is .Some(ls) { o.push("context_before", lines_to_value(ls)) }
+    if m.after is .Some(ls) { o.push("context_after", lines_to_value(ls)) }
+    o.finish()
+}
+
+pub fn GrepMatch.from_value(v: std.json.Value) -> GrepMatch {
+    GrepMatch {
+        path: deepagents.py.str_or(v, "path", ""),
+        line: deepagents.py.i64_or(v, "line", 0).to_u64(),
+        text: deepagents.py.str_or(v, "text", ""),
+        before: lines_from_value(v, "context_before"),
+        after: lines_from_value(v, "context_after"),
+    }
+}
+
+pub fn GrepResult.to_value(r: GrepResult) -> std.json.Value {
+    let o = std.json.object()
+    o.push("error", deepagents.py.opt_text(r.error))
+    let matches: std.json.Value = match r.matches {
+        .Some(ms) => {
+            let out: Vec<std.json.Value> = []
+            for m in ms { out.push(m.to_value()) }
+            deepagents.py.list(move out)
+        },
+        .None => .Null,
+    }
+    o.push("matches", matches)
+    o.push("truncated", .Bool(r.truncated))
+    o.finish()
+}
+
+/// A `{path: FileData}` dict, in insertion order.
+pub fn stored_files(v: std.json.Value) -> Vec<StoredFile> fails { deepagents.py.Raise } {
+    let out: Vec<StoredFile> = []
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            out.push(StoredFile { path: keys[i].clone(), file: FileData.from_value(values[i])? })
+        }
+    }
+    out
+}

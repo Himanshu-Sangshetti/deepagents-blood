@@ -1,0 +1,89 @@
+/// Virtual path rules: every path an agent names is absolute, `/`-separated and free of `..`.
+namespace deepagents.backends
+
+pub fn to_posix_path(path: str) -> str { path.replace("\\", "/") }
+
+fn has_drive(path: str) -> bool {
+    let b: [u8] = path
+    b.len() > 1 && b[1] == ':' && ((b[0] >= 'a' && b[0] <= 'z') || (b[0] >= 'A' && b[0] <= 'Z'))
+}
+
+/// Normalize `path` to an absolute virtual path. Fails `ValueError` on traversal, drive letters, NUL,
+/// or a path outside `allowed_prefixes`.
+pub fn validate_path(path: str, allowed_prefixes: Option<Vec<str>>) -> str fails { deepagents.py.Raise } {
+    if path.contains("\0") {
+        fail deepagents.py.Raise.value_error("Path contains a null character: ${deepagents.py.repr(path)}")
+    }
+    if deepagents.py.path_parts(to_posix_path(path)).contains("..") || path.starts_with("~") {
+        fail deepagents.py.Raise.value_error("Path traversal not allowed: $path")
+    }
+    if has_drive(path) {
+        fail deepagents.py.Raise.value_error(
+            "Windows absolute paths are not supported: $path. Please use virtual paths starting with / (e.g., /workspace/file.txt)")
+    }
+    let normalized = to_posix_path(deepagents.py.normpath(path))
+    if !normalized.starts_with("/") { normalized = "/$normalized" }
+    if std.text.split(normalized, "/").contains("..") {
+        fail deepagents.py.Raise.value_error("Path traversal detected after normalization: $path -> $normalized")
+    }
+    if allowed_prefixes is .Some(prefixes) {
+        let allowed = false
+        for p in prefixes {
+            if normalized.starts_with(p) { allowed = true }
+        }
+        if !allowed {
+            fail deepagents.py.Raise.value_error("Path must start with one of ${deepagents.py.repr_list(prefixes)}: $path")
+        }
+    }
+    normalized
+}
+
+/// The search root for state and store files: absolute, without a final `/`.
+pub fn normalize_search_path(path: Option<str>) -> str fails { deepagents.py.Raise } {
+    let p = match path { .Some(x) if x != "" => x.clone(), _ => "/" }
+    if deepagents.py.is_blank(p) { fail deepagents.py.Raise.value_error("Path cannot be empty") }
+    if !p.starts_with("/") { p = "/$p" }
+    if p != "/" && p.ends_with("/") { p = deepagents.py.rstrip(p, '/') }
+    p
+}
+
+/// `file` relative to `root`; its name when they are the same.
+pub fn relative_to_root(file: str, root: str) -> str {
+    if root == "/" { return deepagents.py.cut(file, 1, file.len()) }
+    if file == root {
+        let cut: Option<u64> = try std.text.rfind(file, "/")
+        return match cut { .Some(i) => deepagents.py.cut(file, i + 1, file.len()), .None => file.clone() }
+    }
+    deepagents.py.cut(file, root.len() + 1, file.len())
+}
+
+/// The part of a permission pattern before its first wildcard segment.
+pub fn glob_anchor(pattern: str) -> str {
+    let safe: Vec<str> = []
+    for part in deepagents.py.path_parts(to_posix_path(pattern)) {
+        if part.contains("*") || part.contains("?") || part.contains("[") || part.contains("{") { break }
+        safe.push(part.clone())
+    }
+    if safe.len() == 0 { return "/" }
+    deepagents.py.join_parts(safe)
+}
+
+/// Whether one path contains the other.
+pub fn paths_overlap(a: str, b: str) -> bool {
+    let x = deepagents.py.path_parts(a)
+    let y = deepagents.py.path_parts(b)
+    for i in 0..std.num.min(x.len(), y.len()) {
+        if x[i] != y[i] { return false }
+    }
+    true
+}
+
+/// A tool call id that is safe as one file name.
+pub fn sanitize_tool_call_id(id: str) -> str {
+    let safe = id.replace(".", "_").replace("/", "_").replace("\\", "_")
+    if safe.len() > 128 {
+        let digest = std.crypto.sha256(id)
+        return "call-${std.enc.hex_str(digest)}"
+    }
+    safe
+}

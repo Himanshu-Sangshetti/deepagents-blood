@@ -1,0 +1,139 @@
+/// Glob and grep over stored files, and the text forms of grep results.
+namespace deepagents.backends
+
+fn files_under(files: Vec<StoredFile>, root: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..files.len() {
+        if files[i].path == root { return [i] }
+        if files[i].path.starts_with(if root == "/" { "/" } else { "$root/" }) { out.push(i) }
+    }
+    out
+}
+
+/// Paths matching `pattern`, newest first, one per line.
+pub fn glob_stored(files: Vec<StoredFile>, pattern: str, path: Option<str>) -> str fails { deepagents.py.Raise } {
+    let root = match try normalize_search_path(path) { .Ok(r) => r, .Err(_) => return "No files found" }
+    let glob = Glob.compile(pattern)?
+    let hits: Vec<u64> = []
+    for i in files_under(files, root) {
+        if glob.matches(relative_to_root(files[i].path, root)) { hits.push(i) }
+    }
+    if hits.len() == 0 { return "No files found" }
+    hits.sort_by(|a, b| std.text.cmp(files[b].file.modified_at ?? "", files[a].file.modified_at ?? ""))
+    let out: Vec<str> = []
+    for i in hits { out.push(files[i].path.clone()) }
+    std.text.join(out, "\n")
+}
+
+/// Lines containing the literal `pattern`. Stops at `max_count` matches.
+pub fn grep_stored(files: Vec<StoredFile>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult {
+    let matches: Vec<GrepMatch> = []
+    let root = match try normalize_search_path(path) {
+        .Ok(r) => r,
+        .Err(_) => return GrepResult { error: .None, matches: .Some(move matches), truncated: false },
+    }
+    let filter: Option<Glob> = match glob {
+        .Some(g) if g != "" => match try Glob.compile(g) {
+            .Ok(c) => .Some(move c),
+            .Err(e) => return GrepResult.failed(e.message),
+        },
+        _ => .None,
+    }
+    let needle = if ignore_case { deepagents.py.casefold(pattern) } else { pattern.clone() }
+    for i in files_under(files, root) {
+        let f = files[i]
+        if filter is .Some(g) && !g.matches(relative_to_root(f.path, root)) { continue }
+        if f.file.encoding == "base64" { continue }
+        let lines = std.text.split(deepagents.py.universal_newlines(f.file.content), "\n")
+        for n in 0..lines.len() {
+            let hit = if ignore_case { deepagents.py.casefold(lines[n]).contains(needle) } else { lines[n].contains(needle) }
+            if !hit { continue }
+            if max_count is .Some(cap) && matches.len() >= cap {
+                return GrepResult { error: .None, matches: .Some(move matches), truncated: true }
+            }
+            matches.push(GrepMatch { path: f.path.clone(), line: n + 1, text: lines[n].clone(), before: .None, after: .None })
+        }
+    }
+    GrepResult { error: .None, matches: .Some(move matches), truncated: false }
+}
+
+/// Matched paths, sorted, each once.
+fn matched_paths(matches: Vec<GrepMatch>) -> Vec<str> {
+    let paths: Vec<str> = []
+    for m in matches { paths.push(m.path.clone()) }
+    paths.sort()
+    paths.dedup()
+    paths
+}
+
+/// Grep output for the model. `mode` is `files_with_matches`, `content` or `count`.
+pub fn format_grep_matches(matches: Vec<GrepMatch>, mode: str) -> str {
+    if matches.len() == 0 { return "No matches found" }
+    let paths = matched_paths(matches)
+    if mode == "files_with_matches" { return std.text.join(paths, "\n") }
+    let with_context = false
+    for m in matches {
+        if m.before.is_some() || m.after.is_some() { with_context = true }
+    }
+    let out: Vec<str> = []
+    for path in paths {
+        if mode == "count" {
+            let n: u64 = 0
+            for m in matches { if m.path == path { n += 1 } }
+            out.push("$path: $n")
+            continue
+        }
+        out.push("$path:")
+        if with_context {
+            push_context_rows(matches, path, mut out)
+        } else {
+            for m in matches { if m.path == path { out.push("  ${m.line}: ${m.text}") } }
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+struct Row { line: u64, text: str, matched: bool }
+
+/// Matches as `N: text`, context as `N- text`, with `--` between runs of adjacent lines.
+fn push_context_rows(matches: Vec<GrepMatch>, path: str, mut out: Vec<str>) {
+    let rows: Vec<Row> = []
+    for m in matches {
+        if m.path != path { continue }
+        if m.before is .Some(ls) { for l in ls { rows.push(Row { line: l.line, text: l.text.clone(), matched: false }) } }
+        rows.push(Row { line: m.line, text: m.text.clone(), matched: true })
+        if m.after is .Some(ls) { for l in ls { rows.push(Row { line: l.line, text: l.text.clone(), matched: false }) } }
+    }
+    rows.sort_by_key(|r| r.line)
+    let last: u64 = 0
+    let i: u64 = 0
+    while i < rows.len() {
+        // One line can be a match and context for its neighbours: show it once, as a match.
+        let end = i + 1
+        let matched = rows[i].matched
+        while end < rows.len() && rows[end].line == rows[i].line {
+            matched = matched || rows[end].matched
+            end += 1
+        }
+        let line = rows[i].line
+        if i > 0 && line > last + 1 { out.push("  --") }
+        out.push("  $line${if matched { ":" } else { "-" }} ${rows[end - 1].text}")
+        last = line
+        i = end
+    }
+}
+
+/// A note for a grep pattern that looks like a regular expression, since grep is literal.
+pub fn regex_literal_hint(pattern: str) -> Option<str> {
+    if !looks_like_regex(pattern) { return .None }
+    .Some("Note: grep matches literal text, not regex, so characters like `|`, `.*`, and `\\.` are searched verbatim. Search for the literal text you need instead; for `|` alternation, run a separate search per alternative.")
+}
+
+pub fn looks_like_regex(pattern: str) -> bool {
+    if pattern.contains("|") || pattern.contains(".*") || pattern.contains(".+") { return true }
+    let b: [u8] = pattern
+    for i in 1..b.len() {
+        if b[i - 1] == '\\' && ".wWdDsSbB(){}[]|+*?^$$".contains(deepagents.py.ascii(b[i])) { return true }
+    }
+    false
+}
