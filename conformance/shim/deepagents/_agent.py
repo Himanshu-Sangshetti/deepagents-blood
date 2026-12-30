@@ -10,6 +10,7 @@ from __future__ import annotations
 import inspect
 import typing
 from collections.abc import Callable
+from dataclasses import is_dataclass
 from typing import Any
 
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse, OmitFromSchema, ToolCallRequest
@@ -20,12 +21,15 @@ from langchain_core.tools import tool as as_tool
 from langgraph.channels.delta import DeltaChannel
 from langgraph.channels.ephemeral_value import EphemeralValue
 from langgraph.channels.untracked_value import UntrackedValue
+from langgraph.errors import GraphRecursionError
 from langgraph.graph.message import _messages_delta_reducer, add_messages
 from langgraph.runtime import Runtime
 from langgraph.types import Command
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from deepagents import _blood
+
+_blood.raises(GraphRecursionError)
 
 HOOKS = ("before_agent", "before_model", "after_model", "after_agent", "wrap_model_call", "wrap_tool_call")
 JUMPING_HOOKS = ("before_agent", "before_model", "after_model", "after_agent")
@@ -178,19 +182,23 @@ def _injected(tool: BaseTool) -> dict[str, str]:
 class Session:
     """What the operations Blood calls back into share during one run."""
 
-    def __init__(self, agent: Agent, config: dict[str, Any] | None, *, is_async: bool) -> None:
+    def __init__(self, agent: Agent, config: dict[str, Any] | None, context: Any, *, is_async: bool) -> None:
         self.agent = agent
-        self.wire = agent.wire
+        self.wire = Wire(agent.wire.host.fork())
         self.config = config or {}
+        schema = agent.context_schema
+        if isinstance(context, dict) and schema is not None and (is_dataclass(schema) or issubclass(schema, BaseModel)):
+            context = schema(**context)
+        self.context = context
         self.is_async = is_async
 
     def runtime(self) -> Runtime:
-        return Runtime(context=self.config.get("context"), store=self.agent.store)
+        return Runtime(context=self.context, store=self.agent.store)
 
     def tool_runtime(self, state: dict[str, Any], call_id: str | None) -> ToolRuntime:
         return ToolRuntime(
             state=state,
-            context=None,
+            context=self.context,
             config=self.config,
             stream_writer=lambda _chunk: None,
             tool_call_id=call_id,
@@ -275,9 +283,11 @@ class Session:
         def run(params: dict[str, Any], _next: Callable[..., Any]) -> Any:
             middleware = self.wire.decode(params["middleware"])
             state = self.wire.state(params["state"])
-            if self.is_async and _overrides(middleware, _async_name(hook)):
-                return self._then(getattr(middleware, _async_name(hook))(state, self.runtime()), self.wire.update)
-            return self.wire.update(getattr(middleware, hook)(state, self.runtime()))
+            use_async = self.is_async and _overrides(middleware, _async_name(hook))
+            method = getattr(middleware, _async_name(hook) if use_async else hook)
+            kwargs = {"runtime": self.runtime()} if "runtime" in inspect.signature(method).parameters else {}
+            result = method(state, **kwargs)
+            return self._then(result, self.wire.update) if use_async else self.wire.update(result)
 
         return run
 
@@ -401,27 +411,33 @@ class Session:
             ops[f"middleware.{hook}"] = self.hook(hook)
         return ops
 
+    def params(self, graph_input: Any) -> dict[str, Any]:
+        return {"agent": self.agent.agent, "input": self.wire.update(graph_input), "config": self.wire.encode(self.config)}
+
 
 class Agent:
     """What `create_deep_agent` returns: the agent Blood assembled, and the objects it names."""
 
-    def __init__(self, wire: Wire, agent: dict[str, Any], store: Any) -> None:
+    def __init__(self, wire: Wire, agent: dict[str, Any], store: Any, context_schema: type | None) -> None:
         self.wire = wire
         self.agent = agent
         self.store = store
+        self.context_schema = context_schema
 
-    def _params(self, graph_input: Any, config: dict[str, Any] | None) -> dict[str, Any]:
-        return {"agent": self.agent, "input": self.wire.update(graph_input), "config": self.wire.encode(config or {})}
+    def invoke(self, graph_input: Any, config: dict[str, Any] | None = None, *, context: Any = None, **_kwargs: Any) -> dict[str, Any]:
+        session = Session(self, config, context, is_async=False)
+        host = session.wire.host
+        host.operations = session.operations()
+        try:
+            return session.wire.state(_blood.call("graph.invoke", host=host, **session.params(graph_input)))
+        finally:
+            host.operations.clear()
 
-    def _decode(self, state: dict[str, Any]) -> dict[str, Any]:
-        return self.wire.state(state)
-
-    def invoke(self, graph_input: Any, config: dict[str, Any] | None = None, **_kwargs: Any) -> dict[str, Any]:
-        self.wire.host.operations = Session(self, config, is_async=False).operations()
-        return self._decode(_blood.call("graph.invoke", host=self.wire.host, **self._params(graph_input, config)))
-
-    async def ainvoke(self, graph_input: Any, config: dict[str, Any] | None = None, **_kwargs: Any) -> dict[str, Any]:
-        self.wire.host.operations = Session(self, config, is_async=True).operations()
-        return self._decode(await _blood.acall("graph.invoke", host=self.wire.host, **self._params(graph_input, config)))
-
-
+    async def ainvoke(self, graph_input: Any, config: dict[str, Any] | None = None, *, context: Any = None, **_kwargs: Any) -> dict[str, Any]:
+        session = Session(self, config, context, is_async=True)
+        host = session.wire.host
+        host.operations = session.operations()
+        try:
+            return session.wire.state(await _blood.acall("graph.invoke", host=host, **session.params(graph_input)))
+        finally:
+            host.operations.clear()
