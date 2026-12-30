@@ -3,7 +3,8 @@
 /// Only `deepagents rpc` provides this service. It lets upstream's Python tests hand Blood a fake model, a tool,
 /// a middleware or a store. The SDK itself never needs it: each of those is a service with Blood layers too.
 ///
-/// The frames nest, so one connection carries one stack of calls and needs no ids:
+/// The frames of one job nest, so they carry a stack of calls and need no ids. Jobs that run at the same time each have
+/// a lane; see `lanes.blood`.
 ///
 ///     blood   {"callback": "model.invoke", "params": {...}}
 ///     client  {"result": ...}  or  {"error": {"type", "message", "cause"}}
@@ -27,7 +28,7 @@ pub shareable service Host {
 }
 
 /// The `result` or `error` frame for an outcome.
-fn outcome_frame(outcome: Result<std.json.Value, deepagents.py.Raise>) -> str {
+fn outcome_frame(outcome: Result<std.json.Value, deepagents.py.Raise>) -> std.json.Value {
     let o = std.json.object()
     match outcome {
         .Ok(v) => o.push("result", v),
@@ -39,7 +40,7 @@ fn outcome_frame(outcome: Result<std.json.Value, deepagents.py.Raise>) -> str {
             o.push("error", error.finish())
         },
     }
-    o.finish().encode()
+    o.finish()
 }
 
 pub fn error_of(error: std.json.Value) -> deepagents.py.Raise {
@@ -50,27 +51,35 @@ pub fn error_of(error: std.json.Value) -> deepagents.py.Raise {
     }
 }
 
-fn converse(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json.Value, deepagents.py.Raise>)
-    -> std.json.Value needs { Pipe } fails { deepagents.py.Raise } {
+fn talk(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json.Value, deepagents.py.Raise>)
+    -> std.json.Value needs { Lanes } fails { deepagents.py.Raise } {
     let call = std.json.object()
     call.push("callback", deepagents.py.text(op))
     call.push("params", params)
-    Pipe.write(call.finish().encode())?
+    Lanes.send(call.finish())?
     while true {
-        let .Some(line) = Pipe.read()? else { fail broken("the client left during $op") }
-        let frame = match try std.json.Value.parse(line) {
-            .Ok(v) => v,
-            .Err(e) => fail broken("bad answer to $op: $e"),
+        let .Some(got) = Lanes.receive()? else { fail broken("the client left during $op") }
+        let frame = match got {
+            .Good { value } => value,
+            .Bad { reason } => fail broken("bad answer to $op: $reason"),
         }
         if frame.get_view("result") is .Some(v) { return v.to_owned() }
         if frame.get_view("error") is .Some(e) { fail error_of(e) }
-        let .Some(request) = frame.get_view("next") else { fail broken("bad answer to $op: $line") }
-        Pipe.write(outcome_frame(next(request)))?
+        let .Some(request) = frame.get_view("next") else { fail broken("bad answer to $op: ${frame.encode()}") }
+        Lanes.send(outcome_frame(next(request)))?
     }
     fail broken("unreachable")
 }
 
-layer Host.Client: Host needs { Pipe } {
+fn converse(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json.Value, deepagents.py.Raise>)
+    -> std.json.Value needs { Lanes } fails { deepagents.py.Raise } {
+    let opened = Lanes.enter()
+    let out = try talk(op, params, next)
+    if opened { Lanes.leave() }
+    out?
+}
+
+layer Host.Client: Host needs { Lanes } {
     fn call(op: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
         converse(op, params, |_| .Err(broken("$op has no handler")))?
     }

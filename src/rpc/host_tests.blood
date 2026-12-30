@@ -2,27 +2,39 @@ namespace deepagents.rpc
 
 struct Script { answers: Vec<str>, sent: Vec<str> }
 
-/// A client that sends fixed lines, whatever it is asked.
-layer Pipe.Script(script: std.sync.Shared<std.sync.Mutex<Script>>): Pipe {
+/// A client that sends fixed lines, whatever it is asked: one for each frame it gets, which `heard` counts.
+layer Pipe.Script(script: std.sync.Shared<std.sync.Mutex<Script>>, heard: std.sync.Shared<std.sync.Semaphore>): Pipe {
     fn read() -> Option<str> fails { deepagents.py.Raise } {
+        std.sync.Shared.with(heard) { h => h.acquire(1) }
         std.sync.Shared.with_mutex(script) { mut s => match try s.answers.pop() { .Ok(line) => .Some(line), .Err(_) => .None } }
     }
     fn write(line: str) fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(script) { mut s => s.sent.push(line.clone()) }
+        std.sync.Shared.with(heard) { h => h.release(1) }
     }
 }
 
 /// Runs one `wrap` against a client that answers with `answers`. `next` upper-cases by adding an exclamation mark.
-fn played(answers: Vec<str>) -> (Result<str, deepagents.py.Raise>, Vec<str>) {
+fn played(answers: Vec<str>) -> (Result<str, deepagents.py.Raise>, Vec<str>) needs { std.tasks.Tasks } {
     let reversed: Vec<str> = []
     for i in 0..answers.len() { reversed.push(answers[answers.len() - 1 - i].clone()) }
     let script = std.sync.Shared.new_mutex(Script { answers: move reversed, sent: [] })
-    let out = provide { Pipe.Script(script), Host.Client } {
-        try Host.wrap("op", .Str("in"), |v| {
-            let s = v.as_str() ?? ""
-            if s == "bad" { .Err(deepagents.py.Raise.value_error("no")) } else { .Ok(.Str("$s!")) }
-        })
+    let heard = std.sync.Shared.new(std.sync.Semaphore.new(0))
+    let board = open_board()
+    let out = provide { Pipe.Script(script, heard), Lanes.Switched(board), Host.Client } {
+        scope {
+            let reader = fork { sort_frames() }
+            let out = try Host.wrap("op", .Str("in"), |v| {
+                let s = v.as_str() ?? ""
+                if s == "bad" { .Err(deepagents.py.Raise.value_error("no")) } else { .Ok(.Str("$s!")) }
+            })
+            std.sync.Shared.with(heard) { h => h.release(answers.len() + 1) }
+            reader.join_ok()
+            out
+        }
     }
+    close_board(move board)
+    std.sync.Shared.release(move heard)
     let sent = std.sync.Shared.with_mutex(script) { mut s => std.mem.take(mut s.sent) }
     std.sync.Shared.release_mutex(move script)
     let shown: Result<str, deepagents.py.Raise> = match out { .Ok(v) => .Ok(v.encode()), .Err(e) => .Err(e.clone()) }
@@ -30,33 +42,41 @@ fn played(answers: Vec<str>) -> (Result<str, deepagents.py.Raise>, Vec<str>) {
 }
 
 test "a callback returns the client's result" {
-    let (out, sent) = played([r#"{"result": 7}"#])
-    assert out? == "7"
-    assert sent == [r#"{"callback":"op","params":"in"}"#]
+    provide { std.tasks.PoolTasks } {
+        let (out, sent) = played([r#"{"result": 7}"#])
+        assert out? == "7"
+        assert sent == [r#"{"callback":"op","params":"in"}"#]
+    }
 }
 
 test "a wrapping client may run the handler more than once" {
-    let (out, sent) = played([r#"{"next": "a"}"#, r#"{"next": "bad"}"#, r#"{"next": "b"}"#, r#"{"result": "done"}"#])
-    assert out? == "\"done\""
-    assert sent[1] == r#"{"result":"a!"}"#
-    assert sent[2] == r#"{"error":{"type":"ValueError","message":"no"}}"#
-    assert sent[3] == r#"{"result":"b!"}"#
+    provide { std.tasks.PoolTasks } {
+        let (out, sent) = played([r#"{"next": "a"}"#, r#"{"next": "bad"}"#, r#"{"next": "b"}"#, r#"{"result": "done"}"#])
+        assert out? == "\"done\""
+        assert sent[1] == r#"{"result":"a!"}"#
+        assert sent[2] == r#"{"error":{"type":"ValueError","message":"no"}}"#
+        assert sent[3] == r#"{"result":"b!"}"#
+    }
 }
 
 test "a client error keeps its type, message and cause" {
-    let (out, _) = played([r#"{"error": {"type": "KeyError", "message": "'k'", "cause": {"ref": 3}}}"#])
-    let .Err(e) = out else { assert false; return }
-    assert e.kind == "KeyError" && e.message == "'k'"
-    assert e.cause.encode() == r#"{"ref":3}"#
+    provide { std.tasks.PoolTasks } {
+        let (out, _) = played([r#"{"error": {"type": "KeyError", "message": "'k'", "cause": {"ref": 3}}}"#])
+        let .Err(e) = out else { assert false; return }
+        assert e.kind == "KeyError" && e.message == "'k'"
+        assert e.cause.encode() == r#"{"ref":3}"#
+    }
 }
 
 test "a client that leaves or talks nonsense is an error, not a hang" {
-    for answer in ["{", "[]", "{\"x\": 1}"] {
-        let (out, _) = played([answer.clone()])
-        assert out is .Err(_)
+    provide { std.tasks.PoolTasks } {
+        for answer in ["{", "[]", "{\"x\": 1}"] {
+            let (out, _) = played([answer.clone()])
+            assert out is .Err(_)
+        }
+        let none: Vec<str> = []
+        let (gone, _) = played(none)
+        let .Err(e) = gone else { assert false; return }
+        assert e.message == "the client left during op"
     }
-    let none: Vec<str> = []
-    let (gone, _) = played(none)
-    let .Err(e) = gone else { assert false; return }
-    assert e.message == "the client left during op"
 }

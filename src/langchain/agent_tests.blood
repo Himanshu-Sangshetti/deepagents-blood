@@ -160,13 +160,15 @@ fn Seen.said(s: Seen) -> str {
 fn Seen.error(s: Seen) -> str { match s.out { .Ok(_) => "", .Err(e) => "${e.kind}: ${e.message}" } }
 
 /// Runs `agent` on one user message against a model that says `replies`.
-fn play(move agent: Agent, replies: Vec<Message>) -> Seen needs { std.sys.Random, std.tasks.Tasks } {
+fn play(move agent: Agent, replies: Vec<Message>) -> Seen needs { std.sys.Random, std.tasks.Tasks } { play_limited(move agent, replies, .None) }
+
+fn play_limited(move agent: Agent, replies: Vec<Message>, limit: Option<u64>) -> Seen needs { std.sys.Random, std.tasks.Tasks } {
     let reel = std.sync.Shared.new_mutex(Reel { log: [], replies: replies.clone() })
     let out: Result<State, deepagents.py.Raise> = provide {
-        Tape.On(reel), ChatModel.Script, Tools.Script, Middleware.None, Middleware.Odd, Middleware.Trace("A"), Middleware.Trace("B"),
+        Tape.On(reel), ChatModel.Script, Tools.Script, Pace.Free, Middleware.None, Middleware.Odd, Middleware.Trace("A"), Middleware.Trace("B"),
     } {
         match try create_agent(move agent) {
-            .Ok(ready) => try invoke(ready, Update.messages([human("go")]), Run { lane: "lane7" }),
+            .Ok(ready) => try invoke(ready, Update.messages([human("go")]), Run { lane: "lane7", max_concurrency: limit }),
             .Err(e) => .Err(e.clone()),
         }
     }
@@ -319,5 +321,16 @@ test "a sync run refuses a hook that is only async" {
     provide { std.sys.Random.Live, std.tasks.Tasks.Deterministic } {
         let only = MiddlewareSpec { name: "A", hooks: [.BeforeModel], async_only: [(.BeforeModel, "abefore_model")] }
         assert play(agent([move only], []), []).error().starts_with("TypeError: No synchronous function provided to \"abefore_model\".\nEither")
+    }
+}
+
+test "with a limit, calls that wait when one fails do not run" {
+    provide { std.sys.Random.Live, std.tasks.PoolTasks } {
+        let calls: Vec<ToolCall> = [call("echo", "1", "a"), call("boom", "2", "b"), call("echo", "3", "c")]
+        let one = play_limited(agent([], ["echo", "boom"]), [asks(calls.clone())], .Some(1))
+        assert one.error() == "KeyError: 'boom'"
+        assert one.log_text() == "model(|echo,boom|lane7) sees 1 tool echo(a) tool boom(b)"
+        let all = play_limited(agent([], ["echo", "boom"]), [asks(calls.clone())], .None)
+        assert all.error() == "KeyError: 'boom'" && all.log.len() == 4
     }
 }

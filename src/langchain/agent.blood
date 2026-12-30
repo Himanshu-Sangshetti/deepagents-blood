@@ -28,7 +28,10 @@ pub struct Run {
     /// See `ChatRequest.lane`.
     pub lane: str = ""
     pub stream: bool = false
-    /// Whether the caller used `ainvoke`. A sync run cannot call a hook that is only async.
+    /// How many tool calls of a turn may run at once; all of them without a limit.
+    pub max_concurrency: Option<u64> = .None
+    /// Whether the caller used `ainvoke`. LangGraph's async runner cancels a turn's other tool calls when one fails; its
+    /// sync runner cannot stop a thread, so it waits for them.
     pub is_async: bool = false
 }
 
@@ -221,48 +224,83 @@ fn updates(move commands: Vec<Command>, by: str) -> Vec<Update> fails { deepagen
     out
 }
 
+/// Run `calls` at the same time, at most `run.max_concurrency` of them. The error is the one that came first, and a call
+/// that still waits for its turn by then does not run.
+fn run_together(agent: Agent, calls: Vec<ToolCall>, state: State, run: Run) -> Vec<Vec<Command>>
+    needs { Middleware, Pace, Tools, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let workers = std.num.clamp(run.max_concurrency ?? calls.len(), 1, calls.len())
+    let next = std.sync.Atomic.new(0u64)
+    let failed = std.sync.Atomic.new(false)
+    let ended: std.sync.Channel<(u64, Result<Vec<Command>, deepagents.py.Raise>)> = std.sync.Channel.unbounded()
+    let results: Vec<Vec<Command>> = Vec.filled(calls.len(), [])
+    let failure: Option<deepagents.py.Raise> = .None
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for _ in 0..workers {
+            tasks.push(fork {
+                while workers == calls.len() || !failed.load(.Acquire) {
+                    let i = next.fetch_add(1, .Relaxed)
+                    if i >= calls.len() { break }
+                    let outcome = try run_call(agent, calls[i], state)
+                    Pace.started()
+                    if outcome.is_err() { failed.store(true, .Release) }
+                    let _ = ended.send((i, move outcome))
+                }
+                Pace.started()
+                let _ = ended.send((calls.len(), .Ok([])))
+            })
+            Pace.wait()
+        }
+        let working = workers
+        while working > 0 {
+            let .Ok((i, outcome)) = try ended.recv() else { break }
+            if i == calls.len() {
+                working -= 1
+                continue
+            }
+            match outcome {
+                .Ok(commands) => results[i] = commands.clone(),
+                .Err(e) => if failure.is_none() {
+                    failure = .Some(e.clone())
+                    if run.is_async { std.tasks.scope_token().cancel() }
+                },
+            }
+        }
+        for t in move tasks { t.join_ok() }
+    }
+    std.sync.Channel.release(move ended)
+    if move failure is .Some(e) { fail e }
+    results
+}
+
 /// Run the calls of one turn. Those that may share a step run at once; the writes keep the order of the calls.
-fn tools_step(agent: Agent, state: State) -> Vec<Update> needs { Middleware, Tools, std.tasks.Tasks } fails { deepagents.py.Raise } {
+fn tools_step(agent: Agent, state: State, run: Run) -> Vec<Update> needs { Middleware, Pace, Tools, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let calls = pending_calls(state.messages)
-    let results: Vec<Option<Result<Vec<Command>, deepagents.py.Raise>>> = []
+    let results: Vec<Vec<Command>> = []
     let together: Vec<u64> = []
     for i in 0..calls.len() {
         let alone = calls.len() == 1
         for t in agent.node_tools { if t.name == calls[i].name && !t.concurrent { alone = true } }
-        if alone {
-            results.push(.Some(try run_call(agent, calls[i], state)))
-        } else {
-            results.push(.None)
-            together.push(i)
-        }
+        if !alone { together.push(i) }
+        results.push(if alone { run_call(agent, calls[i], state)? } else { [] })
     }
     if together.len() > 0 {
-        let outs = scope {
-            let tasks: Vec<std.tasks.Task<Result<Vec<Command>, deepagents.py.Raise>, std.tasks.NoError>> = []
-            for i in together { tasks.push(fork { try run_call(agent, calls[i], state) }) }
-            let done: Vec<Result<Vec<Command>, deepagents.py.Raise>> = []
-            for t in move tasks { done.push(t.join_ok()) }
-            done
-        }
+        let shared: Vec<ToolCall> = []
+        for i in together { shared.push(calls[i].clone()) }
         let k: u64 = 0
-        for out in move outs {
-            results[together[k]] = .Some(move out)
+        for commands in run_together(agent, shared, state, run)? {
+            results[together[k]] = commands.clone()
             k += 1
         }
     }
     let commands: Vec<Command> = []
-    for r in move results {
-        if move r is .Some(outcome) {
-            let more = outcome?
-            for c in move more { commands.push(move c) }
-        }
-    }
+    for more in move results { for c in move more { commands.push(move c) } }
     updates(move commands, "tool")?
 }
 
 /// Run an agent until it is done, and return its final state.
 pub fn invoke(agent: Agent, move input: Update, run: Run) -> State
-    needs { ChatModel, Middleware, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    needs { ChatModel, Middleware, Pace, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     if agent.missing_middleware is .Some(name) { fail deepagents.py.Raise.not_ported(name) }
     let state = State.new(agent.channels)
     state.apply([move input])?
@@ -278,7 +316,7 @@ pub fn invoke(agent: Agent, move input: Update, run: Run) -> State
         let writes: Vec<Update> = match node {
             .Hook { hook, at } => match run_hook(hook, agent.middleware[at], state, run)? { .Some(u) => [u.clone()], .None => [] },
             .Model => model_step(agent, state, run)?,
-            .Tools => tools_step(agent, state)?,
+            .Tools => tools_step(agent, state, run)?,
             .End => [],
         }
         state.apply(move writes)?

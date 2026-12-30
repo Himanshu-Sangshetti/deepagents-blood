@@ -41,7 +41,7 @@ fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagen
     deepagents.graph.create_deep_agent(move options)?.to_value()
 }
 
-fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, std.sys.Random } fails { deepagents.py.Raise } {
+fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let agent = deepagents.langchain.Agent.from_value(p.raw("agent"))?
     let config = p.raw("config")
     if deepagents.py.opt_i64(config, "recursion_limit") is .Some(n) {
@@ -51,10 +51,15 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, std.sys.Rando
     if p.is_null("input") { fail deepagents.py.Raise.of("EmptyInputError", "Received no input for __start__") }
     let input = deepagents.langchain.Update.from_value(p.raw("input"))?
     let hosted = Hosted.of(agent)
-    let run = deepagents.langchain.Run { is_async: p.flag("is_async") }
+    // LangGraph reads 0 as no limit.
+    let limit = deepagents.py.opt_i64(config, "max_concurrency") ?? 0
+    let run = deepagents.langchain.Run {
+        max_concurrency: if limit > 0 { .Some(limit.to_u64()) } else { .None },
+        is_async: p.flag("is_async"),
+    }
     let state = provide {
-        deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host, deepagents.langchain.Middleware.None,
-        deepagents.langchain.Middleware.Deep, deepagents.langchain.Middleware.Host(hosted), std.tasks.Tasks.Deterministic,
+        deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host, deepagents.langchain.Pace.Host, deepagents.langchain.Middleware.None,
+        deepagents.langchain.Middleware.Deep, deepagents.langchain.Middleware.Host(hosted),
     } {
         deepagents.langchain.invoke(agent, move input, run)?
     }
@@ -75,7 +80,7 @@ fn apply_custom_middleware(p: deepagents.py.Params) -> std.json.Value {
     deepagents.py.list(move picks)
 }
 
-pub fn graph_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { Host, std.sys.Random } fails { deepagents.py.Raise } {
+pub fn graph_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     match name {
         "create_deep_agent" => create_deep_agent(p)?,
         "invoke" => invoke(p)?,

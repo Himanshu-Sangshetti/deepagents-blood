@@ -6,8 +6,11 @@ Nothing here names the shim, so the file also runs against upstream, which is wh
     PYTHONPATH=.upstream/repo/libs/deepagents .venv/bin/python -m pytest conformance/test_agent_semantics.py
 """
 
+import asyncio
 import math
 import operator
+import threading
+import time
 from typing import Annotated, Any, NotRequired
 
 import pytest
@@ -285,3 +288,126 @@ def test_system_prompt(prompt, want):
 
     agent(middleware=[hook(wrap_model_call, "wrap_model_call")], system_prompt=prompt).invoke(HELLO)
     assert seen == [want]
+
+
+# Tool calls of one turn
+
+
+def test_sync_calls_run_at_the_same_time():
+    barrier = threading.Barrier(5, timeout=5)
+
+    @tool
+    def meet(n: int) -> str:
+        """Meet."""
+        barrier.wait()
+        return f"r{n}"
+
+    made = agent(calls("meet", *[{"n": n} for n in range(5)]), tools=[meet])
+    assert tool_texts(made.invoke(HELLO)) == [f"r{n}" for n in range(5)]
+
+
+def test_wrapped_calls_run_at_the_same_time_each_in_one_thread():
+    barrier = threading.Barrier(2, timeout=5)
+    local = threading.local()
+
+    @tool
+    def meet(n: int) -> str:
+        """Meet."""
+        barrier.wait()
+        return f"{n} in {local.call}"
+
+    def wrap_tool_call(self, request, handler):
+        local.call = request.tool_call["id"]
+        barrier.wait()
+        first = handler(request)
+        assert first.content == handler(request).content
+        return first
+
+    made = agent(calls("meet", {"n": 0}, {"n": 1}), tools=[meet], middleware=[hook(wrap_tool_call, "wrap_tool_call")])
+    assert tool_texts(made.invoke(HELLO)) == ["0 in 0", "1 in 1"]
+
+
+@pytest.mark.asyncio
+async def test_async_calls_run_at_the_same_time_and_start_in_order():
+    barrier = asyncio.Barrier(20)
+    started = []
+
+    @tool
+    async def meet(n: int) -> str:
+        """Meet."""
+        started.append(n)
+        await asyncio.wait_for(barrier.wait(), 5)
+        return f"r{n}"
+
+    made = agent(calls("meet", *[{"n": n} for n in range(20)]), tools=[meet])
+    assert tool_texts(await made.ainvoke(HELLO)) == [f"r{n}" for n in range(20)]
+    assert started == list(range(20))
+
+
+def test_sync_failure_waits_for_the_other_calls():
+    ended = []
+
+    @tool
+    def sleep(n: float, fail: bool) -> str:
+        """Sleep."""
+        time.sleep(n)
+        ended.append(n)
+        if fail:
+            raise KeyError(str(n))
+        return "ok"
+
+    args = [{"n": 0.3, "fail": True}, {"n": 0.05, "fail": True}, {"n": 0.5, "fail": False}]
+    with pytest.raises(KeyError, match="0.05"):
+        agent(calls("sleep", *args), tools=[sleep]).invoke(HELLO)
+    assert ended == [0.05, 0.3, 0.5]
+
+
+@pytest.mark.asyncio
+async def test_async_failure_cancels_the_other_calls():
+    log = []
+
+    @tool
+    async def sleep(n: float, fail: bool) -> str:
+        """Sleep."""
+        try:
+            await asyncio.sleep(n)
+        except asyncio.CancelledError:
+            log.append(f"cancelled {n:.0f}")
+            raise
+        if fail:
+            raise KeyError(str(n))
+        return "ok"
+
+    args = [{"n": 30, "fail": False}, {"n": 0.05, "fail": True}, {"n": 31, "fail": False}]
+
+    async def awrap_tool_call(self, request, handler):
+        try:
+            return await handler(request)
+        finally:
+            log.append("wrapper left")
+
+    for middleware in ([], [hook(awrap_tool_call, "awrap_tool_call")]):
+        log.clear()
+        made = agent(calls("sleep", *args), AIMessage("again"), tools=[sleep], middleware=middleware)
+        with pytest.raises(KeyError, match="0.05"):
+            await asyncio.wait_for(made.ainvoke(HELLO), 5)
+        assert sorted(x for x in log if x != "wrapper left") == ["cancelled 30", "cancelled 31"]
+        assert log.count("wrapper left") == 3 * len(middleware)
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_max_concurrency(limit):
+    running, most = [], []
+
+    @tool
+    def work(n: int) -> str:
+        """Work."""
+        running.append(n)
+        most.append(len(running))
+        time.sleep(0.02)
+        running.remove(n)
+        return f"r{n}"
+
+    made = agent(calls("work", *[{"n": n} for n in range(6)]), tools=[work])
+    assert tool_texts(made.invoke(HELLO, {"max_concurrency": limit})) == [f"r{n}" for n in range(6)]
+    assert max(most) == limit

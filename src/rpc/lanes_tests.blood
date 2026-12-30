@@ -1,0 +1,101 @@
+namespace deepagents.rpc
+
+struct Desk { sent: Vec<str>, waiting: Vec<(u64, str)>, asked: u64 }
+
+/// A client that holds back every tool call until two are waiting, then answers the last first: `mode` "both" answers
+/// both, "fail" only the last, with an error, and "garbage" sends a line that is not JSON.
+layer Pipe.Desk(desk: std.sync.Shared<std.sync.Mutex<Desk>>, out: std.sync.Shared<std.sync.Channel<str>>, mode: str): Pipe {
+    fn read() -> Option<str> fails { deepagents.py.Raise } {
+        let line: Result<str, std.sync.ChannelClosed> = std.sync.Shared.with(out) { ch => try std.sync.Channel.recv(ch) }
+        match line { .Ok(text) => .Some(text), .Err(_) => .None }
+    }
+    fn write(line: str) fails { deepagents.py.Raise } {
+        let frame = std.json.Value.parse(line) ?? .Null
+        let answers: Vec<str> = std.sync.Shared.with_mutex(desk) { mut d =>
+            d.sent.push(line.clone())
+            match deepagents.py.str_or(frame, "callback", "") {
+                "model.invoke" => {
+                    d.asked += 1
+                    if d.asked > 1 { return [r#"{"result": {"type": "ai", "content": "done", "id": "a2"}}"#] }
+                    [r#"{"result": {"type": "ai", "content": "", "id": "a1", "tool_calls": [{"name": "t", "args": {}, "id": "c1"}, {"name": "t", "args": {}, "id": "c2"}]}}"#]
+                },
+                "tool.invoke" => {
+                    let call = deepagents.py.field(deepagents.py.field(deepagents.py.field(frame, "params"), "request"), "call")
+                    d.waiting.push((deepagents.py.i64_or(frame, "lane", 0).to_u64(), deepagents.py.str_or(call, "id", "")))
+                    if d.waiting.len() < 2 { return [] }
+                    if mode == "garbage" { return ["{"] }
+                    let (first, last) = (d.waiting[0].clone(), d.waiting[1].clone())
+                    if mode == "fail" { return [r#"{"error": {"type": "KeyError", "message": "k"}, "lane": N}"#.replace("N", "${last.0}")] }
+                    [replied(last), r#"{"result": "late", "lane": 99}"#, replied(first)]
+                },
+                _ => [],
+            }
+        }
+        for a in answers { std.sync.Shared.with(out) { ch => let _ = ch.send(a.clone()) } }
+    }
+}
+
+fn replied(call: (u64, str)) -> str {
+    r#"{"result": {"message": {"type": "tool", "content": "for ID", "tool_call_id": "ID"}}, "lane": N}"#.replace("ID", call.1).replace("N", "${call.0}")
+}
+
+/// One turn of two concurrent tool calls: how the run ended, and what Blood sent.
+fn run_turn(mode: str, is_async: bool) -> (Result<str, deepagents.py.Raise>, Vec<str>) needs { std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let agent = hosted_agent([], [deepagents.langchain.ToolSpec { name: "t", tag: tag(2) }])?
+    let desk = std.sync.Shared.new_mutex(Desk { sent: [], waiting: [], asked: 0 })
+    let lines: std.sync.Shared<std.sync.Channel<str>> = std.sync.Shared.new(std.sync.Channel.unbounded())
+    let board = open_board()
+    let hosted = Hosted.of(agent)
+    let input = deepagents.langchain.Update { messages: [deepagents.langchain.Message { kind: .Human, content: .Str("go"), id: .Some("h1") }] }
+    let out: Result<str, deepagents.py.Raise> = provide {
+        Pipe.Desk(desk, lines, mode.clone()), Lanes.Switched(board), Host.Client, deepagents.langchain.ChatModel.Host,
+        deepagents.langchain.Tools.Host, deepagents.langchain.Pace.Host, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Host(hosted),
+    } {
+        scope {
+            let reader = fork { sort_frames() }
+            let out: Result<str, deepagents.py.Raise> = match try deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run { is_async }) {
+                .Ok(state) => .Ok(texts_of(state.output())),
+                .Err(e) => .Err(e.clone()),
+            }
+            std.sync.Shared.with(lines) { ch => ch.close() }
+            reader.join_ok()
+            out
+        }
+    }
+    close_board(move board)
+    std.sync.Shared.release_with(move lines) { move ch => std.sync.Channel.release(move ch) }
+    let sent = std.sync.Shared.with_mutex(desk) { mut d => std.mem.take(mut d.sent) }
+    std.sync.Shared.release_mutex(move desk)
+    (move out, move sent)
+}
+
+test "two tool calls of a turn wait for each other, and frames find their lane in any order" {
+    provide { std.sys.Random.Live, std.tasks.PoolTasks } {
+        for _ in 0..20 {
+            let (out, sent) = run_turn("both", false)?
+            assert out? == "go /  / for c1 / for c2 / done"
+            assert sent.len() == 4
+            assert sent[1].contains("\"id\":\"c1\"") && sent[1].ends_with("\"lane\":1}")
+            assert sent[2].contains("\"id\":\"c2\"") && sent[2].ends_with("\"lane\":2}")
+        }
+    }
+}
+
+test "an async run gives up the other lanes when a call fails" {
+    provide { std.sys.Random.Live, std.tasks.PoolTasks } {
+        for _ in 0..20 {
+            let (out, sent) = run_turn("fail", true)?
+            let .Err(e) = out else { assert false; return }
+            assert e.kind == "KeyError" && e.message == "k"
+            assert sent[sent.len() - 1] == r#"{"cancel":1}"#
+        }
+    }
+}
+
+test "a line that is not JSON reaches every waiting lane" {
+    provide { std.sys.Random.Live, std.tasks.PoolTasks } {
+        let (out, _) = run_turn("garbage", false)?
+        let .Err(e) = out else { assert false; return }
+        assert e.kind == "ProtocolError" && e.message.starts_with("bad answer to tool.invoke")
+    }
+}

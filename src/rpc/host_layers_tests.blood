@@ -2,21 +2,32 @@ namespace deepagents.rpc
 
 /// Runs `agent` on one user message against a client that answers with `answers`, and what Blood sent it.
 fn run_hosted(agent: deepagents.langchain.Agent, answers: Vec<str>) -> (Result<std.json.Value, deepagents.py.Raise>, Vec<str>)
-    needs { std.sys.Random } {
+    needs { std.sys.Random, std.tasks.Tasks } {
     let reversed: Vec<str> = []
     for i in 0..answers.len() { reversed.push(answers[answers.len() - 1 - i].clone()) }
     let script = std.sync.Shared.new_mutex(Script { answers: move reversed, sent: [] })
     let hosted = Hosted.of(agent)
     let input = deepagents.langchain.Update { messages: [deepagents.langchain.Message { kind: .Human, content: .Str("go"), id: .Some("h1") }] }
+    let heard = std.sync.Shared.new(std.sync.Semaphore.new(0))
+    let board = open_board()
     let out: Result<std.json.Value, deepagents.py.Raise> = provide {
-        Pipe.Script(script), Host.Client, deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host,
-        deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Host(hosted), std.tasks.Tasks.Deterministic,
+        Pipe.Script(script, heard), Lanes.Switched(board), Host.Client, deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host,
+        deepagents.langchain.Pace.Host,
+        deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Host(hosted),
     } {
-        match try deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run {}) {
-            .Ok(state) => .Ok(state.output()),
-            .Err(e) => .Err(e.clone()),
+        scope {
+            let reader = fork { sort_frames() }
+            let out: Result<std.json.Value, deepagents.py.Raise> = match try deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run {}) {
+                .Ok(state) => .Ok(state.output()),
+                .Err(e) => .Err(e.clone()),
+            }
+            std.sync.Shared.with(heard) { h => h.release(answers.len() + 1) }
+            reader.join_ok()
+            out
         }
     }
+    close_board(move board)
+    std.sync.Shared.release(move heard)
     let sent = std.sync.Shared.with_mutex(script) { mut s => std.mem.take(mut s.sent) }
     std.sync.Shared.release_mutex(move script)
     (move out, move sent)
@@ -47,7 +58,7 @@ fn texts_of(state: std.json.Value) -> str {
 }
 
 test "a client's hook and model drive a run, and each call names the client's object" {
-    provide { std.sys.Random.Live } {
+    provide { std.sys.Random.Live, std.tasks.PoolTasks } {
         let agent = hosted_agent([.BeforeModel], [])?
         let (out, sent) = run_hosted(agent, [
             r#"{"result": {"messages": [{"type": "human", "content": "extra", "id": "h2"}]}}"#,
@@ -63,7 +74,7 @@ test "a client's hook and model drive a run, and each call names the client's ob
 }
 
 test "a client's wrapper calls the model through Blood and may change its answer" {
-    provide { std.sys.Random.Live } {
+    provide { std.sys.Random.Live, std.tasks.PoolTasks } {
         let agent = hosted_agent([.WrapModelCall], [deepagents.langchain.ToolSpec { name: "echo", tag: tag(2) }])?
         let (out, sent) = run_hosted(agent, [
             r#"{"next": {"model": {"__host__": 0}, "messages": [{"type": "human", "content": "go"}], "tools": []}}"#,
@@ -81,7 +92,7 @@ test "a client's wrapper calls the model through Blood and may change its answer
 }
 
 test "a client's argument errors become LangGraph's text, without the arguments the runtime fills in" {
-    provide { std.sys.Random.Live } {
+    provide { std.sys.Random.Live, std.tasks.PoolTasks } {
         let agent = hosted_agent([], [deepagents.langchain.ToolSpec { name: "strict", params: [deepagents.langchain.HiddenParam { name: "runtime", runtime: true }], tag: tag(2) }])?
         let (out, _) = run_hosted(agent, [
             r#"{"result": {"type": "ai", "content": "", "id": "a1", "tool_calls": [{"name": "strict", "args": {"n": "x"}, "id": "c1"}]}}"#,
@@ -93,7 +104,7 @@ test "a client's argument errors become LangGraph's text, without the arguments 
 }
 
 test "an error the client raises ends the run and keeps its cause" {
-    provide { std.sys.Random.Live } {
+    provide { std.sys.Random.Live, std.tasks.PoolTasks } {
         let agent = hosted_agent([], [])?
         let (out, _) = run_hosted(agent, [r#"{"error": {"type": "KeyError", "message": "'k'", "cause": {"__host__": 9}}}"#])
         let .Err(e) = out else { assert false; return }

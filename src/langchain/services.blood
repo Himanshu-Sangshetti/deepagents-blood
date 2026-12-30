@@ -95,6 +95,16 @@ pub shareable service Tools {
     fn call(request: ToolRequest, state: State) -> ToolReply fails { deepagents.py.Raise }
 }
 
+/// Starts a turn's concurrent tool calls in the order the model wrote them. The runtime waits after each fork, and a
+/// layer lets it go on once that call is under way. The default does not wait.
+pub shareable service Pace default Pace.Free {
+    fn wait() {}
+    /// The calling job's tool call is under way or over. Only the first time counts for each job.
+    fn started() {}
+}
+
+pub layer Pace.Free: Pace {}
+
 /// The hooks of LangChain's `AgentMiddleware`. `name` picks the middleware, so one layer can stand for several and
 /// layers for single ones stack: a layer answers for its own name and passes everything else on.
 ///
