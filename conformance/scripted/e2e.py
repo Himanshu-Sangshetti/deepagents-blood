@@ -30,15 +30,18 @@ SCRIPTED_DIVERGENCE = "Every request body is compared as JSON, in order. Only ra
 LIVE_DIVERGENCE = "From the first run on each side. A real model varies, so a difference here is not a defect by itself."
 
 
-def pack(outcome: sides.Outcome, blobs: dict) -> dict:
+def pack(outcome: sides.Outcome, blobs: dict) -> str:
+    """The key of an outcome in `blobs`. Equal outcomes, such as repeated scripted runs, share one entry."""
     data = dataclasses.asdict(outcome)
     data["requests"] = report.pack(data["requests"], blobs)
     for holder in (data, *data["steps"]):
         holder["files"] = {name: report.store(text, blobs) for name, text in holder["files"].items()}
-    return data
+    return report.store(data, blobs)
 
 
-def unpack(data: dict, blobs: dict) -> sides.Outcome:
+def unpack(key: str, blobs: dict) -> sides.Outcome:
+    data = blobs[key]
+
     def files(packed: dict) -> dict:
         return {name: blobs[key] for name, key in packed.items()}
 
