@@ -113,8 +113,8 @@ checked by a Blood test instead, or named here as unchecked.
 
 Seven tests in `backends/test_sandbox_backend.py` pass without reaching Blood, so the scoreboard does not count them:
 they only inspect Python constants or classes. In `test_local_sandbox_operations.py`, 14 tests wait for
-`CompositeBackend` and one for `FilesystemMiddleware`. In
-`backends/test_glob_semantics.py`, 27 tests wait for `StoreBackend`.
+`CompositeBackend` and one for `FilesystemMiddleware`. In `backends/test_glob_semantics.py`, 27 tests
+wait for `StoreBackend`.
 
 Output that upstream's own scripts never write is handled more strictly than in Python, because the results are typed:
 
@@ -122,10 +122,12 @@ Output that upstream's own scripts never write is handled more strictly than in 
 - an edit whose `count` is not a non-negative integer reports no count
 - a line number written `1_0` or below zero is not a match, and a negative `max_count` means 0
 - JSON with `NaN` or `Infinity` does not parse
-- a lone surrogate, which is how Python spells a file name that is not UTF-8, becomes U+FFFD
 
-The timeouts of `agrep` and `aglob` run in the shim's event loop, since the sandbox is a Python object there. Blood sets
-the limit and words the answer. A Blood caller has no such limit until the agent runtime needs one.
+One gap can show up in practice: a file name that is not UTF-8 reaches Python as lone surrogates, which Blood text cannot
+hold. They become U+FFFD, so `ls` and `glob` show such a file under a name that does not open it.
+
+The timeouts of `agrep` and `aglob` run in the shim's event loop, since the sandbox is a Python object there. The shim
+passes the limit, which upstream's tests change, and Blood words the answer. A Blood caller has no such limit until the agent runtime needs one.
 
 ## Phase 2
 
