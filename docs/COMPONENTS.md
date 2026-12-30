@@ -1,0 +1,81 @@
+# Components
+
+Every module of the upstream SDK (`libs/deepagents/deepagents`, 33,405 lines) and where it stands. For test counts, run
+`conformance/run.py --summary`.
+
+- **ported**: behaviour is complete and its upstream tests pass, apart from tests listed as out of reach
+- **partial**: some of it works; the note says what
+- **to do**: nothing yet
+
+## Runtime underneath the SDK
+
+The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here.
+
+| part | status | notes |
+|---|---|---|
+| Model and tool loop | partial | `src/agent/loop.blood`; no middleware, no message types |
+| OpenAI-compatible chat model | partial | `src/agent/wire.blood`; fake key only, no retries, timeouts or errors |
+| Anthropic chat model | to do | |
+| Model replay layer | to do | for tests and benchmarks |
+| State, reducers, message merging | to do | |
+| Checkpoints and resume | to do | `bsqlite` for the durable one |
+| Interrupts for human approval | to do | |
+| Streaming of steps and tokens | to do | |
+| Middleware hooks | to do | needed by almost everything below |
+| Host callbacks over RPC | to do | lets upstream's Python fake models and tools drive Blood |
+| Python text, time and value semantics | ported | `src/py` |
+
+## Backends
+
+| upstream module | lines | status | notes |
+|---|---|---|---|
+| `backends/utils.py` | 1353 | ported | `src/backends`; the tests still failing need the state backend |
+| `backends/protocol.py` | 1080 | partial | glob and result types; not the default methods or error mapping |
+| `backends/filesystem.py` | 1752 | to do | next |
+| `backends/state.py` | 380 | to do | |
+| `backends/store.py` | 744 | to do | |
+| `backends/composite.py` | 1024 | to do | |
+| `backends/local_shell.py`, `_posix_process.py` | 820 | to do | |
+| `backends/sandbox.py` | 2182 | to do | |
+| `backends/langsmith.py` | 352 | to do | hosted; becomes a local equivalent |
+| `backends/context_hub.py` | 729 | to do | hosted; becomes a local equivalent |
+| `backends/_windows_process.py` | 141 | to do | Blood 0.0.28 ships for Windows, but this repo does not test there |
+
+## Agent and middleware
+
+| upstream module | lines | status | notes |
+|---|---|---|---|
+| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | to do | |
+| `_models.py` | 212 | to do | |
+| `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | partial | the tools run in `src/agent/tools.blood`; no permissions, eviction or approval |
+| `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | to do | |
+| `middleware/_video.py`, `unsupported_content.py` | 619 | to do | |
+| `middleware/subagents.py` | 1191 | partial | parallel `task` calls in the loop; one built-in subagent type |
+| `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | to do | |
+| `middleware/summarization.py` | 2715 | to do | |
+| `middleware/skills.py`, `_skill_tools.py` | 1790 | to do | |
+| `middleware/memory.py` | 434 | to do | |
+| `middleware/rubric.py` | 1439 | to do | |
+| `middleware/patch_tool_calls.py`, `_tool_disclosure.py`, `_tool_exclusion.py`, `_prompt_caching.py` | 592 | to do | |
+| `middleware/_state.py`, `_utils.py` | 134 | to do | |
+
+## Profiles and the rest
+
+| upstream module | lines | status | notes |
+|---|---|---|---|
+| `profiles/harness/harness_profiles.py`, `profiles/_builtin_profiles.py`, `_keys.py` | 1690 | to do | |
+| `profiles/harness/_*.py` (one per model) | 2183 | to do | Nemotron is 1856 of these lines |
+| `profiles/provider/*` | 704 | to do | |
+| `_api/deprecation.py`, `_version.py` | 344 | to do | |
+
+## Tests out of reach
+
+Tests that patch Python internals and so cannot run against another process. None are recorded yet. Add them here with
+the Blood test that covers the same behaviour.
+
+| upstream test | why | Blood test |
+|---|---|---|
+
+## Phase 2
+
+Deep Agents Code (`libs/code`), the terminal agent of about 255,000 lines, starts after the SDK reaches parity.
