@@ -150,7 +150,7 @@ pub fn LocalShell.execute(b: LocalShell, command: str, timeout: Option<Seconds> 
     let limit: Option<u64> = if b.max_output_bytes < 0 { .None } else {
         .Some(std.u64.saturating_add(std.u64.saturating_mul(b.max_output_bytes.to_u64(), 2), 64))
     }
-    let reader = PosixProcessReader.new(move child, Capture.new(limit, false), Capture.new(limit, true))
+    let reader = PosixProcessReader.new(move child, Capture.new(limit, false, b.encoding), Capture.new(limit, true, b.encoding))
     let collected: Result<ExecuteResponse, deepagents.py.Raise> = try b.collect(move reader, seconds, timeout is .Some(_))
     guard.release()
     collected?

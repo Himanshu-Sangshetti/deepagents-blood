@@ -3,16 +3,37 @@ namespace deepagents.py
 
 /// The codec Python's lookup finds for `name`, or `.None` for one not ported.
 @derive(Copy)
-enum Codec { Utf8, Cp1252, Latin1, Ascii }
+enum Codec { Utf8, Cp1252, Latin1, Latin9, Ascii }
 
-/// Python's codec lookup: case and `-`, ` ` or `_` do not matter.
+/// `encodings.normalize_encoding`, lower-cased: a run of anything but letters, digits and dots is one `_`.
+fn normalized(name: str) -> str {
+    let out = ""
+    let gap = false
+    let lower = std.text.ascii_lower_str(name)
+    let bytes: [u8] = lower
+    for b in bytes {
+        if b >= 0x80 || !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || b == '.') {
+            gap = true
+            continue
+        }
+        if gap && out != "" { out.push_byte('_') }
+        gap = false
+        out.push_byte(b & 127)
+    }
+    out
+}
+
+/// Python's codec lookup, with the names of `encodings.aliases`. A locale names its encoding as `nl_langinfo` does, such
+/// as `ANSI_X3.4-1968` for the C locale.
 fn codec(name: str) -> Option<Codec> {
-    let key = std.text.ascii_lower_str(name).replace("-", "_").replace(" ", "_")
-    match key {
-        "utf_8" | "utf8" | "u8" | "utf" | "cp65001" => .Some(.Utf8),
+    match normalized(name).replace(".", "_") {
+        "utf_8" | "utf8" | "u8" | "utf" | "utf8_ucs2" | "utf8_ucs4" | "cp65001" => .Some(.Utf8),
         "cp1252" | "windows_1252" | "1252" => .Some(.Cp1252),
-        "latin_1" | "latin1" | "latin" | "l1" | "iso8859_1" | "iso_8859_1" | "8859" | "cp819" => .Some(.Latin1),
-        "ascii" | "us_ascii" | "646" | "us" => .Some(.Ascii),
+        "latin_1" | "latin1" | "latin" | "l1" | "iso8859" | "iso8859_1" | "iso_8859_1" | "iso_8859_1_1987" | "iso_ir_100"
+            | "8859" | "cp819" | "ibm819" | "csisolatin1" => .Some(.Latin1),
+        "iso8859_15" | "iso_8859_15" | "latin9" | "l9" => .Some(.Latin9),
+        "ascii" | "us_ascii" | "646" | "us" | "ansi_x3_4_1968" | "ansi_x3_4_1986" | "cp367" | "ibm367" | "csascii"
+            | "iso646_us" | "iso_646_irv_1991" | "iso_ir_6" => .Some(.Ascii),
         _ => .None,
     }
 }
@@ -30,6 +51,69 @@ fn lookup(encoding: str) -> Codec fails { Raise } {
 /// Fails with `LookupError` for an encoding Python would not find, or one not ported.
 pub fn check_encoding(encoding: str) fails { Raise } { let _ = lookup(encoding)? }
 
+/// ISO 8859-15 is Latin-1 with eight characters replaced.
+fn latin9_char(b: u8) -> std.text.Char {
+    match b {
+        0xA4 => std.text.Char(0x20AC),
+        0xA6 => std.text.Char(0x160),
+        0xA8 => std.text.Char(0x161),
+        0xB4 => std.text.Char(0x17D),
+        0xB8 => std.text.Char(0x17E),
+        0xBC => std.text.Char(0x152),
+        0xBD => std.text.Char(0x153),
+        0xBE => std.text.Char(0x178),
+        _ => std.text.Char(b.to_u32()),
+    }
+}
+
+/// Whitespace at the start of some bytes.
+@derive(Copy)
+pub struct SpaceRun {
+    /// Where the whitespace characters end.
+    pub end: u64
+    /// Only the start of a character follows, which may turn out to be whitespace once the rest arrives.
+    pub open: bool
+}
+
+/// The characters `str.strip` would remove from the front of `data`, decoded with `encoding`.
+pub fn space_run(data: [u8], encoding: str) -> SpaceRun {
+    let found = codec(encoding) ?? .Utf8
+    let i: u64 = 0
+    while i < data.len() {
+        let b = data[i]
+        if b < 0x80 || !(found is .Utf8) {
+            let blank = match found {
+                .Ascii => b < 0x80 && is_space(b.to_u32()),
+                .Cp1252 => b != 0x85 && is_space(b.to_u32()),
+                _ => is_space(b.to_u32()),
+            }
+            if !blank { return SpaceRun { end: i, open: false } }
+            i += 1
+            continue
+        }
+        // Every whitespace character past ASCII starts with one of these four bytes.
+        let size: u64 = match b { 0xC2 => 2, 0xE1 | 0xE2 | 0xE3 => 3, _ => return SpaceRun { end: i, open: false } }
+        if i + size > data.len() { return SpaceRun { end: i, open: true } }
+        let c = std.text.from_utf8_lossy(data[i..i + size])
+        if !is_blank(c) { return SpaceRun { end: i, open: false } }
+        i += size
+    }
+    SpaceRun { end: i, open: true }
+}
+
+/// How many bytes at the end of `data` start a character without finishing it.
+pub fn partial_tail(data: [u8], encoding: str) -> u64 {
+    if !((codec(encoding) ?? .Utf8) is .Utf8) { return 0 }
+    for back in 1..4 {
+        if back > data.len() { return 0 }
+        let b = data[data.len() - back]
+        if b >= 0x80 && b < 0xC0 { continue }
+        let size: u64 = if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else if b >= 0xC0 { 2 } else { 1 }
+        return if size > back { back } else { 0 }
+    }
+    0
+}
+
 /// `data.decode(encoding, "replace")`. Fails as `check_encoding` does.
 pub fn decode_replace(data: [u8], encoding: str) -> str fails { Raise } {
     let found = lookup(encoding)?
@@ -38,6 +122,7 @@ pub fn decode_replace(data: [u8], encoding: str) -> str fails { Raise } {
     for b in data {
         let c: std.text.Char = match found {
             .Cp1252 => if cp1252_unassigned(b) { std.text.Char(0xFFFD) } else { std.text.windows_1252_char(b) },
+            .Latin9 => latin9_char(b),
             .Ascii => if b >= 0x80 { std.text.Char(0xFFFD) } else { std.text.Char(b.to_u32()) },
             _ => std.text.Char(b.to_u32()),
         }
@@ -61,4 +146,34 @@ test "UTF-8 replaces each maximal bad subsequence once" {
 test "an unknown encoding is a LookupError" {
     let got: Result<str, Raise> = try decode_replace([0x41], "klingon")
     assert got is .Err(e) && e.kind == "LookupError" && e.message == "unknown encoding: klingon"
+}
+
+test "every name Python knows for a ported codec is found" {
+    for name in ["ANSI_X3.4-1968", "ansi_x3.4_1986", "646", "US-ASCII", "iso_646.irv_1991", "ISO-IR-6"] {
+        assert decode_replace([0x41, 0xE9], name)? == "A\u{fffd}"
+    }
+    for name in ["ISO-8859-1", "ISO8859-1", "iso  8859--1", "Latin 1", "IBM819"] { assert decode_replace([0xA4], name)? == "\u{a4}" }
+    for name in ["ISO-8859-15", "ISO8859-15", "l9"] { assert decode_replace([0xA4, 0xE9], name)? == "\u{20ac}\u{e9}" }
+}
+
+test "leading whitespace is found by character, in the pipe's encoding" {
+    let run = space_run([0x20, 0xE3, 0x80, 0x80, 0xC2, 0xA0, 0x78], "utf-8")
+    assert run.end == 6 && !run.open
+    let split = space_run([0x0A, 0xE3, 0x80], "utf-8")
+    assert split.end == 1 && split.open
+    let other = space_run([0xE3, 0x81, 0x82], "utf-8")
+    assert other.end == 0 && !other.open
+    let bad = space_run([0xA0], "utf-8")
+    assert bad.end == 0 && !bad.open
+    assert space_run([0xA0, 0x85], "latin-1").end == 2
+    assert space_run([0xA0, 0x85], "cp1252").end == 1
+    assert space_run([0xA0], "ascii").end == 0
+}
+
+test "a character cut at the end is measured" {
+    assert partial_tail([0x61, 0xE3, 0x80], "utf-8") == 2
+    assert partial_tail([0xE3, 0x80, 0x80], "utf-8") == 0
+    assert partial_tail([0xF0], "utf-8") == 1
+    assert partial_tail([0x80, 0x80, 0x80, 0x80], "utf-8") == 0
+    assert partial_tail([0xE3], "latin-1") == 0
 }

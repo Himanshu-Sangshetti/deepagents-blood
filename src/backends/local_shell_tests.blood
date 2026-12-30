@@ -140,6 +140,41 @@ test "a blank stderr tail past the budget is stripped like the rest" {
     }
 }
 
+test "whitespace past ASCII does not use up the stderr budget" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        let ideographic = "head -c 3000 /dev/zero | sed 's/\\x00\\x00\\x00/\\xe3\\x80\\x80/g'"
+        let small = shell_at("/tmp", ShellOptions { max_output_bytes: 20, inherit_env: true })?
+        assert small.execute("{ $ideographic; printf y; } >&2")?.output == "[stderr] y"
+        let tail = small.execute("{ printf x; $ideographic; } >&2")?
+        assert tail.output == "[stderr] x" && !tail.truncated
+        // A character that never finishes is not whitespace.
+        assert small.execute("{ printf x; $ideographic; printf '\\343\\200'; } >&2")?.truncated
+        let latin = shell_at("/tmp", ShellOptions { max_output_bytes: 20, inherit_env: true, encoding: "latin-1" })?
+        assert latin.execute("{ head -c 900 /dev/zero | tr '\\0' '\\240'; printf z; } >&2")?.output == "[stderr] z"
+    }
+}
+
+test "a pipe counts whitespace the same however its bytes are split" {
+    let text: str = "\u{3000}\u{a0} a\u{2003}\u{3000}\u{3000}\u{85}"
+    let bytes: [u8] = text
+    for step in 1..5 {
+        let c = Capture.new(.Some(4), true)
+        let at: u64 = 0
+        while at < bytes.len() {
+            c.add(bytes[at..std.num.min(at + step, bytes.len())])
+            at += step
+        }
+        c.finish()
+        assert c.bytes.to_str()? == "a\u{2003}" && c.clipped && !c.clipped_text
+    }
+    let cut = Capture.new(.Some(1), false)
+    cut.add("a\u{3000}")
+    cut.add([0xE3, 0x80])
+    assert !cut.clipped_text
+    cut.finish()
+    assert cut.clipped_text
+}
+
 test "commands see only the variables they are given, in the backend's directory" {
     provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
         std.test.with_temp_dir("shell", |dir| {

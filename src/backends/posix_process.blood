@@ -13,45 +13,72 @@ pub struct Capture {
     pub bytes: std.bytes.Bytes
     /// `.None` keeps everything.
     limit: Option<u64>
-    /// Leading ASCII whitespace is dropped as it arrives, for a caller that strips it anyway.
+    /// Leading whitespace is dropped as it arrives, for a caller that strips it anyway.
     trim_leading: bool
+    /// What the pipe's text is encoded with, which decides what is whitespace.
+    encoding: str
+    /// Only whitespace has come so far, apart from the start of a character held in `bytes`.
+    blank: bool
+    /// The start of a character among the dropped bytes, until the rest shows whether it is whitespace.
+    dropped: std.bytes.Bytes
     /// Some byte arrived, even if it was dropped.
     pub any: bool
     /// Bytes past `limit` were dropped.
     pub clipped: bool
-    /// One of the dropped bytes was not ASCII whitespace.
+    /// One of the dropped characters was not whitespace.
     pub clipped_text: bool
 }
 
-pub fn Capture.new(limit: Option<u64>, trim_leading: bool) -> Capture {
-    Capture { bytes: std.bytes.Bytes.new(), limit: limit, trim_leading: trim_leading, any: false, clipped: false, clipped_text: false }
+pub fn Capture.new(limit: Option<u64>, trim_leading: bool, encoding: str = "utf-8") -> Capture {
+    Capture {
+        bytes: std.bytes.Bytes.new(), limit: limit, trim_leading: trim_leading, encoding: encoding.clone(), blank: true,
+        dropped: std.bytes.Bytes.new(), any: false, clipped: false, clipped_text: false,
+    }
 }
-
-fn ascii_space(b: u8) -> bool { b < 0x80 && deepagents.py.is_space(b.to_u32()) }
 
 pub fn Capture.add(mut c: Capture, data: [u8]) {
     if data.len() == 0 { return }
     c.any = true
-    let start: u64 = 0
-    if c.trim_leading && c.bytes.is_empty() {
-        while start < data.len() && ascii_space(data[start]) { start += 1 }
+    if c.trim_leading && c.blank {
+        let held = std.mem.replace(mut c.bytes, std.bytes.Bytes.new())
+        held.push_bytes(data)
+        let run = deepagents.py.space_run(held.view_of(), c.encoding)
+        c.blank = run.open
+        c.keep(held.view_of()[run.end..held.len()])
+    } else {
+        c.keep(data)
     }
+}
+
+/// Keep what fits the budget. The cut never splits a character, so what is dropped can be read on its own.
+fn Capture.keep(mut c: Capture, data: [u8]) {
+    if c.clipped { return c.drop(data) }
     let room = match c.limit {
         .Some(n) => if c.bytes.len() >= n { 0 } else { n - c.bytes.len() },
         .None => data.len(),
     }
-    let keep = std.num.min(room, data.len() - start)
-    c.bytes.push_bytes(data[start..start + keep])
-    let rest = start + keep
-    if rest == data.len() { return }
+    let kept = std.num.min(room, data.len())
+    c.bytes.push_bytes(data[0..kept])
+    if kept == data.len() { return }
     c.clipped = true
+    let whole = c.bytes.len() - deepagents.py.partial_tail(c.bytes.view_of(), c.encoding)
+    c.dropped.push_bytes(c.bytes.view_of()[whole..c.bytes.len()])
+    c.bytes.truncate(whole)
+    c.drop(data[kept..data.len()])
+}
+
+/// Note whether bytes past the budget hold anything but whitespace.
+fn Capture.drop(mut c: Capture, data: [u8]) {
     if c.clipped_text { return }
-    for i in rest..data.len() {
-        if !ascii_space(data[i]) {
-            c.clipped_text = true
-            return
-        }
-    }
+    let held = std.mem.replace(mut c.dropped, std.bytes.Bytes.new())
+    held.push_bytes(data)
+    let run = deepagents.py.space_run(held.view_of(), c.encoding)
+    if run.open { c.dropped.push_bytes(held.view_of()[run.end..held.len()]) } else { c.clipped_text = true }
+}
+
+/// Nothing more will come, so a character that never finished is not whitespace.
+pub fn Capture.finish(mut c: Capture) {
+    if c.dropped.len() > 0 { c.clipped_text = true }
 }
 
 /// A running command and what it has printed so far. Nothing else may read its pipes.
@@ -164,5 +191,7 @@ pub fn PosixProcessReader.close(move r: PosixProcessReader) -> (Capture, Capture
         let closed: Result<std.sys.Exit, std.sys.IoError> = try child.close_exit()
         if closed is .Err(_) { std.Log.warn("Failed to close the pipes of local shell process $pid") }
     }
+    stdout.finish()
+    stderr.finish()
     (stdout, stderr)
 }
