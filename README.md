@@ -11,11 +11,11 @@ It starts in milliseconds and uses about 40 times less memory per agent. It does
 Working today:
 
 - an agent loop with file tools, planning and parallel subagents, over an OpenAI-compatible model
-- the shared backend code: glob, grep over stored files, paths, file content and pagination
+- the filesystem backend, and the glob, grep, path and pagination code all backends share
 
 Not ported yet:
 
-- the backend classes, permissions, and moving large results out of the conversation
+- the other backends, permissions, and moving large results out of the conversation
 - skills, memory, summarization, async subagents and the rubric
 - checkpoints and resume, human approval, and streaming to the caller
 - the Anthropic adapter, model profiles, and real API keys, retries and timeouts for the OpenAI one

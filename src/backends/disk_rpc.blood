@@ -1,0 +1,95 @@
+/// `backends.filesystem.*` over RPC. Every request carries the whole `Disk` configuration.
+namespace deepagents.backends
+
+const MIB: u64 = 1 << 20
+
+fn seconds(p: deepagents.py.Params, key: str, fallback: i64) -> std.time.Duration {
+    let s: Option<f64> = p.raw(key).as_f64()
+    match s {
+        .Some(x) => std.time.Duration { ns: (x * 1_000_000_000.0).to_i64() },
+        .None => std.time.Duration { ns: fallback * 1_000_000_000 },
+    }
+}
+
+fn disk_param(p: deepagents.py.Params) -> Disk needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let given = p.opt_text("root_dir") ?? "."
+    let cwd = std.path.resolve(".") ?? "/"
+    let root = deepagents.py.resolve_path(if given.starts_with("/") { given } else { "$cwd/$given" })?
+    Disk {
+        root: root,
+        virtual: p.flag_or("virtual_mode", true),
+        max_file_size: p.opt_uint("max_file_size_bytes") ?? 10 * MIB,
+        max_video_bytes: p.opt_uint("max_video_bytes") ?? 1024 * MIB,
+        ripgrep: p.opt_text("ripgrep"),
+        grep_timeout: seconds(p, "grep_timeout", 15),
+        glob_timeout: seconds(p, "glob_timeout", 5),
+    }
+}
+
+/// `{"error": ..., "path": key}` plus `extra`, the shape of upstream's write, edit and delete results.
+fn outcome(key: str, error: Option<str>, occurrences: Option<u64>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("error", deepagents.py.opt_text(error))
+    if error is .None { o.push("path", deepagents.py.text(key)) }
+    if occurrences is .Some(n) { o.push("occurrences", deepagents.py.uint(n)) }
+    o.finish()
+}
+
+fn done(key: str, r: Result<(), str>) -> std.json.Value {
+    match r { .Ok(_) => outcome(key, .None, .None), .Err(e) => outcome(key, .Some(e.clone()), .None) }
+}
+
+fn search_param(p: deepagents.py.Params) -> Search {
+    Search {
+        pattern: p.text("pattern"), glob: p.opt_text("glob"),
+        max_count: p.opt_uint("max_count"), ignore_case: p.flag("ignore_case"),
+    }
+}
+
+fn searched_to_value(move s: Option<Searched>) -> std.json.Value {
+    match move s {
+        .Some(r) => GrepResult { error: r.error, matches: .Some(r.hits.into_matches()), truncated: r.truncated }.to_value(),
+        .None => .Null,
+    }
+}
+
+pub fn disk_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { deepagents.py.Raise } {
+    if name == "only_skipped_paths" { return .Bool(only_skipped_paths(p.text("stderr"), p.text("search_path"))) }
+    let d = disk_param(p)?
+    let key = p.text("file_path")
+    match name {
+        "root" => deepagents.py.text(d.root),
+        "resolve_path" => deepagents.py.text(d.locate(key)?),
+        "real_path" => deepagents.py.text(d.real_path(key)?),
+        "to_virtual_path" => deepagents.py.text(d.virtual_path(key)?),
+        "display_path" => deepagents.py.text(d.display_path(key)),
+        "ls" => d.ls(p.text("path"))?.to_value(),
+        "read" => d.read(key, p.int("offset", 0), p.int("limit", 2000))?.to_value(),
+        "write" => done(key, d.write(key, p.text("content"))?),
+        "edit" => match d.edit(key, p.text("old_string"), p.text("new_string"), p.flag("replace_all"))? {
+            .Ok(n) => outcome(key, .None, .Some(n)),
+            .Err(e) => outcome(key, .Some(e), .None),
+        },
+        "delete" => done(key, d.delete(key)?),
+        "grep" => d.grep(search_param(p), p.opt_text("path"), p.int("context_lines", 0))?.to_value(),
+        "glob" => d.glob(p.text("pattern"), p.opt_text("path"))?.to_value(),
+        "ripgrep_search" => match d.ripgrep {
+            .Some(rg) => searched_to_value(d.ripgrep_search(rg, p.text("base"), search_param(p))),
+            .None => .Null,
+        },
+        "builtin_search" => searched_to_value(.Some(d.builtin_search(p.text("base"), search_param(p)))),
+        "upload" => {
+            let bytes: Vec<u8> = std.enc.base64_decode_vec(p.text("content"), .Standard) ?? []
+            deepagents.py.opt_text(d.upload(key, bytes)?)
+        },
+        "download" => {
+            let o = std.json.object()
+            match d.download(key)? {
+                .Ok(bytes) => o.push("content", deepagents.py.text(std.enc.base64_str(bytes.view_of(), .Standard))),
+                .Err(code) => o.push("error", deepagents.py.text(code)),
+            }
+            o.finish()
+        },
+        _ => fail deepagents.py.Raise.not_ported("backends.filesystem.$name"),
+    }
+}

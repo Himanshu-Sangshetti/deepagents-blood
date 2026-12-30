@@ -30,8 +30,8 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | upstream module | lines | status | notes |
 |---|---|---|---|
 | `backends/utils.py` | 1353 | ported | `src/backends`; the tests still failing need the state backend |
-| `backends/protocol.py` | 1080 | partial | glob and result types; not the default methods or error mapping |
-| `backends/filesystem.py` | 1752 | to do | in progress on `cursor/filesystem-backend-f724` |
+| `backends/protocol.py` | 1080 | partial | result types and the plain backend interface; not the async time limit or support for backends with older signatures |
+| `backends/filesystem.py` | 1752 | ported | `src/backends/disk*.blood`; 33 tests out of reach, listed below, and 2 need the middleware |
 | `backends/state.py` | 380 | to do | next |
 | `backends/store.py` | 744 | to do | |
 | `backends/composite.py` | 1024 | to do | |
@@ -79,3 +79,17 @@ the Blood test that covers the same behaviour.
 ## Phase 2
 
 Deep Agents Code (`libs/code`), the terminal agent of about 255,000 lines, starts after the SDK reaches parity.
+
+## Tests out of reach
+
+These replace a piece of upstream's Python while it runs, and Blood has no such piece to replace. Each behaviour is
+checked by a Blood test instead, or named here as unchecked.
+
+| upstream tests, in `backends/test_filesystem_backend.py` | what they replace | covered by |
+|---|---|---|
+| `test_ripgrep_*`, `test_resolve_ripgrep_*`, `test_grep_ignore_case_passes_dash_i_to_ripgrep` | `subprocess.Popen` | `disk_tests.blood`, with a script in ripgrep's place; log messages are unchecked |
+| `test_python_search_*error*`, `*_open_failure_*`, `test_grep_virtual_mode_sanitizes_*` | `Path.open` | `disk_tests.blood`: "a file that stops being text halfway" |
+| `*_mid_iteration_*`, `*_mid_walk` | `_walk_tree` | unchecked; the Blood walk skips what it cannot list |
+| `test_glob_returns_matches_gathered_before_deadline`, `*_per_line_timeout` | `time.monotonic` | unchecked |
+| 8 in `TestFilesystemGrepContext`, `test_grep_flags_timeout_*` | methods of the backend | `disk_tests.blood`: the two context tests and the time limit test |
+| `test_delete_resolve_failure_*`, `test_delete_unlink_failure_*` | `_resolve_path`, `Path.unlink` | unchecked |

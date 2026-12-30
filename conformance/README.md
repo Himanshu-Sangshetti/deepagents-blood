@@ -25,6 +25,10 @@ Two things keep the score honest:
 So the shim must stay free of behaviour. If a shim function does more than reshape arguments and results, the code
 belongs in Blood. `lint_shim.py` rejects the imports that would make cheating easy.
 
+Tests also change settings by patching module constants, such as `DEFAULT_GREP_TIMEOUT`. The shim sends their
+current values with each call. `shutil.which` patched to find nothing, or `_ripgrep_search` replaced to answer
+`(None, False)`, both mean "search without ripgrep" and are sent as that.
+
 ## Statuses
 
 | status | meaning |
