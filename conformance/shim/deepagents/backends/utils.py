@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any, Final, Literal
 
 from deepagents import _blood, _stubs
@@ -56,6 +56,23 @@ def check_empty_content(content: str) -> str | None:
 
 def _get_file_type(path: str) -> FileType:
     return _call("get_file_type", path=path)
+
+
+class _ExtensionMap(Mapping[str, FileType]):
+    def _table(self) -> dict[str, FileType]:
+        return _call("extension_to_file_type")
+
+    def __getitem__(self, key: str) -> FileType:
+        return self._table()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._table())
+
+    def __len__(self) -> int:
+        return len(self._table())
+
+
+_EXTENSION_TO_FILE_TYPE: Mapping[str, FileType] = _ExtensionMap()
 
 
 def _get_backend_read_file_type(path: str) -> FileType:
