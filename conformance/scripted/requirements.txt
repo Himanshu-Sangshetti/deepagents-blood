@@ -1,0 +1,4 @@
+# What the end-to-end tasks use beside the SDK. Versions come from upstream's lock files (see sides.py).
+langchain-openai
+fastmcp
+langgraph-checkpoint-sqlite

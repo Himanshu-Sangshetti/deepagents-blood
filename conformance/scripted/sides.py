@@ -1,0 +1,374 @@
+"""The two real setups the end-to-end tasks compare, and one measured run of a task on either.
+
+    .e2e/python    upstream deepagents, installed from the pinned commit into its own venv
+    .e2e/blood     the built binary and its tool file
+    .e2e/bin       the machine's commands without Python: the PATH of both agents
+
+Every run gets a new directory with its own files, HOME, checkpoints and model server.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import resource
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+SETUP = REPO / ".e2e"
+PYTHON = SETUP / "python/bin/python"
+BLOOD = SETUP / "blood/deepagents"
+TIME = Path("/usr/bin/time")
+PYTHON_NAME = re.compile(r"^(py|pip|uv|conda)|python")
+SESSION = re.compile(r"session_[0-9a-f]{32}")
+
+# What the standalone binary can be asked to do, and how a task that needs more is reported. When a capability
+# lands, delete its line and teach `Blood` below to pass the setting.
+MISSING = {
+    "shell": "shell commands (execute)",
+    "offload": "offloading large tool results",
+    "mcp": "MCP tools",
+    "skills": "skills",
+    "memory": "memory",
+    "summarization": "summarization",
+    "approval": "approval interrupts",
+    "threads": "conversation threads",
+    "checkpoints": "durable checkpoints",
+}
+
+
+@dataclass
+class Step:
+    """What the agent said, what it waits for and what was on disk after one step."""
+
+    answer: str | None
+    pending: list[dict]
+    files: dict[str, str]
+
+
+@dataclass
+class Outcome:
+    steps: list[Step] = field(default_factory=list)
+    files: dict[str, str] = field(default_factory=dict)
+    requests: list[dict] = field(default_factory=list)
+    mcp_calls: list[dict] = field(default_factory=list)
+    leftovers: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def steady(text: str) -> str:
+    """Upstream names a conversation history file after a random session."""
+    return SESSION.sub("session_ID", text)
+
+
+class Run:
+    """The private directory of one run."""
+
+    def __init__(self, base: Path, task) -> None:
+        self.id = uuid.uuid4().hex
+        self.base = base
+        self.root = base / "root"
+        self.mcp_log = base / "mcp.jsonl"
+        for name in ("root", "home", "tmp"):
+            (base / name).mkdir()
+        for name, text in task.files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+    def env(self, path: Path) -> dict[str, str]:
+        home, tmp = str(self.base / "home"), str(self.base / "tmp")
+        return {"PATH": str(path), "HOME": home, "TMPDIR": tmp, "LANG": "C.UTF-8", "E2E_RUN": self.id}
+
+    def snapshot(self) -> dict[str, str]:
+        found = sorted(p for p in self.root.rglob("*") if p.is_file())
+        texts = {str(p.relative_to(self.root)): p.read_text(errors="replace") for p in found}
+        return {steady(name): steady(text) for name, text in texts.items()}
+
+    def leftovers(self) -> list[tuple[int, str]]:
+        """Processes of this run that are still alive, found by an inherited variable or their directory."""
+        found = []
+        for entry in Path("/proc").glob("[0-9]*"):
+            try:
+                ours = f"E2E_RUN={self.id}".encode() in (entry / "environ").read_bytes()
+                if ours or os.readlink(entry / "cwd").startswith(str(self.base)):
+                    found.append((int(entry.name), (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode().strip()))
+            except OSError:
+                continue
+        return found
+
+
+def link_commands(target: Path) -> Path:
+    """Fill `target` with links to every command of the machine except Python's."""
+    target.mkdir(parents=True)
+    for folder in ("/bin", "/usr/bin"):
+        for path in Path(folder).iterdir():
+            link = target / path.name
+            if not PYTHON_NAME.search(path.name) and not link.is_symlink():
+                link.symlink_to(path)
+    for name in ("python", "python3", "pip", "uv"):
+        if shutil.which(name, path=str(target)):
+            sys.exit(f"e2e: {name} is still on the agents' PATH")
+    return target
+
+
+def pin_name(requirement: str) -> str:
+    return re.split(r"[=\\[; ]", requirement, maxsplit=1)[0]
+
+
+def setup() -> None:
+    """Build both sides from nothing."""
+    pin = json.loads((REPO / "conformance/upstream.json").read_text())
+    subprocess.run([str(REPO / "conformance/setup.sh")], check=True)
+    upstream = REPO / ".upstream/repo"
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=upstream, capture_output=True, text=True, check=True)
+    changed = subprocess.run(["git", "status", "--porcelain"], cwd=upstream, capture_output=True, text=True, check=True)
+    if head.stdout.strip() != pin["commit"] or changed.stdout.strip():
+        sys.exit("e2e: .upstream/repo is not a clean checkout of the pinned commit; delete .upstream")
+    shutil.rmtree(SETUP, ignore_errors=True)
+    SETUP.mkdir()
+    export = ["uv", "export", "-q", "--frozen", "--no-emit-project", "--no-emit-local", "--no-hashes"]
+    pins = {}
+    for package, name, extra in (("deepagents", "sdk", ["--no-default-groups"]), ("code", "code", [])):
+        text = subprocess.run([*export, *extra], cwd=upstream / "libs" / package, capture_output=True, text=True, check=True)
+        pins[name] = [line for line in text.stdout.splitlines() if line and not line.lstrip().startswith("#")]
+    # The SDK's lock file decides; the other one only pins what the SDK does not have.
+    known = {pin_name(line) for line in pins["sdk"]}
+    (SETUP / "sdk.txt").write_text("\n".join(pins["sdk"]) + "\n")
+    (SETUP / "extras.txt").write_text("\n".join(line for line in pins["code"] if pin_name(line) not in known) + "\n")
+    subprocess.run(["uv", "venv", "-q", "--python", pin["python"], str(SETUP / "python")], check=True)
+    install = ["uv", "pip", "install", "-q", "--python", str(PYTHON)]
+    wanted = ["-r", str(SETUP / "sdk.txt"), "-r", str(HERE / "requirements.txt"), "-c", str(SETUP / "extras.txt")]
+    subprocess.run([*install, *wanted], check=True)
+    # A copy, so that building the wheel leaves nothing behind in the checkout.
+    source = SETUP / "source"
+    shutil.copytree(upstream / "libs/deepagents", source, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    subprocess.run([*install, "--no-deps", str(source)], check=True)
+    shutil.rmtree(source)
+    subprocess.run([str(PYTHON), "-m", "compileall", "-q", str(SETUP / "python/lib")], check=False)
+    subprocess.run(["blood", "build"], cwd=REPO, check=True)
+    install_blood(SETUP / "blood")
+    link_commands(SETUP / "bin")
+
+
+def python_version() -> str:
+    """The version of the Python that runs upstream."""
+    return subprocess.run([str(PYTHON), "-V"], capture_output=True, text=True, check=True).stdout.split()[1]
+
+
+def install_blood(target: Path) -> Path:
+    target.mkdir(parents=True)
+    shutil.copy2(REPO / "deepagents", target / "deepagents")
+    shutil.copy2(REPO / "assets/tools_default.json", target / "tools.json")
+    return target / "deepagents"
+
+
+def children_cpu() -> float:
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+class Process:
+    """An agent process under GNU time, which reports peak memory even when the agent is killed."""
+
+    def __init__(self, run: Run, command: list[str], env: dict[str, str]) -> None:
+        self.report = run.base / f"time-{uuid.uuid4().hex}"
+        self.interrupted = False
+        self.timed = TIME.exists() and sys.platform == "linux"
+        prefix = [str(TIME), "-q", "-o", str(self.report), "-f", "%M"] if self.timed else []
+        self.errors = (run.base / "stderr").open("a+")
+        self.popen = subprocess.Popen(
+            [*prefix, *command],
+            env=env,
+            cwd=run.base,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self.errors,
+            text=True,
+            start_new_session=True,
+        )
+
+    def agent_pid(self) -> int:
+        if not self.timed:
+            return self.popen.pid
+        children = Path(f"/proc/{self.popen.pid}/task/{self.popen.pid}/children")
+        return int(children.read_text().split()[0])
+
+    def interrupt(self, sig: signal.Signals) -> None:
+        if self.popen.poll() is None:
+            self.interrupted = True
+            os.kill(self.agent_pid(), sig)
+
+    def peak_kb(self) -> int:
+        lines = self.report.read_text().split() if self.report.exists() else []
+        return int(lines[-1]) if lines else 0
+
+
+class Python:
+    name = "python"
+
+    def __init__(self, bin_dir: Path) -> None:
+        self.bin = bin_dir
+
+    def missing(self, task) -> list[str]:
+        return []
+
+    def start(self, run: Run, url: str, model: str, task, step: dict) -> Process:
+        settings = {"model": model, "url": url, "root": str(run.root), **task.settings}
+        for need, key in (("shell", "shell"), ("threads", "threads")):
+            if need in task.needs:
+                settings[key] = True
+        if "checkpoints" in task.needs:
+            settings["checkpoints"] = str(run.base / "checkpoints.sqlite")
+        if "mcp" in task.needs:
+            server = [str(HERE / "mcp_server.py"), str(run.mcp_log)]
+            settings["mcp"] = {"desk": {"command": sys.executable, "args": server}}
+        path = run.base / "settings.json"
+        path.write_text(json.dumps(settings))
+        return Process(run, [str(PYTHON), str(HERE / "python_agent.py"), str(path)], run.env(self.bin))
+
+    def ask(self, process: Process, step: dict) -> dict | None:
+        try:
+            process.popen.stdin.write(json.dumps(step) + "\n")
+            process.popen.stdin.flush()
+        except BrokenPipeError:
+            return None
+        line = process.popen.stdout.readline()
+        return json.loads(line) if line else None
+
+
+class Blood:
+    """`deepagents run`: one prompt per process, set by environment variables."""
+
+    name = "blood"
+
+    def __init__(self, bin_dir: Path, binary: Path = BLOOD) -> None:
+        self.bin = bin_dir
+        self.binary = binary
+
+    def missing(self, task) -> list[str]:
+        return [need for need in task.needs if need in MISSING]
+
+    def start(self, run: Run, url: str, model: str, task, step: dict) -> Process | None:
+        if "say" not in step:
+            return None
+        env = {
+            **run.env(self.bin),
+            "ROOT": str(run.root),
+            "URL": f"{url}/chat/completions",
+            "MODEL": model,
+            "TOOLS_FILE": str(self.binary.parent / "tools.json"),
+            "PROMPT": step["say"],
+        }
+        return Process(run, [str(self.binary), "run"], env)
+
+    def ask(self, process: Process, step: dict) -> dict | None:
+        out = process.popen.stdout.read()
+        return {"answer": out.removeprefix("RESULT ").removesuffix("\n"), "pending": []} if out else None
+
+
+def interrupter(run: Run, process: Process, model, step: dict, done: threading.Event) -> threading.Thread | None:
+    """Kill the agent when a request arrives, or press Ctrl-C when a file appears."""
+
+    def watch() -> None:
+        while not done.wait(0.02):
+            if "kill_at_request" in step and model.held.is_set():
+                return process.interrupt(signal.SIGKILL)
+            if "interrupt_at_file" in step and (run.root / step["interrupt_at_file"]).exists():
+                return process.interrupt(signal.SIGINT)
+        return None
+
+    if not {"kill_at_request", "interrupt_at_file"} & set(step):
+        return None
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.start()
+    return thread
+
+
+def perform(side, task, model, *, model_name: str, limit: float) -> tuple[Outcome, dict[str, float]]:
+    """Run one task on one side against `model`, a started server. Returns what happened and what it cost."""
+    outcome = Outcome()
+    with tempfile.TemporaryDirectory(prefix="e2e-") as tmp:
+        run = Run(Path(tmp).resolve(), task)
+        cpu, started, peak = children_cpu(), time.perf_counter(), 0
+        for steps in task.processes:
+            process = None
+            for step in steps:
+                if process is None or side.name == "blood":
+                    if process is not None:
+                        peak = max(peak, finish(run, process, outcome, limit))
+                    process = side.start(run, model.url, model_name, task, step)
+                    if process is None:
+                        outcome.errors.append(f"cannot do the step {json.dumps(step)}")
+                        continue
+                guard = threading.Timer(limit, process.interrupt, [signal.SIGKILL])
+                guard.start()
+                if "kill_at_request" in step:
+                    model.hold_at = model.received + step["kill_at_request"]
+                done = threading.Event()
+                watcher = interrupter(run, process, model, step, done)
+                rounds = 0
+                reply = side.ask(process, step)
+                # A model may ask again after a rejection, so an approval step repeats a few times.
+                while reply and reply["pending"] and "decide" in step and rounds < 4:
+                    rounds += 1
+                    reply = side.ask(process, step)
+                done.set()
+                guard.cancel()
+                if watcher:
+                    watcher.join()
+                if reply is None and watcher is None:
+                    outcome.errors.append(f"no answer to the step {json.dumps(step)}")
+                reply = reply or {"answer": None, "pending": []}
+                outcome.steps.append(Step(reply["answer"], reply["pending"], run.snapshot()))
+            if process is not None:
+                peak = max(peak, finish(run, process, outcome, limit))
+        wall = time.perf_counter() - started
+        # Let what is already exiting go before counting what stayed.
+        until = time.monotonic() + 1
+        while (left := run.leftovers()) and time.monotonic() < until:
+            time.sleep(0.05)
+        outcome.leftovers = sorted(command for _, command in left)
+        for pid, _ in left:
+            os.kill(pid, signal.SIGKILL)
+        cost = {"wall_ms": wall * 1000, "cpu_ms": (children_cpu() - cpu) * 1000, "rss_mb": peak / 1024}
+        while len(model.log) < model.received and time.monotonic() < until + 5:
+            time.sleep(0.01)
+        outcome.files = run.snapshot()
+        if run.mcp_log.exists():
+            outcome.mcp_calls = [json.loads(line) for line in run.mcp_log.read_text().splitlines()]
+        log = sorted(model.log, key=lambda entry: entry["received"])
+        sent = steady(json.dumps([entry["request"] for entry in log]))
+        outcome.requests = json.loads(sent.replace(str(run.root), "<root>"))
+    replies = [entry["completion"] for entry in log if entry.get("status") == 200]
+    cost["turns"] = len(replies)
+    cost["tool_calls"] = sum(len(c["message"].get("tool_calls") or []) for r in replies for c in r["choices"])
+    cost["tokens"] = sum((r.get("usage") or {}).get("total_tokens", 0) for r in replies)
+    return outcome, cost
+
+
+def finish(run: Run, process: Process, outcome: Outcome, limit: float) -> int:
+    process.popen.stdin.close()
+    try:
+        process.popen.wait(limit)
+    except subprocess.TimeoutExpired:
+        outcome.errors.append("the agent did not exit")
+        process.interrupt(signal.SIGKILL)
+        process.popen.wait()
+    process.popen.stdout.close()
+    if process.popen.returncode and not process.interrupted:
+        process.errors.seek(0)
+        outcome.errors.append(f"exit code {process.popen.returncode}: {process.errors.read()[-2000:].strip()}")
+    process.errors.close()
+    return process.peak_kb()
