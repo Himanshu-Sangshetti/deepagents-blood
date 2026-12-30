@@ -1,0 +1,97 @@
+/// Helpers over `std.json.Value`, the wire form of Python values.
+namespace deepagents.py
+
+/// `params[key]` as text, or `fallback` when missing or null.
+pub fn str_or(v: std.json.Value, key: str, fallback: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => x.as_str() ?? fallback,
+        .None => fallback,
+    }
+}
+
+/// `params[key]` as text, `.None` when missing or null.
+pub fn opt_str(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) {
+        .Some(x) => x.as_str(),
+        .None => .None,
+    }
+}
+
+pub fn i64_or(v: std.json.Value, key: str, fallback: i64) -> i64 {
+    match v.get_view(key) {
+        .Some(x) => x.as_i64() ?? fallback,
+        .None => fallback,
+    }
+}
+
+pub fn opt_i64(v: std.json.Value, key: str) -> Option<i64> {
+    match v.get_view(key) {
+        .Some(x) => x.as_i64(),
+        .None => .None,
+    }
+}
+
+pub fn bool_or(v: std.json.Value, key: str, fallback: bool) -> bool {
+    match v.get_view(key) {
+        .Some(x) => x.as_bool() ?? fallback,
+        .None => fallback,
+    }
+}
+
+/// `params[key]`, cloned; `Null` when missing.
+pub fn field(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) {
+        .Some(x) => x.to_owned(),
+        .None => .Null,
+    }
+}
+
+/// `params[key]` as a list of strings; empty when missing.
+pub fn str_list(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(xs) {
+        for i in 0..xs.len() {
+            if xs.at_view(i) is .Some(x) { out.push(x.as_str() ?? "") }
+        }
+    }
+    out
+}
+
+pub fn text(s: str) -> std.json.Value { .Str(s.clone()) }
+
+pub fn flag(b: bool) -> std.json.Value { .Bool(b) }
+
+pub fn int(n: i64) -> std.json.Value { std.json.Value.from_i64(n) }
+
+pub fn uint(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+
+pub fn opt_text(s: Option<str>) -> std.json.Value {
+    match s {
+        .Some(x) => text(x),
+        .None => .Null,
+    }
+}
+
+pub fn list(move items: Vec<std.json.Value>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for x in move items { out.push(move x) }
+    .List(out)
+}
+
+pub fn texts(items: Vec<str>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for x in items { out.push(text(x)) }
+    list(move out)
+}
+
+/// `type(x).__name__`.
+pub fn type_name(v: std.json.Value) -> str {
+    match v {
+        .Null => "NoneType",
+        .Bool(_) => "bool",
+        .Number(n) => if n.text.contains(".") || n.text.contains("e") { "float" } else { "int" },
+        .Str(_) => "str",
+        .List(_) => "list",
+        .Object { .. } => "dict",
+    }
+}

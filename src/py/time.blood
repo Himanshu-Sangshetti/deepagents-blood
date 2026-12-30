@@ -1,0 +1,16 @@
+/// Timestamps as Python prints them.
+namespace deepagents.py
+
+/// `datetime.isoformat()` without an offset. Python leaves the fraction out when it is zero.
+pub fn iso(dt: std.time.DateTime) -> str {
+    let out = std.time.format_civil(dt, "%Y-%m-%dT%H:%M:%S")
+    let nano: u32 = dt.time.nano
+    let micros = "${nano / 1000}"
+    if micros == "0" { return out }
+    "$out.${"0".repeat(6 - micros.len())}$micros"
+}
+
+/// `datetime.now(UTC).isoformat()`.
+pub fn utc_now_iso() -> str needs { std.sys.Clock } {
+    "${iso(std.time.utc(std.sys.Clock.wall()))}+00:00"
+}

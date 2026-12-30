@@ -1,0 +1,45 @@
+/// Keyword arguments of one RPC call. Missing and null keys read as the given default.
+namespace deepagents.py
+
+pub struct Params { value: std.json.Value }
+
+pub fn Params.of(v: std.json.Value) -> Params { Params { value: v.clone() } }
+
+pub fn Params.text(p: Params, key: str) -> str { str_or(p.value, key, "") }
+
+pub fn Params.text_or(p: Params, key: str, fallback: str) -> str { str_or(p.value, key, fallback) }
+
+pub fn Params.opt_text(p: Params, key: str) -> Option<str> { opt_str(p.value, key) }
+
+pub fn Params.int(p: Params, key: str, fallback: i64) -> i64 { i64_or(p.value, key, fallback) }
+
+pub fn Params.opt_uint(p: Params, key: str) -> Option<u64> {
+    match opt_i64(p.value, key) { .Some(n) => .Some(std.num.max(n, 0).to_u64()), .None => .None }
+}
+
+pub fn Params.flag(p: Params, key: str) -> bool { bool_or(p.value, key, false) }
+
+pub fn Params.flag_or(p: Params, key: str, fallback: bool) -> bool { bool_or(p.value, key, fallback) }
+
+pub fn Params.texts(p: Params, key: str) -> Vec<str> { str_list(p.value, key) }
+
+pub fn Params.is_list(p: Params, key: str) -> bool {
+    match p.value.get_view(key) { .Some(v) => v.is_array(), .None => false }
+}
+
+pub fn Params.is_null(p: Params, key: str) -> bool {
+    match p.value.get_view(key) { .Some(v) => v.is_null(), .None => true }
+}
+
+/// The raw value; `Null` when missing.
+pub fn Params.raw(p: Params, key: str) -> std.json.Value { field(p.value, key) }
+
+pub fn Params.items(p: Params, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if p.value.get_view(key) is .Some(xs) {
+        for i in 0..xs.len() {
+            if xs.at_view(i) is .Some(x) { out.push(x.to_owned()) }
+        }
+    }
+    out
+}

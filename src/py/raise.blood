@@ -1,0 +1,20 @@
+/// The error every ported module fails with: a Python exception, by type name and message.
+/// The conformance shim re-raises `kind` as the matching Python class.
+namespace deepagents.py
+
+pub struct Raise {
+    pub kind: str
+    pub message: str
+}
+
+pub fn Raise.of(kind: str, message: str) -> Raise {
+    Raise { kind: kind.clone(), message: message.clone() }
+}
+
+pub fn Raise.value_error(message: str) -> Raise { Raise.of("ValueError", message) }
+
+pub fn Raise.type_error(message: str) -> Raise { Raise.of("TypeError", message) }
+
+pub fn Raise.not_ported(what: str) -> Raise {
+    Raise.of("NotImplementedError", "$what is not ported to Blood")
+}
