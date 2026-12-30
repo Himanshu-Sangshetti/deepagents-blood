@@ -116,3 +116,39 @@ pub fn stored_files(v: std.json.Value) -> Vec<StoredFile> fails { deepagents.py.
     }
     out
 }
+
+pub fn FileInfo.to_value(f: FileInfo) -> std.json.Value {
+    let o = std.json.object()
+    o.push("path", deepagents.py.text(f.path))
+    o.push("is_dir", .Bool(f.is_dir))
+    if f.size is .Some(n) { o.push("size", deepagents.py.uint(n)) }
+    if f.modified_at is .Some(t) { o.push("modified_at", deepagents.py.text(t)) }
+    o.finish()
+}
+
+fn infos_to_value(items: Option<Vec<FileInfo>>) -> std.json.Value {
+    match items {
+        .Some(fs) => {
+            let out: Vec<std.json.Value> = []
+            for f in fs { out.push(f.to_value()) }
+            deepagents.py.list(move out)
+        },
+        .None => .Null,
+    }
+}
+
+pub fn LsResult.to_value(r: LsResult) -> std.json.Value {
+    let o = std.json.object()
+    o.push("error", deepagents.py.opt_text(r.error))
+    o.push("entries", infos_to_value(r.entries))
+    o.finish()
+}
+
+pub fn GlobResult.to_value(r: GlobResult) -> std.json.Value {
+    let o = std.json.object()
+    o.push("error", deepagents.py.opt_text(r.error))
+    o.push("matches", infos_to_value(r.matches))
+    o.push("truncated", .Bool(r.truncation is .Some(_)))
+    o.push("truncation_reason", deepagents.py.opt_text(r.truncation))
+    o.finish()
+}

@@ -49,3 +49,25 @@ pub fn GrepResult.failed(error: str) -> GrepResult {
 
 /// A path and its file, in insertion order: what the state and store backends search.
 pub struct StoredFile { pub path: str, pub file: FileData }
+
+pub struct FileInfo {
+    pub path: str
+    pub is_dir: bool
+    pub size: Option<u64>
+    pub modified_at: Option<str>
+}
+
+/// `entries` and `error` can both be set: some children were readable and some were not.
+pub struct LsResult {
+    pub error: Option<str>
+    pub entries: Option<Vec<FileInfo>>
+}
+
+pub fn LsResult.failed(error: str) -> LsResult { LsResult { error: .Some(error.clone()), entries: .None } }
+
+pub struct GlobResult {
+    pub error: Option<str>
+    pub matches: Option<Vec<FileInfo>>
+    /// Why matches are missing: `budget`, `unreadable` or `transport`.
+    pub truncation: Option<str>
+}
