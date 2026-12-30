@@ -5,6 +5,8 @@ namespace deepagents.py
 pub struct Raise {
     pub kind: str
     pub message: str
+    /// What the raiser attached, such as the original exception. Carried along, never read by the SDK.
+    pub cause: std.json.Value = .Null
 }
 
 pub fn Raise.of(kind: str, message: str) -> Raise {

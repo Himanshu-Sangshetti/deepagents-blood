@@ -1,0 +1,36 @@
+/// The two ends of an RPC connection, as lines. A service, so the protocol can be tested without a process.
+namespace deepagents.rpc
+
+/// A line may carry whole files as base64.
+const MAX_LINE: u64 = 1 << 30
+
+pub shareable service Pipe {
+    /// The next line, or `.None` when the client has gone.
+    fn read() -> Option<str> fails { deepagents.py.Raise }
+    fn write(line: str) fails { deepagents.py.Raise }
+}
+
+fn open_stdin() -> std.sync.Shared<std.sync.Mutex<std.io.StdinLineReader>> {
+    std.sync.Shared.new_mutex(std.io.StdinLineReader.new(std.io.Options { max_line_bytes: MAX_LINE }))
+}
+
+fn next_line(mut r: std.io.StdinLineReader) -> Option<str> needs { std.sys.Stdio } fails { deepagents.py.Raise } {
+    try { r.next_line()? } catch {
+        std.sys.IoError { path, kind } => fail broken("$path: $kind"),
+        std.Malformed { .. } => fail broken("request is not UTF-8"),
+        std.io.TooLong { max } => fail broken("request is over $max bytes"),
+    }
+}
+
+fn broken(message: str) -> deepagents.py.Raise { deepagents.py.Raise.of("ProtocolError", message) }
+
+layer Pipe.Stdio(input: std.sync.Shared<std.sync.Mutex<std.io.StdinLineReader>>): Pipe needs { std.sys.Stdio } {
+    fn read() -> Option<str> fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(input) { mut r => next_line(mut r)? }
+    }
+    fn write(line: str) fails { deepagents.py.Raise } {
+        try { std.sys.Stdio.write_out("$line\n")? } catch {
+            std.sys.IoError { path, kind } => fail broken("$path: $kind"),
+        }
+    }
+}

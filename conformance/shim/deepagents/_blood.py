@@ -5,14 +5,19 @@ Everything else here is declarations and marshalling. See conformance/README.md.
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 import builtins
+import contextlib
 import json
 import os
 import queue
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterator
 
 BINARY = Path(os.environ.get("DEEPAGENTS_BLOOD", Path(__file__).parents[3] / "deepagents"))
 
@@ -55,25 +60,122 @@ def _encode(request: dict[str, Any]) -> bytes:
         return _well_formed(json.dumps(request, ensure_ascii=False)).encode() + b"\n"
 
 
-def call(method: str, **params: Any) -> Any:
-    """Run one Blood function. Its failures come back as the Python exception they name."""
-    global _calls
+class Host:
+    """What Blood may call back into while it works on one request: `op` names to functions.
+
+    An operation takes its params and `next`, the handler a wrap hook calls. Under `acall` it may be a coroutine
+    function, and `next` is one. Objects JSON cannot carry stay here and cross as `{"__host__": index}`.
+    """
+
+    def __init__(self, operations: dict[str, Callable[..., Any]] | None = None) -> None:
+        self.operations = operations or {}
+        self._objects: list[object] = []
+
+    def keep(self, value: object) -> dict[str, int]:
+        self._objects.append(value)
+        return {"__host__": len(self._objects) - 1}
+
+    def kept(self, reference: dict[str, Any]) -> Any:
+        return self._objects[reference["__host__"]]
+
+    def failure(self, error: Exception) -> dict[str, Any]:
+        return {"error": {"type": type(error).__name__, "message": str(error), "cause": self.keep(error)}}
+
+
+def _send(process: subprocess.Popen[bytes], frame: bytes) -> None:
+    process.stdin.write(frame)
+    process.stdin.flush()
+
+
+def _read(process: subprocess.Popen[bytes]) -> dict[str, Any]:
+    line = process.stdout.readline()
+    if not line:
+        raise RuntimeError(f"Blood exited with {process.wait()}")
+    return json.loads(line)
+
+
+def _value(reply: dict[str, Any], host: Host) -> Any:
+    """The result, or the exception Blood names. One that started in Python is raised as the same object."""
+    if "error" not in reply:
+        return reply["result"]
+    error = reply["error"]
+    if "__host__" in (error.get("cause") or {}):
+        raise host.kept(error["cause"])
+    raise (_exceptions.get(error["type"]) or getattr(builtins, error["type"], RuntimeError))(error["message"])
+
+
+def _converse(process: subprocess.Popen[bytes], frame: bytes, host: Host) -> dict[str, Any]:
+    """Send a frame, then serve Blood's callbacks until it answers."""
+
+    def handler(request: Any) -> Any:
+        return _value(_converse(process, _encode({"next": request}), host), host)
+
+    _send(process, frame)
+    while "callback" in (reply := _read(process)):
+        try:
+            answer = _encode({"result": host.operations[reply["callback"]](reply["params"], handler)})
+        except Exception as error:  # noqa: BLE001  # Blood decides what an error in a callback means.
+            answer = _encode(host.failure(error))
+        _send(process, answer)
+    return reply
+
+
+async def _aconverse(process: subprocess.Popen[bytes], frame: bytes, host: Host) -> dict[str, Any]:
+    async def handler(request: Any) -> Any:
+        return _value(await _aconverse(process, _encode({"next": request}), host), host)
+
+    _send(process, frame)
+    while "callback" in (reply := await asyncio.to_thread(_read, process)):
+        try:
+            result: Any | Awaitable[Any] = host.operations[reply["callback"]](reply["params"], handler)
+            answer = _encode({"result": await result if asyncio.iscoroutine(result) else result})
+        except Exception as error:  # noqa: BLE001
+            answer = _encode(host.failure(error))
+        _send(process, answer)
+    return reply
+
+
+@contextlib.contextmanager
+def _borrowed() -> Iterator[subprocess.Popen[bytes]]:
+    """A process for one request. One that never got to answer it is out of step, so it is not used again."""
     try:
         process = _idle.get_nowait()
     except queue.Empty:
         process = _spawn()
-    process.stdin.write(_encode({"method": method, "params": params}))
-    process.stdin.flush()
-    line = process.stdout.readline()
-    if not line:
-        raise RuntimeError(f"Blood exited with {process.wait()} during {method}")
+    try:
+        yield process
+    except BaseException:
+        process.kill()
+        raise
     _idle.put(process)
-    reply = json.loads(line)
-    if "error" in reply:
-        kind, message = reply["error"]["type"], reply["error"]["message"]
-        cls = _exceptions.get(kind) or getattr(builtins, kind, RuntimeError)
-        if cls is not NotPortedError:
-            _calls += 1
-        raise cls(message)
+
+
+def _answered(reply: dict[str, Any], host: Host) -> Any:
+    global _calls
+    try:
+        value = _value(reply, host)
+    except NotPortedError:
+        raise
+    except Exception:
+        _calls += 1
+        raise
     _calls += 1
-    return reply["result"]
+    return value
+
+
+def call(method: str, *, host: Host | None = None, **params: Any) -> Any:
+    """Run one Blood function. Its failures come back as the Python exception they name."""
+    host = host or Host()
+    frame = _encode({"method": method, "params": params})
+    with _borrowed() as process:
+        reply = _converse(process, frame, host)
+    return _answered(reply, host)
+
+
+async def acall(method: str, *, host: Host | None = None, **params: Any) -> Any:
+    """`call` for an event loop: callbacks may be coroutines."""
+    host = host or Host()
+    frame = _encode({"method": method, "params": params})
+    with _borrowed() as process:
+        reply = await _aconverse(process, frame, host)
+    return _answered(reply, host)

@@ -1,0 +1,81 @@
+/// Calls from Blood back into the RPC client, while it waits for the answer to its own request.
+///
+/// Only `deepagents rpc` provides this service. It lets upstream's Python tests hand Blood a fake model, a tool,
+/// a middleware or a store. The SDK itself never needs it: each of those is a service with Blood layers too.
+///
+/// The frames nest, so one connection carries one stack of calls and needs no ids:
+///
+///     blood   {"callback": "model.invoke", "params": {...}}
+///     client  {"result": ...}  or  {"error": {"type", "message", "cause"}}
+///
+/// A wrap hook gets a handler. When the client calls it, it sends `next` and waits, and Blood may send further
+/// callbacks before it answers with a `result` or an `error`:
+///
+///     blood   {"callback": "middleware.wrap_model_call", "params": {...}}
+///     client  {"next": request}
+///     blood   {"result": response}
+///     client  {"next": request}            the handler may run again, or not at all
+///     blood   {"result": response}
+///     client  {"result": response}
+namespace deepagents.rpc
+
+pub shareable service Host {
+    fn call(op: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise }
+    /// Like `call`, for an operation that wraps `next`.
+    fn wrap(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json.Value, deepagents.py.Raise>)
+        -> std.json.Value fails { deepagents.py.Raise }
+}
+
+/// The `result` or `error` frame for an outcome.
+fn outcome_frame(outcome: Result<std.json.Value, deepagents.py.Raise>) -> str {
+    let o = std.json.object()
+    match outcome {
+        .Ok(v) => o.push("result", v),
+        .Err(e) => {
+            let error = std.json.object()
+            error.push("type", deepagents.py.text(e.kind))
+            error.push("message", deepagents.py.text(e.message))
+            if !e.cause.is_null() { error.push("cause", e.cause) }
+            o.push("error", error.finish())
+        },
+    }
+    o.finish().encode()
+}
+
+fn error_of(error: std.json.Value) -> deepagents.py.Raise {
+    deepagents.py.Raise {
+        kind: deepagents.py.str_or(error, "type", "RuntimeError"),
+        message: deepagents.py.str_or(error, "message", ""),
+        cause: deepagents.py.field(error, "cause"),
+    }
+}
+
+fn converse(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json.Value, deepagents.py.Raise>)
+    -> std.json.Value needs { Pipe } fails { deepagents.py.Raise } {
+    let call = std.json.object()
+    call.push("callback", deepagents.py.text(op))
+    call.push("params", params)
+    Pipe.write(call.finish().encode())?
+    while true {
+        let .Some(line) = Pipe.read()? else { fail broken("the client left during $op") }
+        let frame = match try std.json.Value.parse(line) {
+            .Ok(v) => v,
+            .Err(e) => fail broken("bad answer to $op: $e"),
+        }
+        if frame.get_view("result") is .Some(v) { return v.to_owned() }
+        if frame.get_view("error") is .Some(e) { fail error_of(e) }
+        let .Some(request) = frame.get_view("next") else { fail broken("bad answer to $op: $line") }
+        Pipe.write(outcome_frame(next(request)))?
+    }
+    fail broken("unreachable")
+}
+
+layer Host.Client: Host needs { Pipe } {
+    fn call(op: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        converse(op, params, |_| .Err(broken("$op has no handler")))?
+    }
+    fn wrap(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json.Value, deepagents.py.Raise>)
+        -> std.json.Value fails { deepagents.py.Raise } {
+        converse(op, params, next)?
+    }
+}

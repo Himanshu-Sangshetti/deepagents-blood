@@ -30,9 +30,7 @@ fn run_command() -> u8 needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Std
 
 fn rpc_command() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     try { rpc.serve()?; 0 } catch {
-        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("deepagents rpc: $path: $kind"); 1 },
-        std.Malformed { .. } => { std.sys.Stdio.eprintln("deepagents rpc: request is not UTF-8"); 1 },
-        std.io.TooLong { max } => { std.sys.Stdio.eprintln("deepagents rpc: request is over $max bytes"); 1 },
+        py.Raise { message, .. } => { std.sys.Stdio.eprintln("deepagents rpc: $message"); 1 },
     }
 }
 

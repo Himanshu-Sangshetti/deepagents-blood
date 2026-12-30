@@ -3,11 +3,9 @@
 ///     {"method": "backends.utils.validate_path", "params": {...}}
 ///     {"result": ...}  or  {"error": {"type": "ValueError", "message": "..."}}
 ///
-/// Requests carry all their configuration, so a client may spread them over any number of processes.
+/// Requests carry all their configuration, so a client may spread them over any number of processes. While Blood
+/// works on a request it may call back into the client; see `host.blood`.
 namespace deepagents.rpc
-
-/// A request line may carry whole files as base64.
-const MAX_LINE: u64 = 1 << 30
 
 fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { deepagents.py.Raise } {
     let p = deepagents.py.Params.of(params)
@@ -27,34 +25,26 @@ fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { std.s
 }
 
 fn answer(line: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
-    let o = std.json.object()
-    let request: Result<std.json.Value, deepagents.py.Raise> = match try std.json.Value.parse(line) {
-        .Ok(v) => .Ok(v),
-        .Err(e) => .Err(deepagents.py.Raise.of("ProtocolError", "bad request: $e")),
+    let request = match try std.json.Value.parse(line) {
+        .Ok(v) => v,
+        .Err(e) => return outcome_frame(.Err(broken("bad request: $e"))),
     }
-    let outcome: Result<std.json.Value, deepagents.py.Raise> = match request {
-        .Ok(v) => try dispatch(deepagents.py.str_or(v, "method", ""), deepagents.py.field(v, "params")),
-        .Err(e) => .Err(e.clone()),
-    }
-    match outcome {
-        .Ok(v) => o.push("result", v),
-        .Err(e) => {
-            let error = std.json.object()
-            error.push("type", deepagents.py.text(e.kind))
-            error.push("message", deepagents.py.text(e.message))
-            o.push("error", error.finish())
-        },
-    }
-    o.finish().encode()
+    outcome_frame(try dispatch(deepagents.py.str_or(request, "method", ""), deepagents.py.field(request, "params")))
 }
 
-/// Serve until stdin closes.
-pub fn serve() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong } {
-    let input = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: MAX_LINE })
+fn serve_lines() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, Pipe } fails { deepagents.py.Raise } {
     while true {
-        match input.next_line()? {
-            .Some(line) => std.sys.Stdio.write_out("${answer(line)}\n")?,
+        match Pipe.read()? {
+            .Some(line) => Pipe.write(answer(line))?,
             .None => break,
         }
     }
+}
+
+/// Serve until stdin closes.
+pub fn serve() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { deepagents.py.Raise } {
+    let input = open_stdin()
+    let served = provide { Pipe.Stdio(input), Host.Client } { try serve_lines() }
+    std.sync.Shared.release_mutex(move input)
+    served?
 }
