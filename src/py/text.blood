@@ -65,8 +65,8 @@ pub fn repr(s: str) -> str {
         else if u == 10 { out.push_str("\\n") }
         else if u == 13 { out.push_str("\\r") }
         else if u == 9 { out.push_str("\\t") }
-        else if u < 32 || u == 127 { out.push_str("\\x${std.text.fmt_hex_u64(u.to_u64(), 2)}") }
-        else if u >= 128 && u < 160 { out.push_str("\\x${std.text.fmt_hex_u64(u.to_u64(), 2)}") }
+        else if u < 32 || (u < 256 && is_hidden(u)) { out.push_str("\\x${std.text.fmt_hex_u64(u.to_u64(), 2)}") }
+        else if is_hidden(u) { out.push_str("\\u${std.text.fmt_hex_u64(u.to_u64(), 4)}") }
         else { out.push_char(c) }
     }
     out.push_str(quote)
@@ -78,6 +78,12 @@ pub fn repr_list(items: Vec<str>) -> str {
     let parts: Vec<str> = []
     for it in items { parts.push(repr(it)) }
     "[${std.text.join(parts, ", ")}]"
+}
+
+/// Whether `str.isprintable` is false for `u`, among separators and the format characters text picks up in practice.
+fn is_hidden(u: u32) -> bool {
+    u == 127 || (u >= 128 && u < 160) || u == 173 || (u >= 0x200B && u <= 0x200F) || (u >= 0x202A && u <= 0x202E)
+        || (u >= 0x2060 && u <= 0x206F) || u == 0xFEFF || (u != 32 && is_space(u))
 }
 
 /// Whether Python's `str.isspace` holds for `u`.

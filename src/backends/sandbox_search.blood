@@ -1,0 +1,126 @@
+namespace deepagents.backends
+
+fn shell_word(s: str) -> str {
+    if s == "" { return "''" }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && (b >= 128 || !"_@%+=:,./-".contains(deepagents.py.ascii(b))) {
+            return "'${s.replace("'", "'\"'\"'")}'"
+        }
+    }
+    s.clone()
+}
+
+fn sandbox_grep_cmd(pattern: str, path: str, glob: str, cap: Option<u64>, exclude: Vec<str>, insensitive: bool) -> str {
+    let root = deepagents.py.path_name(path)
+    let excluded = exclude.filter { d => d != root }
+    if glob.contains("/") {
+        let count = match cap { .Some(n) => "$n", .None => "None" }
+        return expand_script(GREP_PATH_GLOB_TEMPLATE, [
+            ("path_b64", sandbox_b64(path)), ("pattern_b64", sandbox_b64(pattern)),
+            ("glob_b64", sandbox_b64(glob)), ("exclude_b64", sandbox_b64(std.text.join(excluded, "\0"))),
+            ("max_count", count), ("ignore_case", python_flag(insensitive)),
+        ])
+    }
+    let grep_ex = std.text.join(excluded.map { d => "--exclude-dir=${shell_word(d)}" }, " ")
+    let rg_ex = std.text.join(excluded.map { d => "--glob ${shell_word("!$d/")}" }, " ")
+    let include = if glob == "" { "" } else { "--include=${shell_word(glob)}" }
+    let q = shell_word(pattern)
+    let dir = shell_word(path)
+    let opts = if insensitive { "-rHnFZi" } else { "-rHnFZ" }
+    let grep = "grep $opts $grep_ex $include -e $q $dir"
+    let rg = "rg --no-config --hidden --no-ignore --encoding none --color never -HnF0"
+    if insensitive { rg.push(" -i") }
+    if glob != "" {
+        let g = glob.replace("{", "\\{").replace("}", "\\}")
+        if g.starts_with("!") || g.starts_with("#") { g = "\\$g" }
+        rg.push(" --glob ${shell_word(g)}")
+    }
+    rg.push(" $rg_ex -e $q -- $dir")
+    if pattern.contains("\n") || deepagents.py.rstrip_space(glob) != glob || grep_only(glob)
+        || excluded.any({ d => grep_only(d) || d.contains("{") || d.contains("}") || d.contains("/") }) {
+        rg = grep.clone()
+    }
+    let base = "{ if [ -d $dir ] && command -v rg >/dev/null 2>&1; then $rg; else $grep; fi; } 2>/dev/null"
+    if cap is .Some(n) { base.push(" | head -n ${n + 1}") }
+    "$base || true"
+}
+
+fn grep_only(g: str) -> bool { g.contains("[") || g.contains("\\") || g.contains("**") }
+
+fn sandbox_grep_output(r: ExecuteResponse, path: str, cap: Option<u64>) -> GrepResult {
+    let output = deepagents.py.rstrip(r.output, 10)
+    if r.exit_code is .Some(code) && code != 0 {
+        let detail = if output == "" { "exit code $code" } else { deepagents.py.strip_space(output) }
+        return GrepResult.failed("Path '$path': $detail")
+    }
+    let hits: Vec<GrepMatch> = []
+    let bad: Option<str> = .None
+    if output != "" {
+        for record in output.split("\n") {
+            if deepagents.py.partition(record, "\0") is .Some(pair)
+                && deepagents.py.partition(pair.1, ":") is .Some(parts) {
+                let number: Option<u64> = try std.num.parse_u64(deepagents.py.strip_space(parts.0))
+                if number is .Some(n) {
+                    hits.push(GrepMatch { path: pair.0.clone(), line: n, text: parts.1.clone(), before: .None, after: .None })
+                    continue
+                }
+            }
+            bad = .Some(record.clone())
+        }
+    }
+    if hits.is_empty() && bad is .Some(line) { return GrepResult.failed("Path '$path': $line") }
+    apply_grep_max_count(GrepResult { error: .None, matches: .Some(hits), truncated: false }, cap)
+}
+
+fn sandbox_glob_cmd(pattern: str, root: str) -> str {
+    expand_script(GLOB_COMMAND_TEMPLATE, [("pattern_b64", sandbox_b64(pattern)), ("path_b64", sandbox_b64(root))])
+}
+
+/// Absolute, because permission rules only match absolute paths and matches are joined onto this root.
+fn sandbox_root(path: str) -> str { if path.starts_with("/") { path.clone() } else { "/$path" } }
+
+fn glob_failure(msg: str) -> GlobResult { GlobResult { error: .Some(msg.clone()), matches: .None, truncation: .None } }
+
+fn sandbox_glob_output(r: ExecuteResponse, root: str) -> GlobResult needs { SandboxLog } fails { deepagents.py.Raise } {
+    let output = deepagents.py.strip_space(r.output)
+    let label = deepagents.py.repr(root)
+    if r.exit_code is .Some(code) && code != 0 {
+        let detail = if output == "" { "exit code $code" } else { deepagents.py.char_prefix(output, 200) }
+        SandboxLog.warning("Sandbox glob helper failed for path $label: $detail")?
+        return glob_failure("Path '$root': glob helper failed: $detail")
+    }
+    let reason: Option<str> = if r.truncated { .Some("transport") } else { .None }
+    let infos: Vec<FileInfo> = []
+    let error: Option<str> = .None
+    let unexpected: Vec<str> = []
+    let lines = output.split("\n")
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if deepagents.py.is_blank(line) { continue }
+        let v = std.json.Value.parse(line) ?? std.json.Value.Null
+        if v.get_view("error").is_some() {
+            error = sandbox_error(v)
+        } else if v.get_view("warning").is_some() {
+            if deepagents.py.str_or(v, "warning", "") == "walk_errors" {
+                let count = match v.get_view("count") { .Some(n) => deepagents.py.display(n), .None => "an unknown number of" }
+                let sample = match v.get_view("sample") { .Some(s) => deepagents.py.display(s), .None => "[]" }
+                SandboxLog.warning("Sandbox glob could not read $count path(s) under $label; results are incomplete. Sample: $sample")?
+                reason = .Some("unreadable")
+            } else if !reason.is_some() { reason = .Some("budget") }
+        } else if deepagents.py.opt_str(v, "path") is .Some(rel) {
+            let path = if rel.starts_with("/") { rel.clone() } else { "${deepagents.py.rstrip(root, 47)}/$rel" }
+            infos.push(sandbox_info(path, v))
+        } else if r.truncated && i + 1 == lines.len() {
+            SandboxLog.debug("Sandbox glob dropped a clipped final line for path $label: ${deepagents.py.char_prefix(line, 200)}")?
+        } else {
+            unexpected.push(deepagents.py.char_prefix(line, 200))
+        }
+    }
+    if error is .Some(e) { return glob_failure("Path '$root': $e") }
+    if !unexpected.is_empty() {
+        SandboxLog.warning("Sandbox glob emitted ${unexpected.len()} unparseable line(s) for path $label; first: ${unexpected[0]}")?
+        return glob_failure("Path '$root': glob helper emitted unexpected output: ${unexpected[0]}")
+    }
+    GlobResult { error: .None, matches: .Some(infos), truncation: reason }
+}

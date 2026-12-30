@@ -1,0 +1,167 @@
+namespace deepagents.backends
+
+fn execute_result(v: std.json.Value) -> ExecuteResponse {
+    ExecuteResponse {
+        output: deepagents.py.str_or(v, "output", ""), exit_code: deepagents.py.opt_i64(v, "exit_code"),
+        truncated: deepagents.py.bool_or(v, "truncated", false),
+    }
+}
+
+layer SandboxClient(move deadline: std.json.Value): SandboxBackendProtocol needs { deepagents.rpc.Host } {
+    fn id() -> str fails { deepagents.py.Raise } {
+        deepagents.rpc.Host.call("id", .Null)?.as_str() ?? ""
+    }
+    fn execute(command: str, timeout: Option<i64>) -> ExecuteResponse fails { deepagents.py.Raise } {
+        let params = std.json.object()
+        params.push("command", deepagents.py.text(command))
+        if timeout is .Some(t) { params.push("timeout", deepagents.py.int(t)) }
+        let request = std.json.object()
+        request.push("args", params.finish())
+        request.push("deadline", deadline)
+        let answer = deepagents.rpc.Host.call("execute", request.finish())?
+        if answer.is_null() { fail deepagents.py.Raise.of("TimeoutError", "") }
+        execute_result(answer)
+    }
+}
+
+layer ClientTransfers: SandboxTransfers needs { deepagents.rpc.Host } {
+    fn upload(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } {
+        let items: Vec<std.json.Value> = []
+        for f in files {
+            let item = std.json.object()
+            item.push("path", deepagents.py.text(f.0))
+            item.push("content", deepagents.py.text(std.enc.base64_str(f.1, .Standard)))
+            items.push(item.finish())
+        }
+        let result = deepagents.rpc.Host.call("upload", deepagents.py.list(move items))?
+        let out: Vec<FileUploadResponse> = []
+        for i in 0..result.len() {
+            if result.at_view(i) is .Some(v) {
+                out.push(FileUploadResponse { path: deepagents.py.str_or(v, "path", ""), error: deepagents.py.opt_str(v, "error") })
+            }
+        }
+        out
+    }
+    fn download(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } {
+        let result = deepagents.rpc.Host.call("download", deepagents.py.texts(paths))?
+        let out: Vec<FileDownloadResponse> = []
+        for i in 0..result.len() {
+            if result.at_view(i) is .Some(v) {
+                let bytes: Option<Vec<u8>> = .None
+                if deepagents.py.opt_str(v, "content") is .Some(text) {
+                    bytes = match try std.enc.base64_decode_vec(text, .Standard) {
+                        .Ok(data) => .Some(data),
+                        .Err(e) => fail deepagents.py.Raise.value_error("download content is not base64: $e"),
+                    }
+                }
+                out.push(FileDownloadResponse { path: deepagents.py.str_or(v, "path", ""), content: bytes, error: deepagents.py.opt_str(v, "error") })
+            }
+        }
+        out
+    }
+}
+
+layer ClientLog: SandboxLog needs { deepagents.rpc.Host } {
+    fn warning(message: str) fails { deepagents.py.Raise } {
+        let _ = deepagents.rpc.Host.call("warning", deepagents.py.text(message))?
+    }
+    fn debug(message: str) fails { deepagents.py.Raise } {
+        let _ = deepagents.rpc.Host.call("debug", deepagents.py.text(message))?
+    }
+}
+
+fn sandbox_constants() -> std.json.Value {
+    let o = std.json.object()
+    o.push("_READ_COMMAND_TEMPLATE", deepagents.py.text(READ_COMMAND_TEMPLATE))
+    o.push("_EDIT_COMMAND_TEMPLATE", deepagents.py.text(EDIT_COMMAND_TEMPLATE))
+    o.push("_EDIT_TMPFILE_TEMPLATE", deepagents.py.text(EDIT_TMPFILE_TEMPLATE))
+    o.push("_WRITE_CHECK_TEMPLATE", deepagents.py.text(WRITE_CHECK_TEMPLATE))
+    o.push("_GLOB_COMMAND_TEMPLATE", deepagents.py.text(GLOB_COMMAND_TEMPLATE))
+    o.push("_GREP_PATH_GLOB_TEMPLATE", deepagents.py.text(GREP_PATH_GLOB_TEMPLATE))
+    o.push("MAX_BINARY_BYTES", deepagents.py.uint(MAX_READ_BYTES))
+    o.push("MAX_OUTPUT_BYTES", deepagents.py.uint(MAX_READ_BYTES))
+    o.push("TRUNCATION_MSG", deepagents.py.text(READ_TRUNCATION_MSG))
+    o.push("_EDIT_INLINE_MAX_BYTES", deepagents.py.uint(EDIT_INLINE_MAX_BYTES))
+    o.push("_EXECUTE_CAPTURE_SENTINEL", deepagents.py.text(EXECUTE_CAPTURE_SENTINEL))
+    o.push("_EXECUTE_CAPTURE_CLIP_NOTICE", deepagents.py.text(EXECUTE_CAPTURE_CLIP_NOTICE))
+    o.push("_EXECUTE_CAPTURE_CLIP_NOTICE_CAPPED", deepagents.py.text(EXECUTE_CAPTURE_CLIP_NOTICE_CAPPED))
+    o.push("_EXECUTE_CAPTURE_EXCERPT_CLIP_NOTICE", deepagents.py.text(EXECUTE_CAPTURE_EXCERPT_CLIP_NOTICE))
+    o.push("_EXECUTE_CAPTURE_HEAD_LINES", deepagents.py.int(CAPTURE_LINES))
+    o.push("_EXECUTE_CAPTURE_TAIL_LINES", deepagents.py.int(CAPTURE_LINES))
+    o.push("_EXECUTE_CAPTURE_HEAD_BYTES", deepagents.py.int(CAPTURE_BYTES))
+    o.push("_EXECUTE_CAPTURE_TAIL_BYTES", deepagents.py.int(CAPTURE_BYTES))
+    o.push("_EXECUTE_CAPTURE_MAX_BYTES", deepagents.py.int(MAX_CAPTURE))
+    o.finish()
+}
+
+fn offload_value(r: ExecuteOffloadResult) -> std.json.Value {
+    let o = std.json.object()
+    o.push("offloaded", .Bool(r.offloaded))
+    o.push("response", r.response.to_value())
+    o.push("preview_has_truncation_marker", .Bool(r.preview_has_truncation_marker))
+    o.finish()
+}
+
+fn sandbox_operation(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { SandboxBackendProtocol, SandboxTransfers, SandboxLog, std.sys.Random } fails { deepagents.py.Raise } {
+    let path = p.text("file_path")
+    match name {
+        "constants" => sandbox_constants(),
+        "format" => {
+            let args: Vec<(str, str)> = []
+            for pair in p.items("args") {
+                if pair.at_view(0) is .Some(k) && pair.at_view(1) is .Some(v) {
+                    args.push((k.as_str() ?? "", v.as_str() ?? ""))
+                }
+            }
+            deepagents.py.text(expand_script(p.text("template"), args))
+        },
+        "build_read_cmd" => deepagents.py.text(sandbox_read_cmd(path, p.int("offset", 0), p.int("limit", 2000))),
+        "parse_read_output" => sandbox_read_output(p.text("output"), path).to_value(),
+        "check_preflight_result" => match preflight_error(execute_result(p.raw("result")), path) {
+            .Some(r) => r.to_value(), .None => .Null,
+        },
+        "map_edit_error" => edit_error(p.text("error"), path, p.text("old_string")).to_value(),
+        "write_preflight" => match write_preflight(path)? { .Some(r) => r.to_value(), .None => .Null },
+        "build_glob_cmd" => deepagents.py.text(sandbox_glob_cmd(p.text("pattern"), p.text("search_path"))),
+        "glob_search_root" => deepagents.py.text(sandbox_root(p.text("path"))),
+        "parse_glob_output" => sandbox_glob_output(execute_result(p.raw("result")), p.text("search_path"))?.to_value(),
+        "build_grep_cmd" => deepagents.py.text(sandbox_grep_cmd(p.text("pattern"), grep_root(p.opt_text("path")), p.text("glob"),
+            p.opt_uint("max_count"), p.texts("exclude_dirs"), p.flag("ignore_case"))),
+        "parse_grep_output" => sandbox_grep_output(execute_result(p.raw("result")), grep_root(p.opt_text("path")), p.opt_uint("max_count")).to_value(),
+        "build_capture_execute_cmd" => deepagents.py.text(capture_cmd(p.text("command"), p.text("capture_path"),
+            p.int("inline_budget", 0), p.int("max_capture_bytes", p.int("capture_limit", MAX_CAPTURE)))?),
+        "parse_capture_execute_output" => offload_value(capture_output(execute_result(p.raw("response")))?),
+        "execute_with_offload" => {
+            let timeout: Option<i64> = if p.flag("accepts_timeout") { p.raw("timeout").as_i64() } else { .None }
+            offload_value(execute_with_offload(p.text("command"), p.text("capture_path"), p.flag("enabled"),
+                p.int("max_inline_bytes", 0), p.int("max_capture_bytes", p.int("capture_limit", MAX_CAPTURE)), timeout)?)
+        },
+        _ => provide { BaseSandbox(p.texts("exclude_dirs")) } { backend_rpc(name, p)? },
+    }
+}
+
+fn repr_opt(s: Option<str>) -> str { match s { .Some(x) => deepagents.py.repr(x), .None => "None" } }
+
+pub fn sandbox_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { deepagents.rpc.Host, std.sys.Random } fails { deepagents.py.Raise } {
+    let deadline = match name { "glob" => p.raw("glob_timeout"), "grep" => p.raw("grep_timeout"), _ => std.json.Value.Null }
+    let seconds = deadline.encode()
+    let deadline_seconds = deadline.as_f64()
+    provide { SandboxClient(move deadline), ClientTransfers, ClientLog } {
+        match try sandbox_operation(name, p) {
+            .Ok(value) => value,
+            .Err(e) => {
+                if e.kind != "TimeoutError" || seconds == "null" { fail e }
+                let whole = (deadline_seconds ?? 0.0).to_i64()
+                let what = "a$name timed out after ${whole}s (pattern=${deepagents.py.repr(p.text("pattern"))}"
+                if name == "grep" {
+                    SandboxLog.warning("$what, path=${repr_opt(p.opt_text("path"))}, glob=${repr_opt(p.opt_text("glob"))})")?
+                    return grep_timed_out(seconds).to_value()
+                }
+                SandboxLog.warning("$what, path=${deepagents.py.repr(sandbox_root(p.text("path")))})")?
+                glob_failure("Error: glob timed out after ${seconds}s. Try a more specific pattern or a narrower path.").to_value()
+            },
+        }
+    }
+}

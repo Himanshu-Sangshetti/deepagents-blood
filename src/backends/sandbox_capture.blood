@@ -1,0 +1,70 @@
+namespace deepagents.backends
+
+pub struct ExecuteOffloadResult {
+    pub offloaded: bool
+    pub response: ExecuteResponse
+    pub preview_has_truncation_marker: bool
+}
+
+/// Stands where a preview leaves lines out.
+const TRUNCATION_MARKER_TEMPLATE: str = "... [{omitted_lines} lines truncated] ..."
+
+const CAPTURE_LINES: i64 = 5
+const CAPTURE_BYTES: i64 = 2000
+const MAX_CAPTURE: i64 = 10 * 1024 * 1024
+
+fn capture_cmd(command: str, path: str, budget: i64, cap: i64) -> str needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let delim = "__DEEPAGENTS_CMD_${sandbox_id()?}__"
+    while command.contains(delim) { delim = "__DEEPAGENTS_CMD_${sandbox_id()?}__" }
+    EXECUTE_CAPTURE_CMD_TEMPLATE.replace("__PATH_Q__", shell_word(path))
+        .replace("__DELIM__", delim)
+        .replace("__MAXBYTES__", "$cap")
+        .replace("__BUDGET__", "$budget")
+        .replace("__SENTINEL__", EXECUTE_CAPTURE_SENTINEL)
+        .replace("__MARKER_FMT__", TRUNCATION_MARKER_TEMPLATE.replace("{omitted_lines}", "%s"))
+        .replace("__CLIP_NOTICE_CAPPED_FMT__", EXECUTE_CAPTURE_CLIP_NOTICE_CAPPED.replace("{captured_bytes}", "%s"))
+        .replace("__CLIP_NOTICE_FMT__", EXECUTE_CAPTURE_CLIP_NOTICE.replace("{captured_bytes}", "%s"))
+        .replace("__EXCERPT_CLIP_NOTICE__", EXECUTE_CAPTURE_EXCERPT_CLIP_NOTICE)
+        .replace("__HEADLINES__", "$CAPTURE_LINES").replace("__TAILLINES__", "$CAPTURE_LINES")
+        .replace("__HEAD__", "$CAPTURE_BYTES").replace("__TAIL__", "$CAPTURE_BYTES")
+        .replace("__COMMAND__", command)
+}
+
+fn unoffloaded(r: ExecuteResponse) -> ExecuteOffloadResult {
+    ExecuteOffloadResult { offloaded: false, response: r.clone(), preview_has_truncation_marker: false }
+}
+
+fn capture_output(r: ExecuteResponse) -> ExecuteOffloadResult needs { SandboxLog } fails { deepagents.py.Raise } {
+    let pair = deepagents.py.partition(r.output, "\n") ?? (r.output.clone(), "")
+    if !pair.0.starts_with(EXECUTE_CAPTURE_SENTINEL) {
+        SandboxLog.warning("Capture wrapper meta line absent or malformed (no sentinel); returning output unoffloaded")?
+        return unoffloaded(r)
+    }
+    let parts = pair.0.split(" ")
+    if parts.len() != 5 || parts[0] != EXECUTE_CAPTURE_SENTINEL {
+        SandboxLog.warning("Capture wrapper meta line absent or malformed (${parts.len()} fields, expected 5); returning output unoffloaded")?
+        return unoffloaded(r)
+    }
+    let exit: Option<i64> = try std.num.parse_i64(deepagents.py.strip_space(parts[1]))
+    let .Some(code) = exit else {
+        let detail = deepagents.py.repr(deepagents.py.char_prefix(parts[1], 50))
+        SandboxLog.warning("Capture wrapper emitted a non-integer exit code $detail; returning output unoffloaded")?
+        return unoffloaded(r)
+    }
+    let surplus: Option<i64> = try std.num.parse_i64(deepagents.py.strip_space(parts[4]))
+    if !surplus.is_some() {
+        let detail = deepagents.py.repr(deepagents.py.char_prefix(parts[4], 50))
+        SandboxLog.warning("Capture wrapper emitted a non-integer preview line surplus $detail; assuming no truncation marker")?
+    }
+    let offloaded = parts[2] == "1"
+    ExecuteOffloadResult {
+        offloaded: offloaded, preview_has_truncation_marker: offloaded && (surplus ?? 0) > 0,
+        response: ExecuteResponse { output: pair.1.clone(), exit_code: .Some(code), truncated: parts[3] == "1" || r.truncated },
+    }
+}
+
+pub fn execute_with_offload(command: str, path: str, enabled: bool, budget: i64, cap: i64 = MAX_CAPTURE, timeout: Option<i64> = .None)
+    -> ExecuteOffloadResult needs { SandboxBackendProtocol, SandboxLog, std.sys.Random } fails { deepagents.py.Raise } {
+    if !enabled { return unoffloaded(SandboxBackendProtocol.execute(command, timeout)?) }
+    capture_output(SandboxBackendProtocol.execute(capture_cmd(command, path, budget, cap)?, timeout)?)?
+}

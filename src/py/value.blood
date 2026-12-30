@@ -95,3 +95,80 @@ pub fn type_name(v: std.json.Value) -> str {
         .Object { .. } => "dict",
     }
 }
+
+/// `bool(v)`.
+pub fn truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool(b) => b,
+        .Number(_) => (v.as_f64() ?? 1.0) != 0.0,
+        .Str(s) => s != "",
+        .List(_) => v.len() > 0,
+        .Object { .. } => v.len() > 0,
+    }
+}
+
+/// `str(v)`. A float keeps the spelling it had in the JSON.
+pub fn display(v: std.json.Value) -> str {
+    match v { .Str(s) => s.clone(), _ => repr_value(v) }
+}
+
+fn repr_value(v: std.json.Value) -> str {
+    match v {
+        .Null => "None",
+        .Bool(b) => if b { "True" } else { "False" },
+        .Number(n) => n.text.clone(),
+        .Str(s) => repr(s),
+        .List(items) => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() { parts.push(repr_value(items[i])) }
+            "[${std.text.join(parts, ", ")}]"
+        },
+        .Object { keys, values } => {
+            let parts: Vec<str> = []
+            for i in 0..keys.len() { parts.push("${repr(keys[i])}: ${repr_value(values[i])}") }
+            "{${std.text.join(parts, ", ")}}"
+        },
+    }
+}
+
+fn dumps_text(s: str) -> str {
+    let out = std.text.Builder.with_capacity(s.len() + 2)
+    out.push_str("\"")
+    for c in s.chars() {
+        let u: u32 = c
+        if u == 34 { out.push_str("\\\"") }
+        else if u == 92 { out.push_str("\\\\") }
+        else if u == 10 { out.push_str("\\n") }
+        else if u == 13 { out.push_str("\\r") }
+        else if u == 9 { out.push_str("\\t") }
+        else if u == 8 { out.push_str("\\b") }
+        else if u == 12 { out.push_str("\\f") }
+        else if u >= 0x10000 {
+            let rest = u.to_u64() - 0x10000
+            out.push_str("\\u${std.text.fmt_hex_u64(0xD800 + rest / 1024, 4)}\\u${std.text.fmt_hex_u64(0xDC00 + rest % 1024, 4)}")
+        }
+        else if u < 32 || u >= 128 { out.push_str("\\u${std.text.fmt_hex_u64(u.to_u64(), 4)}") }
+        else { out.push_char(c) }
+    }
+    out.push_str("\"")
+    out.finish()
+}
+
+/// `json.dumps(v)`: ASCII only, with a space after `,` and `:`.
+pub fn dumps(v: std.json.Value) -> str {
+    match v {
+        .Str(s) => dumps_text(s),
+        .List(items) => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() { parts.push(dumps(items[i])) }
+            "[${std.text.join(parts, ", ")}]"
+        },
+        .Object { keys, values } => {
+            let parts: Vec<str> = []
+            for i in 0..keys.len() { parts.push("${dumps_text(keys[i])}: ${dumps(values[i])}") }
+            "{${std.text.join(parts, ", ")}}"
+        },
+        _ => v.encode(),
+    }
+}

@@ -1,0 +1,239 @@
+namespace deepagents.backends
+
+pub shareable service SandboxTransfers {
+    fn upload(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise }
+    fn download(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise }
+}
+
+pub shareable service SandboxLog {
+    fn warning(message: str) fails { deepagents.py.Raise }
+    fn debug(message: str) fails { deepagents.py.Raise }
+}
+
+fn sandbox_b64(s: str) -> str { std.enc.base64_str(std.bytes.of_str(s), .Standard) }
+
+fn python_flag(b: bool) -> str { if b { "True" } else { "False" } }
+
+fn expand_script(template: str, args: Vec<(str, str)>) -> str {
+    let cmd = template.clone()
+    for arg in args { cmd = cmd.replace("{${arg.0}}", arg.1) }
+    cmd.replace("{{", "{").replace("}}", "}")
+}
+
+fn sandbox_id() -> str needs { std.sys.Random } fails { deepagents.py.Raise } {
+    match try std.sys.Random.bytes(10) {
+        .Ok(bytes) => std.enc.base32_str(bytes, .Standard),
+        .Err(e) => fail deepagents.py.Raise.of("OSError", "$e"),
+    }
+}
+
+fn sandbox_info(path: str, data: std.json.Value) -> FileInfo {
+    FileInfo { path: path.clone(), is_dir: deepagents.py.truthy(deepagents.py.field(data, "is_dir")), size: .None, modified_at: .None }
+}
+
+/// The error of `data[key]` when a line of output is not the object it should be.
+fn not_a_dict(data: std.json.Value) -> deepagents.py.Raise {
+    let name = deepagents.py.type_name(data)
+    deepagents.py.Raise.type_error(match name {
+        "str" => "string indices must be integers, not 'str'",
+        "list" => "list indices must be integers or slices, not str",
+        _ => "'$name' object is not subscriptable",
+    })
+}
+
+/// The `error` a script reported. A null one counts as none.
+fn sandbox_error(data: std.json.Value) -> Option<str> {
+    let e = deepagents.py.field(data, "error")
+    if e.is_null() { .None } else { .Some(deepagents.py.display(e)) }
+}
+
+fn sandbox_ls_output(output: str, path: str) -> LsResult fails { deepagents.py.Raise } {
+    let entries: Vec<FileInfo> = []
+    let error: Option<str> = .None
+    for line in deepagents.py.strip_space(output).split("\n") {
+        let v = match try std.json.Value.parse(line) { .Ok(value) => value, .Err(_) => continue }
+        if !v.is_object() { fail not_a_dict(v) }
+        if v.get_view("error").is_some() { error = sandbox_error(v); continue }
+        for key in ["path", "is_dir"] { if v.get_view(key).is_none() { fail deepagents.py.Raise.of("KeyError", key) } }
+        entries.push(sandbox_info(deepagents.py.display(deepagents.py.field(v, "path")), v))
+    }
+    if error is .Some(e) { return LsResult.failed("Path '$path': $e") }
+    LsResult { entries: .Some(entries), error: .None }
+}
+
+fn sandbox_read_cmd(path: str, offset: i64, limit: i64) -> str {
+    let start = if offset < 0 { 0 } else { offset }
+    let count = if limit < 0 { 0 } else { limit }
+    expand_script(READ_COMMAND_TEMPLATE, [
+        ("path_b64", sandbox_b64(path)), ("file_type", backend_file_type(path)), ("offset", "$start"), ("limit", "$count"),
+    ])
+}
+
+fn sandbox_detail(output: str) -> str {
+    let text = deepagents.py.rstrip_space(output)
+    if text == "" { "(empty)" } else { deepagents.py.char_prefix(text, 200) }
+}
+
+fn sandbox_read_output(output: str, path: str) -> ReadResult {
+    let v = std.json.Value.parse(deepagents.py.rstrip_space(output)) ?? std.json.Value.Null
+    let prefix = "File '$path': unexpected server response: "
+    if !v.is_object() { return ReadResult.failed("$prefix${sandbox_detail(output)}") }
+    if v.get_view("error") is .Some(e) { return ReadResult.failed("File '$path': ${deepagents.py.display(e)}") }
+    if v.get_view("content").is_none() { return ReadResult.failed("${prefix}'content'") }
+    let .Some(content) = deepagents.py.opt_str(v, "content") else { return ReadResult.failed("${prefix}invalid content") }
+    for key in ["start_line", "end_line", "next_offset", "total_lines"] {
+        if v.get_view(key) is .Some(x) && !x.is_null() && !x.as_i64().is_some() {
+            return ReadResult.failed("${prefix}invalid $key")
+        }
+    }
+    let claim = ReadClaim {
+        failed: false, total_lines: deepagents.py.opt_i64(v, "total_lines"), start_line: deepagents.py.opt_i64(v, "start_line"),
+        end_line: deepagents.py.opt_i64(v, "end_line"), next_offset: deepagents.py.opt_i64(v, "next_offset"),
+        no_lines_requested: deepagents.py.truthy(deepagents.py.field(v, "no_lines_requested")),
+    }
+    let checked: Result<(), deepagents.py.Raise> = try claim.check()
+    if checked is .Err(e) { return ReadResult.failed("$prefix${e.message}") }
+    let page: Option<Page> = .None
+    if claim.start_line is .Some(start) && claim.end_line is .Some(end) {
+        page = .Some(Page {
+            total_lines: deepagents.py.field(v, "total_lines").as_u64(), start_line: start.to_u64(),
+            end_line: end.to_u64(), next_offset: deepagents.py.field(v, "next_offset").as_u64(),
+        })
+    }
+    let file = FileData { content: content.clone(), encoding: deepagents.py.str_or(v, "encoding", "utf-8"), created_at: .None, modified_at: .None }
+    read_ok(move file, page, claim.no_lines_requested)
+}
+
+fn preflight_error(r: ExecuteResponse, path: str) -> Option<WriteResult> {
+    if r.exit_code == .Some(0) && !r.output.contains("Error:") { return .None }
+    let text = deepagents.py.strip_space(r.output)
+    let msg = if text == "" { "Failed to write file '$path'" } else { text }
+    .Some(WriteResult { error: .Some(msg), path: .None })
+}
+
+/// Creates the parent directories of a file about to be written. `.None` when that worked.
+pub fn write_preflight(path: str) -> Option<WriteResult> needs { SandboxBackendProtocol } fails { deepagents.py.Raise } {
+    let cmd = expand_script(WRITE_CHECK_TEMPLATE, [("path_b64", sandbox_b64(path))])
+    preflight_error(SandboxBackendProtocol.execute(cmd)?, path)
+}
+
+fn edit_error(code: str, path: str, old: str) -> EditResult {
+    EditResult.failed(match code {
+        "file_not_found" => "Error: File '$path' not found",
+        "permission_denied" => "Error: Permission denied editing file '$path'",
+        "not_a_file" => "Error: '$path' is not a regular file",
+        "not_a_text_file" => "Error: File '$path' is not a text file",
+        "string_not_found" => "Error: String not found in file: '$old'",
+        "multiple_occurrences" => "Error: String '$old' appears multiple times. Use replace_all=True to replace all occurrences.",
+        _ => "Error editing file '$path': $code",
+    })
+}
+
+/// Old and new text up to this many bytes travel in the command. Longer text goes through temporary files.
+const EDIT_INLINE_MAX_BYTES: u64 = 50000
+
+/// What `READ_COMMAND_TEMPLATE` caps a page and a binary file at, for sandboxes with a read of their own.
+const MAX_READ_BYTES: u64 = 500 * 1024
+const READ_TRUNCATION_MSG: str = "\n\n[Output was truncated due to size limits. This paginated read result exceeded the sandbox stdout limit. Continue reading with a larger offset or smaller limit to inspect the rest of the file.]"
+
+fn sandbox_edit(path: str, old: str, new: str, all: bool) -> EditResult
+    needs { SandboxBackendProtocol, SandboxTransfers, SandboxLog, std.sys.Random } fails { deepagents.py.Raise } {
+    if old == "" { return EditResult.failed(EMPTY_OLD_STRING_ERROR) }
+    let cleanup: Option<str> = .None
+    let cmd = if old.len() + new.len() <= EDIT_INLINE_MAX_BYTES {
+        let payload = std.json.object()
+        payload.push("path", deepagents.py.text(path))
+        payload.push("old", deepagents.py.text(old))
+        payload.push("new", deepagents.py.text(new))
+        payload.push("replace_all", .Bool(all))
+        expand_script(EDIT_COMMAND_TEMPLATE, [("payload_b64", sandbox_b64(deepagents.py.dumps(payload.finish())))])
+    } else {
+        let base = "/tmp/.deepagents_edit_${std.text.ascii_lower_str(sandbox_id()?)}"
+        let a = "${base}_old"
+        let b = "${base}_new"
+        let replies = SandboxTransfers.upload([(a.clone(), std.bytes.of_str(old)), (b.clone(), std.bytes.of_str(new))])?
+        if replies.len() < 2 { return EditResult.failed("Error editing file '$path': upload returned no response") }
+        for reply in replies {
+            if reply.error is .Some(e) && e != "" { return EditResult.failed("Error editing file '$path': $e") }
+        }
+        cleanup = .Some("rm -f $a $b")
+        expand_script(EDIT_TMPFILE_TEMPLATE, [
+            ("old_path_b64", sandbox_b64(a)), ("new_path_b64", sandbox_b64(b)),
+            ("target_b64", sandbox_b64(path)), ("replace_all", python_flag(all)),
+        ])
+    }
+    let r = SandboxBackendProtocol.execute(cmd)?
+    let data = match try std.json.Value.parse(deepagents.py.rstrip_space(r.output)) {
+        .Ok(v) => v,
+        .Err(_) => {
+            if cleanup is .Some(rm) {
+                let status = SandboxBackendProtocol.execute(rm)?
+                if status.exit_code != .Some(0) {
+                    SandboxLog.warning("Failed to clean up temp files for edit $path: ${deepagents.py.char_prefix(status.output, 200)}")?
+                }
+            }
+            std.json.Value.Null
+        },
+    }
+    if !data.is_object() {
+        return EditResult.failed("Error editing file '$path': unexpected server response: ${sandbox_detail(r.output)}")
+    }
+    if data.get_view("error") is .Some(e) { return edit_error(deepagents.py.display(e), path, old) }
+    let count: Option<u64> = match data.get_view("count") { .Some(n) => n.as_u64(), .None => .Some(1) }
+    EditResult { path: .Some(path.clone()), occurrences: count, error: .None }
+}
+
+fn grep_root(path: Option<str>) -> str { if path is .Some(p) && p != "" { p.clone() } else { "." } }
+
+pub layer BaseSandbox(move exclude_dirs: Vec<str>): BackendProtocol needs { SandboxBackendProtocol, SandboxTransfers, SandboxLog, std.sys.Random } {
+    fn ls(path: str) -> LsResult fails { deepagents.py.Raise } {
+        let cmd = expand_script(LS_COMMAND_TEMPLATE, [("path_b64", sandbox_b64(path))])
+        sandbox_ls_output(SandboxBackendProtocol.execute(cmd)?.output, path)?
+    }
+    fn read(file_path: str, offset: i64, limit: i64) -> ReadResult fails { deepagents.py.Raise } {
+        let cmd = sandbox_read_cmd(file_path, offset, limit)
+        sandbox_read_output(SandboxBackendProtocol.execute(cmd)?.output, file_path)
+    }
+    fn write(file_path: str, content: str) -> WriteResult fails { deepagents.py.Raise } {
+        if write_preflight(file_path)? is .Some(err) { return err.clone() }
+        let responses = SandboxTransfers.upload([(file_path.clone(), std.bytes.of_str(content))])?
+        if responses.is_empty() {
+            fail deepagents.py.Raise.of("AssertionError", "Responses was expected to return 1 result, but it returned 0 with type <class 'list'>")
+        }
+        if responses[0].error is .Some(e) && e != "" {
+            return WriteResult { error: .Some("Failed to write file '$file_path': $e"), path: .None }
+        }
+        WriteResult.ok(file_path)
+    }
+    fn edit(file_path: str, old_string: str, new_string: str, replace_all: bool) -> EditResult fails { deepagents.py.Raise } {
+        sandbox_edit(file_path, old_string, new_string, replace_all)?
+    }
+    fn delete(file_path: str) -> DeleteResult fails { deepagents.py.Raise } {
+        let q = shell_word(file_path)
+        let probe = SandboxBackendProtocol.execute("test -e $q || test -L $q")?
+        if probe.exit_code is .Some(code) && code != 0 {
+            return DeleteResult { path: .None, error: .Some("Error: '$file_path' not found") }
+        }
+        let r = SandboxBackendProtocol.execute("rm -rf $q")?
+        if r.exit_code == .Some(0) { return DeleteResult { path: .Some(file_path.clone()), error: .None } }
+        let text = deepagents.py.strip_space(r.output)
+        let msg = if text == "" { "unknown error" } else { text }
+        DeleteResult { path: .None, error: .Some("Error deleting file '$file_path': $msg") }
+    }
+    fn supports_delete() -> bool { true }
+    fn grep(pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
+        let root = grep_root(path)
+        let cmd = sandbox_grep_cmd(pattern, root, glob ?? "", max_count, exclude_dirs, ignore_case)
+        sandbox_grep_output(SandboxBackendProtocol.execute(cmd)?, root, max_count)
+    }
+    fn glob(pattern: str, path: Option<str>) -> GlobResult fails { deepagents.py.Raise } {
+        let root = sandbox_root(path ?? "")
+        sandbox_glob_output(SandboxBackendProtocol.execute(sandbox_glob_cmd(pattern, root))?, root)?
+    }
+    fn upload_files(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } {
+        SandboxTransfers.upload(files)?
+    }
+    fn download_files(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } {
+        SandboxTransfers.download(paths)?
+    }
+}
