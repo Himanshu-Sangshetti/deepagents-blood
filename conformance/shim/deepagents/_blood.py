@@ -70,16 +70,44 @@ def _spawn() -> subprocess.Popen[bytes]:
     return subprocess.Popen([str(BINARY), "rpc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
 
 
+# Upstream's `_encodable_text` repairs what these store. Everywhere else text that UTF-8 cannot carry is refused: a
+# path with a replaced character names another file.
+_STORING = ("backends.state.", "backends.store.", "backends.utils.create_file_data", "backends.utils.update_file_data")
+
+
 def _well_formed(text: str) -> str:
-    """Blood text is UTF-8. Join surrogate pairs and replace lone surrogates, which UTF-8 cannot carry."""
+    """Join surrogate pairs and replace lone surrogates."""
     return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+def _storable(params: dict[str, Any]) -> dict[str, Any]:
+    """`params` with the text about to be stored repaired. Paths, search text and files already stored stay as they are."""
+    fixed = {k: _well_formed(v) if k in {"content", "new_string"} and isinstance(v, str) else v for k, v in params.items()}
+    return fixed | {"arguments": _storable(fixed["arguments"])} if "arguments" in fixed else fixed
+
+
+def _refuse_surrogates(value: Any) -> None:
+    """Raise the `UnicodeEncodeError` of the first string in `value` that UTF-8 cannot carry."""
+    match value:
+        case str():
+            value.encode()
+        case dict():
+            for key, item in value.items():
+                _refuse_surrogates(key)
+                _refuse_surrogates(item)
+        case list() | tuple():
+            for item in value:
+                _refuse_surrogates(item)
 
 
 def _encode(request: dict[str, Any]) -> bytes:
     try:
         return json.dumps(request, ensure_ascii=False).encode() + b"\n"
     except UnicodeEncodeError:
-        return _well_formed(json.dumps(request, ensure_ascii=False)).encode() + b"\n"
+        if request.get("method", "").startswith(_STORING):
+            request = {**request, "params": _storable(request["params"])}
+        _refuse_surrogates(request)
+        return json.dumps(request, ensure_ascii=False).encode() + b"\n"
 
 
 class Host:
@@ -101,7 +129,7 @@ class Host:
         return self._objects[reference["__host__"]]
 
     def failure(self, error: Exception) -> dict[str, Any]:
-        return {"error": {"type": type(error).__name__, "message": str(error), "cause": self.keep(error)}}
+        return {"error": {"type": type(error).__name__, "message": _well_formed(str(error)), "cause": self.keep(error)}}
 
 
 def _send(process: subprocess.Popen[bytes], frame: bytes) -> None:

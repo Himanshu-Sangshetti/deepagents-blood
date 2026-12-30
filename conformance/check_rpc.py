@@ -82,6 +82,46 @@ async def check_frames() -> None:
     assert blocked.returncode is not None and _blood._idle.empty()
 
 
+def refused(text, function, *args, **kwargs):
+    try:
+        function(*args, **kwargs)
+    except UnicodeEncodeError as error:
+        assert error.object == text
+    else:
+        raise AssertionError(f"{text!r} was accepted")
+
+
+def check_surrogates() -> None:
+    """Text UTF-8 cannot carry is refused, never replaced: a path with a replaced character names another file."""
+    bad = "/v\udcff"
+    with patch.object(_blood, "_spawn", side_effect=AssertionError("a refused request reached Blood")):
+        refused(bad, _blood.call, "backends.filesystem.delete", file_path=bad)
+        refused(bad, _blood.call, "any", nested=[{"deep": (bad,)}])
+        refused(bad, _blood.call, "any", files={bad: None})
+        refused("\ud83d\ude00", _blood.call, "any", content="\ud83d\ude00")
+        for method in ("backends.state.write", "backends.store.write"):
+            refused(bad, _blood.call, method, files={}, arguments={"file_path": bad, "content": "x"})
+            refused(bad, _blood.call, method, files={"/a": {"content": bad}}, arguments={})
+
+    written = _blood.call("backends.state.write", files={}, arguments={"file_path": "/a", "content": "\ude00 \ud83d\ude00"})
+    assert written["update"]["/a"]["content"] == "\ufffd \U0001f600"
+
+    def fail(params, handler):
+        raise ValueError(bad)
+
+    child = peer("import json; input(); print('{\"callback\":\"leaf\",\"params\":{}}'); print(json.dumps({'error': json.loads(input())['error']}))")
+    with patch.object(_blood, "_spawn", return_value=child), patch.object(_blood, "_idle", _blood.queue.SimpleQueue()):
+        try:
+            _blood.call("leaf", host=_blood.Host({"leaf": fail}))
+        except ValueError as error:
+            assert str(error) == bad
+        else:
+            raise AssertionError("the callback's exception was lost")
+        _blood._shutdown()
+    _blood._shutdown()
+
+
 if __name__ == "__main__":
+    check_surrogates()
     asyncio.run(check_cancellation())
     asyncio.run(check_frames())
