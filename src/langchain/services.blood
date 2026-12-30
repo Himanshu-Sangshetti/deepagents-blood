@@ -103,7 +103,7 @@ pub shareable service Middleware {
         -> ToolReply fails { deepagents.py.Raise } {
         next(request)?
     }
-    /// The reducer of a `.Fold` channel: the value after one more write. `old` is `.None` before the first.
+    /// The reducer of a `.Fold` channel: the value after one more write. The runtime always passes `old`; see `Channel.start`.
     fn reduce(channel: str, old: Option<std.json.Value>, write: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
         fail deepagents.py.Raise.of("InvalidUpdateError", "no reducer for state key '$channel'")
     }

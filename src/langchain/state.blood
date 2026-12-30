@@ -22,6 +22,9 @@ pub struct Channel {
     pub kind: ChannelKind = .Last
     /// The value before the first write, for a `.Fold` channel that starts with one.
     pub initial: Option<std.json.Value> = .None
+    /// What a `.Fold` channel that is not set yet reduces its first write into. Without one the first write is the
+    /// value, as with LangGraph's `BinaryOperatorAggregate`; LangGraph's `DeltaChannel` starts from its type's empty value.
+    pub start: Option<std.json.Value> = .None
     /// Callers may set it.
     pub input: bool = true
     /// Callers get it back.
@@ -154,8 +157,9 @@ fn apply_messages(mut s: State, kind: ChannelKind, move writes: Vec<Update>) nee
     if delta.len() > 0 { s.messages = merge_delta(std.mem.take(mut s.messages), move delta)? }
 }
 
-fn fold(mut s: State, key: str, writes: Vec<std.json.Value>) needs { Middleware } fails { deepagents.py.Raise } {
-    let value = s.values.get_cloned(key)
+fn fold(mut s: State, c: Channel, writes: Vec<std.json.Value>) needs { Middleware } fails { deepagents.py.Raise } {
+    let value = s.values.get_cloned(c.key)
+    if value.is_none() { value = c.start.clone() }
     let replaced = false
     for w in writes {
         if overwrite(w) is .Some(v) {
@@ -163,10 +167,13 @@ fn fold(mut s: State, key: str, writes: Vec<std.json.Value>) needs { Middleware 
             value = .Some(v.clone())
             replaced = true
         } else if !replaced {
-            value = .Some(Middleware.reduce(key, value, w)?)
+            value = match value {
+                .Some(old) => .Some(Middleware.reduce(c.key, .Some(old.clone()), w)?),
+                .None => .Some(w.clone()),
+            }
         }
     }
-    if move value is .Some(v) { s.values.insert(key.clone(), move v) }
+    if move value is .Some(v) { s.values.insert(c.key.clone(), move v) }
 }
 
 /// Apply the writes of one step. Nodes that ran in the same step wrote at the same time, so order only matters to a
@@ -184,7 +191,7 @@ pub fn State.apply(mut s: State, move writes: Vec<Update>) needs { Middleware, s
             continue
         }
         if c.kind == .Fold {
-            fold(mut s, c.key, values)?
+            fold(mut s, c, values)?
             continue
         }
         if values.len() > 1 {

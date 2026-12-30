@@ -124,7 +124,15 @@ class Wire:
                     channel["kind"] = "messages"
                 elif callable(meta) and not isinstance(meta, type):
                     channel["kind"] = "fold"
-                    channel["tag"] = self.host.keep(("binary", meta, typing.get_origin(hint.__origin__) or hint.__origin__))
+                    channel["tag"] = self.host.keep(("binary", meta))
+            if channel["kind"] == "fold":
+                base = typing.get_origin(hint.__origin__) or hint.__origin__
+                try:
+                    empty = base()
+                except Exception:  # noqa: BLE001
+                    pass
+                else:
+                    channel["start" if any(isinstance(m, DeltaChannel) for m in metadata) else "initial"] = self.encode(empty)
             out.append(channel)
         return out
 
@@ -371,17 +379,11 @@ class Session:
         return Command(**fields)
 
     def reduce(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
-        style, reducer, *base = self.wire.decode(params["reducer"])
-        old = self.wire.decode(params["old"]) if params.get("has_old") else None
+        style, reducer = self.wire.decode(params["reducer"])
+        old = self.wire.decode(params["old"])
         write = self.wire.decode(params["write"])
         if style == "batch":
             return self.wire.encode(reducer(old, [write]))
-        if not params.get("has_old"):
-            # LangGraph starts the value at the field type's empty value when it has one.
-            try:
-                old = base[0]()
-            except Exception:  # noqa: BLE001
-                return self.wire.encode(write)
         return self.wire.encode(reducer(old, write))
 
     async def _then(self, pending: Any, then: Callable[[Any], Any]) -> Any:
