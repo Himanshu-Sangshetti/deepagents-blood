@@ -1,0 +1,283 @@
+/// The one glob contract every backend shares: wcmatch with BRACE and GLOBSTAR.
+///
+/// A pattern without `/` matches the file name at any depth; one with `/` matches the path relative
+/// to the search root. A segment must name a leading dot to match it.
+namespace deepagents.backends
+
+@derive(Copy) struct Range { lo: u32, hi: u32 }
+
+fn Range.of(lo: u32, hi: u32) -> Range { Range { lo: lo, hi: hi } }
+
+enum Token {
+    Lit(u32),
+    /// `?`; `guard` marks the start of a segment, where a dot must be written out.
+    Any { guard: bool },
+    Set { guard: bool, negated: bool, ranges: Vec<Range> },
+    Star { guard: bool },
+    /// One or more `/`.
+    Sep,
+    /// The `/` before a `**`, left for the `**` to consume.
+    SepAhead,
+    GlobStar { last: bool },
+    /// The text so far ends in `/`: a pattern written with a final slash after `**`.
+    AfterSep,
+}
+
+pub struct Glob {
+    anchored: bool
+    alternatives: Vec<Vec<Token>>
+}
+
+const SLASH: u32 = 47
+const DOT: u32 = 46
+const BACKSLASH: u32 = 92
+const STAR: u32 = 42
+const BRACKET: u32 = 91
+const BRACKET_END: u32 = 93
+
+fn code_points(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let u: u32 = c
+        out.push(u)
+    }
+    out
+}
+
+fn posix_class(name: str) -> Option<Vec<Range>> {
+    match name {
+        "alnum" => .Some([Range.of(48, 57), Range.of(65, 90), Range.of(97, 122)]),
+        "alpha" => .Some([Range.of(65, 90), Range.of(97, 122)]),
+        "ascii" => .Some([Range.of(0, 127)]),
+        "blank" => .Some([Range.of(9, 9), Range.of(32, 32)]),
+        "cntrl" => .Some([Range.of(0, 31), Range.of(127, 127)]),
+        "digit" => .Some([Range.of(48, 57)]),
+        "graph" => .Some([Range.of(33, 126)]),
+        "lower" => .Some([Range.of(97, 122)]),
+        "print" => .Some([Range.of(32, 126)]),
+        "punct" => .Some([Range.of(33, 47), Range.of(58, 64), Range.of(91, 96), Range.of(123, 126)]),
+        "space" => .Some([Range.of(9, 13), Range.of(32, 32)]),
+        "upper" => .Some([Range.of(65, 90)]),
+        "word" => .Some([Range.of(48, 57), Range.of(65, 90), Range.of(95, 95), Range.of(97, 122)]),
+        "xdigit" => .Some([Range.of(48, 57), Range.of(65, 70), Range.of(97, 102)]),
+        _ => .None,
+    }
+}
+
+/// `[:name:]` at `at`: its ranges and the index after it.
+fn posix_at(p: Vec<u32>, at: u64) -> Option<(Vec<Range>, u64)> {
+    if at + 1 >= p.len() || p[at] != BRACKET || p[at + 1] != 58 { return .None }
+    let name = ""
+    let i = at + 2
+    while i < p.len() && p[i] >= 97 && p[i] <= 122 {
+        name = "$name${deepagents.py.ascii(p[i].to_u8())}"
+        i += 1
+    }
+    if i + 1 >= p.len() || p[i] != 58 || p[i + 1] != BRACKET_END { return .None }
+    match posix_class(name) {
+        .Some(ranges) => .Some((move ranges, i + 2)),
+        .None => .None,
+    }
+}
+
+/// A bracket expression starting at `at`, or `.None` when it is unclosed or spans a `/`: then `[` is literal.
+fn parse_set(p: Vec<u32>, at: u64, guard: bool) -> Option<(Token, u64)> {
+    let i = at + 1
+    let negated = i < p.len() && (p[i] == 33 || p[i] == 94)
+    if negated { i += 1 }
+    let ranges: Vec<Range> = []
+    let first = true
+    while i < p.len() {
+        if p[i] == BRACKET_END && !first {
+            return .Some((Token.Set { guard: guard, negated: negated, ranges: move ranges }, i + 1))
+        }
+        first = false
+        if posix_at(p, i) is .Some(class) {
+            for r in class.0 { ranges.push(Range { lo: r.lo, hi: r.hi }) }
+            i = class.1
+            continue
+        }
+        if p[i] == BACKSLASH { i += 1 }
+        if i >= p.len() || p[i] == SLASH { return .None }
+        let lo = p[i]
+        i += 1
+        if i + 1 < p.len() && p[i] == 45 && p[i + 1] != BRACKET_END {
+            i += 1
+            if p[i] == BACKSLASH { i += 1 }
+            if i >= p.len() || p[i] == SLASH { return .None }
+            if p[i] >= lo { ranges.push(Range { lo: lo, hi: p[i] }) }
+            i += 1
+        } else {
+            ranges.push(Range { lo: lo, hi: lo })
+        }
+    }
+    .None
+}
+
+fn tokenize(pattern: str) -> Vec<Token> {
+    let p = code_points(pattern)
+    // A final backslash escapes nothing and is dropped.
+    let slashes: u64 = 0
+    while slashes < p.len() && p[p.len() - 1 - slashes] == BACKSLASH { slashes += 1 }
+    if slashes % 2 == 1 { p.truncate(p.len() - 1) }
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    let guard = true
+    while i < p.len() {
+        let c = p[i]
+        if c == BACKSLASH {
+            i += 1
+            c = p[i]
+            if c != SLASH {
+                out.push(Token.Lit(c))
+                guard = false
+                i += 1
+                continue
+            }
+        }
+        if c == SLASH {
+            while i < p.len() && p[i] == SLASH { i += 1 }
+            out.push(Token.Sep)
+            guard = true
+            continue
+        }
+        if c == STAR {
+            let from = i
+            while i < p.len() && p[i] == STAR { i += 1 }
+            if guard && i - from == 2 && (i == p.len() || p[i] == SLASH) {
+                while i < p.len() && p[i] == SLASH { i += 1 }
+                // `**/**` is one `**`.
+                while i + 1 < p.len() && p[i] == STAR && p[i + 1] == STAR && (i + 2 == p.len() || p[i + 2] == SLASH) {
+                    i += 2
+                    while i < p.len() && p[i] == SLASH { i += 1 }
+                }
+                if out.len() > 0 { out[out.len() - 1] = Token.SepAhead }
+                out.push(Token.GlobStar { last: i == p.len() })
+                if i == p.len() && p[i - 1] == SLASH { out.push(Token.AfterSep) }
+                continue
+            }
+            out.push(Token.Star { guard: guard })
+            guard = false
+            continue
+        }
+        if c == BRACKET {
+            match parse_set(p, i, guard) {
+                .Some(set) => {
+                    i = set.1
+                    out.push(set.0.clone())
+                    guard = false
+                    continue
+                },
+                .None => (),
+            }
+        }
+        out.push(if c == 63 { Token.Any { guard: guard } } else { Token.Lit(c) })
+        guard = false
+        i += 1
+    }
+    out
+}
+
+fn set_has(ranges: Vec<Range>, c: u32) -> bool {
+    for r in ranges {
+        if c >= r.lo && c <= r.hi { return true }
+    }
+    false
+}
+
+/// Match `tokens[ti..]` against `text[si..]`. `failed` remembers dead ends, so the work is bounded by
+/// tokens x text instead of growing exponentially with the number of stars.
+fn match_from(tokens: Vec<Token>, ti: u64, text: Vec<u32>, si: u64, mut failed: Vec<bool>) -> bool {
+    let n = text.len()
+    if ti == tokens.len() {
+        let i = si
+        while i < n && text[i] == SLASH { i += 1 }
+        return i == n && (tokens.len() > 0 || n == 0)
+    }
+    let key = ti * (n + 1) + si
+    if failed[key] { return false }
+    let hit = match tokens[ti] {
+        .Lit(c) => si < n && text[si] == c && match_from(tokens, ti + 1, text, si + 1, mut failed),
+        .Any { guard } => si < n && text[si] != SLASH && !(guard && text[si] == DOT)
+            && match_from(tokens, ti + 1, text, si + 1, mut failed),
+        .Set { guard, negated, ranges } => si < n && text[si] != SLASH && !(guard && text[si] == DOT)
+            && set_has(ranges, text[si]) != negated && match_from(tokens, ti + 1, text, si + 1, mut failed),
+        .Star { guard } => {
+            let found = false
+            let blocked = guard && (if si < n { text[si] == SLASH || text[si] == DOT } else { n > 0 })
+            if !blocked {
+                let k = si
+                while true {
+                    if match_from(tokens, ti + 1, text, k, mut failed) { found = true; break }
+                    if k >= n || text[k] == SLASH { break }
+                    k += 1
+                }
+            }
+            found
+        },
+        .Sep => {
+            let k = si
+            while k < n && text[k] == SLASH { k += 1 }
+            k > si && match_from(tokens, ti + 1, text, k, mut failed)
+        },
+        .SepAhead => si < n && text[si] == SLASH && match_from(tokens, ti + 1, text, si, mut failed),
+        .GlobStar { last } => {
+            let found = false
+            let k = si
+            while true {
+                let next = k
+                while next < n && text[next] == SLASH { next += 1 }
+                if (k == 0 || next > k || (last && k == n)) && match_from(tokens, ti + 1, text, next, mut failed) {
+                    found = true
+                    break
+                }
+                if k >= n { break }
+                let into_hidden = if text[k] == SLASH { k + 1 < n && text[k + 1] == DOT } else { k == 0 && text[k] == DOT }
+                if into_hidden { break }
+                k += 1
+            }
+            found
+        },
+        .AfterSep => si > 0 && text[si - 1] == SLASH && match_from(tokens, ti + 1, text, si, mut failed),
+    }
+    if !hit { failed[key] = true }
+    hit
+}
+
+/// Compile an include glob. Fails `InvalidGlobPatternError` on a `..` segment or too many brace alternatives.
+pub fn Glob.compile(pattern: str) -> Glob fails { deepagents.py.Raise } {
+    if std.text.split(pattern.replace("\\", "/"), "/").contains("..") {
+        fail deepagents.py.Raise.of("InvalidGlobPatternError", "Path traversal not allowed in glob pattern ${deepagents.py.repr(pattern)}")
+    }
+    let expanded = match try expand_braces(deepagents.py.lstrip(pattern, '/')) {
+        .Ok(xs) => xs,
+        .Err(e) => fail deepagents.py.Raise.of("InvalidGlobPatternError", "Invalid glob pattern ${deepagents.py.repr(pattern)}: ${e.message}"),
+    }
+    let alternatives: Vec<Vec<Token>> = []
+    for one in expanded { alternatives.push(tokenize(one)) }
+    Glob { anchored: pattern.contains("/"), alternatives: move alternatives }
+}
+
+/// Whether `rel_path`, relative to the search root, matches.
+pub fn Glob.matches(g: Glob, rel_path: str) -> bool {
+    let text = code_points(if g.anchored { rel_path.clone() } else { deepagents.py.path_name(rel_path) })
+    for tokens in g.alternatives {
+        let failed = std.Vec.filled((tokens.len() + 1) * (text.len() + 1), false)
+        if match_from(tokens, 0, text, 0, mut failed) { return true }
+    }
+    false
+}
+
+/// Whether `pattern` could match below a dot-directory; when not, a walk may skip those directories.
+pub fn can_match_in_hidden_dir(pattern: str) -> bool {
+    if !pattern.contains("/") || pattern.contains("\\") { return true }
+    let trimmed = deepagents.py.lstrip(pattern, '/')
+    let cut: Option<u64> = try std.text.rfind(trimmed, "/")
+    match cut {
+        .Some(i) => {
+            let dirs = deepagents.py.cut(trimmed, 0, i)
+            dirs.contains(".") || dirs.contains("?") || dirs.contains("[")
+        },
+        .None => false,
+    }
+}

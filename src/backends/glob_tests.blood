@@ -1,0 +1,37 @@
+namespace deepagents.backends
+
+fn hit(pattern: str, path: str) -> bool fails { deepagents.py.Raise } { Glob.compile(pattern)?.matches(path) }
+
+test "a pattern without a slash matches the name at any depth" {
+    assert hit("*.py", "src/deep/a.py")?
+    assert !hit("*.py", "src/a.pyc")?
+}
+
+test "a pattern with a slash matches the whole relative path" {
+    assert hit("/*.md", "a.md")?
+    assert !hit("/*.md", "docs/a.md")?
+    assert hit("src/**/*.py", "src/a.py")?
+    assert hit("src/**/*.py", "src/x/y/a.py")?
+}
+
+test "wildcards never match a leading dot" {
+    assert !hit("*", ".env")?
+    assert !hit("**/*.yml", ".github/ci.yml")?
+    assert hit(".*env", ".env")?
+}
+
+test "braces expand like bash" {
+    assert expand_braces("{a,b{1..2}}x")? == ["ax", "b1x", "b2x"]
+    assert expand_braces("$${a,b}{01..3..2}")? == ["$${a,b}01", "$${a,b}03"]
+    assert expand_braces("{a")? == ["{a"]
+}
+
+test "many stars stay fast" {
+    let text = "a".repeat(200)
+    assert !hit("${"*a".repeat(30)}b", text)?
+}
+
+test "traversal and oversized expansions are refused" {
+    assert (try hit("a/../b", "b")) is .Err(_)
+    assert (try hit("{a,b}".repeat(12), "a")) is .Err(_)
+}
