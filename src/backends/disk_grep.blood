@@ -1,0 +1,307 @@
+/// Literal text search over a `Disk`: ripgrep when there is one, a built-in search otherwise.
+namespace deepagents.backends
+
+/// Version control data, never worth searching.
+const SKIPPED_DIRS: [str; 4] = [".git", ".hg", ".svn", ".jj"]
+const MAX_STDERR: u64 = 500
+/// Python decodes files in chunks of this size, which decides how much of a file is searched before a bad byte.
+const DECODE_CHUNK: u64 = 8192
+
+pub struct Search {
+    pub pattern: str
+    pub glob: Option<str>
+    pub max_count: Option<u64>
+    pub ignore_case: bool
+}
+
+struct Found { path: str, matches: Vec<GrepMatch> }
+
+/// Matches grouped by file, files in the order they first matched.
+struct Hits { files: Vec<Found>, at: std.Map<str, u64>, total: u64 }
+
+fn Hits.empty() -> Hits { Hits { files: [], at: std.Map.new(), total: 0 } }
+
+fn Hits.add(mut h: Hits, path: str, line: u64, text: str) {
+    let i = match h.at.get_cloned_str(path) {
+        .Some(i) => i,
+        .None => {
+            h.at.insert(path.clone(), h.files.len())
+            h.files.push(Found { path: path.clone(), matches: [] })
+            h.files.len() - 1
+        },
+    }
+    h.files[i].matches.push(GrepMatch { path: path.clone(), line: line, text: text.clone(), before: .None, after: .None })
+    h.total += 1
+}
+
+fn Hits.full(h: Hits, max_count: Option<u64>) -> bool { max_count is .Some(cap) && h.total >= cap }
+
+fn Hits.into_matches(move h: Hits) -> Vec<GrepMatch> {
+    let out: Vec<GrepMatch> = []
+    for f in move h.files { for m in move f.matches { out.push(m) } }
+    out
+}
+
+struct Searched { hits: Hits, truncated: bool, error: Option<str> }
+
+/// `line` without its `\n` or `\r\n`.
+fn chomp(line: str) -> str {
+    let n = line.len()
+    if line.ends_with("\r\n") { return deepagents.py.cut(line, 0, n - 2) }
+    if line.ends_with("\n") { deepagents.py.cut(line, 0, n - 1) } else { line.clone() }
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let s: Option<std.sys.Stat> = try deepagents.py.stat(path)
+    s is .Some(x) && x.kind == .Dir
+}
+
+fn rg_command(rg: str, base: str, from_dir: bool, s: Search, budget: std.time.Duration) -> std.sys.Command {
+    let args: Vec<str> = ["--json", "-F", "--hidden", "--no-require-git"]
+    if s.ignore_case { args.push("-i") }
+    // One more than the cap, so a file that reaches it exactly is not reported as cut short.
+    if s.max_count is .Some(cap) {
+        args.push("-m")
+        args.push("${cap + 1}")
+    }
+    if s.glob is .Some(g) && g != "" {
+        args.push("--glob")
+        args.push(g.clone())
+    }
+    for dir in SKIPPED_DIRS {
+        args.push("--glob")
+        args.push("!$dir")
+    }
+    args.push("--")
+    args.push(s.pattern.clone())
+    args.push(if from_dir { "." } else { base.clone() })
+    std.sys.Command {
+        program: rg.clone(), args: args, cwd: if from_dir { base.clone() } else { "" },
+        stdout: .Capture, stderr: .Capture, timeout_ns: std.num.max(budget.ns, 1).to_u64(),
+    }
+}
+
+/// Whether ripgrep failed only because it could not read some files below the search path.
+pub fn only_skipped_paths(stderr: str, search_path: str) -> bool {
+    let lines = deepagents.py.splitlines_keep(stderr)
+    if deepagents.py.char_len(stderr) >= MAX_STDERR && !stderr.ends_with("\n") && lines.len() > 0 { lines.truncate(lines.len() - 1) }
+    if lines.len() == 0 { return false }
+    for raw in lines {
+        let line = std.text.trim(raw)
+        let tail: Option<u64> = try std.text.rfind(line, " (os error ")
+        let body = match tail {
+            .Some(at) if line.starts_with("rg: ") && line.ends_with(")") && at > 4 => deepagents.py.cut(line, 4, at),
+            _ => return false,
+        }
+        let split: Option<u64> = try std.text.rfind(body, ": ")
+        match split {
+            .Some(at) if at > 0 && at + 2 < body.len() => if deepagents.py.cut(body, 0, at) == search_path { return false },
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// What the caller sees for a path ripgrep printed, or `.None` when it leads outside the search.
+fn Disk.shown_match(d: Disk, printed: str, base: str, real_base: str) -> Option<str> needs { std.sys.Fs } {
+    let path = if printed.starts_with("/") { printed.clone() } else { deepagents.py.join_parts(deepagents.py.path_parts("$base/$printed")) }
+    if !within(deepagents.py.realpath(path), real_base) { return .None }
+    d.shown(path)
+}
+
+/// Runs ripgrep. `.None` means it could not do the job and the built-in search should.
+fn Disk.ripgrep_search(d: Disk, rg: str, base: str, s: Search) -> Option<Searched> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let from_dir = is_dir(base)
+    let deadline = deadline_after(d.grep_timeout)
+    // The child gets longer than the loop below, which is the one that keeps partial results.
+    let command = rg_command(rg, base, from_dir, s, std.time.Duration { ns: d.grep_timeout.ns + 5_000_000_000 })
+    let spawned: Option<std.sys.IoChild> = try std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, ..std.sys.SpawnOptions.piped() })
+    let child = match spawned { .Some(c) => c, .None => return .None }
+    let real_base = deepagents.py.realpath(base)
+    let hits = Hits.empty()
+    let buffer = std.bytes.Bytes.new()
+    let printed = ""
+    let shown: Option<str> = .None
+    while true {
+        let now = std.sys.Clock.now()
+        let got: Result<u64, std.sys.IoError> = if now >= deadline { .Err(std.sys.io(.TimedOut, rg)) } else { try child.read_stdout_within(mut buffer, deadline - now) }
+        match got {
+            .Ok(n) => if n == 0 { break },
+            .Err(_) => {
+                child.abort()
+                return if hits.total > 0 { .Some(Searched { hits: hits, truncated: true, error: .None }) } else { .None }
+            },
+        }
+        while std.bytes.find_byte_opt(buffer.view_of(), '\n') is .Some(end) {
+            let line = std.text.from_utf8_lossy(buffer.view_range(0, end))
+            buffer.consume(end + 1)
+            let event = match try std.json.Value.parse(line) { .Ok(v) => v, .Err(_) => continue }
+            if deepagents.py.str_or(event, "type", "") != "match" { continue }
+            let data = deepagents.py.field(event, "data")
+            let path = deepagents.py.str_or(deepagents.py.field(data, "path"), "text", "")
+            let number = match deepagents.py.opt_i64(data, "line_number") { .Some(n) => n.to_u64(), .None => continue }
+            if path == "" { continue }
+            if path != printed {
+                shown = d.shown_match(path, base, real_base)
+                printed = path
+            }
+            let name = match shown { .Some(x) => x, .None => continue }
+            if hits.full(s.max_count) {
+                child.abort()
+                return .Some(Searched { hits: hits, truncated: true, error: .None })
+            }
+            hits.add(name, number, chomp(deepagents.py.str_or(deepagents.py.field(data, "lines"), "text", "")))
+        }
+    }
+    let done: Option<std.sys.Output> = try child.close()
+    let out = match done { .Some(o) => o, .None => return .None }
+    let clean = out.status is .Code { code } && code <= 1
+    if clean || only_skipped_paths(deepagents.py.char_prefix(out.stderr, MAX_STDERR), if from_dir { "." } else { base }) {
+        return .Some(Searched { hits: hits, truncated: false, error: .None })
+    }
+    .None
+}
+
+/// Text as Python's file iterator would give it: the lines before a bad byte, then the error.
+struct Decoded { lines: Vec<str>, bad: Option<BadText> }
+struct BadText { reason: str }
+
+fn decode_lines(bytes: Vec<u8>, universal: bool) -> Decoded {
+    let raw = bytes.view_of()
+    let bad = deepagents.py.utf8_error(raw)
+    let end = match bad {
+        .None => raw.len(),
+        .Some(e) => if e.reason == "unexpected end of data" { e.start } else { std.num.min(e.start, (e.end - 1) / DECODE_CHUNK * DECODE_CHUNK) },
+    }
+    while end > 0 && end < raw.len() && (raw[end] & 192) == 128 { end -= 1 }
+    let text = std.text.from_utf8_lossy(raw[0..end])
+    if universal { text = deepagents.py.universal_newlines(text) }
+    let lines = std.text.split(text, "\n")
+    // The last piece is empty after a final newline, or unfinished when decoding stopped.
+    if lines.len() > 0 && (bad is .Some(_) || lines[lines.len() - 1] == "") { lines.truncate(lines.len() - 1) }
+    Decoded { lines: lines, bad: match bad { .Some(e) => .Some(BadText { reason: e.reason }), .None => .None } }
+}
+
+/// Searches files one by one. Skips files that are too big or not text, and says which ones it could not finish.
+fn Disk.builtin_search(d: Disk, base: str, s: Search) -> Searched needs { std.sys.Clock, std.sys.Fs } {
+    let deadline = deadline_after(d.grep_timeout)
+    let filter: Option<Glob> = match s.glob { .Some(g) if g != "" => try Glob.compile(g), _ => .None }
+    let needle = if s.ignore_case { deepagents.py.casefold(s.pattern) } else { s.pattern.clone() }
+    let spans_newline = needle.contains("\n")
+    let hits = Hits.empty()
+    let errors: Vec<str> = []
+    let walk = if is_dir(base) {
+        Walk.of(base, s.glob is .Some(g) && g != "" && !can_match_in_hidden_dir(g))
+    } else {
+        Walk { root: base.clone(), pending: [], ready: [Entry { rel: deepagents.py.path_name(base), path: base.clone(), is_dir: false }], skip_hidden_dirs: false }
+    }
+    while walk.next() is .Some(e) {
+        if std.sys.Clock.now() > deadline { return Searched { hits: hits, truncated: true, error: .None } }
+        if e.is_dir || (filter is .Some(g) && !g.matches(e.rel)) { continue }
+        let status: Option<std.sys.Stat> = try deepagents.py.stat(e.path)
+        if !(status is .Some(st) && st.kind == .File && st.len <= d.max_file_size) { continue }
+        let raw: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(e.path)
+        let bytes = match raw {
+            .Ok(b) => b,
+            .Err(err) => {
+                if d.shown(e.path) is .Some(name) { errors.push("- $name: ${deepagents.py.io_detail(err)}") }
+                continue
+            },
+        }
+        let text = decode_lines(bytes, true)
+        let name: Option<str> = .None
+        for i in 0..text.lines.len() {
+            if (i + 1) % 2048 == 0 && std.sys.Clock.now() > deadline { return Searched { hits: hits, truncated: true, error: .None } }
+            let line = if s.ignore_case { deepagents.py.casefold(text.lines[i]) } else { text.lines[i].clone() }
+            if !line.contains(needle) && !(spans_newline && "$line\n".contains(needle)) { continue }
+            if name is .None { name = d.shown(e.path) }
+            let shown = match name { .Some(n) => n, .None => break }
+            if hits.full(s.max_count) { return Searched { hits: hits, truncated: true, error: unfinished(errors) } }
+            hits.add(shown, i + 1, text.lines[i])
+        }
+        // A file that is bad from the start is simply not text. One that goes bad later may hide matches.
+        if text.bad is .Some(bad) && text.lines.len() > 0 && d.shown(e.path) is .Some(shown) {
+            errors.push("- $shown: UnicodeDecodeError: ${bad.reason}")
+        }
+    }
+    Searched { hits: hits, truncated: false, error: unfinished(errors) }
+}
+
+fn unfinished(errors: Vec<str>) -> Option<str> {
+    if errors.len() == 0 { return .None }
+    .Some("One or more files could not be fully searched:\n${std.text.join(errors, "\n")}")
+}
+
+/// Sets `before` and `after` on every match in one file. False when the file could not be read again.
+priv fn Disk.add_context(d: Disk, mut f: Found, context: u64, needle: str, ignore_case: bool, universal: bool) -> bool needs { std.sys.Fs } {
+    let read: Option<Vec<u8>> = try {
+        let path = d.locate(f.path)?
+        std.sys.Fs.read(path)?
+    }
+    let text = match read { .Some(bytes) => decode_lines(bytes, universal), .None => Decoded { lines: [], bad: .Some(BadText { reason: "" }) } }
+    let last: u64 = 0
+    let matched: std.Set<u64> = std.Set.new()
+    for m in f.matches {
+        last = std.num.max(last, m.line + context)
+        matched.insert(m.line)
+    }
+    let readable = !(text.bad is .Some(_) && text.lines.len() <= last)
+    for i in 0..f.matches.len() {
+        let line = f.matches[i].line
+        let before: Vec<Line> = []
+        let after: Vec<Line> = []
+        if readable {
+            let from = if line > context { line - context } else { 1 }
+            for n in from..std.num.min(line + context, text.lines.len()) + 1 {
+                if matched.contains(n) { continue }
+                let shown = chomp("${text.lines[n - 1]}\n")
+                // A line that matches but was dropped by the cap is a match, not context.
+                let compared = if ignore_case { deepagents.py.casefold(shown) } else { shown.clone() }
+                if compared.contains(needle) { continue }
+                if n < line { before.push(Line { line: n, text: shown }) } else { after.push(Line { line: n, text: shown }) }
+            }
+        }
+        f.matches[i].before = .Some(before)
+        f.matches[i].after = .Some(after)
+    }
+    readable
+}
+
+fn no_matches(move error: Option<str>) -> GrepResult { GrepResult { error: error, matches: .Some([]), truncated: false } }
+
+/// Lines containing the literal pattern, with `context` lines around each when asked.
+pub fn Disk.grep(d: Disk, s: Search, path: Option<str>, context: i64) -> GrepResult needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { deepagents.py.Raise } {
+    if context < 0 { fail deepagents.py.Raise.value_error("context_lines must be non-negative") }
+    if s.glob is .Some(g) {
+        match try Glob.compile(g) { .Ok(_) => (), .Err(e) => return no_matches(.Some(e.message)) }
+    }
+    let given = match path { .Some(p) if p != "" => p, _ => "." }
+    let base = match try d.locate(given) {
+        .Ok(p) => p,
+        .Err(e) => return no_matches(if is_answer(e) { .Some("Error searching path '$given': ${e.message}") } else { .None }),
+    }
+    match try deepagents.py.kind_of(base) {
+        .Ok(.Some(_)) => (),
+        .Ok(.None) => return no_matches(.None),
+        .Err(e) => return no_matches(.Some("Error searching path '$given': ${deepagents.py.Raise.from_io(e).message}")),
+    }
+    let by_ripgrep: Option<Searched> = match d.ripgrep { .Some(rg) => d.ripgrep_search(rg, base, s), .None => .None }
+    let universal = by_ripgrep is .None
+    let found = match by_ripgrep { .Some(r) => r, .None => d.builtin_search(base, s) }
+    let error = found.error
+    if context > 0 {
+        let needle = if s.ignore_case { deepagents.py.casefold(s.pattern) } else { s.pattern.clone() }
+        let unreadable: Vec<str> = []
+        for i in 0..found.hits.files.len() {
+            if !d.add_context(mut found.hits.files[i], context.to_u64(), needle, s.ignore_case, universal) {
+                unreadable.push(found.hits.files[i].path.clone())
+            }
+        }
+        if unreadable.len() > 0 {
+            unreadable.sort()
+            let note = "Error: could not read context for ${unreadable.len()} file(s) (non-UTF-8 or unreadable): ${std.text.join(unreadable, ", ")}"
+            error = .Some(match error { .Some(e) => "$e\n$note", .None => note })
+        }
+    }
+    GrepResult { error: error, matches: .Some(found.hits.into_matches()), truncated: found.truncated }
+}

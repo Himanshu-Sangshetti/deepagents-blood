@@ -1,0 +1,150 @@
+/// What upstream checks by patching Python's `subprocess` and `Path`, checked here with real files and a script that
+/// stands in for ripgrep.
+namespace deepagents.backends
+
+fn test_disk(root: str, ripgrep: Option<str>) -> Disk {
+    Disk {
+        root: root.clone(), virtual: true, max_file_size: 1 << 20, max_video_bytes: 1 << 20, ripgrep: ripgrep.clone(),
+        grep_timeout: std.time.Duration { ns: 2_000_000_000 }, glob_timeout: std.time.Duration { ns: 2_000_000_000 },
+    }
+}
+
+fn find(pattern: str) -> Search { Search { pattern: pattern.clone(), glob: .None, max_count: .None, ignore_case: false } }
+
+fn frame(path: str, line: u64, text: str) -> str {
+    "{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"$path\"},\"lines\":{\"text\":\"$text\\n\"},\"line_number\":$line}}"
+}
+
+fn create(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, mode)?
+    let done: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close(move fd)?
+    if done is .Err(e) { fail e.clone() }
+}
+
+/// Writes an executable that runs `body` and answers its path. It sits outside the searched directory.
+fn fake_ripgrep(dir: str, body: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    create("$dir/rg", "#!/bin/sh\n$body\n", 0o755)?
+    "$dir/rg"
+}
+
+fn shown(r: GrepResult) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in r.matches ?? [] { out.push("${m.path}:${m.line}:${m.text}") }
+    out
+}
+
+test "matches ripgrep streamed before the time limit are kept" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            let rg = fake_ripgrep(dir, "printf '%s\\n' '${frame("a.txt", 1, "hello")}'; exec sleep 30")?
+            let d = Disk { grep_timeout: std.time.Duration { ns: 1_000_000_000 }, ..test_disk("$dir/root", .Some(rg)) }
+            let r = d.grep(find("hello"), .None, 0)?
+            assert r.truncated
+            assert shown(r) == ["/a.txt:1:hello"]
+        })?
+    }
+}
+
+test "a ripgrep that fails outright is replaced by the built-in search" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            create("$dir/root/a.txt", "one\nhello\n", 0o644)?
+            let rg = fake_ripgrep(dir, "printf '%s\\n' '${frame("b.txt", 9, "hello")}'; echo 'rg: regex parse error' >&2; exit 2")?
+            for program in [rg, "/nonexistent/rg"] {
+                let r = test_disk("$dir/root", .Some(program.clone())).grep(find("hello"), .None, 0)?
+                assert shown(r) == ["/a.txt:2:hello"]
+            }
+        })?
+    }
+}
+
+test "paths ripgrep could not read do not discard its matches" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            let rg = fake_ripgrep(dir, "printf '%s\\n' '${frame("b.txt", 9, "hello")}'; echo 'rg: ./x: Permission denied (os error 13)' >&2; exit 2")?
+            let r = test_disk("$dir/root", .Some(rg)).grep(find("hello"), .None, 0)?
+            assert shown(r) == ["/b.txt:9:hello"]
+        })?
+    }
+}
+
+test "ripgrep is stopped once the cap is reached, however much it prints" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            let rg = fake_ripgrep(dir, "while printf '%s\\n' '${frame("a.txt", 1, "hello")}'; do echo noise >&2; done")?
+            let r = test_disk("$dir/root", .Some(rg)).grep(Search { max_count: .Some(3), ..find("hello") }, .None, 0)?
+            assert r.truncated
+            assert shown(r).len() == 3
+        })?
+    }
+}
+
+test "a file that stops being text halfway is reported, not hidden" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            let long = std.text.repeat("needle\n", 2000)
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str(long)
+            bytes.push_byte(255)
+            create("$dir/bad.txt", bytes.view_of(), 0o644)?
+            create("$dir/good.txt", "needle\n", 0o644)?
+            let r = test_disk(dir, .None).grep(find("needle"), .None, 0)?
+            assert (r.error ?? "").contains("- /bad.txt: UnicodeDecodeError: invalid start byte")
+            assert shown(r).contains("/good.txt:1:needle")
+        })?
+    }
+}
+
+test "a link that leaves the root is refused and never followed" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            create("$dir/secret.txt", "needle\n", 0o644)?
+            std.sys.Fs.symlink("$dir/secret.txt", "$dir/root/link.txt")?
+            let d = test_disk("$dir/root", .None)
+            let read: Result<ReadResult, deepagents.py.Raise> = try d.read("/link.txt", 0, 10)
+            assert read is .Err(e) && e.kind == "ValueError"
+            assert shown(d.grep(find("needle"), .None, 0)?).len() == 0
+            assert (d.glob("*.txt", .None)?.matches ?? []).len() == 0
+        })?
+    }
+}
+
+fn context_lines(r: GrepResult) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in r.matches ?? [] {
+        for l in m.before ?? [] { out.push("-${l.line}:${l.text}") }
+        for l in m.after ?? [] { out.push("+${l.line}:${l.text}") }
+    }
+    out
+}
+
+test "context around ripgrep matches keeps its line numbering and leaves out capped matches" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            create("$dir/root/a.txt", "one\r\ntwo\rhalf\r\nneedle\r\nneedle again\r\nlast\r\n", 0o644)?
+            let rg = fake_ripgrep(dir, "printf '%s\\n' '${frame("a.txt", 3, "needle")}'")?
+            let r = test_disk("$dir/root", .Some(rg)).grep(find("needle"), .None, 2)?
+            assert context_lines(r) == ["-1:one", "-2:two\rhalf", "+5:last"]
+        })?
+    }
+}
+
+test "a match keeps its place when its context cannot be read" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            create("$dir/root/a.txt", [110, 10, 255, 10], 0o644)?
+            let rg = fake_ripgrep(dir, "printf '%s\\n' '${frame("a.txt", 1, "n")}'")?
+            let r = test_disk("$dir/root", .Some(rg)).grep(find("n"), .None, 1)?
+            assert shown(r) == ["/a.txt:1:n"]
+            assert (r.error ?? "") == "Error: could not read context for 1 file(s) (non-UTF-8 or unreadable): /a.txt"
+        })?
+    }
+}
