@@ -1,0 +1,127 @@
+/// `langgraph.prebuilt.ToolNode`: runs one tool call through the wrappers and checks what came back.
+namespace deepagents.langchain
+
+/// How LangChain tells the model its arguments were wrong. The whole call text is Python's.
+fn invalid_arguments(call: ToolCall, error: str) -> str {
+    "Error invoking tool '${call.name}' with kwargs ${deepagents.py.repr_value(call.args)} with error:\n $error\n Please fix the error and try again."
+}
+
+/// Run the tool itself. This is the innermost handler of `wrap_tool_call`.
+fn execute(tools: Vec<ToolSpec>, request: ToolRequest, state: State) -> ToolReply needs { Tools } fails { deepagents.py.Raise } {
+    let call = request.call
+    if request.tool is .None {
+        let names: Vec<str> = []
+        for t in tools { names.push(t.name.clone()) }
+        let content = "Error: ${call.name} is not a valid tool, try one of [${std.text.join(names, ", ")}]."
+        return .Message(Message.tool_error(content, call.name, call.id))
+    }
+    match try Tools.call(request, state) {
+        .Ok(reply) => checked(reply, call)?,
+        .Err(e) => {
+            if e.kind != "ValidationError" { fail e.clone() }
+            .Message(Message.tool_error(invalid_arguments(call, e.message), call.name, call.id))
+        },
+    }
+}
+
+/// `repr` of the messages in an error text: the class and the fields that identify the message.
+fn repr_messages(messages: Vec<Message>) -> str {
+    let parts: Vec<str> = []
+    for m in messages {
+        let class = match m.kind {
+            .System => "SystemMessage",
+            .Human => "HumanMessage",
+            .Ai => "AIMessage",
+            .Tool => "ToolMessage",
+            .Function => "FunctionMessage",
+            .Remove => "RemoveMessage",
+        }
+        let fields = "content=${deepagents.py.repr_value(m.content)}"
+        if m.id is .Some(id) { fields.push(", id=${deepagents.py.repr(id)}") }
+        if m.tool_call_id is .Some(id) { fields.push(", tool_call_id=${deepagents.py.repr(id)}") }
+        parts.push("$class($fields)")
+    }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+fn answers(m: Message, call: ToolCall) -> bool { m.kind == .Tool && m.tool_call_id == call.id }
+
+fn only_removes_all(messages: Vec<Message>) -> bool { messages.len() == 1 && messages[0].is_remove_all() }
+
+/// A command must answer the call, unless it goes to another graph or clears the conversation.
+fn checked_command(command: Command, call: ToolCall, must_answer: bool) -> Command fails { deepagents.py.Raise } {
+    let c = command.clone()
+    if only_removes_all(c.update.messages) { return c }
+    let answered = false
+    for i in 0..c.update.messages.len() {
+        if answers(c.update.messages[i], call) {
+            c.update.messages[i].name = .Some(call.name.clone())
+            answered = true
+        }
+    }
+    if must_answer && c.graph.is_none() && !answered {
+        fail deepagents.py.Raise.value_error("Expected to have a matching ToolMessage in Command.update for tool '${call.name}', got: ${repr_messages(c.update.messages)}. Every tool call (LLM requesting to call a tool) in the message history MUST have a corresponding ToolMessage. You can fix it by modifying the tool to return `Command(update=[ToolMessage(\"Success\", tool_call_id=tool_call_id), ...], ...)`.")
+    }
+    c
+}
+
+fn checked(reply: ToolReply, call: ToolCall) -> ToolReply fails { deepagents.py.Raise } {
+    match reply {
+        .Message { message } => .Message(message.clone()),
+        .Command { command } => .Command(checked_command(command, call, true)?),
+        .Unexpected { type_name } =>
+            fail deepagents.py.Raise.type_error("Tool ${call.name} returned unexpected type: $type_name"),
+        .Many { replies } => {
+            let ends: u64 = 0
+            for r in replies {
+                match r {
+                    .Message { message } => if answers(message, call) { ends += 1 },
+                    .Command { command } => for m in command.update.messages { if answers(m, call) { ends += 1 } },
+                    _ => fail deepagents.py.Raise.type_error(
+                        "Tool ${call.name} returned a list with invalid element types: expected all Command or ToolMessage"),
+                }
+            }
+            if ends != 1 {
+                let id = match call.id { .Some(id) => deepagents.py.repr(id), .None => "None" }
+                fail deepagents.py.Raise.value_error("Tool ${call.name} returned a list with $ends messages bound to tool_call_id $id; expected exactly one terminating ToolMessage.")
+            }
+            let out: Vec<ToolReply> = []
+            for r in replies {
+                out.push(match r { .Command { command } => .Command(checked_command(command, call, false)?), _ => r.clone() })
+            }
+            .Many(out)
+        },
+    }
+}
+
+/// Wrappers from `at` inwards, then the tool.
+fn wrapped(agent: Agent, at: u64, request: ToolRequest, state: State) -> ToolReply needs { Middleware, Tools } fails { deepagents.py.Raise } {
+    for i in at..agent.middleware.len() {
+        let m = agent.middleware[i]
+        if m.has(.WrapToolCall) {
+            return Middleware.wrap_tool_call(m.name, request, state, |r| try wrapped(agent, i + 1, r, state))?
+        }
+    }
+    execute(agent.node_tools, request, state)?
+}
+
+/// The commands and messages of a reply, in order, as one node's writes.
+fn collect(reply: ToolReply, call: ToolCall, mut out: Vec<Command>) fails { deepagents.py.Raise } {
+    match reply {
+        .Message { message } => out.push(Command { update: Update.messages([message.clone()]) }),
+        .Command { command } => out.push(command.clone()),
+        .Many { replies } => for r in replies { collect(r, call, mut out)? },
+        .Unexpected { type_name } =>
+            fail deepagents.py.Raise.type_error("Tool ${call.name} returned unexpected type: $type_name"),
+    }
+}
+
+/// Run one tool call of the last AI message.
+fn run_call(agent: Agent, call: ToolCall, state: State) -> Vec<Command> needs { Middleware, Tools } fails { deepagents.py.Raise } {
+    let tool: Option<ToolSpec> = .None
+    for t in agent.node_tools { if t.name == call.name { tool = .Some(t.clone()) } }
+    let reply = wrapped(agent, 0, ToolRequest { call: call.clone(), tool: move tool }, state)?
+    let out: Vec<Command> = []
+    collect(reply, call, mut out)?
+    out
+}

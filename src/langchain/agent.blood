@@ -1,0 +1,273 @@
+/// `langchain.agents.create_agent` and the graph it builds: hooks, model, tools, and the way from one to the next.
+///
+/// Three things a later module adds have a place here and are not built:
+/// - checkpoints: `State` is plain data, and `State.apply` in `run` is the only place a step commits;
+/// - interrupts: a hook or a tool stops the run by failing, and nothing here turns that into a tool message;
+/// - streaming of steps: the same `State.apply` call sees every step's writes; tokens go through `on_chunk`.
+namespace deepagents.langchain
+
+pub struct Agent {
+    pub name: Option<str> = .None
+    pub model: std.json.Value = .Null
+    pub system: Option<Message> = .None
+    /// What the model is offered at first: the tools below and the hosted ones.
+    pub tools: Vec<ToolSpec> = []
+    /// What can run here. A later tool replaces an earlier one with its name.
+    node_tools: Vec<ToolSpec> = []
+    pub middleware: Vec<MiddlewareSpec> = []
+    pub channels: Vec<Channel> = []
+    /// LangGraph counts every node as a step.
+    pub recursion_limit: u64 = 10_000
+}
+
+/// Options of one run.
+pub struct Run {
+    /// See `ChatRequest.lane`.
+    pub lane: str = ""
+    pub stream: bool = false
+}
+
+fn put_tool(mut tools: Vec<ToolSpec>, tool: ToolSpec) {
+    for i in 0..tools.len() {
+        if tools[i].name == tool.name {
+            tools[i] = tool.clone()
+            return
+        }
+    }
+    tools.push(tool.clone())
+}
+
+/// A later declaration of a key wins and moves to the end, as when Python merges the state schemas.
+fn put_channel(mut channels: Vec<Channel>, channel: Channel) {
+    let kept: Vec<Channel> = []
+    let old = std.mem.take(mut channels)
+    for c in move old { if c.key != channel.key { kept.push(move c) } }
+    kept.push(channel.clone())
+    channels = move kept
+}
+
+/// Puts an agent together. `agent.tools` are the caller's; those of the middleware come before them. The channels of
+/// the middleware come before the caller's, so the caller's state schema wins.
+pub fn create_agent(move agent: Agent) -> Agent fails { deepagents.py.Raise } {
+    let names: Set<str> = Set.new()
+    let offered: Vec<ToolSpec> = []
+    let node: Vec<ToolSpec> = []
+    let hosted: Vec<ToolSpec> = []
+    let channels: Vec<Channel> = []
+    for m in agent.middleware {
+        if !names.insert(m.name.clone()) {
+            fail deepagents.py.Raise.of("AssertionError", "Please remove duplicate middleware instances.")
+        }
+        for t in m.tools { if t.hosted { hosted.push(t.clone()) } else { put_tool(mut node, t) } }
+        for c in m.channels { put_channel(mut channels, c) }
+    }
+    for t in agent.tools { if t.hosted { hosted.push(t.clone()) } else { put_tool(mut node, t) } }
+    for c in agent.channels { put_channel(mut channels, c) }
+    for t in node { offered.push(t.clone()) }
+    for t in move hosted { offered.push(move t) }
+    agent.tools = move offered
+    agent.node_tools = move node
+    agent.channels = move channels
+    agent
+}
+
+/// Where a run is. Hooks carry the index of their middleware.
+@derive(Copy, Eq)
+enum Node { Hook { hook: Hook, at: u64 }, Model, Tools, End }
+
+fn first(agent: Agent, hook: Hook) -> Option<Node> {
+    for i in 0..agent.middleware.len() { if agent.middleware[i].has(hook) { return .Some(.Hook { hook, at: i }) } }
+    .None
+}
+
+fn last(agent: Agent, hook: Hook) -> Option<Node> {
+    let found: Option<Node> = .None
+    for i in 0..agent.middleware.len() { if agent.middleware[i].has(hook) { found = .Some(.Hook { hook, at: i }) } }
+    found
+}
+
+fn loop_entry(agent: Agent) -> Node { first(agent, .BeforeModel) ?? .Model }
+
+fn exit(agent: Agent) -> Node { last(agent, .AfterAgent) ?? .End }
+
+fn has_tools_node(agent: Agent) -> bool { agent.node_tools.len() > 0 || first(agent, .WrapToolCall).is_some() }
+
+fn last_ai(messages: Vec<Message>) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..messages.len() { if messages[i].kind == .Ai { found = .Some(i) } }
+    found
+}
+
+/// The calls of the last AI message that no tool message after it answers.
+fn pending_calls(messages: Vec<Message>) -> Vec<ToolCall> {
+    let out: Vec<ToolCall> = []
+    let .Some(at) = last_ai(messages) else { return out }
+    for call in messages[at].tool_calls {
+        let answered = false
+        for i in at + 1..messages.len() { if answers(messages[i], call) { answered = true } }
+        if !answered { out.push(call.clone()) }
+    }
+    out
+}
+
+fn jump(state: State) -> str {
+    match state.get("jump_to") { .Some(v) => v.as_str() ?? "", .None => "" }
+}
+
+fn after_model(agent: Agent, state: State) -> Node {
+    let to = jump(state)
+    if to == "model" { return loop_entry(agent) }
+    if to == "end" { return exit(agent) }
+    if !has_tools_node(agent) { return exit(agent) }
+    let .Some(at) = last_ai(state.messages) else { return exit(agent) }
+    if state.messages[at].tool_calls.len() == 0 { return exit(agent) }
+    if pending_calls(state.messages).len() > 0 { return .Tools }
+    // Every call was answered already, by a hook for example.
+    loop_entry(agent)
+}
+
+fn after_tools(agent: Agent, state: State) -> Node {
+    let .Some(at) = last_ai(state.messages) else { return loop_entry(agent) }
+    let run: u64 = 0
+    let direct: u64 = 0
+    for call in state.messages[at].tool_calls {
+        let name = call.name.clone()
+        for i in at + 1..state.messages.len() {
+            let m = state.messages[i]
+            if answers(m, call) && m.name is .Some(n) { name = n.clone() }
+        }
+        for t in agent.node_tools {
+            if t.name == name {
+                run += 1
+                if t.return_direct { direct += 1 }
+            }
+        }
+    }
+    if run > 0 && run == direct { exit(agent) } else { loop_entry(agent) }
+}
+
+/// The next middleware with the same hook, in the hook's own direction: `before_*` go down the list, `after_*` up.
+fn neighbour(agent: Agent, hook: Hook, at: u64) -> Option<Node> {
+    if hook == .BeforeAgent || hook == .BeforeModel {
+        for i in at + 1..agent.middleware.len() { if agent.middleware[i].has(hook) { return .Some(.Hook { hook, at: i }) } }
+        return .None
+    }
+    let i = at
+    while i > 0 {
+        i -= 1
+        if agent.middleware[i].has(hook) { return .Some(.Hook { hook, at: i }) }
+    }
+    .None
+}
+
+fn next_node(agent: Agent, node: Node, state: State) -> Node {
+    match node {
+        .Model => last(agent, .AfterModel) ?? after_model(agent, state),
+        .Tools => after_tools(agent, state),
+        .End => .End,
+        .Hook { hook, at } => {
+            let inner = neighbour(agent, hook, at)
+            if hook == .AfterModel && inner.is_none() && has_tools_node(agent) { return after_model(agent, state) }
+            if agent.middleware[at].jumps.contains(hook) {
+                match jump(state) {
+                    "model" => return loop_entry(agent),
+                    "end" => return if hook == .AfterAgent { .End } else { exit(agent) },
+                    "tools" => return .Tools,
+                    _ => (),
+                }
+            }
+            inner ?? match hook {
+                .BeforeAgent => loop_entry(agent),
+                .BeforeModel => .Model,
+                .AfterModel => exit(agent),
+                _ => .End,
+            }
+        },
+    }
+}
+
+fn run_hook(hook: Hook, name: str, state: State) -> Option<Update> needs { Middleware } fails { deepagents.py.Raise } {
+    match hook {
+        .BeforeAgent => Middleware.before_agent(name, state)?,
+        .BeforeModel => Middleware.before_model(name, state)?,
+        .AfterModel => Middleware.after_model(name, state)?,
+        .AfterAgent => Middleware.after_agent(name, state)?,
+        .WrapModelCall | .WrapToolCall => .None,
+    }
+}
+
+/// A step's writes, plus the parts of a command only a tool may use.
+fn updates(move commands: Vec<Command>) -> Vec<Update> fails { deepagents.py.Raise } {
+    let out: Vec<Update> = []
+    for c in move commands {
+        if c.graph.is_some() || !c.goto.is_null() || !c.resume.is_null() {
+            fail deepagents.py.Raise.not_ported("a tool's Command with goto, resume or graph")
+        }
+        out.push(move c.update)
+    }
+    out
+}
+
+/// Run the calls of one turn. Those that may share a step run at once; the writes keep the order of the calls.
+fn tools_step(agent: Agent, state: State) -> Vec<Update> needs { Middleware, Tools, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let calls = pending_calls(state.messages)
+    let results: Vec<Option<Result<Vec<Command>, deepagents.py.Raise>>> = []
+    let together: Vec<u64> = []
+    for i in 0..calls.len() {
+        let alone = calls.len() == 1
+        for t in agent.node_tools { if t.name == calls[i].name && !t.concurrent { alone = true } }
+        if alone {
+            results.push(.Some(try run_call(agent, calls[i], state)))
+        } else {
+            results.push(.None)
+            together.push(i)
+        }
+    }
+    if together.len() > 0 {
+        let outs = scope {
+            let tasks: Vec<std.tasks.Task<Result<Vec<Command>, deepagents.py.Raise>, std.tasks.NoError>> = []
+            for i in together { tasks.push(fork { try run_call(agent, calls[i], state) }) }
+            let done: Vec<Result<Vec<Command>, deepagents.py.Raise>> = []
+            for t in move tasks { done.push(t.join_ok()) }
+            done
+        }
+        let k: u64 = 0
+        for out in move outs {
+            results[together[k]] = .Some(move out)
+            k += 1
+        }
+    }
+    let commands: Vec<Command> = []
+    for r in move results {
+        if move r is .Some(outcome) {
+            let more = outcome?
+            for c in move more { commands.push(move c) }
+        }
+    }
+    updates(move commands)?
+}
+
+/// Run an agent until it is done, and return its final state.
+pub fn invoke(agent: Agent, move input: Update, run: Run) -> State
+    needs { ChatModel, Middleware, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let state = State.new(agent.channels)
+    state.apply([move input])?
+    let node = first(agent, .BeforeAgent) ?? loop_entry(agent)
+    let steps: u64 = 0
+    while node != .End {
+        if steps == agent.recursion_limit {
+            fail deepagents.py.Raise.of("GraphRecursionError",
+                "Recursion limit of ${agent.recursion_limit} reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT")
+        }
+        steps += 1
+        let writes: Vec<Update> = match node {
+            .Hook { hook, at } => match run_hook(hook, agent.middleware[at].name, state)? { .Some(u) => [u.clone()], .None => [] },
+            .Model => model_step(agent, state, run)?,
+            .Tools => tools_step(agent, state)?,
+            .End => [],
+        }
+        state.apply(move writes)?
+        node = next_node(agent, node, state)
+    }
+    state
+}

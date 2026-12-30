@@ -1,0 +1,135 @@
+/// The model node of `create_agent`: repairs the conversation, runs `wrap_model_call` and calls the model.
+namespace deepagents.langchain
+
+/// Answers for the calls whose arguments the model garbled. Providers refuse a call nobody answered.
+fn answered_invalid_calls(messages: Vec<Message>) -> Option<Vec<Message>> {
+    let known: Set<str> = Set.new()
+    for m in messages { if m.kind == .Tool && m.tool_call_id is .Some(id) { let _ = known.insert(id.clone()) } }
+    let missing = false
+    for m in messages {
+        for c in m.invalid_tool_calls { if c.id is .Some(id) && !known.contains(id) { missing = true } }
+    }
+    if !missing { return .None }
+    let out: Vec<Message> = []
+    for m in messages {
+        out.push(m.clone())
+        for c in m.invalid_tool_calls {
+            let .Some(id) = c.id else { continue }
+            if !known.insert(id.clone()) { continue }
+            let name = c.name.clone() ?? "unknown"
+            out.push(Message.tool_error(
+                "Tool call $name with id $id could not be executed - arguments were malformed or truncated.", name, .Some(id.clone())))
+        }
+    }
+    .Some(out)
+}
+
+/// LangChain's `DYNAMIC_TOOL_ERROR_TEMPLATE`.
+fn unknown_tools(unknown: str, registered: str) -> str {
+    let lines: Vec<str> = [
+        "Middleware added tools that the agent doesn't know how to execute.",
+        "",
+        "Unknown tools: $unknown",
+        "Registered tools: $registered",
+        "",
+        "This happens when middleware modifies `request.tools` in `wrap_model_call` to include",
+        "tools that weren't passed to `create_agent()`.",
+        "",
+        "How to fix this:",
+        "",
+        "Option 1: Register tools at agent creation (recommended for most cases)",
+        "    Pass the tools to `create_agent(tools=[...])` or set them on `middleware.tools`.",
+        "    This makes tools available for every agent invocation.",
+        "",
+        "Option 2: Handle dynamic tools in middleware (for tools created at runtime)",
+        "    Implement `wrap_tool_call` to execute tools that are added dynamically:",
+        "",
+        "    class MyMiddleware(AgentMiddleware):",
+        "        def wrap_tool_call(self, request, handler):",
+        "            if request.tool_call[\"name\"] == \"dynamic_tool\":",
+        "                # Execute the dynamic tool yourself or override with tool instance",
+        "                return handler(request.override(tool=my_dynamic_tool))",
+        "            return handler(request)",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// A tool the model could call and nothing here could run. Only checked when no middleware wraps tool calls.
+fn check_offered(agent: Agent, tools: Vec<ToolSpec>) fails { deepagents.py.Raise } {
+    if first(agent, .WrapToolCall).is_some() { return }
+    let have: Vec<str> = []
+    for t in agent.node_tools { have.push(t.name.clone()) }
+    let unknown: Vec<str> = []
+    for t in tools { if !t.hosted && !have.contains(t.name) { unknown.push(t.name.clone()) } }
+    if unknown.len() == 0 { return }
+    have.sort()
+    fail deepagents.py.Raise.value_error(unknown_tools(deepagents.py.repr_list(unknown), deepagents.py.repr_list(have)))
+}
+
+fn call_model(agent: Agent, request: ChatRequest) -> ChatResponse needs { ChatModel } fails { deepagents.py.Raise } {
+    check_offered(agent, request.tools)?
+    let m = ChatModel.invoke(request, |_| true)?
+    if agent.name is .Some(name) { m.name = .Some(name.clone()) }
+    ChatResponse { messages: [m] }
+}
+
+/// Middleware from `at` inwards, then the model. `commands` gets the state changes of the attempt that counted,
+/// innermost first; the middleware outside only sees the messages.
+fn wrapped_model(agent: Agent, at: u64, request: ChatRequest, state: State, mut commands: Vec<Command>) -> Vec<Message>
+    needs { ChatModel, Middleware } fails { deepagents.py.Raise } {
+    for i in at..agent.middleware.len() {
+        let m = agent.middleware[i]
+        if !m.has(.WrapModelCall) { continue }
+        let inner: Vec<Command> = []
+        let response = Middleware.wrap_model_call(m.name, request, state, |r| {
+            inner.clear()
+            match try wrapped_model(agent, i + 1, r, state, mut inner) {
+                .Ok(messages) => .Ok(ChatResponse { messages: messages.clone() }),
+                .Err(e) => .Err(e.clone()),
+            }
+        })?
+        for c in move inner { commands.push(move c) }
+        for c in response.commands { commands.push(c.clone()) }
+        return response.messages
+    }
+    call_model(agent, request)?.messages
+}
+
+fn check_command(c: Command) fails { deepagents.py.Raise } {
+    let what = if !c.goto.is_null() {
+        "goto is not yet supported in wrap_model_call middleware. Use the jump_to state field with before_model/after_model hooks instead."
+    } else if !c.resume.is_null() {
+        "resume is not yet supported in wrap_model_call middleware."
+    } else if c.graph.is_some() {
+        "graph is not yet supported in wrap_model_call middleware."
+    } else {
+        return
+    }
+    fail deepagents.py.Raise.of("NotImplementedError", "Command $what")
+}
+
+fn model_step(agent: Agent, state: State, run: Run) -> Vec<Update> needs { ChatModel, Middleware } fails { deepagents.py.Raise } {
+    let repaired = answered_invalid_calls(state.messages)
+    let request = ChatRequest {
+        model: agent.model.clone(),
+        system: agent.system.clone(),
+        messages: repaired.clone() ?? state.messages.clone(),
+        tools: agent.tools.clone(),
+        stream: run.stream,
+        lane: run.lane.clone(),
+    }
+    let commands: Vec<Command> = []
+    let reply = wrapped_model(agent, 0, request, state, mut commands)?
+    let messages: Vec<Message> = []
+    if move repaired is .Some(whole) {
+        messages.push(Message.remove_all())
+        for m in move whole { messages.push(move m) }
+    }
+    for m in move reply { messages.push(move m) }
+    let out: Vec<Update> = [Update.messages(move messages)]
+    for c in move commands {
+        check_command(c)?
+        out.push(move c.update)
+    }
+    out
+}
