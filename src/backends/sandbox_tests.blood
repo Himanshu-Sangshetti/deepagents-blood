@@ -1,0 +1,206 @@
+/// The sandbox backend over a scripted shell: malformed output, limits and failures upstream's tests leave out.
+namespace deepagents.backends
+
+struct ShellLog { answers: Vec<ExecuteResponse>, commands: Vec<str>, uploads: Vec<str>, logs: Vec<str> }
+
+/// Answers each command with the next response, then with success and no output.
+layer ShellLog.Scripted(shell: std.sync.Shared<std.sync.Mutex<ShellLog>>): SandboxBackendProtocol {
+    fn execute(command: str, timeout: Option<i64>) -> ExecuteResponse fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(shell) { mut s =>
+            s.commands.push(command.clone())
+            match try s.answers.pop() { .Ok(r) => r, .Err(_) => said("", 0) }
+        }
+    }
+}
+
+layer ShellLog.Transfers(shell: std.sync.Shared<std.sync.Mutex<ShellLog>>, move replies: u64, move error: str): SandboxTransfers {
+    fn upload(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(shell) { mut s => for f in files { s.uploads.push(f.0.clone()) } }
+        let out: Vec<FileUploadResponse> = []
+        for i in 0..replies {
+            out.push(FileUploadResponse { path: "p$i", error: if error == "" { .None } else { .Some(error.clone()) } })
+        }
+        out
+    }
+    fn download(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } { [] }
+}
+
+layer ShellLog.Log(shell: std.sync.Shared<std.sync.Mutex<ShellLog>>): SandboxLog {
+    fn warning(message: str) fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(shell) { mut s => s.logs.push(message.clone()) }
+    }
+    fn debug(message: str) fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(shell) { mut s => s.logs.push("debug: $message") }
+    }
+}
+
+fn said(output: str, code: i64) -> ExecuteResponse {
+    ExecuteResponse { output: output.clone(), exit_code: .Some(code), truncated: false }
+}
+
+fn shell_of(answers: Vec<ExecuteResponse>) -> std.sync.Shared<std.sync.Mutex<ShellLog>> {
+    let reversed: Vec<ExecuteResponse> = []
+    for i in 0..answers.len() { reversed.push(answers[answers.len() - 1 - i].clone()) }
+    std.sync.Shared.new_mutex(ShellLog { answers: move reversed, commands: [], uploads: [], logs: [] })
+}
+
+fn commands_of(shell: std.sync.Shared<std.sync.Mutex<ShellLog>>) -> Vec<str> { std.sync.Shared.with_mutex(shell) { mut s => s.commands.clone() } }
+fn logs_of(shell: std.sync.Shared<std.sync.Mutex<ShellLog>>) -> Vec<str> { std.sync.Shared.with_mutex(shell) { mut s => s.logs.clone() } }
+
+test "an ls line without a path is a KeyError, and noise between lines is skipped" {
+    let r = sandbox_ls_output("sh: warning\n{\"path\": \"/a\", \"is_dir\": true}\u{2028}\n", "/")?
+    assert r.entries is .Some(es) && es.len() == 1 && es[0].is_dir
+    assert (try sandbox_ls_output("{\"is_dir\": true}", "/")) is .Err(e) && e.kind == "KeyError" && e.message == "path"
+    assert (try sandbox_ls_output("[1]", "/")) is .Err(e) && e.message == "list indices must be integers or slices, not str"
+    assert sandbox_ls_output("{\"error\": \"permission_denied\"}", "/x")?.error == .Some("Path '/x': permission_denied")
+}
+
+test "read output that is not a page is an error, never empty content" {
+    let head = "File '/f': unexpected server response: "
+    assert sandbox_read_output(" \u{a0}\n", "/f").error == .Some("$head(empty)")
+    assert sandbox_read_output("[]", "/f").error == .Some("$head[]")
+    assert sandbox_read_output("{}", "/f").error == .Some("$head'content'")
+    assert sandbox_read_output("é".repeat(300), "/f").error == .Some("$head${"é".repeat(200)}")
+    assert sandbox_read_output("{\"error\": 7}", "/f").error == .Some("File '/f': 7")
+    assert sandbox_read_output("{\"error\": null, \"content\": \"x\"}", "/f").error == .Some("File '/f': None")
+    let window = "{\"content\": \"x\", \"start_line\": 3, \"end_line\": 2}"
+    assert sandbox_read_output(window, "/f").error.get()?.contains("1 <= start_line <= end_line")
+}
+
+test "a large file has a window but no line total" {
+    let r = sandbox_read_output("{\"content\": \"x\", \"total_lines\": null, \"start_line\": 1, \"end_line\": 1, \"next_offset\": 1}", "/f")
+    let page = r.page.get()?
+    assert page.total_lines.is_none() && page.next_offset == .Some(1u64)
+    assert !r.to_value().encode().contains("total_lines")
+}
+
+test "read bounds reach the script as plain non-negative integers" {
+    let cmd = sandbox_read_cmd("/a'; rm -rf /.py", -5, -1)
+    assert cmd.contains("offset = 0\n") && cmd.contains("limit = 0\n")
+    assert !cmd.contains("rm -rf")
+}
+
+test "a quoted word is one shell argument" {
+    assert shell_word("") == "''" && shell_word("/a-b_c.d") == "/a-b_c.d"
+    assert shell_word("a b") == "'a b'" && shell_word("é") == "'é'"
+    assert shell_word("it's; $$HOME") == "'it'\"'\"'s; $$HOME'"
+}
+
+test "a search rooted at an excluded directory still searches it" {
+    assert !sandbox_grep_cmd("x", "/r/.git", "", .None, [".git"], false).contains("--exclude-dir")
+    let cmd = sandbox_grep_cmd("x", "/r", "", .Some(3), [".git"], true)
+    assert cmd.contains("--exclude-dir=.git") && cmd.contains("-rHnFZi") && cmd.ends_with("| head -n 4 || true")
+}
+
+test "globs ripgrep reads differently stay with grep" {
+    for g in ["[ab].py", "a\\*", "**", "*.py\u{a0}"] {
+        assert !sandbox_grep_cmd("x", ".", g, .None, [], false).contains("rg --no-config")
+    }
+    assert sandbox_grep_cmd("x", ".", "{a,b}", .None, [], false).contains("--glob '\\{a,b\\}'")
+    assert sandbox_grep_cmd("x", ".", "!a", .None, [], false).contains("--glob '\\!a'")
+}
+
+test "grep keeps colons in names and caps the total" {
+    let out = said("/a:b.txt\0 3:x:y\n/c\x001:z\nnoise\n", 0)
+    let r = sandbox_grep_output(out, "/", .Some(1))
+    assert r.truncated && r.matches is .Some(ms) && ms.len() == 1 && ms[0].path == "/a:b.txt" && ms[0].line == 3 && ms[0].text == "x:y"
+    assert sandbox_grep_output(said("noise", 0), "/", .None).error == .Some("Path '/': noise")
+    assert sandbox_grep_output(said("", 2), "/", .None).error == .Some("Path '/': exit code 2")
+}
+
+test "an unreadable directory outranks other reasons for missing matches" {
+    let shell = shell_of([])
+    defer std.sync.Shared.release_mutex(move shell)
+    provide { ShellLog.Log(shell) } {
+        let out = said("{\"path\": \"a\"}\n{\"warning\": \"walk_errors\", \"count\": 2, \"sample\": [\"E:x\"]}\n{\"warning\": \"truncated\"}", 0)
+        let r = sandbox_glob_output(out, "/r/")?
+        assert r.truncation == .Some("unreadable") && r.matches is .Some(ms) && ms[0].path == "/r/a"
+    }
+    assert logs_of(shell) == ["Sandbox glob could not read 2 path(s) under '/r/'; results are incomplete. Sample: ['E:x']"]
+}
+
+test "a torn last glob line is dropped only when the transport cut it" {
+    let shell = shell_of([])
+    defer std.sync.Shared.release_mutex(move shell)
+    provide { ShellLog.Log(shell) } {
+        let text = "{\"path\": \"a\"}\n{\"pa"
+        assert sandbox_glob_output(said(text, 0), "/")?.error == .Some("Path '/': glob helper emitted unexpected output: {\"pa")
+        let cut = ExecuteResponse { output: text, exit_code: .None, truncated: true }
+        let r = sandbox_glob_output(cut, "/")?
+        assert r.truncation == .Some("transport") && r.matches is .Some(ms) && ms.len() == 1
+    }
+}
+
+test "an edit payload is what json.dumps writes" {
+    let shell = shell_of([said("{\"count\": 2}\n", 0)])
+    defer std.sync.Shared.release_mutex(move shell)
+    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 2, ""), ShellLog.Log(shell), std.sys.Random.Live, BaseSandbox([]) } {
+        assert BackendProtocol.edit("/f", "é\n", "😀", true)?.occurrences == .Some(2)
+    }
+    let payload = sandbox_b64("{\"path\": \"/f\", \"old\": \"\\u00e9\\n\", \"new\": \"\\ud83d\\ude00\", \"replace_all\": true}")
+    assert commands_of(shell)[0].contains(payload)
+}
+
+test "a large edit uploads its text and cleans up when the script never ran" {
+    let shell = shell_of([said("sh: python3: not found", 127), said("busy", 1)])
+    defer std.sync.Shared.release_mutex(move shell)
+    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 2, ""), ShellLog.Log(shell), std.sys.Random.Live, BaseSandbox([]) } {
+        let r = BackendProtocol.edit("/f", "x".repeat(EDIT_INLINE_MAX_BYTES), "y", false)?
+        assert r.error == .Some("Error editing file '/f': unexpected server response: sh: python3: not found")
+    }
+    let commands = commands_of(shell)
+    assert commands.len() == 2 && commands[1].starts_with("rm -f /tmp/.deepagents_edit_")
+    assert logs_of(shell) == ["Failed to clean up temp files for edit /f: busy"]
+}
+
+test "an edit at the inline limit uploads nothing" {
+    let shell = shell_of([said("{\"count\": 1}", 0)])
+    defer std.sync.Shared.release_mutex(move shell)
+    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 2, ""), ShellLog.Log(shell), std.sys.Random.Live, BaseSandbox([]) } {
+        BackendProtocol.edit("/f", "x".repeat(EDIT_INLINE_MAX_BYTES - 1), "y", false)?
+    }
+    assert std.sync.Shared.with_mutex(shell) { mut s => s.uploads.len() } == 0
+}
+
+test "a write stops at a failed preflight and reports a failed upload" {
+    let shell = shell_of([said("PermissionError: no", 0)])
+    defer std.sync.Shared.release_mutex(move shell)
+    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 1, "disk full"), ShellLog.Log(shell), std.sys.Random.Live, BaseSandbox([]) } {
+        assert BackendProtocol.write("/f", "x")?.error == .Some("PermissionError: no")
+        assert std.sync.Shared.with_mutex(shell) { mut s => s.uploads.len() } == 0
+        assert BackendProtocol.write("/f", "x")?.error == .Some("Failed to write file '/f': disk full")
+    }
+}
+
+test "delete tries when the probe's status is unknown" {
+    let unknown = ExecuteResponse { output: "", exit_code: .None, truncated: false }
+    let shell = shell_of([unknown, said("", 0), said("", 1)])
+    defer std.sync.Shared.release_mutex(move shell)
+    provide { ShellLog.Scripted(shell), ShellLog.Transfers(shell, 0, ""), ShellLog.Log(shell), std.sys.Random.Live, BaseSandbox([]) } {
+        assert BackendProtocol.delete("/a b")?.path == .Some("/a b")
+        assert BackendProtocol.delete("/gone")?.error == .Some("Error: '/gone' not found")
+    }
+    assert commands_of(shell)[1] == "rm -rf '/a b'"
+}
+
+test "a captured command cannot close its heredoc or use a placeholder" {
+    provide { std.sys.Random.Live } {
+        let cmd = capture_cmd("echo __HEAD__ __BUDGET__", "/o ut", 10, 20)?
+        assert cmd.contains("\necho __HEAD__ __BUDGET__\n__DEEPAGENTS_CMD_")
+        assert cmd.contains("__da_f='/o ut'\n") && cmd.contains("head -c 20 >") && !cmd.contains("__DELIM__")
+    }
+}
+
+test "capture output without a sound first line is returned whole" {
+    let shell = shell_of([])
+    defer std.sync.Shared.release_mutex(move shell)
+    provide { ShellLog.Log(shell) } {
+        for text in ["plain", "$EXECUTE_CAPTURE_SENTINEL 0 1 0\nx", "$EXECUTE_CAPTURE_SENTINEL x 1 0 4\nx"] {
+            let r = capture_output(said(text, 9))?
+            assert !r.offloaded && r.response.output == text && r.response.exit_code == .Some(9)
+        }
+        let r = capture_output(said("$EXECUTE_CAPTURE_SENTINEL 3 1 1 ?\nbody", 0))?
+        assert r.offloaded && r.response.truncated && r.response.exit_code == .Some(3) && !r.preview_has_truncation_marker
+    }
+    assert logs_of(shell).len() == 4
+}

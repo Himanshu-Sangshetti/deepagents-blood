@@ -1,0 +1,22 @@
+namespace deepagents.py
+
+test "strip removes the whitespace Python does" {
+    assert strip_space(" \u{a0}\u{2028}a b\u{3000}\n") == "a b"
+    assert rstrip_space("  é \u{85}") == "  é" && strip_space("\u{a0}\u{1c}") == "" && strip_space("") == ""
+}
+
+test "repr escapes what is not printable" {
+    assert repr("a\u{a0}\u{2028}é\x7f") == "'a\\xa0\\u2028é\\x7f'"
+}
+
+test "dumps writes ASCII with Python's spacing" {
+    let v = std.json.Value.parse("{\"a\":[1,null,\"\u{1F600}é\\u0001\\\"\\\\\"],\"b\":{}}")?
+    assert dumps(v) == "{\"a\": [1, null, \"\\ud83d\\ude00\\u00e9\\u0001\\\"\\\\\"], \"b\": {}}"
+}
+
+test "display and truthy follow str and bool" {
+    let v = std.json.Value.parse("[true, null, \"it's\", {\"k\": 1}]")?
+    assert display(v) == "[True, None, \"it's\", {'k': 1}]" && display(.Str("x")) == "x"
+    for falsy in ["0", "0.0", "\"\"", "[]", "{}", "null", "false"] { assert !truthy(std.json.Value.parse(falsy)?) }
+    for yes in ["-1", "\"0\"", "[0]", "{\"a\":0}"] { assert truthy(std.json.Value.parse(yes)?) }
+}
