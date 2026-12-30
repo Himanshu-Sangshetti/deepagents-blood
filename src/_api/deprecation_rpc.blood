@@ -1,0 +1,61 @@
+/// `_api.*` over RPC.
+namespace deepagents._api
+
+pub struct Warning {
+    pub category: Category
+    pub message: str
+}
+
+/// Keeps what is emitted, so the host can raise it as a Python warning.
+pub layer DeprecationWarnings.Collect(move sink: std.sync.Shared<std.sync.Mutex<Vec<Warning>>>): DeprecationWarnings {
+    fn suppressed() -> bool { false }
+    fn emit(category: Category, message: str) {
+        sink.with_mutex() { mut warnings => { warnings.push(Warning { category: category, message: message.clone() }) } }
+    }
+}
+
+fn deprecation_param(p: deepagents.py.Params) -> Deprecation {
+    Deprecation {
+        since: p.text("since"),
+        message: p.text("message"),
+        name: p.text("name"),
+        alternative: p.text("alternative"),
+        alternative_import: p.text("alternative_import"),
+        pending: p.flag("pending"),
+        obj_type: p.text("obj_type"),
+        addendum: p.text("addendum"),
+        removal: p.text("removal"),
+        package: p.text("package"),
+    }
+}
+
+fn warned(sink: std.sync.Shared<std.sync.Mutex<Vec<Warning>>>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    sink.with_mutex() { mut warnings => {
+        for w in warnings {
+            let o = std.json.object()
+            o.push("category", deepagents.py.text(w.category.name()))
+            o.push("message", deepagents.py.text(w.message))
+            out.push(o.finish())
+        }
+    } }
+    deepagents.py.list(move out)
+}
+
+pub fn api_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        "deprecation.warn_deprecated" => {
+            let sink = std.sync.Shared.new_mutex(Vec.new<Warning>())
+            defer sink.release_mutex()
+            provide { DeprecationWarnings.Collect(sink.share()) } {
+                if p.flag("suppressed") {
+                    provide { DeprecationWarnings.suppress_langchain_deprecation_warning } { warn_deprecated(deprecation_param(p))? }
+                } else {
+                    warn_deprecated(deprecation_param(p))?
+                }
+            }
+            warned(sink)
+        },
+        _ => fail deepagents.py.Raise.not_ported("_api.$name"),
+    }
+}

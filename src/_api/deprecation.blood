@@ -1,0 +1,89 @@
+/// Deprecation warnings, worded as `langchain_core.warn_deprecated` words them.
+namespace deepagents._api
+
+pub struct Deprecation {
+    pub since: str
+    /// Used as given when not empty; every field below is then ignored.
+    pub message: str = ""
+    pub name: str = ""
+    pub alternative: str = ""
+    pub alternative_import: str = ""
+    pub pending: bool = false
+    pub obj_type: str = ""
+    pub addendum: str = ""
+    pub removal: str = ""
+    pub package: str = ""
+}
+
+@derive(Copy, Eq, Show) pub enum Category { LangChainDeprecationWarning, LangChainPendingDeprecationWarning }
+
+pub fn Category.name(c: Category) -> str {
+    match c {
+        .LangChainDeprecationWarning => "LangChainDeprecationWarning",
+        .LangChainPendingDeprecationWarning => "LangChainPendingDeprecationWarning",
+    }
+}
+
+/// Where deprecation warnings go, and whether they are silenced.
+pub shareable service DeprecationWarnings default DeprecationWarnings.Logged {
+    fn suppressed() -> bool;
+    fn emit(category: Category, message: str);
+}
+
+pub layer DeprecationWarnings.Logged: DeprecationWarnings needs { std.Log } {
+    fn suppressed() -> bool { false }
+    fn emit(category: Category, message: str) { std.Log.log(.Warn, category.name(), message) }
+}
+
+/// Upstream's `with suppress_langchain_deprecation_warning():`, as a layer over the one in place.
+pub layer DeprecationWarnings.suppress_langchain_deprecation_warning: DeprecationWarnings needs { DeprecationWarnings } {
+    fn suppressed() -> bool { true }
+    fn emit(category: Category, message: str) { DeprecationWarnings.emit(category, message) }
+}
+
+/// The dotted name's first part, as a distribution is spelled.
+fn distribution_of(dotted: str) -> str {
+    let first = match deepagents.py.partition(dotted, ".") {
+        .Some((head, _)) => head,
+        .None => dotted.clone(),
+    }
+    first.replace("_", "-")
+}
+
+fn warning_text(d: Deprecation) -> str fails { deepagents.py.Raise } {
+    if d.message != "" { return d.message.clone() }
+    // A name without a dot is credited to LangChain even when a package is given, as upstream does.
+    let package = if !d.name.contains(".") { "LangChain" } else if d.package != "" { d.package.clone() } else { distribution_of(d.name) }
+    let out = if d.obj_type != "" { "The ${d.obj_type} `${d.name}`" } else { "`${d.name}`" }
+    if d.pending {
+        out.push(" will be deprecated in a future version")
+    } else {
+        out.push(" was deprecated in $package ${d.since}")
+        if d.removal != "" { out.push(" and will be removed in ${d.removal}") }
+    }
+    if d.alternative_import != "" {
+        let other = distribution_of(d.alternative_import)
+        if other == package {
+            out.push(". Use ${d.alternative_import} instead.")
+        } else {
+            let dot: Option<u64> = try std.text.rfind(d.alternative_import, ".")
+            let .Some(at) = dot else {
+                fail deepagents.py.Raise.value_error("not enough values to unpack (expected 2, got 1)")
+            }
+            let module = deepagents.py.cut(d.alternative_import, 0, at)
+            let name = deepagents.py.cut(d.alternative_import, at + 1, d.alternative_import.len())
+            out.push(". An updated version of the ${d.obj_type} exists in the $other package and should be used instead. ")
+            out.push("To use it run `pip install -U $other` and import as `from $module import $name`.")
+        }
+    } else if d.alternative != "" {
+        out.push(". Use ${d.alternative} instead.")
+    }
+    if d.addendum != "" { out.push(" ${d.addendum}") }
+    out
+}
+
+pub fn warn_deprecated(d: Deprecation) needs { DeprecationWarnings } fails { deepagents.py.Raise } {
+    if DeprecationWarnings.suppressed() { return }
+    let category: Category = if d.pending { .LangChainPendingDeprecationWarning } else { .LangChainDeprecationWarning }
+    DeprecationWarnings.emit(category, warning_text(d)?)
+}

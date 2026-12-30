@@ -1,0 +1,41 @@
+namespace deepagents._api
+
+fn count(sink: std.sync.Shared<std.sync.Mutex<Vec<Warning>>>) -> u64 {
+    sink.with_mutex() { mut warnings => warnings.len() }
+}
+
+test "a given message wins over every field, even an unusable import" {
+    assert warning_text(Deprecation { since: "1", message: "custom %(name)s", name: "x", alternative_import: "bad" })? == "custom %(name)s"
+}
+
+test "a dotless name is credited to LangChain whatever the package" {
+    assert warning_text(Deprecation { since: "2", name: "old", package: "deepagents" })? == "`old` was deprecated in LangChain 2"
+    assert warning_text(Deprecation { since: "2", name: "a_b.old", removal: "3" })? == "`a_b.old` was deprecated in a-b 2 and will be removed in 3"
+    assert warning_text(Deprecation { since: "2", name: "old", pending: true, removal: "3" })? == "`old` will be deprecated in a future version"
+}
+
+test "an import without a module cannot be split, unless the warning is suppressed" {
+    let unusable = Deprecation { since: "1", name: "old", alternative_import: "bad" }
+    let sink = std.sync.Shared.new_mutex(Vec.new<Warning>())
+    defer sink.release_mutex()
+    provide { DeprecationWarnings.Collect(sink.share()) } {
+        let got: Result<(), deepagents.py.Raise> = try warn_deprecated(unusable)
+        assert got is .Err(e) && e.kind == "ValueError" && e.message == "not enough values to unpack (expected 2, got 1)"
+        provide { DeprecationWarnings.suppress_langchain_deprecation_warning } { warn_deprecated(unusable)? }
+    }
+    assert count(sink) == 0
+}
+
+test "pending warnings have their own category" {
+    let sink = std.sync.Shared.new_mutex(Vec.new<Warning>())
+    defer sink.release_mutex()
+    provide { DeprecationWarnings.Collect(sink.share()) } {
+        warn_deprecated(Deprecation { since: "1", name: "old", pending: true })?
+        warn_deprecated(Deprecation { since: "1", name: "old" })?
+    }
+    sink.with_mutex() { mut warnings => {
+        assert warnings.len() == 2
+        assert warnings[0].category == .LangChainPendingDeprecationWarning
+        assert warnings[1].category == .LangChainDeprecationWarning
+    } }
+}

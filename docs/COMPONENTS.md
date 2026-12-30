@@ -66,7 +66,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | `profiles/harness/harness_profiles.py`, `profiles/_builtin_profiles.py`, `_keys.py` | 1690 | to do | |
 | `profiles/harness/_*.py` (one per model) | 2183 | to do | Nemotron is 1856 of these lines |
 | `profiles/provider/*` | 704 | to do | |
-| `_api/deprecation.py` | 114 | to do | |
+| `_api/deprecation.py` | 114 | ported | `src/_api/deprecation.blood`; `deprecated`, `suppress_langchain_deprecation_warning` and the warning classes are `langchain_core`'s, re-exported by the shim as upstream does; 6 tests out of reach, listed below |
 | `_version.py` | 225 | ported | `src/_version*.blood`, with a PEP 440 reader; the shim lists the installed distributions and reads their metadata files, Blood decides the rest |
 
 ## Tests out of reach
@@ -82,6 +82,11 @@ checked by a Blood test instead, or named here as unchecked.
 | `test_glob_returns_matches_gathered_before_deadline`, `*_per_line_timeout` | `time.monotonic` | unchecked |
 | 8 in `TestFilesystemGrepContext`, `test_grep_flags_timeout_*` | methods of the backend | `disk_tests.blood`: the two context tests and the time limit test |
 | `test_delete_resolve_failure_*`, `test_delete_unlink_failure_*` | `_resolve_path`, `Path.unlink` | unchecked |
+
+| upstream tests, in `_api/test_deprecation.py` | what they replace | covered by |
+|---|---|---|
+| `TestResetDeprecationDedupe::*` (4), `test_dedupe_reset_fixture_is_autouse` | the `warned` closure cell of a function wrapped by `langchain_core`'s `@deprecated` | unchecked; Blood has no decorator yet, and the warn-once flag comes with its first user, `get_default_model` in `graph.py`. The shim's `reset_deprecation_dedupe` does nothing; two of these pass without reaching Blood |
+| `test_conftest_dedupe_targets_cover_known_deprecations` | upstream's conftest finds `get_default_model` by that closure cell | unchecked, as above |
 
 `test_ripgrep_streaming_below_cap_not_truncated` and `test_ripgrep_streaming_exact_cap_not_truncated` replace
 `subprocess.Popen` too, but pass anyway: the files they write already give the answer the fake process would.
