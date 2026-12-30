@@ -63,7 +63,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 
 | upstream module | lines | status | notes |
 |---|---|---|---|
-| `profiles/harness/harness_profiles.py`, `profiles/_keys.py` | 1432 | ported | `src/profiles`: config checks, `to_dict` and `from_dict`, export, merging, prompt overlay, and the `HarnessRegistry` service with exact, provider and pre-built model lookup. Middleware instances and factories stay the host's until middleware is ported. Looking up a pre-built model through the shim needs `_models.py` |
+| `profiles/harness/harness_profiles.py`, `profiles/_keys.py` | 1432 | ported | `src/profiles`: config checks, `to_dict` and `from_dict`, export, merging, prompt overlay, and the `HarnessRegistry` service with exact, provider and pre-built model lookup. Eight upstream passes in `hollow.json` wait for middleware or the built-in profiles. Middleware instances and factories stay the host's until middleware is ported. Looking up a pre-built model through the shim needs `_models.py` |
 | `profiles/_builtin_profiles.py` | 258 | to do | the plugin loader and the bootstrap; until then nothing is registered at start |
 | `profiles/harness/_*.py` (one per model) | 2183 | to do | Nemotron is 1856 of these lines |
 | `profiles/provider/*` | 704 | to do | Blood only has the name of OpenRouter's Azure variable, which the fixture of `test_models.py` clears |
