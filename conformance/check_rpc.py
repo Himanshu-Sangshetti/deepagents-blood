@@ -1,8 +1,9 @@
-"""Cancellation must retire the interrupted RPC process without disturbing the pool."""
+"""Checks of the shim itself: interrupted RPC processes are retired, and ported modules are not answered by stubs."""
 
 import asyncio
 import subprocess
 import sys
+import types
 from pathlib import Path
 from unittest.mock import patch
 
@@ -121,7 +122,15 @@ def check_surrogates() -> None:
     _blood._shutdown()
 
 
+def check_submodules() -> None:
+    from deepagents.middleware import _fs_interrupt, permissions
+
+    for module in (_fs_interrupt, permissions):
+        assert isinstance(module, types.ModuleType), f"{module!r} is a stub"
+
+
 if __name__ == "__main__":
     check_surrogates()
+    check_submodules()
     asyncio.run(check_cancellation())
     asyncio.run(check_frames())
