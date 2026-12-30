@@ -1,0 +1,145 @@
+/// Upstream's `test_messages_reducer.py` tests LangGraph with upstream's schema and never calls the SDK, so it cannot
+/// reach Blood. The first tests here cover the same behaviour.
+namespace deepagents.langchain
+
+fn parsed(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+fn known(id: str, text: str) -> Message { Message { id: .Some(id.clone()), ..Message.human(text) } }
+
+/// `id:text` for each message; `?` for a message without an id.
+fn shown(messages: Vec<Message>) -> str {
+    let parts: Vec<str> = []
+    for m in messages { parts.push("${m.id.clone() ?? "?"}:${m.text()}") }
+    std.text.join(parts, " ")
+}
+
+fn conversation(kind: ChannelKind) -> State { State.new([Channel { key: "messages", kind }]) }
+
+test "reducer: every message has an id after a write" {
+    for kind in [ChannelKind.Messages, ChannelKind.MessagesDelta] {
+        let s = conversation(kind)
+        provide { Middleware.None, std.sys.Random.Live } {
+            s.apply([Update.from_value(parsed(r#"{"messages": [{"role": "user", "content": "hi"}, "there"]}"#))?])?
+        }
+        assert s.messages.len() == 2
+        assert s.messages[0].id.is_some() && s.messages[1].id.is_some()
+        assert s.messages[0].kind == .Human && s.messages[1].text() == "there"
+    }
+}
+
+test "reducer: ids stay the same when the thread goes on" {
+    for kind in [ChannelKind.Messages, ChannelKind.MessagesDelta] {
+        let s = conversation(kind)
+        provide { Middleware.None, std.sys.Random.Live } {
+            s.apply([Update.messages([Message.human("one")])])?
+            let first = s.messages[0].id.clone()
+            // A checkpoint is the state as JSON, so go through it.
+            let resumed = conversation(kind)
+            resumed.apply([Update.from_value(s.to_value())?])?
+            resumed.apply([Update.messages([known("b", "two")])])?
+            assert resumed.messages.len() == 2
+            assert resumed.messages[0].id == first
+        }
+    }
+}
+
+test "reducer: replay from an empty state gives the same conversation" {
+    let s = conversation(.MessagesDelta)
+    provide { Middleware.None, std.sys.Random.Live } {
+        let writes: Vec<Vec<Message>> = [[known("a", "1")], [known("b", "2")], [known("a", "3"), Message.remove("b")]]
+        let all: Vec<Update> = []
+        for w in writes { all.push(Update.messages(w.clone())) }
+        for w in writes { s.apply([Update.messages(w.clone())])? }
+        let replayed = conversation(.MessagesDelta)
+        replayed.apply(move all)?
+        assert shown(s.messages) == "a:3" && shown(replayed.messages) == "a:3"
+    }
+}
+
+test "reducer: remove-all drops the state and the earlier writes of the step" {
+    for kind in [ChannelKind.Messages, ChannelKind.MessagesDelta] {
+        let s = conversation(kind)
+        provide { Middleware.None, std.sys.Random.Live } {
+            s.apply([Update.messages([known("a", "1")])])?
+            s.apply([Update.messages([known("b", "2"), Message.remove_all(), known("c", "3")]), Update.messages([known("d", "4")])])?
+        }
+        assert shown(s.messages) == "c:3 d:4"
+    }
+}
+
+test "the two reducers differ on unknown removals and on messages written again" {
+    provide { std.sys.Random.Live } {
+        let again = [Message.remove("a"), known("a", "new")]
+        assert shown(add_messages([known("a", "1"), known("b", "2")], again.to_vec())?) == "a:new b:2"
+        assert shown(merge_delta([known("a", "1"), known("b", "2")], again.to_vec())?) == "b:2 a:new"
+        assert shown(merge_delta([known("a", "1")], [Message.remove("x")])?) == "a:1"
+        let .Err(e) = try add_messages([known("a", "1")], [Message.remove("x")]) else { assert false; return }
+        assert e.kind == "ValueError" && e.message == "Attempting to delete a message with an ID that doesn't exist ('x')"
+    }
+}
+
+test "messages are read from every form LangChain takes" {
+    let call = Message.coerce(parsed(r#"{"role": "assistant", "content": null, "x": 1,
+        "tool_calls": [{"id": "c", "type": "function", "function": {"name": "f", "arguments": "{\"a\": 1}"}}]}"#))?
+    assert call.kind == .Ai && call.text() == ""
+    assert call.tool_calls[0].name == "f" && call.tool_calls[0].args.encode() == r#"{"a":1}"#
+    assert call.rest.encode() == r#"{"additional_kwargs":{"x":1}}"#
+    assert Message.coerce(parsed(r#"["system", "s"]"#))?.kind == .System
+    assert Message.coerce(parsed(r#"{"lc": 1, "type": "constructor", "id": ["x", "AIMessage"], "kwargs": {"content": "k"}}"#))?.text() == "k"
+    assert Message.coerce(parsed(r#"{"role": "developer", "content": "d"}"#))?.rest.encode() == r#"{"additional_kwargs":{"__openai_role__":"developer"}}"#
+    assert Message.coerce(parsed(r#"{"type": "human", "content": [{"type": "text", "text": "a"}, {"type": "image"}, "b"]}"#))?.text() == "ab"
+}
+
+test "a message that is none of those says so in LangChain's words" {
+    let tail = "\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langchain/errors/MESSAGE_COERCION_FAILURE "
+    let cases: Vec<(str, str, str)> = [
+        (r#"{"role": "boss", "content": "x"}"#, "ValueError", "Unexpected message type: 'boss'. Use one of 'human', 'user', 'ai', 'assistant', 'function', 'tool', 'system', or 'developer'.$tail"),
+        (r#"{"content": "x"}"#, "ValueError", "Message dict must contain 'role' and 'content' keys, got {'content': 'x'}$tail"),
+        (r#"["a"]"#, "NotImplementedError", "Message as a sequence must be (role string, template)"),
+        ("3", "NotImplementedError", "Unsupported message type: <class 'int'>$tail"),
+    ]
+    for c in cases {
+        let .Err(e) = try Message.coerce(parsed(c.0)) else { assert false; return }
+        assert e.kind == c.1
+        assert e.message == c.2
+    }
+}
+
+test "a message survives the trip through JSON" {
+    let failed = Message.tool_error("no", "f", .Some("c"))
+    let back = Message.coerce(failed.to_value())?
+    assert back.failed && back.tool_call_id == .Some("c") && back.name == .Some("f") && back.to_value() == failed.to_value()
+    let ai = Message { invalid_tool_calls: [InvalidToolCall { id: .Some("i"), name: .None, args: .Some("{"), error: .None }], ..Message.ai("t") }
+    assert Message.coerce(ai.to_value())?.to_value() == ai.to_value()
+}
+
+/// Adds numbers.
+layer Middleware.Summer: Middleware needs { Middleware } {
+    fn reduce(channel: str, old: Option<std.json.Value>, write: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        if channel != "sum" { return Middleware.reduce(channel, old, write)? }
+        let before = match old { .Some(v) => v.as_i64() ?? 0, .None => 100 }
+        std.json.Value.from_i64(before + (write.as_i64() ?? 0))
+    }
+    ..
+}
+
+fn number(n: i64) -> std.json.Value { std.json.Value.from_i64(n) }
+
+test "each kind of channel keeps its own rule" {
+    let s = State.new([
+        Channel { key: "last" }, Channel { key: "sum", kind: .Fold, initial: .Some(number(1)) },
+        Channel { key: "once", kind: .Ephemeral }, Channel { key: "hidden", output: false },
+    ])
+    provide { Middleware.None, Middleware.Summer, std.sys.Random.Live } {
+        s.apply([Update { values: [("last", number(1)), ("sum", number(2)), ("once", number(3)), ("hidden", number(4)), ("unknown", number(5))] }, Update.value("sum", number(10))])?
+        assert s.to_value().encode() == r#"{"messages":[],"sum":13,"last":1,"once":3,"hidden":4}"#
+        assert s.output().encode() == r#"{"last":1,"sum":13,"once":3}"#
+        s.apply([Update.value("sum", parsed(r#"{"__overwrite__": 7}"#)), Update.value("sum", number(1))])?
+        assert s.get("once") is .None
+        assert s.get("sum") is .Some(v) && v.encode() == "7"
+        for key in ["last", "once"] {
+            let .Err(e) = try s.apply([Update.value(key, number(1)), Update.value(key, number(2))]) else { assert false; return }
+            assert e.kind == "InvalidUpdateError" && e.message.starts_with("At key '$key': ")
+        }
+    }
+}

@@ -1,0 +1,204 @@
+/// The state of a run, and how a step's writes change it: LangGraph's channels.
+namespace deepagents.langchain
+
+@derive(Copy, Eq, Show)
+pub enum ChannelKind {
+    /// Keeps the last value. Two writes in one step are an error.
+    Last
+    /// Gone after the next step that does not write it.
+    Ephemeral
+    /// Like `Last`; a checkpoint would leave it out.
+    Untracked
+    /// The conversation, merged with `add_messages`.
+    Messages
+    /// The conversation, merged with upstream's delta reducer.
+    MessagesDelta
+    /// Folded with `Middleware.reduce`.
+    Fold
+}
+
+pub struct Channel {
+    pub key: str
+    pub kind: ChannelKind = .Last
+    /// The value before the first write, for a `.Fold` channel that starts with one.
+    pub initial: Option<std.json.Value> = .None
+    /// Callers may set it.
+    pub input: bool = true
+    /// Callers get it back.
+    pub output: bool = true
+}
+
+/// One node's writes. Messages are kept apart because the runtime reads them.
+pub struct Update {
+    pub messages: Vec<Message> = []
+    /// Replaces the conversation instead of merging into it.
+    pub overwrite_messages: bool = false
+    pub values: Vec<(str, std.json.Value)> = []
+}
+
+pub fn Update.none() -> Update { Update {} }
+
+pub fn Update.messages(move messages: Vec<Message>) -> Update { Update { messages: move messages } }
+
+pub fn Update.value(key: str, move value: std.json.Value) -> Update { Update { values: [(key.clone(), move value)] } }
+
+fn Update.is_empty(u: Update) -> bool { u.messages.len() == 0 && !u.overwrite_messages && u.values.len() == 0 }
+
+/// The value inside any of the three spellings of LangGraph's `Overwrite`.
+fn overwrite(v: std.json.Value) -> Option<std.json.Value> {
+    if v.len() == 1 && v.get_view("__overwrite__") is .Some(x) { return .Some(x.to_owned()) }
+    if v.len() == 2 && deepagents.py.str_or(v, "type", "") == "__overwrite__" { return .Some(deepagents.py.field(v, "value")) }
+    .None
+}
+
+/// Reads the object a node returned.
+pub fn Update.from_value(v: std.json.Value) -> Update fails { deepagents.py.Raise } {
+    let u = Update.none()
+    let .Object { keys, values } = v else {
+        fail deepagents.py.Raise.of("InvalidUpdateError", "Expected dict, got ${deepagents.py.repr_value(v)}")
+    }
+    for i in 0..keys.len() {
+        if keys[i] != "messages" {
+            u.values.push((keys[i].clone(), values[i].clone()))
+        } else if overwrite(values[i]) is .Some(inner) {
+            u.messages = coerce_messages(inner)?
+            u.overwrite_messages = true
+        } else {
+            u.messages = coerce_messages(values[i])?
+        }
+    }
+    u
+}
+
+pub fn Update.to_value(u: Update) -> std.json.Value {
+    let o = std.json.object()
+    if u.overwrite_messages {
+        let inner = std.json.object()
+        inner.push("__overwrite__", messages_value(u.messages))
+        o.push("messages", inner.finish())
+    } else if u.messages.len() > 0 {
+        o.push("messages", messages_value(u.messages))
+    }
+    for entry in u.values { o.push(entry.0, entry.1) }
+    o.finish()
+}
+
+/// The whole state of a run is this value. A checkpoint would save it after each `apply`, and resume from it.
+pub struct State {
+    pub channels: Vec<Channel>
+    pub messages: Vec<Message> = []
+    pub values: std.OrderedMap<str, std.json.Value> = std.OrderedMap.new()
+}
+
+/// `jump_to` is every agent's own channel: a hook sets it to leave the usual order.
+fn jump_channel() -> Channel { Channel { key: "jump_to", kind: .Ephemeral, input: false, output: false } }
+
+pub fn State.new(channels: Vec<Channel>) -> State {
+    let s = State { channels: channels.clone() }
+    s.channels.push(jump_channel())
+    for c in channels {
+        if c.initial is .Some(v) { s.values.insert(c.key.clone(), v.clone()) }
+    }
+    s
+}
+
+pub fn State.get(s: State, key: str) -> Option<view std.json.Value> { s.values.get_view(key) }
+
+/// Every value that is set, conversation included.
+pub fn State.to_value(s: State) -> std.json.Value {
+    let o = std.json.object()
+    o.push("messages", messages_value(s.messages))
+    s.values.for_each { k, v => o.push(k, v) }
+    o.finish()
+}
+
+/// The values a caller gets back.
+pub fn State.output(s: State) -> std.json.Value {
+    let o = std.json.object()
+    for c in s.channels {
+        if !c.output { continue }
+        if c.kind == .Messages || c.kind == .MessagesDelta {
+            o.push(c.key, messages_value(s.messages))
+        } else if s.values.get_view(c.key) is .Some(v) {
+            o.push(c.key, v)
+        }
+    }
+    o.finish()
+}
+
+fn concurrent_error(message: str) -> deepagents.py.Raise {
+    deepagents.py.Raise.of("InvalidUpdateError",
+        "$message\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/INVALID_CONCURRENT_GRAPH_UPDATE")
+}
+
+fn overwritten_twice() -> deepagents.py.Raise { concurrent_error("Can receive only one Overwrite value per super-step.") }
+
+fn apply_messages(mut s: State, kind: ChannelKind, move writes: Vec<Update>) needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let replacing: u64 = 0
+    for w in writes { if w.overwrite_messages { replacing += 1 } }
+    if replacing > 1 { fail overwritten_twice() }
+    let delta: Vec<Message> = []
+    for w in move writes {
+        if replacing == 1 {
+            // The other writes of the step are dropped, as LangGraph drops them.
+            if !w.overwrite_messages { continue }
+            s.messages = std.mem.take(mut w.messages)
+            give_ids(mut s.messages)?
+        } else if kind == .MessagesDelta {
+            let more = std.mem.take(mut w.messages)
+            for m in move more { delta.push(move m) }
+        } else {
+            s.messages = add_messages(std.mem.take(mut s.messages), std.mem.take(mut w.messages))?
+        }
+    }
+    if delta.len() > 0 { s.messages = merge_delta(std.mem.take(mut s.messages), move delta)? }
+}
+
+fn fold(mut s: State, key: str, writes: Vec<std.json.Value>) needs { Middleware } fails { deepagents.py.Raise } {
+    let value = s.values.get_cloned(key)
+    let replaced = false
+    for w in writes {
+        if overwrite(w) is .Some(v) {
+            if replaced { fail overwritten_twice() }
+            value = .Some(v.clone())
+            replaced = true
+        } else if !replaced {
+            value = .Some(Middleware.reduce(key, value, w)?)
+        }
+    }
+    if move value is .Some(v) { s.values.insert(key.clone(), move v) }
+}
+
+/// Apply the writes of one step. Nodes that ran in the same step wrote at the same time, so order only matters to a
+/// reducer. A key no channel declares is ignored.
+pub fn State.apply(mut s: State, move writes: Vec<Update>) needs { Middleware, std.sys.Random } fails { deepagents.py.Raise } {
+    let channels = s.channels.clone()
+    for c in channels {
+        if c.kind == .Messages || c.kind == .MessagesDelta { continue }
+        let values: Vec<std.json.Value> = []
+        for w in writes {
+            for entry in w.values { if entry.0 == c.key { values.push(entry.1.clone()) } }
+        }
+        if values.len() == 0 {
+            if c.kind == .Ephemeral { let _ = s.values.remove(c.key) }
+            continue
+        }
+        if c.kind == .Fold {
+            fold(mut s, c.key, values)?
+            continue
+        }
+        if values.len() > 1 {
+            fail match c.kind {
+                .Ephemeral => deepagents.py.Raise.of("InvalidUpdateError",
+                    "At key '${c.key}': EphemeralValue(guard=True) can receive only one value per step. Use guard=False if you want to store any one of multiple values."),
+                .Untracked => deepagents.py.Raise.of("InvalidUpdateError",
+                    "At key '${c.key}': UntrackedValue(guard=True) can receive only one value per step. Use guard=False if you want to store any one of multiple values."),
+                _ => concurrent_error("At key '${c.key}': Can receive only one value per step. Use an Annotated key to handle multiple values."),
+            }
+        }
+        s.values.insert(c.key.clone(), values[0].clone())
+    }
+    let kind: ChannelKind = .Messages
+    for c in channels { if c.kind == .MessagesDelta { kind = .MessagesDelta } }
+    apply_messages(mut s, kind, move writes)?
+}

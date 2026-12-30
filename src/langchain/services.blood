@@ -1,0 +1,155 @@
+/// What an agent run is made of. Each part is a service, so a model, a tool, a middleware or a store can be written
+/// in Blood, scripted in a test, or answered by an RPC client.
+namespace deepagents.langchain
+
+/// A tool as the model sees it.
+pub struct ToolSpec {
+    pub name: str
+    pub description: str = ""
+    /// The JSON the model API is given for this tool.
+    pub definition: str = ""
+    /// The run ends after this tool, with its result as the last message.
+    pub return_direct: bool = false
+    /// Run by the model provider, never here.
+    pub hosted: bool = false
+    /// May run at the same time as other calls of the same turn.
+    pub concurrent: bool = true
+    /// For whoever made the tool. The runtime only carries it.
+    pub tag: std.json.Value = .Null
+}
+
+/// LangChain's `ModelRequest`: what `wrap_model_call` sees and may change.
+pub struct ChatRequest {
+    /// For whoever answers `ChatModel`: a name, or a reference to a client. The runtime only carries it.
+    pub model: std.json.Value
+    pub system: Option<Message> = .None
+    pub messages: Vec<Message> = []
+    pub tools: Vec<ToolSpec> = []
+    pub tool_choice: std.json.Value = .Null
+    pub settings: std.json.Value = .Null
+    /// Whether the caller wants chunks as they arrive.
+    pub stream: bool = false
+    /// Which conversation this call belongs to: empty for the main agent, the launching tool call's id for a subagent.
+    pub lane: str = ""
+}
+
+/// `langgraph.types.Command`.
+pub struct Command {
+    pub update: Update = Update.none()
+    pub goto: std.json.Value = .Null
+    pub resume: std.json.Value = .Null
+    pub graph: Option<str> = .None
+    pub tag: std.json.Value = .Null
+}
+
+pub struct ChatResponse {
+    pub messages: Vec<Message>
+    /// State changes a middleware adds to the model's own.
+    pub commands: Vec<Command> = []
+}
+
+pub struct ToolRequest {
+    pub call: ToolCall
+    /// `.None` when no tool has the name the model asked for.
+    pub tool: Option<ToolSpec>
+}
+
+/// What a tool gave back.
+pub enum ToolReply {
+    Message { message: Message }
+    Command { command: Command }
+    Many { replies: Vec<ToolReply> }
+    /// Something a tool may not return, by its type name.
+    Unexpected { type_name: str }
+}
+
+/// LangChain's chat model: messages in, one AI message out. A provider adapter is a layer of this service, on top of
+/// the HTTP client in `deepagents.model`.
+pub shareable service ChatModel {
+    /// With `request.stream`, `on_chunk` runs for each piece in langchain-core's `AIMessageChunk` JSON form, and the
+    /// result is still the whole message. `on_chunk` returning false stops the reply.
+    fn invoke(request: ChatRequest, on_chunk: std.json.Value -> bool) -> Message fails { deepagents.py.Raise }
+}
+
+/// Runs the tools an agent was given. A failure of kind `ValidationError` means the model sent bad arguments, and
+/// the model is told. Any other failure ends the run.
+pub shareable service Tools {
+    fn call(request: ToolRequest, state: State) -> ToolReply fails { deepagents.py.Raise }
+}
+
+/// The hooks of LangChain's `AgentMiddleware`. `name` picks the middleware, so one layer can stand for several and
+/// layers for single ones stack: a layer answers for its own name and passes everything else on.
+///
+///     layer Middleware.Greeter: Middleware needs { Middleware } {
+///         fn before_model(name: str, state: State) -> Option<Update> fails { Raise } {
+///             if name != "Greeter" { return Middleware.before_model(name, state)? }
+///             ...
+///         }
+///         ..
+///     }
+///
+/// A hook only runs if the middleware's `MiddlewareSpec` lists it.
+pub shareable service Middleware {
+    fn before_agent(name: str, state: State) -> Option<Update> fails { deepagents.py.Raise } { .None }
+    fn before_model(name: str, state: State) -> Option<Update> fails { deepagents.py.Raise } { .None }
+    fn after_model(name: str, state: State) -> Option<Update> fails { deepagents.py.Raise } { .None }
+    fn after_agent(name: str, state: State) -> Option<Update> fails { deepagents.py.Raise } { .None }
+    /// `next` runs the middleware inside this one, and in the end the model. Call it again to retry.
+    fn wrap_model_call(name: str, request: ChatRequest, state: State, next: ChatRequest -> Result<ChatResponse, deepagents.py.Raise>)
+        -> ChatResponse fails { deepagents.py.Raise } {
+        next(request)?
+    }
+    fn wrap_tool_call(name: str, request: ToolRequest, state: State, next: ToolRequest -> Result<ToolReply, deepagents.py.Raise>)
+        -> ToolReply fails { deepagents.py.Raise } {
+        next(request)?
+    }
+    /// The reducer of a `.Fold` channel: the value after one more write. `old` is `.None` before the first.
+    fn reduce(channel: str, old: Option<std.json.Value>, write: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.of("InvalidUpdateError", "no reducer for state key '$channel'")
+    }
+}
+
+/// No middleware: the base the others stack on.
+pub layer Middleware.None: Middleware {}
+
+@derive(Copy, Eq, Show)
+pub enum Hook { BeforeAgent, BeforeModel, AfterModel, AfterAgent, WrapModelCall, WrapToolCall }
+
+/// What a middleware adds to an agent.
+pub struct MiddlewareSpec {
+    /// Unique in an agent.
+    pub name: str
+    pub hooks: Vec<Hook> = []
+    /// The node hooks whose `jump_to` counts.
+    pub jumps: Vec<Hook> = []
+    pub tools: Vec<ToolSpec> = []
+    pub channels: Vec<Channel> = []
+    pub tag: std.json.Value = .Null
+}
+
+pub fn MiddlewareSpec.has(m: MiddlewareSpec, hook: Hook) -> bool { m.hooks.contains(hook) }
+
+/// `langgraph.store.base.BaseStore`: values under a namespace and a key, shared between runs.
+pub struct StoreItem {
+    pub ns: Vec<str>
+    pub key: str
+    pub value: std.json.Value
+    pub created_at: str = ""
+    pub updated_at: str = ""
+    pub score: Option<f64> = .None
+}
+
+pub struct StoreSearch {
+    pub prefix: Vec<str>
+    pub query: Option<str> = .None
+    pub filter: std.json.Value = .Null
+    pub limit: u64 = 10
+    pub offset: u64 = 0
+}
+
+pub shareable service Store {
+    fn get(ns: Vec<str>, key: str) -> Option<StoreItem> fails { deepagents.py.Raise }
+    fn put(ns: Vec<str>, key: str, value: std.json.Value) fails { deepagents.py.Raise }
+    fn delete(ns: Vec<str>, key: str) fails { deepagents.py.Raise }
+    fn search(query: StoreSearch) -> Vec<StoreItem> fails { deepagents.py.Raise }
+}

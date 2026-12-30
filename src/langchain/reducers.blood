@@ -1,0 +1,111 @@
+/// `langgraph.graph.message.add_messages`, and the reducer upstream's `DeepAgentState` uses instead.
+namespace deepagents.langchain
+
+fn new_id() -> str needs { std.sys.Random } fails { deepagents.py.Raise } {
+    match try std.Uuid.v4() {
+        .Ok(id) => id.text(),
+        .Err(e) => fail deepagents.py.Raise.of("OSError", "no random bytes for a message id: $e"),
+    }
+}
+
+fn give_ids(mut messages: Vec<Message>) needs { std.sys.Random } fails { deepagents.py.Raise } {
+    for i in 0..messages.len() {
+        if messages[i].id.is_none() { messages[i].id = .Some(new_id()?) }
+    }
+}
+
+/// Where the last "remove everything" is, if there is one.
+fn last_remove_all(messages: Vec<Message>) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..messages.len() {
+        if messages[i].is_remove_all() { found = .Some(i) }
+    }
+    found
+}
+
+fn id_of(m: Message) -> str { m.id.clone() ?? "" }
+
+/// Merge `right` into `left` by message id: new ids append, known ones replace in place, and a `Remove` deletes.
+pub fn add_messages(move left: Vec<Message>, move right: Vec<Message>) -> Vec<Message>
+    needs { std.sys.Random } fails { deepagents.py.Raise } {
+    give_ids(mut left)?
+    give_ids(mut right)?
+    if last_remove_all(right) is .Some(at) {
+        left.clear()
+        // Upstream returns the rest as it is, so ids are neither merged nor checked after a clear.
+        let i: u64 = 0
+        for m in move right {
+            if i > at { left.push(move m) }
+            i += 1
+        }
+        return left
+    }
+    let index: Map<str, u64> = Map.new()
+    for i in 0..left.len() { index.insert(id_of(left[i]), i) }
+    let removed: Set<str> = Set.new()
+    for m in move right {
+        let id = id_of(m)
+        if index.lookup(id) is .Some(at) {
+            if m.kind == .Remove {
+                let _ = removed.insert(move id)
+            } else {
+                let _ = removed.remove(id)
+                left[at] = move m
+            }
+        } else {
+            if m.kind == .Remove {
+                fail deepagents.py.Raise.value_error("Attempting to delete a message with an ID that doesn't exist ('$id')")
+            }
+            index.insert(move id, left.len())
+            left.push(move m)
+        }
+    }
+    without(move left, removed)
+}
+
+fn without(move messages: Vec<Message>, removed: Set<str>) -> Vec<Message> {
+    if removed.len() == 0 { return messages }
+    let kept: Vec<Message> = []
+    for m in move messages {
+        if !removed.contains(id_of(m)) { kept.push(move m) }
+    }
+    kept
+}
+
+/// Upstream's `_messages_delta_reducer`: all writes of a step at once. Unlike `add_messages` it ignores a `Remove`
+/// for an unknown id, and a message written again after its removal moves to the end.
+pub fn merge_delta(move state: Vec<Message>, move writes: Vec<Message>) -> Vec<Message>
+    needs { std.sys.Random } fails { deepagents.py.Raise } {
+    give_ids(mut state)?
+    give_ids(mut writes)?
+    let from: u64 = 0
+    if last_remove_all(writes) is .Some(at) {
+        state.clear()
+        from = at + 1
+    }
+    let slots: Vec<Option<Message>> = []
+    let index: Map<str, u64> = Map.new()
+    for m in move state {
+        index.insert(id_of(m), slots.len())
+        slots.push(.Some(move m))
+    }
+    let i: u64 = 0
+    for m in move writes {
+        i += 1
+        if i <= from { continue }
+        let id = id_of(m)
+        if m.kind == .Remove {
+            if index.remove(id) is .Some(at) { slots[at] = .None }
+        } else if index.lookup(id) is .Some(at) {
+            slots[at] = .Some(move m)
+        } else {
+            index.insert(move id, slots.len())
+            slots.push(.Some(move m))
+        }
+    }
+    let out: Vec<Message> = []
+    for slot in move slots {
+        if move slot is .Some(m) { out.push(move m) }
+    }
+    out
+}
