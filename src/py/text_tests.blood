@@ -20,3 +20,10 @@ test "display and truthy follow str and bool" {
     for falsy in ["0", "0.0", "\"\"", "[]", "{}", "null", "false"] { assert !truthy(std.json.Value.parse(falsy)?) }
     for yes in ["-1", "\"0\"", "[0]", "{\"a\":0}"] { assert truthy(std.json.Value.parse(yes)?) }
 }
+
+test "a suffix may follow leading dots" {
+    assert path_suffix("/..png") == ".png" && path_suffix("...a.b") == ".b"
+    for none in ["/.png", "a.", "..", "a.b."] { assert path_suffix(none) == "" }
+}
+
+test "dumps escapes DEL" { assert dumps(.Str("\x7f")) == "\"\\u007f\"" }

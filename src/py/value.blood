@@ -148,7 +148,7 @@ fn dumps_text(s: str) -> str {
             let rest = u.to_u64() - 0x10000
             out.push_str("\\u${std.text.fmt_hex_u64(0xD800 + rest / 1024, 4)}\\u${std.text.fmt_hex_u64(0xDC00 + rest % 1024, 4)}")
         }
-        else if u < 32 || u >= 128 { out.push_str("\\u${std.text.fmt_hex_u64(u.to_u64(), 4)}") }
+        else if u < 32 || u >= 127 { out.push_str("\\u${std.text.fmt_hex_u64(u.to_u64(), 4)}") }
         else { out.push_char(c) }
     }
     out.push_str("\"")

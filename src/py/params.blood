@@ -17,7 +17,16 @@ pub fn Params.opt_uint(p: Params, key: str) -> Option<u64> {
     match opt_i64(p.value, key) { .Some(n) => .Some(std.num.max(n, 0).to_u64()), .None => .None }
 }
 
-pub fn Params.flag(p: Params, key: str) -> bool { bool_or(p.value, key, false) }
+/// An optional integer. Another type is refused, since a default in its place would change what was asked.
+pub fn Params.whole(p: Params, key: str) -> Option<i64> fails { Raise } {
+    let v = field(p.value, key)
+    if v.is_null() { return .None }
+    let .Some(n) = v.as_i64() else { fail Raise.type_error("$key must be an int, got ${v.encode()}") }
+    .Some(n)
+}
+
+/// `bool(params[key])`.
+pub fn Params.flag(p: Params, key: str) -> bool { truthy(field(p.value, key)) }
 
 pub fn Params.flag_or(p: Params, key: str, fallback: bool) -> bool { bool_or(p.value, key, fallback) }
 

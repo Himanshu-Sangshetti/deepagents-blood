@@ -185,14 +185,12 @@ pub fn path_name(p: str) -> str {
     if last == "/" || last == "//" { "" } else { last }
 }
 
-/// `PurePosixPath(p).suffix`.
+/// `PurePosixPath(p).suffix`, as Python 3.12 has it: `..png` has one, `.png` has none.
 pub fn path_suffix(p: str) -> str {
     let name = path_name(p)
     let dot: Option<u64> = try std.text.rfind(name, ".")
     match dot {
-        .Some(i) if i > 0 && i + 1 < name.len() => {
-            if lstrip(cut(name, 0, i), '.') == "" { "" } else { cut(name, i, name.len()) }
-        },
+        .Some(i) if i > 0 && i + 1 < name.len() => cut(name, i, name.len()),
         _ => "",
     }
 }
