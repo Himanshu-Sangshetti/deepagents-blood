@@ -6,6 +6,7 @@ This is a test harness, not a product: it lets upstream's Python tests run unmod
 from deepagents import _stubs
 
 _stubs.install()
+from deepagents.middleware.filesystem import FilesystemPermission, FsToolName
 from deepagents.profiles import GeneralPurposeSubagentProfile, HarnessProfile, HarnessProfileConfig, register_harness_profile
 
 __getattr__ = _stubs.attribute(__name__, {"__version__": "_version.__version__"})
