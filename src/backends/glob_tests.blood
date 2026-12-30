@@ -49,6 +49,29 @@ test "an escaped slash separates segments like a plain one" {
     assert !hit("a/\\/b", "a/b")?
 }
 
+test "brackets are read in the order wcmatch reads them" {
+    // A `-` cannot start a range to a class, so it is a plain character and the class still counts.
+    assert hit("[_-[:alpha:]]", "b")? && hit("[_-[:alpha:]]", "-")?
+    // A backwards range is dropped, which leaves the `^` first, where it negates.
+    assert hit("[b-a^x]", "é")? && !hit("[b-a^x]", "x")?
+    assert !hit("[b-a]", "a")? && hit("[!b-a]", "a")?
+    // The end of a range cannot start another one.
+    assert hit("[a-c-e]", "-")? && !hit("[a-c-e]", "d")?
+    // A bracket that fails is literal up to where it failed, class names included.
+    assert hit("[[:alpha:]/x", "[[:alpha:]/x")?
+}
+
+test "a bracket that wcmatch turns into a broken expression is refused" {
+    let cases: Vec<(str, str)> = [
+        ("[a-[:alpha:][:alpha:]]", "bad escape \\A"),
+        ("[a-[:alpha:]-[:digit:]]", "bad character range \\\\-0"),
+    ]
+    for (pattern, why) in cases {
+        let .Err(e) = try hit(pattern, "a") else { assert false; return }
+        assert e.message == "Invalid glob pattern ${deepagents.py.repr(pattern)}: $why"
+    }
+}
+
 test "long patterns match without deep recursion" {
     let n: u64 = 100000
     assert hit("a".repeat(n), "a".repeat(n))?

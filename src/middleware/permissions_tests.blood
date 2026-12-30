@@ -118,6 +118,12 @@ test "only a target the backend calls a file escapes the recursive delete check"
     provide { deepagents.backends.BackendProtocol.Bare } { assert may_have_descendants("/w/f")? }
 }
 
+test "a bracket that names a class or a backwards range still denies" {
+    for (pattern, path) in [("/data/[0-9_-[:alpha:]]*/**", "/data/bob/key"), ("/[b-a^x]*", "/secret"), ("/[z-a^.]*/**", "/secret/key")] {
+        assert decision([rule(.Deny, pattern)], "read", path)? == .Deny
+    }
+}
+
 test "a path the system refuses to examine cannot be resolved" {
     let long = "/${"n".repeat(300)}"
     for virtual in ["true", "false"] {

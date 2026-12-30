@@ -1,0 +1,214 @@
+/// Bracket expressions, read as wcmatch 13 reads them: `[...]` becomes pieces of a Python character class, and the
+/// class then decides what matches. Both steps are kept, since a step can change what the next one sees: dropping a
+/// backwards range may leave a `^` in front, where it negates.
+namespace deepagents.backends
+
+@derive(Copy) struct Range { lo: u32, hi: u32 }
+
+struct CharSet { negated: bool, ranges: Vec<Range> }
+
+fn CharSet.has(set: CharSet, c: u32) -> bool {
+    for r in set.ranges {
+        if c >= r.lo && c <= r.hi { return !set.negated }
+    }
+    set.negated
+}
+
+/// A POSIX class as wcmatch writes it inside a character class.
+fn posix_class(name: str) -> Option<str> {
+    match name {
+        "alnum" => .Some("0-9A-Za-z"),
+        "alpha" => .Some("A-Za-z"),
+        "ascii" => .Some("\0-\x7f"),
+        "blank" => .Some("\t "),
+        "cntrl" => .Some("\0-\x1f\x7f"),
+        "digit" => .Some("0-9"),
+        "graph" => .Some("!-\\~"),
+        "lower" => .Some("a-z"),
+        "print" => .Some(" -\\~"),
+        "punct" => .Some("!-/:-@\\[-`{-\\~"),
+        "space" => .Some("\t-\r "),
+        "upper" => .Some("A-Z"),
+        "word" => .Some("0-9A-Z_a-z"),
+        "xdigit" => .Some("0-9A-Fa-f"),
+        _ => .None,
+    }
+}
+
+/// `[:name:]` at `at`: its class and the index after it.
+fn posix_at(p: Vec<u32>, at: u64) -> Option<(Vec<u32>, u64)> {
+    if at + 1 >= p.len() || p[at] != BRACKET || p[at + 1] != 58 { return .None }
+    let name = ""
+    let i = at + 2
+    while i < p.len() && p[i] >= 97 && p[i] <= 122 && name.len() < 6 {
+        name = "$name${deepagents.py.ascii(p[i].to_u8())}"
+        i += 1
+    }
+    if i + 1 >= p.len() || p[i] != 58 || p[i + 1] != BRACKET_END { return .None }
+    match posix_class(name) {
+        .Some(class) => .Some((code_points(class), i + 2)),
+        .None => .None,
+    }
+}
+
+/// `re.escape(c)`.
+fn escaped(c: u32) -> Vec<u32> {
+    let word = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || c == 95 || (c >= 97 && c <= 122)
+    if word || c >= 128 { [c] } else { [BACKSLASH, c] }
+}
+
+/// The character a piece stands for when it is the end of a range.
+fn piece_char(piece: Vec<u32>) -> u32 { if piece.len() > 1 { piece[1] } else { piece[0] } }
+
+/// Ends the range that the last two pieces began, or drops them when it runs backwards.
+fn end_range(mut pieces: Vec<Vec<u32>>, last: Vec<u32>) fails { deepagents.py.Raise } {
+    let n = pieces.len()
+    if n < 2 { fail deepagents.py.Raise.of("IndexError", "list index out of range") }
+    if piece_char(last) < piece_char(pieces[n - 2]) { pieces.truncate(n - 2) } else { pieces.push(last.clone()) }
+}
+
+enum Bracket {
+    /// The character class, as Python would read it, and the index after the `]`.
+    Closed(Vec<u32>, u64),
+    /// Not a bracket expression after all; reading stopped at this index.
+    Open(u64),
+}
+
+/// wcmatch's `_sequence` for the `[` at `at`, decision by decision.
+fn read_bracket(p: Vec<u32>, at: u64) -> Bracket fails { deepagents.py.Raise } {
+    let pieces: Vec<Vec<u32>> = [[BRACKET]]
+    let i = at + 1
+    if i < p.len() && (p[i] == 33 || p[i] == CARET) {
+        pieces.push([CARET])
+        i += 1
+    }
+    let first = true
+    let after_class = false
+    // Where a range may end, and up to where a `-` cannot begin another. Upstream leaves `range_end` set after a class.
+    let range_end: u64 = 0
+    let no_range: u64 = 0
+    while true {
+        if i >= p.len() { return .Open(i) }
+        let c = p[i]
+        i += 1
+        let opening = first
+        first = false
+        if opening && c == BRACKET {
+            match posix_at(p, i - 1) {
+                .Some(class) => {
+                    pieces.push(class.0.clone())
+                    i = class.1
+                    after_class = true
+                },
+                .None => pieces.push(escaped(c)),
+            }
+            continue
+        }
+        if opening && (c == HYPHEN || c == BRACKET_END) {
+            pieces.push(escaped(c))
+            continue
+        }
+        if c == BRACKET_END { break }
+        let ends_range = range_end > 0 && i - 1 >= range_end
+        if c == HYPHEN {
+            if after_class {
+                pieces.push(escaped(c))
+                after_class = false
+            } else if i - 1 > no_range {
+                pieces.push([c])
+                no_range = i + 1
+                range_end = i
+            } else if ends_range {
+                end_range(mut pieces, escaped(c))?
+                range_end = 0
+            } else {
+                pieces.push(escaped(c))
+            }
+            continue
+        }
+        after_class = false
+        if c == BRACKET && posix_at(p, i - 1) is .Some(class) {
+            // A class cannot end a range, so upstream escapes the piece before it, which it takes to be the `-`.
+            if range_end > 0 && class.1 - 1 >= range_end && pieces.len() > 0 {
+                let last = pieces.len() - 1
+                let piece: Vec<u32> = [BACKSLASH]
+                for u in pieces[last] { piece.push(u) }
+                pieces[last] = move piece
+            }
+            pieces.push(class.0.clone())
+            i = class.1
+            after_class = true
+            continue
+        }
+        if c == SLASH { return .Open(i) }
+        let piece: Vec<u32> = [c]
+        if c == BACKSLASH {
+            if i >= p.len() { return .Open(i) }
+            i += 1
+            if p[i - 1] == SLASH { return .Open(i) }
+            piece = escaped(p[i - 1])
+        } else if c == 38 || c == 124 || c == 126 {
+            piece = [BACKSLASH, c]
+        }
+        if range_end > 0 && i - 1 >= range_end {
+            end_range(mut pieces, piece)?
+            range_end = 0
+        } else {
+            pieces.push(move piece)
+        }
+    }
+    let class: Vec<u32> = []
+    for piece in pieces { for u in piece { class.push(u) } }
+    class.push(BRACKET_END)
+    .Closed(move class, i)
+}
+
+fn regex_error(message: str) -> deepagents.py.Raise { deepagents.py.Raise.of("error", message) }
+
+/// One character of a class, and the index after it.
+fn class_char(class: Vec<u32>, at: u64) -> (u32, u64) fails { deepagents.py.Raise } {
+    if class[at] != BACKSLASH { return (class[at], at + 1) }
+    let c = class[at + 1]
+    // The only letters and digits that follow a backslash are the first of a POSIX class: `A`, `a` and `0`.
+    if c == 65 { fail regex_error("bad escape \\A") }
+    (if c == 97 { 7 } else if c == 48 { 0 } else { c }, at + 2)
+}
+
+fn text_of(codes: Vec<u32>, from: u64, to: u64) -> str {
+    let out = std.text.Builder.with_capacity(to - from)
+    for i in from..to {
+        if std.text.Char.check(codes[i]) is .Some(c) { out.push_char(c) }
+    }
+    out.finish()
+}
+
+/// What a character class from `read_bracket` matches, by the rules of Python's `re`. Fails `error`, as `re` does.
+fn read_class(class: Vec<u32>) -> CharSet fails { deepagents.py.Raise } {
+    // `[b-\a-A]` loses its opening bracket upstream, and what is left is an arbitrary regular expression.
+    if class[0] != BRACKET { fail deepagents.py.Raise.not_ported("a bracket pattern with a backwards range after a backwards range") }
+    let end = class.len() - 1
+    let i: u64 = 1
+    let negated = class[i] == CARET
+    if negated { i += 1 }
+    let ranges: Vec<Range> = []
+    while i < end {
+        let (lo, after) = class_char(class, i)?
+        if class[after] != HYPHEN {
+            ranges.push(Range { lo: lo, hi: lo })
+            i = after
+            continue
+        }
+        if after + 1 == end {
+            ranges.push(Range { lo: lo, hi: lo })
+            ranges.push(Range { lo: HYPHEN, hi: HYPHEN })
+            break
+        }
+        let (hi, next) = class_char(class, after + 1)?
+        if hi < lo {
+            fail regex_error("bad character range ${text_of(class, i, after)}-${text_of(class, after + 1, next)}")
+        }
+        ranges.push(Range { lo: lo, hi: hi })
+        i = next
+    }
+    CharSet { negated: negated, ranges: move ranges }
+}

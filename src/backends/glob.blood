@@ -4,10 +4,6 @@
 /// to the search root. A segment must name a leading dot to match it.
 namespace deepagents.backends
 
-@derive(Copy) struct Range { lo: u32, hi: u32 }
-
-fn Range.of(lo: u32, hi: u32) -> Range { Range { lo: lo, hi: hi } }
-
 /// What a wildcard at the start of a segment must not match.
 @derive(Copy)
 enum Guard {
@@ -34,7 +30,7 @@ enum Token {
     Lit(u32),
     /// `?`
     Any { guard: Guard },
-    Set { guard: Guard, negated: bool, ranges: Vec<Range> },
+    Set { guard: Guard, set: CharSet },
     Star { guard: Guard },
     /// One or more `/`.
     Sep,
@@ -56,6 +52,8 @@ const BACKSLASH: u32 = 92
 const STAR: u32 = 42
 const BRACKET: u32 = 91
 const BRACKET_END: u32 = 93
+const CARET: u32 = 94
+const HYPHEN: u32 = 45
 
 fn code_points(s: str) -> Vec<u32> {
     let out: Vec<u32> = []
@@ -66,76 +64,6 @@ fn code_points(s: str) -> Vec<u32> {
     out
 }
 
-fn posix_class(name: str) -> Option<Vec<Range>> {
-    match name {
-        "alnum" => .Some([Range.of(48, 57), Range.of(65, 90), Range.of(97, 122)]),
-        "alpha" => .Some([Range.of(65, 90), Range.of(97, 122)]),
-        "ascii" => .Some([Range.of(0, 127)]),
-        "blank" => .Some([Range.of(9, 9), Range.of(32, 32)]),
-        "cntrl" => .Some([Range.of(0, 31), Range.of(127, 127)]),
-        "digit" => .Some([Range.of(48, 57)]),
-        "graph" => .Some([Range.of(33, 126)]),
-        "lower" => .Some([Range.of(97, 122)]),
-        "print" => .Some([Range.of(32, 126)]),
-        "punct" => .Some([Range.of(33, 47), Range.of(58, 64), Range.of(91, 96), Range.of(123, 126)]),
-        "space" => .Some([Range.of(9, 13), Range.of(32, 32)]),
-        "upper" => .Some([Range.of(65, 90)]),
-        "word" => .Some([Range.of(48, 57), Range.of(65, 90), Range.of(95, 95), Range.of(97, 122)]),
-        "xdigit" => .Some([Range.of(48, 57), Range.of(65, 70), Range.of(97, 102)]),
-        _ => .None,
-    }
-}
-
-/// `[:name:]` at `at`: its ranges and the index after it.
-fn posix_at(p: Vec<u32>, at: u64) -> Option<(Vec<Range>, u64)> {
-    if at + 1 >= p.len() || p[at] != BRACKET || p[at + 1] != 58 { return .None }
-    let name = ""
-    let i = at + 2
-    while i < p.len() && p[i] >= 97 && p[i] <= 122 {
-        name = "$name${deepagents.py.ascii(p[i].to_u8())}"
-        i += 1
-    }
-    if i + 1 >= p.len() || p[i] != 58 || p[i + 1] != BRACKET_END { return .None }
-    match posix_class(name) {
-        .Some(ranges) => .Some((move ranges, i + 2)),
-        .None => .None,
-    }
-}
-
-/// A bracket expression starting at `at`, or `.None` when it is unclosed or spans a `/`: then `[` is literal.
-fn parse_set(p: Vec<u32>, at: u64, guard: Guard) -> Option<(Token, u64)> {
-    let i = at + 1
-    let negated = i < p.len() && (p[i] == 33 || p[i] == 94)
-    if negated { i += 1 }
-    let ranges: Vec<Range> = []
-    let first = true
-    while i < p.len() {
-        if p[i] == BRACKET_END && !first {
-            return .Some((Token.Set { guard: guard, negated: negated, ranges: move ranges }, i + 1))
-        }
-        first = false
-        if posix_at(p, i) is .Some(class) {
-            for r in class.0 { ranges.push(Range { lo: r.lo, hi: r.hi }) }
-            i = class.1
-            continue
-        }
-        if p[i] == BACKSLASH { i += 1 }
-        if i >= p.len() || p[i] == SLASH { return .None }
-        let lo = p[i]
-        i += 1
-        if i + 1 < p.len() && p[i] == 45 && p[i + 1] != BRACKET_END {
-            i += 1
-            if p[i] == BACKSLASH { i += 1 }
-            if i >= p.len() || p[i] == SLASH { return .None }
-            if p[i] >= lo { ranges.push(Range { lo: lo, hi: p[i] }) }
-            i += 1
-        } else {
-            ranges.push(Range { lo: lo, hi: lo })
-        }
-    }
-    .None
-}
-
 /// The index after a slash at `at`, which may be escaped, and any plain ones that follow; `at` when there is none.
 fn after_slash(p: Vec<u32>, at: u64) -> u64 {
     let i = if at + 1 < p.len() && p[at] == BACKSLASH && p[at + 1] == SLASH { at + 1 } else { at }
@@ -143,7 +71,8 @@ fn after_slash(p: Vec<u32>, at: u64) -> u64 {
     i
 }
 
-fn tokenize(pattern: str, dots: bool) -> Vec<Token> {
+/// Fails when wcmatch does: on a bracket that makes a broken regular expression.
+fn tokenize(pattern: str, dots: bool) -> Vec<Token> fails { deepagents.py.Raise } {
     let p = code_points(pattern)
     // A final backslash escapes nothing and is dropped.
     let slashes: u64 = 0
@@ -153,6 +82,10 @@ fn tokenize(pattern: str, dots: bool) -> Vec<Token> {
     let i: u64 = 0
     let start = if dots { Guard.Traversal } else { Guard.Hidden }
     let guard = start
+    // A bracket that began before this index is known not to close.
+    let unclosed: u64 = 0
+    // wcmatch reads the whole pattern before `re` sees any of it.
+    let broken: Option<deepagents.py.Raise> = .None
     while i < p.len() {
         let c = p[i]
         if c == BACKSLASH {
@@ -189,29 +122,26 @@ fn tokenize(pattern: str, dots: bool) -> Vec<Token> {
             guard = Guard.None
             continue
         }
-        if c == BRACKET {
-            match parse_set(p, i, guard) {
-                .Some(set) => {
-                    i = set.1
-                    out.push(set.0.clone())
+        if c == BRACKET && i >= unclosed {
+            match read_bracket(p, i)? {
+                .Closed(class, after) => {
+                    match try read_class(class) {
+                        .Ok(set) => out.push(Token.Set { guard: guard, set: set.clone() }),
+                        .Err(e) => if broken.is_none() { broken = .Some(e.clone()) },
+                    }
+                    i = after
                     guard = Guard.None
                     continue
                 },
-                .None => (),
+                .Open(stopped) => { unclosed = stopped },
             }
         }
         out.push(if c == 63 { Token.Any { guard: guard } } else { Token.Lit(c) })
         guard = Guard.None
         i += 1
     }
+    if broken is .Some(e) { fail e.clone() }
     out
-}
-
-fn set_has(ranges: Vec<Range>, c: u32) -> bool {
-    for r in ranges {
-        if c >= r.lo && c <= r.hi { return true }
-    }
-    false
 }
 
 /// The positions a step can reach, in order and without repeats.
@@ -244,7 +174,7 @@ fn step(token: Token, text: Vec<u32>, from: Vec<u64>) -> Vec<u64> {
         match token {
             .Lit(c) => if si < n && text[si] == c { out.add(si + 1, si + 1) },
             .Any { guard } => if si < n && text[si] != SLASH && !guard.blocks(text, si) { out.add(si + 1, si + 1) },
-            .Set { guard, negated, ranges } => if si < n && text[si] != SLASH && !guard.blocks(text, si) && set_has(ranges, text[si]) != negated {
+            .Set { guard, set } => if si < n && text[si] != SLASH && !guard.blocks(text, si) && set.has(text[si]) {
                 out.add(si + 1, si + 1)
             },
             .Star { guard } => {
@@ -294,7 +224,8 @@ fn invalid_glob(pattern: str, why: deepagents.py.Raise) -> deepagents.py.Raise {
     deepagents.py.Raise.of("InvalidGlobPatternError", "Invalid glob pattern ${deepagents.py.repr(pattern)}: ${why.message}")
 }
 
-/// Compile an include glob. Fails `InvalidGlobPatternError` on a `..` segment or too many brace alternatives.
+/// Compile an include glob. Fails `InvalidGlobPatternError` on a `..` segment, too many brace alternatives or a broken
+/// bracket.
 pub fn Glob.compile(pattern: str) -> Glob fails { deepagents.py.Raise } {
     if std.text.split(pattern.replace("\\", "/"), "/").contains("..") {
         fail deepagents.py.Raise.of("InvalidGlobPatternError", "Path traversal not allowed in glob pattern ${deepagents.py.repr(pattern)}")
@@ -305,7 +236,12 @@ pub fn Glob.compile(pattern: str) -> Glob fails { deepagents.py.Raise } {
         .Err(e) => if e.kind == "RecursionError" { Vec.filled(1, deepagents.py.lstrip(pattern, '/')) } else { fail invalid_glob(pattern, e) },
     }
     let alternatives: Vec<Vec<Token>> = []
-    for one in expanded { alternatives.push(tokenize(one, false)) }
+    for one in expanded {
+        match try tokenize(one, false) {
+            .Ok(tokens) => alternatives.push(tokens.clone()),
+            .Err(e) => fail invalid_glob(pattern, e),
+        }
+    }
     Glob { anchored: pattern.contains("/"), alternatives: move alternatives }
 }
 
@@ -322,7 +258,7 @@ fn permission_pattern(pattern: str) -> str {
 }
 
 /// Compile the pattern of a permission rule: it matches absolute paths, and wildcards match hidden names. Fails
-/// `ValueError` on too many brace alternatives.
+/// `ValueError` on too many brace alternatives, and `error` on a broken bracket, which upstream leaves to `re`.
 pub fn Glob.permission(pattern: str) -> Glob fails { deepagents.py.Raise } {
     let expanded = match try expand_braces(pattern) {
         .Ok(xs) => xs,
@@ -332,7 +268,7 @@ pub fn Glob.permission(pattern: str) -> Glob fails { deepagents.py.Raise } {
         },
     }
     let alternatives: Vec<Vec<Token>> = []
-    for one in expanded { alternatives.push(tokenize(permission_pattern(one), true)) }
+    for one in expanded { alternatives.push(tokenize(permission_pattern(one), true)?) }
     Glob { anchored: true, alternatives: move alternatives }
 }
 
