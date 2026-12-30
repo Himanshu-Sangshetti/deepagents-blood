@@ -28,7 +28,7 @@ fn run_command() -> u8 needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Std
     try { std.sys.Stdio.write_out("RESULT $out\n")?; 0 } catch { e => { std.sys.Stdio.eprintln("deepagents: $e"); 1 } }
 }
 
-fn rpc_command() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn rpc_command() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.sys.Stdio } {
     try { rpc.serve()?; 0 } catch {
         py.Raise { message, .. } => { std.sys.Stdio.eprintln("deepagents rpc: $message"); 1 },
     }
@@ -39,7 +39,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         "run" => provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), tls.Disabled, std.tasks.PoolTasks } {
             run_command()
         },
-        "rpc" => rpc_command(),
+        "rpc" => provide { std.sys.ProcSys, std.Log.Null } { rpc_command() },
         _ => {
             std.sys.Stdio.eprintln("usage: deepagents run | rpc")
             2

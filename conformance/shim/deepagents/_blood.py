@@ -43,6 +43,11 @@ def raises[E: type[Exception]](cls: E) -> E:
     return cls
 
 
+def text_encoding() -> str:
+    """The encoding text-mode `subprocess` pipes decode with, which tests patch. Blood decodes command output with it."""
+    return subprocess._text_encoding()  # noqa: SLF001
+
+
 def _close(process: subprocess.Popen[bytes]) -> None:
     with process:
         process.kill()
