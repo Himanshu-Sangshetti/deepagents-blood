@@ -31,8 +31,8 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 |---|---|---|---|
 | `backends/utils.py` | 1353 | ported | `src/backends`; the tests still failing need the state backend |
 | `backends/protocol.py` | 1080 | partial | glob and result types; not the default methods or error mapping |
-| `backends/filesystem.py` | 1752 | to do | next |
-| `backends/state.py` | 380 | to do | |
+| `backends/filesystem.py` | 1752 | to do | in progress on `cursor/filesystem-backend-f724` |
+| `backends/state.py` | 380 | to do | next |
 | `backends/store.py` | 744 | to do | |
 | `backends/composite.py` | 1024 | to do | |
 | `backends/local_shell.py`, `_posix_process.py` | 820 | to do | |
