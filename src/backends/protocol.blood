@@ -20,7 +20,7 @@ pub struct ReadResult {
 /// Where a read window sits in its file. `next_offset` is missing on the last page.
 @derive(Copy)
 pub struct Page {
-    pub total_lines: u64
+    pub total_lines: Option<u64>
     pub start_line: u64
     pub end_line: u64
     pub next_offset: Option<u64>

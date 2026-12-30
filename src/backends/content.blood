@@ -106,7 +106,7 @@ pub fn slice_read_response(f: FileData, offset: i64, limit: i64) -> ReadResult {
     let picked = std.text.Builder.new()
     for i in start..end { picked.push_str(lines[i]) }
     let page = Page {
-        total_lines: total, start_line: start + 1, end_line: end,
+        total_lines: .Some(total), start_line: start + 1, end_line: end,
         next_offset: if end < total { .Some(end) } else { .None },
     }
     read_ok(with_content(f, deepagents.py.universal_newlines(picked.finish())), .Some(page), false)

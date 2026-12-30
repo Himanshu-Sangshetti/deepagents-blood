@@ -40,7 +40,7 @@ pub fn ReadResult.to_value(r: ReadResult) -> std.json.Value {
     o.push("file_data", match r.file { .Some(f) => f.to_value(), .None => .Null })
     if r.no_lines_requested { o.push("no_lines_requested", .Bool(true)) }
     if r.page is .Some(p) {
-        o.push("total_lines", deepagents.py.uint(p.total_lines))
+        if p.total_lines is .Some(n) { o.push("total_lines", deepagents.py.uint(n)) }
         o.push("start_line", deepagents.py.uint(p.start_line))
         o.push("end_line", deepagents.py.uint(p.end_line))
         o.push("next_offset", match p.next_offset { .Some(n) => deepagents.py.uint(n), .None => .Null })
