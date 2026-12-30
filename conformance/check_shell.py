@@ -67,10 +67,56 @@ time.sleep(0.2)
 assert_stopped()
 """
 
+CANCELLED = """
+import asyncio, tempfile
+from deepagents.backends import local_shell
+
+# Cancelling must not need a file.
+tempfile.tempdir = "/nonexistent"
+
+async def main():
+    task = asyncio.create_task(backend.aexecute(LOOP, timeout=20))
+    while beats() < 10:
+        await asyncio.sleep(0.01)
+    started = time.monotonic()
+    for _ in range({cancels}):
+        task.cancel()
+        await asyncio.sleep(0)
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    else:
+        raise AssertionError("no CancelledError")
+    # The command is over when the await is, not some time later.
+    assert_stopped()
+    assert time.monotonic() - started < 1
+
+asyncio.run(main())
+assert not local_shell._BACKGROUND_WORKERS
+"""
+
+LATE_EVENT = """
+from deepagents.backends.local_shell import _CommandCancelled
+
+event = threading.Event()
+when_running(event.set)
+try:
+    backend._execute(LOOP, timeout=20, cancellation_event=event)
+except _CommandCancelled:
+    pass
+else:
+    raise AssertionError("the event was ignored")
+assert_stopped()
+"""
+
 SCENARIOS = {
     "SIGINT to the caller": INTERRUPTED.format(act="os.kill(os.getpid(), signal.SIGINT)"),
     "Ctrl-C to the caller's process group": INTERRUPTED.format(act="os.killpg(0, signal.SIGINT)"),
     **{f"{name} to the worker": KILLED_WORKER.format(name=name) for name in ("SIGINT", "SIGTERM", "SIGKILL")},
+    "one cancellation": CANCELLED.format(cancels=1),
+    "repeated cancellation": CANCELLED.format(cancels=3),
+    "an event set while the command runs": LATE_EVENT,
 }
 
 

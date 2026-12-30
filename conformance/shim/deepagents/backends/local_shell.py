@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
-import tempfile
 import threading
-import uuid
 from contextvars import copy_context
 from pathlib import Path
 from typing import Any
@@ -15,25 +14,35 @@ from deepagents import _blood, _stubs
 from deepagents.backends.filesystem import FilesystemBackend
 from deepagents.backends.protocol import ExecuteResponse, SandboxBackendProtocol
 
-_blood.raises(asyncio.CancelledError)  # type: ignore[arg-type]
+_blood.raises(asyncio.CancelledError)
+
+
+@_blood.raises
+class _CommandCancelled(BaseException):
+    """Signal cancellation without converting it into a command error response."""
+
 
 DEFAULT_EXECUTE_TIMEOUT = 120
 _ASYNC_CANCELLATION_GRACE_PERIOD = 1
 
 
-class _Cancellation(threading.Event):
-    """A cancellation event the Blood process can see: setting it creates a marker file Blood polls for."""
+_BACKGROUND_WORKERS: set[asyncio.Future[ExecuteResponse]] = set()
 
-    def __init__(self) -> None:
-        super().__init__()
-        self.marker = Path(tempfile.gettempdir()) / f"deepagents-cancel-{uuid.uuid4().hex}"
 
-    def set(self) -> None:
-        self.marker.touch()
-        super().set()
+async def _wait_for_worker_shutdown(worker: asyncio.Future[ExecuteResponse]) -> None:
+    """Wait up to the grace period, however often the caller is cancelled again."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _ASYNC_CANCELLATION_GRACE_PERIOD
+    while not worker.done() and (remaining := deadline - loop.time()) > 0:
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait({worker}, timeout=remaining)
 
-    def release(self) -> None:
-        self.marker.unlink(missing_ok=True)
+
+def _finished(worker: asyncio.Future[ExecuteResponse]) -> None:
+    """Let go of a worker whose caller was cancelled, and take its exception so asyncio does not report it."""
+    _BACKGROUND_WORKERS.discard(worker)
+    if not worker.cancelled():
+        worker.exception()
 
 
 class LocalShellBackend(FilesystemBackend, SandboxBackendProtocol):
@@ -80,15 +89,14 @@ class LocalShellBackend(FilesystemBackend, SandboxBackendProtocol):
             "id": self._sandbox_id,
         }
 
-    def _run(self, command: str, timeout: int | None, cancellation_event: threading.Event | None) -> ExecuteResponse:
-        marker = getattr(cancellation_event, "marker", None)
+    def _run(self, method: str, command: str, timeout: int | None, event: threading.Event | None) -> ExecuteResponse:
         reply = _blood.call(
-            "backends.local_shell.execute",
+            f"backends.local_shell.{method}",
+            host=_blood.Host({"cancelled": lambda _params, _next: event.is_set()}) if event else None,
+            cancellable=event is not None,
             backend=self._backend(),
             command=command if isinstance(command, str) else None,
             timeout=timeout,
-            cancelled=cancellation_event is not None and cancellation_event.is_set(),
-            cancel_marker=None if marker is None else str(marker),
             encoding=_blood.text_encoding(),
         )
         return ExecuteResponse(**reply)
@@ -97,13 +105,13 @@ class LocalShellBackend(FilesystemBackend, SandboxBackendProtocol):
         self, command: str, timeout: int | None, cancellation_event: threading.Event, execution_started: threading.Event
     ) -> ExecuteResponse:
         execution_started.set()
-        return self._run(command, timeout, cancellation_event)
+        return self._run("execute_in_thread", command, timeout, cancellation_event)
 
     async def aexecute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:  # noqa: ASYNC109
         if type(self).execute is not LocalShellBackend.execute:
             return await super().aexecute(command, timeout=timeout)
 
-        cancellation_event = _Cancellation()
+        cancellation_event = threading.Event()
         execution_started = threading.Event()
         worker = asyncio.get_running_loop().run_in_executor(
             None, copy_context().run, self._execute_in_thread, command, timeout, cancellation_event, execution_started
@@ -113,10 +121,11 @@ class LocalShellBackend(FilesystemBackend, SandboxBackendProtocol):
             return worker.result()
         except asyncio.CancelledError:
             cancellation_event.set()
-            worker.add_done_callback(lambda _: cancellation_event.release())
+            _BACKGROUND_WORKERS.add(worker)
+            worker.add_done_callback(_finished)
             if not execution_started.is_set():
                 worker.cancel()
-            await asyncio.wait({worker}, timeout=_ASYNC_CANCELLATION_GRACE_PERIOD)
+            await _wait_for_worker_shutdown(worker)
             raise
 
     def execute(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
@@ -125,7 +134,7 @@ class LocalShellBackend(FilesystemBackend, SandboxBackendProtocol):
     def _execute(
         self, command: str, *, timeout: int | None, cancellation_event: threading.Event | None = None
     ) -> ExecuteResponse:
-        return self._run(command, timeout, cancellation_event)
+        return self._run("execute", command, timeout, cancellation_event)
 
 
 __getattr__ = _stubs.attribute(__name__)

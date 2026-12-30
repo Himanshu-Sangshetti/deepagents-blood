@@ -42,16 +42,6 @@ pub layer ShellCancel.Scope: ShellCancel {
     fn requested() -> bool { std.tasks.scope_cancelled() }
 }
 
-/// Stop once a file appears at `path`: how a caller in another process cancels.
-pub layer ShellCancel.Marker(move path: str): ShellCancel needs { std.sys.Fs } {
-    fn requested() -> bool { std.tasks.scope_cancelled() || (std.sys.Fs.exists(path) ?? false) }
-}
-
-/// Cancelled before the command could start.
-pub layer ShellCancel.Requested: ShellCancel {
-    fn requested() -> bool { true }
-}
-
 /// What `LocalShell.new` accepts besides the files, with upstream's names and defaults.
 pub struct ShellOptions {
     /// Seconds a command may run unless `execute` says otherwise.
@@ -118,7 +108,8 @@ fn failure(output: str) -> ExecuteResponse {
     ExecuteResponse { output: output.clone(), exit_code: .Some(1), truncated: false }
 }
 
-fn cancelled() -> deepagents.py.Raise { deepagents.py.Raise.of("CancelledError", "") }
+/// What a cancelled command fails with until its caller is known. Python raises it past `except Exception`.
+const COMMAND_CANCELLED: str = "_CommandCancelled"
 
 /// Run `command` with `/bin/sh -c` in the root, in a new session, with stdin closed and only `env` set.
 ///
@@ -129,7 +120,19 @@ pub fn LocalShell.execute(b: LocalShell, command: str, timeout: Option<Seconds> 
     needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.Log, ShellCancel }
     fails { deepagents.py.Raise }
 {
-    if ShellCancel.requested() { fail cancelled() }
+    let cancelled = deepagents.py.Raise.of("CancelledError", "")
+    if ShellCancel.requested() { fail cancelled }
+    match try b.run(command, timeout) {
+        .Ok(response) => response,
+        .Err(e) => fail if e.kind == COMMAND_CANCELLED { cancelled } else { e },
+    }
+}
+
+/// `execute` as upstream's `_execute`, which starts the command before it first asks whether it is cancelled.
+fn LocalShell.run(b: LocalShell, command: str, timeout: Option<Seconds>) -> ExecuteResponse
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.Log, ShellCancel }
+    fails { deepagents.py.Raise }
+{
     if command == "" { return failure("Error: Command must be a non-empty string.") }
     let seconds = timeout ?? b.timeout
     seconds.check()?
@@ -288,7 +291,7 @@ fn LocalShell.collect(b: LocalShell, move reader: PosixProcessReader, seconds: S
         .Cancelled => {
             let _ = kill_and_reap(mut reader, false)
             let _ = reader.close()
-            fail cancelled()
+            fail deepagents.py.Raise.of(COMMAND_CANCELLED, "")
         },
         .Broken(error) => {
             let _ = kill_and_reap(mut reader, false)

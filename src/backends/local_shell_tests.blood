@@ -1,6 +1,16 @@
 /// What upstream checks by patching `subprocess`, `os.killpg` and its pipe reader, checked here with real commands.
 namespace deepagents.backends
 
+/// Stop once a file appears at `path`: how a caller in another process cancels.
+pub layer ShellCancel.Marker(move path: str): ShellCancel needs { std.sys.Fs } {
+    fn requested() -> bool { std.tasks.scope_cancelled() || (std.sys.Fs.exists(path) ?? false) }
+}
+
+/// Cancelled before the command could start.
+pub layer ShellCancel.Requested: ShellCancel {
+    fn requested() -> bool { true }
+}
+
 fn shell_at(root: str, options: ShellOptions) -> LocalShell needs { std.sys.Env, std.sys.Random } fails { deepagents.py.Raise } {
     let disk = Disk {
         root: root.clone(), virtual: true, max_file_size: 10 << 20, max_video_bytes: 1 << 20, ripgrep: .None,
@@ -298,6 +308,11 @@ test "cancellation stops the command and its descendants" {
             }
             assert early is .Err(e) && e.kind == "CancelledError"
             assert !std.sys.Fs.exists("$dir/ran")?
+            // Upstream's `_execute` starts the command first and has its own name for the failure.
+            let late: Result<ExecuteResponse, deepagents.py.Raise> = provide { ShellCancel.Requested } { try b.run("sleep 30", .None) }
+            assert late is .Err(e) && e.kind == "_CommandCancelled"
+            let empty = provide { ShellCancel.Requested } { b.run("", .None)? }
+            assert empty.exit_code == .Some(1)
         })?
     }
 }

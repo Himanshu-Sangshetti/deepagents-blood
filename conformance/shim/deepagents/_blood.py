@@ -29,7 +29,7 @@ class NotPortedError(NotImplementedError):
 
 _idle: queue.SimpleQueue[subprocess.Popen[bytes]] = queue.SimpleQueue()
 _calls = 0
-_exceptions: dict[str, type[Exception]] = {"NotPortedError": NotPortedError}
+_exceptions: dict[str, type[BaseException]] = {"NotPortedError": NotPortedError}
 
 
 def calls() -> int:
@@ -37,7 +37,7 @@ def calls() -> int:
     return _calls
 
 
-def raises[E: type[Exception]](cls: E) -> E:
+def raises[E: type[BaseException]](cls: E) -> E:
     """Let Blood raise `cls` by name."""
     _exceptions[cls.__name__] = cls
     return cls

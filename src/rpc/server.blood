@@ -7,7 +7,7 @@
 /// works on a request it may call back into the client; see `host.blood`.
 namespace deepagents.rpc
 
-fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log } fails { deepagents.py.Raise } {
+fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Host, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log } fails { deepagents.py.Raise } {
     let p = deepagents.py.Params.of(params)
     let utils: Option<str> = try std.text.strip_prefix(method, "backends.utils.")
     if utils is .Some(name) { return deepagents.backends.utils_rpc(name, p)? }
@@ -26,7 +26,7 @@ fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { std.s
     fail deepagents.py.Raise.not_ported(method)
 }
 
-fn answer(line: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log } {
+fn answer(line: str) -> str needs { Host, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log } {
     let request = match try std.json.Value.parse(line) {
         .Ok(v) => v,
         .Err(e) => return outcome_frame(.Err(broken("bad request: $e"))),
@@ -34,7 +34,7 @@ fn answer(line: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.
     outcome_frame(try dispatch(deepagents.py.str_or(request, "method", ""), deepagents.py.field(request, "params")))
 }
 
-fn serve_lines() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, Pipe } fails { deepagents.py.Raise } {
+fn serve_lines() needs { Host, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, Pipe } fails { deepagents.py.Raise } {
     while true {
         match Pipe.read()? {
             .Some(line) => Pipe.write(answer(line))?,

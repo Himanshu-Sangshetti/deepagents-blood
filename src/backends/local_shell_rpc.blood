@@ -82,31 +82,41 @@ fn new_rpc(p: deepagents.py.Params) -> std.json.Value needs { std.sys.Env, std.s
     shell_value(LocalShell.new(disk_param(p)?, options)?)
 }
 
-fn execute_rpc(p: deepagents.py.Params) -> std.json.Value
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.Log }
+/// Ask the client, which holds the event a caller cancels with. A client that cannot answer has gone.
+layer ShellCancel.Client: ShellCancel needs { deepagents.rpc.Host } {
+    fn requested() -> bool {
+        match try deepagents.rpc.Host.call("cancelled", .Null) { .Ok(v) => v.as_bool() ?? true, .Err(_) => true }
+    }
+}
+
+/// Nobody can cancel but by ending this process, which the command's guard sees.
+layer ShellCancel.Never: ShellCancel {
+    fn requested() -> bool { false }
+}
+
+fn execute_rpc(p: deepagents.py.Params, in_thread: bool) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.Log, ShellCancel }
     fails { deepagents.py.Raise }
 {
     let shell = shell_param(p.raw("backend"), p.text_or("encoding", "utf-8"))?
     // Anything but text is refused like an empty command.
     let command = p.raw("command").as_str() ?? ""
     let timeout = seconds_param(p.raw("timeout"))?
-    let response = if p.flag("cancelled") {
-        provide { ShellCancel.Requested } { shell.execute(command, timeout)? }
-    } else if p.opt_text("cancel_marker") is .Some(marker) {
-        provide { ShellCancel.Marker(marker) } { shell.execute(command, timeout)? }
-    } else {
-        provide { ShellCancel.Scope } { shell.execute(command, timeout)? }
-    }
+    let response = if in_thread { shell.execute(command, timeout)? } else { shell.run(command, timeout)? }
     response.to_value()
 }
 
 pub fn local_shell_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
-    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log }
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, deepagents.rpc.Host }
     fails { deepagents.py.Raise }
 {
     match name {
         "new" => new_rpc(p)?,
-        "execute" => execute_rpc(p)?,
+        "execute" | "execute_in_thread" => if p.flag("cancellable") {
+            provide { ShellCancel.Client } { execute_rpc(p, name == "execute_in_thread")? }
+        } else {
+            provide { ShellCancel.Never } { execute_rpc(p, name == "execute_in_thread")? }
+        },
         _ => fail deepagents.py.Raise.not_ported("backends.local_shell.$name"),
     }
 }
