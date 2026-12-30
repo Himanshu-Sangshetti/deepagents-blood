@@ -30,20 +30,20 @@ pub layer deepagents.langchain.ChatModel.Host: deepagents.langchain.ChatModel ne
 fn tool_params(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State) -> std.json.Value {
     let o = std.json.object()
     o.push("request", request.to_value())
+    o.push("fill", deepagents.langchain.params_value(request.fill))
     o.push("state", state.to_value())
     o.finish()
 }
 
 /// LangGraph's `ToolInvocationError` text: the errors of the arguments the model wrote, without the ones the runtime
 /// fills in.
-fn invalid_arguments(reply: std.json.Value) -> str {
-    let injected = deepagents.py.str_list(reply, "injected")
+fn invalid_arguments(reply: std.json.Value, fill: Vec<deepagents.langchain.HiddenParam>) -> str {
     let lines: Vec<str> = []
     let errors = deepagents.py.field(reply, "invalid")
     for i in 0..errors.len() {
         let .Some(e) = errors.at_view(i) else { continue }
         let loc = deepagents.py.str_list(e, "loc")
-        if loc.len() == 0 || injected.contains(loc[0]) { continue }
+        if loc.len() == 0 || fill.any({ p => p.name == loc[0] }) { continue }
         lines.push("${std.text.join(loc, ".")}: ${deepagents.py.str_or(e, "msg", "Unknown error")}")
     }
     std.text.join(lines, "\n")
@@ -53,7 +53,7 @@ pub layer deepagents.langchain.Tools.Host: deepagents.langchain.Tools needs { Ho
     fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
         -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
         let reply = Host.call("tool.invoke", tool_params(request, state))?
-        if reply.get_view("invalid").is_some() { fail deepagents.py.Raise.of("ValidationError", invalid_arguments(reply)) }
+        if reply.get_view("invalid").is_some() { fail deepagents.py.Raise.of("ValidationError", invalid_arguments(reply, request.fill)) }
         deepagents.langchain.ToolReply.from_value(reply)?
     }
 }
@@ -71,7 +71,7 @@ pub fn Hosted.of(agent: deepagents.langchain.Agent) -> Hosted {
         if !m.tag.is_null() { h.middleware.insert(m.name.clone(), m.tag.clone()) }
     }
     for c in agent.channels {
-        if c.kind == .Fold && !c.tag.is_null() { h.reducers.insert(c.key.clone(), c.tag.clone()) }
+        if (c.kind == .Fold || c.kind == .Delta) && !c.tag.is_null() { h.reducers.insert(c.key.clone(), c.tag.clone()) }
     }
     h
 }
@@ -83,8 +83,14 @@ fn hook_params(tag: std.json.Value, state: deepagents.langchain.State) -> std.js
     o.finish()
 }
 
+/// What a hook returned: nothing, an update, or a list of `Command`s.
 fn update_of(v: std.json.Value) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
     if v.is_null() { return .None }
+    if v is .List(commands) {
+        if commands.len() != 1 { fail deepagents.py.Raise.not_ported("a hook's list of Commands") }
+        let command = deepagents.langchain.Command.from_value(commands[0])?
+        return deepagents.langchain.updates([move command], "hook")?.get_cloned(0)
+    }
     .Some(deepagents.langchain.Update.from_value(v)?)
 }
 

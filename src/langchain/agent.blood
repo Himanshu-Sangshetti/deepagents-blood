@@ -19,6 +19,8 @@ pub struct Agent {
     pub channels: Vec<Channel> = []
     /// LangGraph counts every node as a step.
     pub recursion_limit: u64 = 10_000
+    /// Whether there is a store for the tools that ask for one.
+    pub has_store: bool = false
 }
 
 /// Options of one run.
@@ -26,6 +28,8 @@ pub struct Run {
     /// See `ChatRequest.lane`.
     pub lane: str = ""
     pub stream: bool = false
+    /// Whether the caller used `ainvoke`. A sync run cannot call a hook that is only async.
+    pub is_async: bool = false
 }
 
 fn put_tool(mut tools: Vec<ToolSpec>, tool: ToolSpec) {
@@ -189,7 +193,13 @@ fn next_node(agent: Agent, node: Node, state: State) -> Node {
     }
 }
 
-fn run_hook(hook: Hook, name: str, state: State) -> Option<Update> needs { Middleware } fails { deepagents.py.Raise } {
+fn run_hook(hook: Hook, spec: MiddlewareSpec, state: State, run: Run) -> Option<Update> needs { Middleware } fails { deepagents.py.Raise } {
+    for only in spec.async_only {
+        if only.0 == hook && !run.is_async {
+            fail deepagents.py.Raise.type_error("No synchronous function provided to \"${only.1}\".\nEither initialize with a synchronous function or invoke via the async API (ainvoke, astream, etc.)")
+        }
+    }
+    let name = spec.name
     match hook {
         .BeforeAgent => Middleware.before_agent(name, state)?,
         .BeforeModel => Middleware.before_model(name, state)?,
@@ -199,12 +209,12 @@ fn run_hook(hook: Hook, name: str, state: State) -> Option<Update> needs { Middl
     }
 }
 
-/// A step's writes, plus the parts of a command only a tool may use.
-fn updates(move commands: Vec<Command>) -> Vec<Update> fails { deepagents.py.Raise } {
+/// The writes of the commands a tool or a hook returned.
+fn updates(move commands: Vec<Command>, by: str) -> Vec<Update> fails { deepagents.py.Raise } {
     let out: Vec<Update> = []
     for c in move commands {
         if c.graph.is_some() || !c.goto.is_null() || !c.resume.is_null() {
-            fail deepagents.py.Raise.not_ported("a tool's Command with goto, resume or graph")
+            fail deepagents.py.Raise.not_ported("a $by's Command with goto, resume or graph")
         }
         out.push(move c.update)
     }
@@ -247,7 +257,7 @@ fn tools_step(agent: Agent, state: State) -> Vec<Update> needs { Middleware, Too
             for c in move more { commands.push(move c) }
         }
     }
-    updates(move commands)?
+    updates(move commands, "tool")?
 }
 
 /// Run an agent until it is done, and return its final state.
@@ -258,14 +268,15 @@ pub fn invoke(agent: Agent, move input: Update, run: Run) -> State
     state.apply([move input])?
     let node = first(agent, .BeforeAgent) ?? loop_entry(agent)
     let steps: u64 = 0
-    while node != .End {
+    while true {
         if steps == agent.recursion_limit {
             fail deepagents.py.Raise.of("GraphRecursionError",
                 "Recursion limit of ${agent.recursion_limit} reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT")
         }
+        if node == .End { break }
         steps += 1
         let writes: Vec<Update> = match node {
-            .Hook { hook, at } => match run_hook(hook, agent.middleware[at].name, state)? { .Some(u) => [u.clone()], .None => [] },
+            .Hook { hook, at } => match run_hook(hook, agent.middleware[at], state, run)? { .Some(u) => [u.clone()], .None => [] },
             .Model => model_step(agent, state, run)?,
             .Tools => tools_step(agent, state)?,
             .End => [],

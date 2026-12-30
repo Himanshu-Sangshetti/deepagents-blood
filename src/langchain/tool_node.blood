@@ -6,16 +6,43 @@ fn invalid_arguments(call: ToolCall, error: str) -> str {
     "Error invoking tool '${call.name}' with kwargs ${deepagents.py.repr_value(call.args)} with error:\n $error\n Please fix the error and try again."
 }
 
+/// The request the tool gets: without what the model wrote for hidden parameters, and with a list of those to fill in.
+fn injected(params: Vec<HiddenParam>, request: ToolRequest, state: State, has_store: bool) -> ToolRequest fails { deepagents.py.Raise } {
+    let r = request.clone()
+    if params.len() == 0 { return r }
+    for p in params {
+        if p.state && p.field is .Some(key) && state.get(key).is_none() && key != "messages" {
+            if p.optional { continue }
+            fail deepagents.py.Raise.of("KeyError", key)
+        }
+        if p.state || p.store || p.runtime { r.fill.push(p.clone()) }
+    }
+    if params.any({ p => p.store }) && !has_store {
+        fail deepagents.py.Raise.value_error("Cannot inject store into tools with InjectedStore annotations - please compile your graph with a store.")
+    }
+    let args = std.json.object()
+    if request.call.args is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !params.any({ p => p.name == keys[i] && p.stripped }) { args.push(keys[i], values[i]) }
+        }
+    }
+    r.call.args = args.finish()
+    r
+}
+
 /// Run the tool itself. This is the innermost handler of `wrap_tool_call`.
-fn execute(tools: Vec<ToolSpec>, request: ToolRequest, state: State) -> ToolReply needs { Tools } fails { deepagents.py.Raise } {
+fn execute(agent: Agent, request: ToolRequest, state: State) -> ToolReply needs { Tools } fails { deepagents.py.Raise } {
     let call = request.call
-    if request.tool is .None {
+    let .Some(tool) = request.tool else {
         let names: Vec<str> = []
-        for t in tools { names.push(t.name.clone()) }
+        for t in agent.node_tools { names.push(t.name.clone()) }
         let content = "Error: ${call.name} is not a valid tool, try one of [${std.text.join(names, ", ")}]."
         return .Message(Message.tool_error(content, call.name, call.id))
     }
-    match try Tools.call(request, state) {
+    // A wrapper may swap the tool, but the parameters are those of the agent's own tool of that name if it has one.
+    let params = tool.params.clone()
+    for t in agent.node_tools { if t.name == call.name { params = t.params.clone() } }
+    match try Tools.call(injected(params, request, state, agent.has_store)?, state) {
         .Ok(reply) => checked(reply, call)?,
         .Err(e) => {
             if e.kind != "ValidationError" { fail e.clone() }
@@ -102,7 +129,7 @@ fn wrapped(agent: Agent, at: u64, request: ToolRequest, state: State) -> ToolRep
             return Middleware.wrap_tool_call(m.name, request, state, |r| try wrapped(agent, i + 1, r, state))?
         }
     }
-    execute(agent.node_tools, request, state)?
+    execute(agent, request, state)?
 }
 
 /// The commands and messages of a reply, in order, as one node's writes.

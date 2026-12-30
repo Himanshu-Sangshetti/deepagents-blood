@@ -168,3 +168,59 @@ test "each kind of channel keeps its own rule" {
         }
     }
 }
+
+/// Shows what a reducer was given, so a test sees each call.
+layer Middleware.Shower: Middleware needs { Middleware } {
+    fn reduce(channel: str, old: Option<std.json.Value>, write: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        .Str("${(old ?? .Null).encode()}<${write.encode()}")
+    }
+    ..
+}
+
+/// The value of a channel of `kind` that started as `initial` after one step with `writes`, or the error.
+fn written(kind: ChannelKind, initial: Option<str>, writes: Vec<str>) -> str needs { std.sys.Random } {
+    let start: Option<std.json.Value> = match initial { .Some(text) => .Some(parsed(text)), .None => .None }
+    let s = State.new([Channel { key: "k", kind, initial: move start }])
+    let updates: Vec<Update> = []
+    for w in writes { updates.push(value_update("k", parsed(w))) }
+    provide { Middleware.None, Middleware.Shower } {
+        match try s.apply(move updates) {
+            .Ok(_) => match s.get("k") { .Some(v) => v.as_str() ?? v.encode(), .None => "unset" },
+            .Err(e) => "${e.kind}: ${e.message.lines()[0]}",
+        }
+    }
+}
+
+test "a delta channel gets the writes of a step in one batch, and an Overwrite drops the others" {
+    provide { std.sys.Random.Live } {
+        let twice = "InvalidUpdateError: Can receive only one Overwrite value per super-step."
+        assert written(.Delta, .Some("[]"), ["[1]", "[2]"]) == "[]<[[1],[2]]"
+        assert written(.Delta, .Some("[]"), ["[1]", r#"{"__overwrite__": 9}"#, "[2]"]) == "9"
+        assert written(.Delta, .Some("[]"), [r#"{"__overwrite__": null}"#]) == "[]"
+        assert written(.Delta, .Some("[]"), [r#"{"__overwrite__": 1}"#, r#"{"__overwrite__": 2}"#]) == twice
+        assert written(.Fold, .Some("0"), [r#"{"__overwrite__": 1}"#, r#"{"__overwrite__": 2}"#]) == twice
+    }
+}
+
+test "every spelling of Overwrite is one, except as the first write to a channel without a value" {
+    provide { std.sys.Random.Live } {
+        let spellings = [r#"{"__overwrite__":[7]}"#, r#"{"type":"__overwrite__","value":[7],"more":1}"#, r#"{"__host__":3,"overwrite":[7]}"#]
+        for w in spellings {
+            assert written(.Fold, .Some("[]"), [w.clone()]) == "[7]"
+            assert written(.Fold, .None, [w.clone()]) == w
+            assert written(.Last, .None, [w.clone()]) == w
+        }
+        assert written(.Fold, .Some("[]"), [r#"{"type": "__overwrite__"}"#]) == r#"[]<{"type":"__overwrite__"}"#
+        assert written(.Fold, .None, ["1", "2"]) == "1<2"
+    }
+}
+
+test "a node may only return an update" {
+    for text in ["42", "obj!", "[1]"] {
+        let .Err(e) = try Update.from_value(.Str(text.clone())) else { assert false; return }
+        assert e.kind == "InvalidUpdateError"
+        assert e.message == "Expected dict, got $text\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/INVALID_GRAPH_NODE_RETURN_VALUE"
+    }
+    let cleared = Update.from_value(parsed(r#"{"messages": {"__overwrite__": null}}"#))?
+    assert cleared.overwrite_messages && cleared.messages.len() == 0
+}

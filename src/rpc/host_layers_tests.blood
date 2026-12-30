@@ -82,10 +82,10 @@ test "a client's wrapper calls the model through Blood and may change its answer
 
 test "a client's argument errors become LangGraph's text, without the arguments the runtime fills in" {
     provide { std.sys.Random.Live } {
-        let agent = hosted_agent([], [deepagents.langchain.ToolSpec { name: "strict", tag: tag(2) }])?
+        let agent = hosted_agent([], [deepagents.langchain.ToolSpec { name: "strict", params: [deepagents.langchain.HiddenParam { name: "runtime", runtime: true }], tag: tag(2) }])?
         let (out, _) = run_hosted(agent, [
             r#"{"result": {"type": "ai", "content": "", "id": "a1", "tool_calls": [{"name": "strict", "args": {"n": "x"}, "id": "c1"}]}}"#,
-            r#"{"result": {"invalid": [{"loc": ["n"], "msg": "bad"}, {"loc": ["runtime"], "msg": "missing"}], "injected": ["runtime"]}}"#,
+            r#"{"result": {"invalid": [{"loc": ["n"], "msg": "bad"}, {"loc": ["runtime"], "msg": "missing"}]}}"#,
             r#"{"result": {"type": "ai", "content": "done", "id": "a2"}}"#,
         ])
         assert texts_of(out?) == "go /  / Error invoking tool 'strict' with kwargs {'n': 'x'} with error:\n n: bad\n Please fix the error and try again. / done"
@@ -105,7 +105,10 @@ test "an agent crosses to the client and back unchanged" {
     let agent = hosted_agent([.BeforeModel, .WrapToolCall], [deepagents.langchain.ToolSpec { name: "echo", return_direct: true, tag: tag(2) }])?
     agent.system = .Some(deepagents.langchain.Message.system("be brief"))
     agent.channels.push(deepagents.langchain.Channel { key: "seen", kind: .Fold, input: false, tag: tag(3) })
+    agent.channels.push(deepagents.langchain.Channel { key: "all", kind: .Delta, initial: .Some(deepagents.py.list([])), tag: tag(4) })
+    agent.tools[0].params = [deepagents.langchain.HiddenParam { name: "x", state: true, field: .Some("label"), stripped: true }]
+    agent.has_store = true
     let once = agent.to_value().encode()
     assert deepagents.langchain.Agent.from_value(std.json.Value.parse(once)?)?.to_value().encode() == once
-    assert Hosted.of(agent).reducers.contains("seen")
+    assert Hosted.of(agent).reducers.contains("seen") && Hosted.of(agent).reducers.contains("all")
 }

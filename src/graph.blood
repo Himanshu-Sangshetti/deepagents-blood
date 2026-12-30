@@ -14,6 +14,7 @@ pub struct Options {
     /// The state schema's channels; upstream's `DeepAgentState` when the caller gave none.
     pub channels: Vec<deepagents.langchain.Channel> = []
     pub name: Option<str> = .None
+    pub has_store: bool = false
 }
 
 /// One place in the stack.
@@ -101,12 +102,10 @@ fn main_stack() -> (Vec<Slot>, Vec<str>) {
     (move stack, move names)
 }
 
-/// The system prompt: the caller's, since the default harness profile adds no base prompt. Upstream drops an empty
-/// one, which some OpenAI-compatible hosts refuse.
-fn system_prompt(prompt: Option<deepagents.langchain.Message>) -> Option<deepagents.langchain.Message> {
-    let .Some(m) = prompt else { return .None }
-    if m.content is .Str(s) && s.is_empty() { return .None }
-    .Some(m.clone())
+/// The system prompt a caller gave as text. Upstream drops an empty one, which some OpenAI-compatible hosts refuse, but
+/// keeps an empty `SystemMessage`. The default harness profile adds no base prompt to either.
+pub fn text_prompt(text: str) -> Option<deepagents.langchain.Message> {
+    if text.is_empty() { .None } else { .Some(deepagents.langchain.Message.system(text)) }
 }
 
 /// `create_deep_agent`, for the options Blood has so far.
@@ -122,11 +121,12 @@ pub fn create_deep_agent(move options: Options) -> deepagents.langchain.Agent fa
     deepagents.langchain.create_agent(deepagents.langchain.Agent {
         name: options.name.clone(),
         model: options.model.clone(),
-        system: system_prompt(options.system_prompt),
+        system: options.system_prompt.clone(),
         tools: options.tools.clone(),
         middleware: move middleware,
         missing_middleware: move missing_middleware,
         channels: options.channels.clone(),
         recursion_limit: 9_999,
+        has_store: options.has_store,
     })?
 }

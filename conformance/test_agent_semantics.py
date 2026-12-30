@@ -1,0 +1,287 @@
+"""What a deep agent's runtime does with one turn, checked the same way on both implementations.
+
+Nothing here names the shim, so the file also runs against upstream, which is where every expectation comes from:
+
+    PYTHONPATH=conformance/shim .venv/bin/python -m pytest conformance/test_agent_semantics.py
+    PYTHONPATH=.upstream/repo/libs/deepagents .venv/bin/python -m pytest conformance/test_agent_semantics.py
+"""
+
+import math
+import operator
+from typing import Annotated, Any, NotRequired
+
+import pytest
+from langchain.agents.middleware import AgentMiddleware
+from langchain.tools import InjectedState, InjectedStore, ToolRuntime
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.tools import InjectedToolCallId, tool
+from langgraph.channels.delta import DeltaChannel
+from langgraph.errors import EmptyInputError, GraphRecursionError, InvalidUpdateError
+from langgraph.types import Command, Overwrite
+
+from deepagents.graph import DeepAgentState, create_deep_agent
+
+REPLACED = (
+    "FilesystemMiddleware", "SubAgentMiddleware", "SummarizationMiddleware",
+    "AnthropicPromptCachingMiddleware", "BedrockPromptCachingMiddleware",
+    "FireworksPromptCachingMiddleware", "OpenAIPromptCachingMiddleware",
+    "UnsupportedContentMiddleware", "ModelRefusalMiddleware",
+)
+HELLO = {"messages": ["hello"]}
+
+
+class Model(GenericFakeChatModel):
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+
+def agent(*replies, middleware=(), **options):
+    replaced = [type(name, (AgentMiddleware,), {})() for name in REPLACED]
+    model = Model(messages=iter([*replies, AIMessage("done")]))
+    return create_deep_agent(model=model, middleware=[*replaced, *middleware], **options)
+
+
+def calls(name, *args):
+    return AIMessage("", tool_calls=[{"name": name, "args": a, "id": str(i)} for i, a in enumerate(args)])
+
+
+def state(**fields):
+    return type("State", (DeepAgentState,), {"__annotations__": fields})
+
+
+def hook(function, name="before_agent"):
+    return type("Hook", (AgentMiddleware,), {name: function})()
+
+
+def tool_texts(result):
+    return [m.content for m in result["messages"] if isinstance(m, ToolMessage)]
+
+
+@tool
+def write(value: Any, call_id: Annotated[str, InjectedToolCallId]) -> Command:
+    """Write to `key`."""
+    value = Overwrite(value["overwrite"]) if isinstance(value, dict) else value
+    return Command(update={"key": value, "messages": [ToolMessage("ok", tool_call_id=call_id)]})
+
+
+# Values
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"__host__": 0}, {"a": [{"__host__": 0, "b": 1}]}, {"__overwrite__": 1}, {"type": "__overwrite__", "value": 1},
+        Overwrite([1]), [Overwrite(1)], {1: "a"}, (1, 2), math.inf, 1.0, 10**30, True, "\ud800", {"\ud800": 1},
+        AIMessage("kept", id="1"), None,
+    ],
+    ids=repr,
+)
+def test_state_values_come_back_as_they_were(value):
+    seen = []
+    watch = hook(lambda self, state: seen.append(state["key"]))
+    result = agent(middleware=[watch], state_schema=state(key=NotRequired[Any])).invoke({**HELLO, "key": value})
+    for got in (result["key"], seen[0]):
+        assert got == value
+        assert type(got) is type(value)
+
+
+def test_input_keys_that_look_like_references():
+    assert len(agent().invoke({**HELLO, "__host__": 0})["messages"]) == 2
+
+
+# Steps
+
+
+@pytest.mark.parametrize("limit", [-1, 0])
+def test_recursion_limit_must_be_positive(limit):
+    with pytest.raises(ValueError, match="^recursion_limit must be at least 1$"):
+        agent().invoke(HELLO, {"recursion_limit": limit})
+
+
+def test_recursion_limit_counts_the_last_step():
+    with pytest.raises(GraphRecursionError, match="^Recursion limit of 3 reached"):
+        agent().invoke(HELLO, {"recursion_limit": 3})
+    assert len(agent().invoke(HELLO, {"recursion_limit": 4})["messages"]) == 2
+
+
+# Channels
+
+
+@pytest.mark.parametrize(
+    ("writes", "want"),
+    [
+        ([[1], [1]], [2]),
+        ([[1]], [1]),
+        ([{"overwrite": [9]}, [1]], [9]),
+        ([[1], {"overwrite": [9]}], [9]),
+        ([{"overwrite": None}, [1]], []),
+    ],
+)
+def test_delta_channel_reduces_a_step_in_one_batch(writes, want):
+    schema = state(key=Annotated[list, DeltaChannel(lambda old, new: old + [len(new)])])
+    made = agent(calls("write", *[{"value": w} for w in writes]), tools=[write], state_schema=schema)
+    assert made.invoke(HELLO)["key"] == want
+
+
+def test_delta_channel_starts_empty_and_takes_one_overwrite():
+    schema = state(key=Annotated[list, DeltaChannel(lambda old, new: old + new)])
+    assert agent(state_schema=schema).invoke(HELLO)["key"] == []
+    twice = [{"value": {"overwrite": [n]}} for n in (1, 2)]
+    with pytest.raises(InvalidUpdateError, match="^Can receive only one Overwrite value per super-step."):
+        agent(calls("write", *twice), tools=[write], state_schema=schema).invoke(HELLO)
+
+
+@pytest.mark.parametrize(
+    "update",
+    [Overwrite(["new"]), {"__overwrite__": ["new"]}, {"type": "__overwrite__", "value": ["new"], "more": 1}],
+    ids=repr,
+)
+def test_overwrite_skips_the_reducer(update):
+    schema = state(key=Annotated[list[str], operator.add])
+    made = agent(middleware=[hook(lambda self, state: {"key": update})], state_schema=schema)
+    assert made.invoke({**HELLO, "key": ["first"]})["key"] == ["new"]
+
+
+@pytest.mark.parametrize(("messages", "want"), [([("user", "new")], ["new", "done"]), (None, ["done"])])
+def test_overwrite_of_the_conversation(messages, want):
+    made = agent(middleware=[hook(lambda self, state: {"messages": Overwrite(messages)})])
+    assert [m.content for m in made.invoke(HELLO)["messages"]] == want
+
+
+def test_two_writes_to_a_last_value_channel():
+    made = agent(calls("write", {"value": [1]}, {"value": [2]}), tools=[write], state_schema=state(key=NotRequired[Any]))
+    with pytest.raises(InvalidUpdateError) as error:
+        made.invoke(HELLO)
+    assert str(error.value) == (
+        "At key 'key': Can receive only one value per step. Use an Annotated key to handle multiple values.\n"
+        "For troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/INVALID_CONCURRENT_GRAPH_UPDATE"
+    )
+
+
+class Odd:
+    def __str__(self):
+        return "odd!"
+
+
+@pytest.mark.parametrize("value", [42, 0, True, 1.5, "text", [1], [], (), Odd()], ids=str)
+def test_a_hook_may_only_return_an_update(value):
+    with pytest.raises(InvalidUpdateError) as error:
+        agent(middleware=[hook(lambda self, state: value)]).invoke(HELLO)
+    assert str(error.value) == (
+        f"Expected dict, got {value}\n"
+        "For troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/INVALID_GRAPH_NODE_RETURN_VALUE"
+    )
+
+
+def test_a_hook_may_return_a_command():
+    made = agent(middleware=[hook(lambda self, state: Command(update={"key": 1}))], state_schema=state(key=NotRequired[int]))
+    assert made.invoke(HELLO)["key"] == 1
+
+
+def test_no_input():
+    with pytest.raises(EmptyInputError, match="^Received no input for __start__$"):
+        agent().invoke(None)
+
+
+# What hooks and tools are given
+
+
+def test_hook_arguments():
+    seen = []
+
+    def everything(self, state, *, config, runtime, store, writer):
+        seen.append((config["configurable"]["name"], config["recursion_limit"], store, callable(writer)))
+
+    agent(middleware=[hook(everything)]).invoke(HELLO, {"configurable": {"name": "test"}})
+    agent(middleware=[hook(lambda self, state, config: seen.append(type(config["configurable"])))]).invoke(HELLO)
+    agent(middleware=[hook(lambda self, state, config: seen.append(config["recursion_limit"]))]).invoke(HELLO, {"recursion_limit": 7})
+    assert seen == [("test", 9999, None, True), dict, 7]
+
+
+@pytest.mark.filterwarnings("ignore:The 'config' parameter")
+def test_a_hook_argument_of_another_type_is_left_alone():
+    seen = []
+
+    def mine(self, state, config: int = 7):
+        seen.append(config)
+
+    agent(middleware=[hook(mine)]).invoke(HELLO)
+    assert seen == [7]
+
+
+def test_an_async_hook_in_a_sync_run():
+    async def abefore_agent(self, state):
+        return None
+
+    with pytest.raises(TypeError, match='^No synchronous function provided to "abefore_agent".\nEither initialize'):
+        agent(middleware=[hook(abefore_agent, "abefore_agent")]).invoke(HELLO)
+
+
+@tool
+def labelled(x: Annotated[str, InjectedState("label")]) -> str:
+    """Return the label."""
+    return x
+
+
+@tool
+def defaulted(x: Annotated[str, InjectedState("label")] = "none") -> str:
+    """Return the label."""
+    return x
+
+
+@tool
+def mixed(a: str, runtime: ToolRuntime) -> str:
+    """Return the label."""
+    return a + runtime.tool_call_id + runtime.state["label"]
+
+
+@tool
+def stored(store: Annotated[Any, InjectedStore()]) -> str:
+    """Use the store."""
+    return "stored"
+
+
+LABEL = state(label=NotRequired[str])
+
+
+@pytest.mark.parametrize(
+    ("used", "args", "extra", "want"),
+    [
+        (labelled, {}, {"label": "ok"}, "ok"),
+        (labelled, {"x": "forged"}, {"label": "ok"}, "ok"),
+        (defaulted, {}, {"label": "ok"}, "ok"),
+        (defaulted, {"x": "forged"}, {}, "none"),
+        (mixed, {"a": "q", "runtime": "forged"}, {"label": "ok"}, "q0ok"),
+        (
+            mixed, {"a": [1]}, {},
+            "Error invoking tool 'mixed' with kwargs {'a': [1]} with error:\n"
+            " a: Input should be a valid string\n Please fix the error and try again.",
+        ),
+    ],
+)
+def test_injected_arguments(used, args, extra, want):
+    made = agent(calls(used.name, args), tools=[used], state_schema=LABEL)
+    assert tool_texts(made.invoke({**HELLO, **extra})) == [want]
+
+
+def test_injected_arguments_that_are_missing():
+    with pytest.raises(KeyError) as error:
+        agent(calls("labelled", {}), tools=[labelled], state_schema=LABEL).invoke(HELLO)
+    assert error.value.args == ("label",)
+    with pytest.raises(ValueError, match="^Cannot inject store into tools with InjectedStore annotations"):
+        agent(calls("stored", {}), tools=[stored]).invoke(HELLO)
+
+
+@pytest.mark.parametrize(
+    ("prompt", "want"), [(SystemMessage(""), ""), (SystemMessage([]), []), ("", None), (None, None), ("x", "x")], ids=repr
+)
+def test_system_prompt(prompt, want):
+    seen = []
+
+    def wrap_model_call(self, request, handler):
+        seen.append(request.system_message and request.system_message.content)
+        return handler(request)
+
+    agent(middleware=[hook(wrap_model_call, "wrap_model_call")], system_prompt=prompt).invoke(HELLO)
+    assert seen == [want]

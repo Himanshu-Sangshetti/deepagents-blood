@@ -36,7 +36,7 @@ test "the deep agent's stack: the ported core, then the caller's middleware" {
     assert custom.middleware[1].tag.as_str() == .Some("ref")
 }
 
-test "an empty system prompt is dropped" {
-    assert create_deep_agent(Options { system_prompt: .Some(deepagents.langchain.Message.system("")) })?.system.is_none()
-    assert create_deep_agent(Options { system_prompt: .Some(deepagents.langchain.Message.system("x")) })?.system.is_some()
+test "an empty system prompt is dropped, but not an empty system message" {
+    assert text_prompt("").is_none() && text_prompt("x").is_some()
+    assert create_deep_agent(Options { system_prompt: .Some(deepagents.langchain.Message.system("")) })?.system.is_some()
 }

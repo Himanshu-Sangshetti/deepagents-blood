@@ -287,3 +287,37 @@ test "an agent refuses two middleware of one name, and stops at its step limit" 
         assert play(move endless, replies).error().starts_with("GraphRecursionError: Recursion limit of 4 reached without hitting a stop condition.")
     }
 }
+
+test "the step limit counts the step that would end the run" {
+    provide { std.sys.Random.Live, std.tasks.Tasks.Deterministic } {
+        // Two hooks and the model are three steps.
+        for limit in 1..5 {
+            let a = agent([MiddlewareSpec { name: "A", hooks: [.BeforeAgent, .AfterAgent] }], [])
+            a.recursion_limit = limit
+            assert play(move a, []).error().starts_with("GraphRecursionError") == (limit < 4)
+        }
+    }
+}
+
+test "hidden parameters are the runtime's to fill in" {
+    let state = State.new([Channel { key: "label", initial: .Some(.Str("ok")) }])
+    let label = HiddenParam { name: "text", state: true, field: .Some("label"), stripped: true }
+    let request = ToolRequest { call: call("t", "1", "forged"), tool: .None }
+    let ready = injected([label.clone(), HiddenParam { name: "secret", stripped: true }], request, state, false)?
+    assert ready.call.args.len() == 0 && ready.fill.len() == 1 && ready.fill[0].name == "text"
+    let missing = HiddenParam { field: .Some("nope"), ..label.clone() }
+    let .Err(e) = try injected([missing.clone()], request, state, false) else { assert false; return }
+    assert e.kind == "KeyError" && e.message == "nope"
+    assert injected([HiddenParam { optional: true, ..missing.clone() }], request, state, false)?.fill.len() == 0
+    let store = HiddenParam { name: "s", store: true }
+    let .Err(none) = try injected([store.clone()], request, state, false) else { assert false; return }
+    assert none.message.starts_with("Cannot inject store into tools")
+    assert injected([store], request, state, true)?.fill.len() == 1
+}
+
+test "a sync run refuses a hook that is only async" {
+    provide { std.sys.Random.Live, std.tasks.Tasks.Deterministic } {
+        let only = MiddlewareSpec { name: "A", hooks: [.BeforeModel], async_only: [(.BeforeModel, "abefore_model")] }
+        assert play(agent([move only], []), []).error().starts_with("TypeError: No synchronous function provided to \"abefore_model\".\nEither")
+    }
+}

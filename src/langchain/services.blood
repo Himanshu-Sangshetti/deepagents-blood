@@ -2,6 +2,21 @@
 /// in Blood, scripted in a test, or answered by an RPC client.
 namespace deepagents.langchain
 
+/// A parameter of a tool that the model neither sees nor sets: LangGraph's `InjectedState`, `InjectedStore` and
+/// `ToolRuntime`, or another `InjectedToolArg`, which is only taken away from the model.
+pub struct HiddenParam {
+    pub name: str
+    pub state: bool = false
+    /// The one state key it gets; the whole state without one.
+    pub field: Option<str> = .None
+    /// Has a default for when the state lacks `field`.
+    pub optional: bool = false
+    pub store: bool = false
+    pub runtime: bool = false
+    /// A value the model wrote for it is dropped.
+    pub stripped: bool = false
+}
+
 /// A tool as the model sees it.
 pub struct ToolSpec {
     pub name: str
@@ -14,6 +29,7 @@ pub struct ToolSpec {
     pub hosted: bool = false
     /// May run at the same time as other calls of the same turn.
     pub concurrent: bool = true
+    pub params: Vec<HiddenParam> = []
     /// For whoever made the tool. The runtime only carries it.
     pub tag: std.json.Value = .Null
 }
@@ -52,6 +68,8 @@ pub struct ToolRequest {
     pub call: ToolCall
     /// `.None` when no tool has the name the model asked for.
     pub tool: Option<ToolSpec>
+    /// The parameters to fill in next to `call.args`. Set by the runtime for `Tools.call`; a wrapper sees none.
+    pub fill: Vec<HiddenParam> = []
 }
 
 /// What a tool gave back.
@@ -103,7 +121,7 @@ pub shareable service Middleware {
         -> ToolReply fails { deepagents.py.Raise } {
         next(request)?
     }
-    /// The reducer of a `.Fold` channel: the value after one more write. The runtime always passes `old`; see `Channel.start`.
+    /// The reducer of a channel: the value after one more write, or for a `.Delta` channel after a list of writes.
     fn reduce(channel: str, old: Option<std.json.Value>, write: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
         fail deepagents.py.Raise.of("InvalidUpdateError", "no reducer for state key '$channel'")
     }
@@ -122,6 +140,8 @@ pub struct MiddlewareSpec {
     pub hooks: Vec<Hook> = []
     /// The node hooks whose `jump_to` counts.
     pub jumps: Vec<Hook> = []
+    /// The hooks that only have an async function, and its name. A sync run cannot call them.
+    pub async_only: Vec<(Hook, str)> = []
     pub tools: Vec<ToolSpec> = []
     pub channels: Vec<Channel> = []
     pub tag: std.json.Value = .Null

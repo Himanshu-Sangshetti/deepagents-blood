@@ -8,28 +8,36 @@ results go back as JSON.
 from __future__ import annotations
 
 import inspect
+import math
+import types
 import typing
 from collections.abc import Callable
 from dataclasses import is_dataclass
 from typing import Any
 
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse, OmitFromSchema, ToolCallRequest
-from langchain.tools import ToolRuntime
+from langchain.tools import InjectedState, InjectedStore, ToolRuntime
 from langchain_core.messages import AIMessage, BaseMessage, BaseMessageChunk, message_chunk_to_message, messages_from_dict
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, InjectedToolArg
 from langchain_core.tools import tool as as_tool
+from langchain_core.tools.base import get_all_basemodel_annotations
+from langgraph._internal._config import ensure_config
+from langgraph._internal._fields import get_cached_annotated_keys, get_update_as_tuples
+from langgraph._internal._runnable import ANY_TYPE, KWARGS_CONFIG_KEYS, VALID_KINDS
 from langgraph.channels.delta import DeltaChannel
 from langgraph.channels.ephemeral_value import EphemeralValue
 from langgraph.channels.untracked_value import UntrackedValue
-from langgraph.errors import GraphRecursionError
+from langgraph.errors import EmptyInputError, GraphRecursionError, InvalidUpdateError
 from langgraph.graph.message import _messages_delta_reducer, add_messages
 from langgraph.runtime import Runtime
-from langgraph.types import Command
+from langgraph.types import Command, Overwrite
 from pydantic import BaseModel, ValidationError
 
 from deepagents import _blood
 
+_blood.raises(EmptyInputError)
 _blood.raises(GraphRecursionError)
+_blood.raises(InvalidUpdateError)
 
 HOOKS = ("before_agent", "before_model", "after_model", "after_agent", "wrap_model_call", "wrap_tool_call")
 JUMPING_HOOKS = ("before_agent", "before_model", "after_model", "after_agent")
@@ -41,6 +49,14 @@ def _async_name(hook: str) -> str:
 
 def _overrides(middleware: AgentMiddleware, method: str) -> bool:
     return getattr(type(middleware), method, None) is not getattr(AgentMiddleware, method, None)
+
+
+def _is_utf8(text: str) -> bool:
+    """Whether Blood can hold the text: Python also has lone surrogates."""
+    try:
+        return text.isascii() or bool(text.encode())
+    except UnicodeEncodeError:
+        return False
 
 
 def dump_message(message: BaseMessage) -> dict[str, Any]:
@@ -57,23 +73,48 @@ def load_message(raw: dict[str, Any]) -> BaseMessage:
 class Wire:
     """One agent's objects, and the JSON they cross as."""
 
-    def __init__(self, host: _blood.Host) -> None:
+    def __init__(self, host: _blood.Host, specs: dict[int, dict[str, Any]] | None = None) -> None:
         self.host = host
+        self.specs = specs or {}
+
+    def fork(self) -> Wire:
+        return Wire(self.host.fork(), self.specs.copy())
 
     def encode(self, value: Any) -> Any:
+        """JSON that `decode` turns back into an equal value of the same types. What JSON would change is kept here."""
+        kind = type(value)
+        if value is None or kind in (bool, int) or (kind is float and math.isfinite(value)):
+            return value
+        if kind is str and _is_utf8(value):
+            return value
+        if kind is list:
+            return [self.encode(v) for v in value]
+        if kind is dict and "__host__" not in value and all(type(k) is str and _is_utf8(k) for k in value):
+            return {k: self.encode(v) for k, v in value.items()}
+        return self.host.keep(value)
+
+    def encode_messages(self, value: Any) -> Any:
+        """Whatever `add_messages` takes. Blood reads these and answers with messages, so they need not come back."""
         if isinstance(value, BaseMessage):
             return dump_message(value)
         if isinstance(value, dict):
-            return {str(k): self.encode(v) for k, v in value.items()}
+            return {str(k): self.encode_messages(v) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
-            return [self.encode(v) for v in value]
+            return [self.encode_messages(v) for v in value]
         if value is None or isinstance(value, (str, int, float, bool)):
             return value
         return self.host.keep(value)
 
+    def write(self, key: str, value: Any) -> Any:
+        """One key of an update. An `Overwrite` crosses with its value beside it, for the channels that open it."""
+        encode = self.encode_messages if key == "messages" else self.encode
+        if isinstance(value, Overwrite):
+            return {**self.host.keep(value), "overwrite": encode(value.value)}
+        return encode(value)
+
     def decode(self, value: Any) -> Any:
         if isinstance(value, dict):
-            if set(value) == {"__host__"}:
+            if "__host__" in value:
                 return self.host.kept(value)
             return {k: self.decode(v) for k, v in value.items()}
         if isinstance(value, list):
@@ -87,7 +128,14 @@ class Wire:
         return {k: self.messages(v) if k == "messages" else self.decode(v) for k, v in raw.items()}
 
     def update(self, value: Any) -> Any:
-        return None if value is None else self.encode(value)
+        """What a node returned: the keys it writes, or the text of what is no update, which Blood refuses."""
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            if not (keys := get_cached_annotated_keys(type(value))):
+                return str(value)
+            value = dict(get_update_as_tuples(value, keys))
+        return {str(k): self.write(k, v) for k, v in value.items()}
 
     # Specs
 
@@ -96,12 +144,16 @@ class Wire:
             return {"name": str(tool.get("name") or tool.get("type") or ""), "hosted": True, "tag": self.host.keep(tool)}
         if not isinstance(tool, BaseTool):
             tool = as_tool(tool)
-        return {
-            "name": tool.name,
-            "description": tool.description or "",
-            "return_direct": bool(getattr(tool, "return_direct", False)),
-            "tag": self.host.keep(tool),
-        }
+        tag = self.host.keep(tool)
+        if tag["__host__"] not in self.specs:
+            self.specs[tag["__host__"]] = {
+                "name": tool.name,
+                "description": tool.description or "",
+                "return_direct": bool(getattr(tool, "return_direct", False)),
+                "params": _hidden_params(tool),
+                "tag": tag,
+            }
+        return self.specs[tag["__host__"]]
 
     def channels(self, schema: type) -> list[dict[str, Any]]:
         out = []
@@ -118,8 +170,8 @@ class Wire:
                     if meta.reducer is _messages_delta_reducer:
                         channel["kind"] = "messages_delta"
                     else:
-                        channel["kind"] = "fold"
-                        channel["tag"] = self.host.keep(("batch", meta.reducer))
+                        channel["kind"] = "delta"
+                        channel["tag"] = self.host.keep(meta.reducer)
                 elif meta is EphemeralValue or isinstance(meta, EphemeralValue):
                     channel["kind"] = "ephemeral"
                 elif meta is UntrackedValue or isinstance(meta, UntrackedValue):
@@ -128,15 +180,15 @@ class Wire:
                     channel["kind"] = "messages"
                 elif callable(meta) and not isinstance(meta, type):
                     channel["kind"] = "fold"
-                    channel["tag"] = self.host.keep(("binary", meta))
-            if channel["kind"] == "fold":
+                    channel["tag"] = self.host.keep(meta)
+            if channel["kind"] in ("fold", "delta"):
                 base = typing.get_origin(hint.__origin__) or hint.__origin__
                 try:
                     empty = base()
                 except Exception:  # noqa: BLE001
                     pass
                 else:
-                    channel["start" if any(isinstance(m, DeltaChannel) for m in metadata) else "initial"] = self.encode(empty)
+                    channel["initial"] = self.encode(empty)
             out.append(channel)
         return out
 
@@ -147,6 +199,11 @@ class Wire:
             "name": middleware.name,
             "hooks": hooks,
             "jumps": jumps,
+            "async_only": {
+                h: getattr(getattr(middleware, _async_name(h)), "__name__", None)
+                for h in JUMPING_HOOKS
+                if h in hooks and not _overrides(middleware, h)
+            },
             "tools": [self.tool(t) for t in getattr(middleware, "tools", None) or []],
             "channels": self.channels(middleware.state_schema),
             "tag": self.host.keep(middleware),
@@ -160,22 +217,40 @@ def _can_jump(middleware: AgentMiddleware, hook: str) -> bool:
     return False
 
 
-def _injected(tool: BaseTool) -> dict[str, str]:
-    """The parameters of a tool the runtime fills in, by name: `runtime`, `state` or `store`."""
-    func = getattr(tool, "func", None) or getattr(tool, "coroutine", None)
-    if func is None:
-        return {}
-    out = {}
-    for name, hint in typing.get_type_hints(func, include_extras=True).items():
-        base = typing.get_origin(hint) or hint
-        if inspect.isclass(base) and issubclass(base, ToolRuntime):
-            out[name] = "runtime"
-        for meta in getattr(hint, "__metadata__", ()):
-            kind = type(meta).__name__ if not inspect.isclass(meta) else meta.__name__
-            if kind == "InjectedState":
-                out[name] = "state"
-            elif kind == "InjectedStore":
-                out[name] = "store"
+def _markers(hint: Any) -> list[Any]:
+    """A hint and what an `Annotated` or a union in it is made of."""
+    found = [hint]
+    if typing.get_origin(hint) in (typing.Annotated, typing.Union, types.UnionType):
+        for part in typing.get_args(hint):
+            found += _markers(part)
+    return found
+
+
+def _marks(marker: Any, cls: type) -> bool:
+    kind = typing.get_origin(marker) or marker
+    return isinstance(marker, cls) or (inspect.isclass(kind) and issubclass(kind, cls))
+
+
+def _hidden_params(tool: BaseTool) -> list[dict[str, Any]]:
+    """The parameters the tool's author hid from the model, and what each asks for."""
+    function = getattr(tool, "func", None) or getattr(tool, "coroutine", None)
+    schema = tool.get_input_schema()
+    hints = typing.get_type_hints(function, include_extras=True) if function else {}
+    out = []
+    for name, hint in {**hints, **get_all_basemodel_annotations(schema)}.items():
+        markers = _markers(hint)
+        state = [m for m in markers if _marks(m, InjectedState)]
+        param = {
+            "name": name,
+            "state": bool(state),
+            "field": next((m.field for m in state if isinstance(m, InjectedState) and m.field), None),
+            "optional": name in schema.model_fields and not schema.model_fields[name].is_required(),
+            "store": any(_marks(m, InjectedStore) for m in markers),
+            "runtime": name == "runtime" or any(_marks(m, ToolRuntime) for m in markers),
+            "stripped": any(_marks(m, InjectedToolArg) for m in markers),
+        }
+        if param["state"] or param["store"] or param["runtime"] or param["stripped"]:
+            out.append(param)
     return out
 
 
@@ -184,8 +259,9 @@ class Session:
 
     def __init__(self, agent: Agent, config: dict[str, Any] | None, context: Any, *, is_async: bool) -> None:
         self.agent = agent
-        self.wire = Wire(agent.wire.host.fork())
-        self.config = config or {}
+        self.wire = agent.wire.fork()
+        self.config = ensure_config({"recursion_limit": agent.agent["recursion_limit"]}, config)
+        self.config["metadata"] = dict(self.config["metadata"])
         schema = agent.context_schema
         if isinstance(context, dict) and schema is not None and (is_dataclass(schema) or issubclass(schema, BaseModel)):
             context = schema(**context)
@@ -231,32 +307,31 @@ class Session:
         tool = self.wire.decode(request["tool"]["tag"])
         state = self.wire.state(params["state"])
         call = request["call"]
-        injected = _injected(tool)
         args = dict(call.get("args") or {})
-        for name, kind in injected.items():
-            if kind == "runtime":
-                args[name] = self.tool_runtime(state, call.get("id"))
-            elif kind == "state":
-                args[name] = state
-            elif kind == "store":
-                args[name] = self.agent.store
+        for param in params["fill"]:
+            if param["state"]:
+                args[param["name"]] = state if param["field"] is None else state[param["field"]]
+            if param["store"]:
+                args[param["name"]] = self.agent.store
+            if param["runtime"]:
+                args[param["name"]] = self.tool_runtime(state, call.get("id"))
         call_args = {**call, "args": args, "type": "tool_call"}
         if self.is_async:
-            return self._guard(tool.ainvoke(call_args, self.config), injected)
+            return self._guard(tool.ainvoke(call_args, self.config))
         try:
             return self.reply(tool.invoke(call_args, self.config))
         except ValidationError as error:
-            return self.invalid(error, injected)
+            return self.invalid(error)
 
-    async def _guard(self, pending: Any, injected: dict[str, str]) -> Any:
+    async def _guard(self, pending: Any) -> Any:
         try:
             return self.reply(await pending)
         except ValidationError as error:
-            return self.invalid(error, injected)
+            return self.invalid(error)
 
-    def invalid(self, error: ValidationError, injected: dict[str, str]) -> dict[str, Any]:
+    def invalid(self, error: ValidationError) -> dict[str, Any]:
         details = [{"loc": [str(part) for part in e["loc"]], "msg": e.get("msg", "Unknown error")} for e in error.errors()]
-        return {"invalid": details, "injected": list(injected)}
+        return {"invalid": details}
 
     def reply(self, value: Any) -> dict[str, Any]:
         if isinstance(value, BaseMessage):
@@ -285,11 +360,38 @@ class Session:
             state = self.wire.state(params["state"])
             use_async = self.is_async and _overrides(middleware, _async_name(hook))
             method = getattr(middleware, _async_name(hook) if use_async else hook)
-            kwargs = {"runtime": self.runtime()} if "runtime" in inspect.signature(method).parameters else {}
-            result = method(state, **kwargs)
-            return self._then(result, self.wire.update) if use_async else self.wire.update(result)
+            # LangGraph reads one signature for both, the sync one if there is one.
+            declared = getattr(middleware, hook if _overrides(middleware, hook) else _async_name(hook))
+            result = method(state, **self.arguments(declared))
+            return self._then(result, self.hook_value) if use_async else self.hook_value(result)
 
         return run
+
+    def hook_value(self, value: Any) -> Any:
+        commands = value if isinstance(value, (list, tuple)) else [value]
+        if commands and all(isinstance(c, Command) for c in commands):
+            return [self.command(c) for c in commands]
+        return self.wire.update(value)
+
+    def arguments(self, function: Callable[..., Any]) -> dict[str, Any]:
+        """What LangGraph passes a node besides the state, by the names and annotations it looks for."""
+        runtime = self.runtime()
+        values = {
+            "config": self.config,
+            "runtime": runtime,
+            "store": runtime.store,
+            "writer": runtime.stream_writer,
+            "previous": runtime.previous,
+            "error": None,
+        }
+        parameters = inspect.signature(function).parameters
+        return {
+            name: values[name]
+            for name, hints, _, _ in KWARGS_CONFIG_KEYS
+            if name in parameters
+            and parameters[name].kind in VALID_KINDS
+            and (hints == (ANY_TYPE,) or parameters[name].annotation in hints)
+        }
 
     def model_request(self, raw: dict[str, Any], state: dict[str, Any]) -> ModelRequest:
         return ModelRequest(
@@ -389,11 +491,9 @@ class Session:
         return Command(**fields)
 
     def reduce(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
-        style, reducer = self.wire.decode(params["reducer"])
+        reducer = self.wire.decode(params["reducer"])
         old = self.wire.decode(params["old"])
         write = self.wire.decode(params["write"])
-        if style == "batch":
-            return self.wire.encode(reducer(old, [write]))
         return self.wire.encode(reducer(old, write))
 
     async def _then(self, pending: Any, then: Callable[[Any], Any]) -> Any:
@@ -412,7 +512,8 @@ class Session:
         return ops
 
     def params(self, graph_input: Any) -> dict[str, Any]:
-        return {"agent": self.agent.agent, "input": self.wire.update(graph_input), "config": self.wire.encode(self.config)}
+        limits = {key: self.config.get(key) for key in ("recursion_limit", "max_concurrency")}
+        return {"agent": self.agent.agent, "input": self.wire.update(graph_input), "config": limits, "is_async": self.is_async}
 
 
 class Agent:

@@ -23,7 +23,7 @@ fn channel_specs(p: deepagents.py.Params) -> Vec<deepagents.langchain.Channel> f
 fn system_prompt(v: std.json.Value) -> Option<deepagents.langchain.Message> fails { deepagents.py.Raise } {
     match v {
         .Null => .None,
-        .Str(s) => .Some(deepagents.langchain.Message.system(s)),
+        .Str(s) => deepagents.graph.text_prompt(s),
         _ => .Some(deepagents.langchain.Message.coerce(v)?),
     }
 }
@@ -36,6 +36,7 @@ fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagen
         middleware: middleware_specs(p)?,
         channels: channel_specs(p)?,
         name: p.opt_text("name"),
+        has_store: p.flag("has_store"),
     }
     deepagents.graph.create_deep_agent(move options)?.to_value()
 }
@@ -43,10 +44,14 @@ fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagen
 fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, std.sys.Random } fails { deepagents.py.Raise } {
     let agent = deepagents.langchain.Agent.from_value(p.raw("agent"))?
     let config = p.raw("config")
-    if deepagents.py.opt_i64(config, "recursion_limit") is .Some(n) { agent.recursion_limit = n.to_u64() }
+    if deepagents.py.opt_i64(config, "recursion_limit") is .Some(n) {
+        if n < 1 { fail deepagents.py.Raise.value_error("recursion_limit must be at least 1") }
+        agent.recursion_limit = n.to_u64()
+    }
+    if p.is_null("input") { fail deepagents.py.Raise.of("EmptyInputError", "Received no input for __start__") }
     let input = deepagents.langchain.Update.from_value(p.raw("input"))?
     let hosted = Hosted.of(agent)
-    let run = deepagents.langchain.Run {}
+    let run = deepagents.langchain.Run { is_async: p.flag("is_async") }
     let state = provide {
         deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host, deepagents.langchain.Middleware.None,
         deepagents.langchain.Middleware.Deep, deepagents.langchain.Middleware.Host(hosted), std.tasks.Tasks.Deterministic,

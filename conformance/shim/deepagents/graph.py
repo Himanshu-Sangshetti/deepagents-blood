@@ -85,5 +85,6 @@ def create_deep_agent(
         middleware=[wire.middleware(m) for m in middleware],
         channels=wire.channels(state_schema if state_schema is not None else DeepAgentState),
         name=name,
+        has_store=store is not None,
     )
     return _agent.Agent(wire, agent, store, context_schema)
