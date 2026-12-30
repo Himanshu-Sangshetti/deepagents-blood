@@ -47,7 +47,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 |---|---|---|---|
 | `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | to do | |
 | `_models.py` | 212 | to do | |
-| `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | partial | the tools run in `src/agent/tools.blood`; no permissions, eviction or approval |
+| `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | partial | the tools run in `src/agent/tools.blood`. The permission rules and approval predicates are ported in `src/middleware`, but no tool or graph uses them yet; gaps below. No eviction |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | to do | |
 | `middleware/_video.py`, `unsupported_content.py` | 619 | to do | |
 | `middleware/subagents.py` | 1191 | partial | parallel `task` calls in the loop; one built-in subagent type |
@@ -58,6 +58,16 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | `middleware/rubric.py` | 1439 | to do | |
 | `middleware/patch_tool_calls.py`, `_tool_disclosure.py`, `_tool_exclusion.py`, `_prompt_caching.py` | 592 | to do | |
 | `middleware/_state.py`, `_utils.py` | 134 | to do | |
+
+Gaps in the permission rules:
+
+- The 134 tests of `test_permissions.py` that fail need `FilesystemMiddleware`, `StoreBackend`, `CompositeBackend`,
+  the sandbox backend, subagents or `create_deep_agent`. None fails on the rules themselves.
+- Nothing upstream runs here covers resolving links behind a composite backend, or the check for whether a delete target
+  has descendants. `permissions_tests.blood` does.
+- A bracket range written backwards before a `^`, as in `[b-a^x]`, is a negated set to wcmatch and a plain one here, for
+  include globs too.
+- A rule's fields must be JSON values to cross the shim, so `operations={"read"}` raises `TypeError` there.
 
 ## Profiles and the rest
 
