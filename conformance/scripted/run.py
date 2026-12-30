@@ -3,6 +3,10 @@
 
     run.py            run the Blood binary and compare with golden.json
     run.py --record   re-record golden.json with upstream Python (needs the conformance venv)
+
+    run.py --compare [NAME]                      set up both sides, run every end-to-end task on both and write
+                                                 results/NAME.json (raw) and results/NAME.md (the report)
+    run.py --compare NAME --live --allow-spend   the same with a real model; see docs/E2E.md
 """
 
 import argparse
@@ -18,6 +22,8 @@ REPO = HERE.parents[1]
 GOLDEN = HERE / "golden.json"
 sys.path.insert(0, str(REPO / "conformance"))
 
+import e2e  # noqa: E402
+import live  # noqa: E402
 from fake_model import server  # noqa: E402
 
 SEED = {"a.txt": "one\ntwo needle\nthree\nfour\n", "sub/b.txt": "needle\n", "sub/c.md": "none\n"}
@@ -70,7 +76,19 @@ def observe(runner, scenario: str, stream: bool) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--record", action="store_true")
+    parser.add_argument("--compare", nargs="?", const=e2e.BASELINE.stem, metavar="NAME")
+    parser.add_argument("--repeat", type=int, default=3, help="runs of each task on each side")
+    parser.add_argument("--task", action="append", default=[], help="only this task; may be repeated")
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument(live.FLAG, action="store_true")
     args = parser.parse_args()
+    if args.live and not args.compare:
+        parser.error("--live needs --compare NAME")
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
+    if args.compare:
+        provider = live.from_env(args.allow_spend) if args.live else None
+        return e2e.compare(args.compare, args.repeat, args.task, provider)
     scenarios = [*server.SCENARIOS, "parallel"]
     if args.record:
         golden = {name: observe(run_python, name, stream=False) for name in scenarios}
