@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import sys
@@ -35,6 +36,18 @@ def pytest_runtest_call(item: pytest.Item):
         reached = before is None or after > before
         # user_properties travel from xdist workers to the controller.
         item.user_properties.append(("blood", reached))
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
+    # pytest keeps the last failed call's traceback in sys.last_*, which pins the
+    # test's locals until the next test starts. Drop it and collect garbage now so
+    # resources leaked by a test are reported during that test's teardown instead
+    # of being charged to whichever test runs next in this worker.
+    for name in ("last_type", "last_value", "last_traceback", "last_exc"):
+        if hasattr(sys, name):
+            delattr(sys, name)
+    gc.collect()
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
