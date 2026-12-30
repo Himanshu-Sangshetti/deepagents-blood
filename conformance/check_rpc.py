@@ -3,6 +3,7 @@
 import asyncio
 import subprocess
 import sys
+import threading
 import types
 from pathlib import Path
 from unittest.mock import patch
@@ -129,8 +130,32 @@ def check_submodules() -> None:
         assert isinstance(module, types.ModuleType), f"{module!r} is a stub"
 
 
+def check_references() -> None:
+    """Lanes keep objects from several threads, and each reference must name its own object."""
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(20):
+            host, wrong = _blood.Host(), []
+
+            def keep(host=host, wrong=wrong):
+                for value in [object() for _ in range(500)]:
+                    if host.kept(host.keep(value)) is not value:
+                        wrong.append(value)
+
+            threads = [threading.Thread(target=keep) for _ in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            assert not wrong, f"{len(wrong)} references name another object"
+    finally:
+        sys.setswitchinterval(interval)
+
+
 if __name__ == "__main__":
     check_surrogates()
     check_submodules()
+    check_references()
     asyncio.run(check_cancellation())
     asyncio.run(check_frames())

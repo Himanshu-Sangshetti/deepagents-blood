@@ -124,20 +124,23 @@ class Host:
         self.operations = operations or {}
         self._objects: list[object] = []
         self._index: dict[int, int] = {}
+        self._lock = threading.Lock()
 
     def fork(self) -> Host:
         """Keep the graph's reference numbers but own all objects added during a run."""
         host = Host()
-        host._objects = self._objects.copy()
-        host._index = self._index.copy()
+        with self._lock:
+            host._objects = self._objects.copy()
+            host._index = self._index.copy()
         return host
 
     def keep(self, value: object) -> dict[str, int]:
         """The same object always crosses as the same reference."""
-        if id(value) not in self._index:
-            self._index[id(value)] = len(self._objects)
-            self._objects.append(value)
-        return {"__host__": self._index[id(value)]}
+        with self._lock:
+            if id(value) not in self._index:
+                self._index[id(value)] = len(self._objects)
+                self._objects.append(value)
+            return {"__host__": self._index[id(value)]}
 
     def kept(self, reference: dict[str, Any]) -> Any:
         return self._objects[reference["__host__"]]
