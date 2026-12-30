@@ -1,0 +1,143 @@
+/// OpenAI-compatible chat completions: request encoding, reply and SSE decoding.
+namespace deepagents.agent
+
+struct Msg {
+    role: str,
+    content: str,
+    tool_call_id: str,
+    tool_calls: str,
+}
+
+struct Call {
+    id: str,
+    name: str,
+    args: str,
+}
+
+fn q(s: str) -> str {
+    std.json.encode<str>(s)
+}
+
+fn msg_json(m: Msg) -> str {
+    if m.role == "tool" {
+        return "{\"role\":\"tool\",\"content\":${q(m.content)},\"tool_call_id\":${q(m.tool_call_id)}}"
+    }
+    if m.role == "assistant" {
+        let c = if m.content == "" && m.tool_calls != "" { "null" } else { q(m.content) }
+        if m.tool_calls != "" {
+            return "{\"role\":\"assistant\",\"content\":${c},\"tool_calls\":${m.tool_calls}}"
+        }
+        return "{\"role\":\"assistant\",\"content\":${c}}"
+    }
+    "{\"role\":${q(m.role)},\"content\":${q(m.content)}}"
+}
+
+fn request_json(model: str, msgs: Vec<Msg>, tools: str, stream: bool) -> str {
+    let parts: Vec<str> = []
+    for m in msgs { parts.push(msg_json(m)) }
+    let joined = std.text.join(parts, ",")
+    "{\"model\":${q(model)},\"messages\":[${joined}],\"tools\":${tools},\"stream\":${stream}}"
+}
+
+struct Reply {
+    content: str,
+    calls: Vec<Call>,
+    raw_calls: str,
+    ok: bool,
+}
+
+fn parse_reply(text: str) -> Reply {
+    let v = match try std.json.Value.parse(text) {
+        .Ok(x) => x,
+        .Err(_) => return Reply { content: "", calls: [], raw_calls: "", ok: false },
+    }
+    let choice0: Option<view std.json.Value> = match v.get_view("choices") {
+        .Some(c) => c.at_view(0),
+        .None => Option<view std.json.Value>.None,
+    }
+    let msg: Option<view std.json.Value> = match choice0 {
+        .Some(ch) => ch.get_view("message"),
+        .None => Option<view std.json.Value>.None,
+    }
+    let m = match msg {
+        .Some(x) => x,
+        .None => return Reply { content: "", calls: [], raw_calls: "", ok: false },
+    }
+    let content = vstr(m, "content")
+    let calls: Vec<Call> = []
+    let raw = ""
+    match m.get_view("tool_calls") {
+        .Some(cs) => {
+            raw = cs.encode()
+            for i in 0..cs.len() {
+                let c = match cs.at_view(i) { .Some(x) => x, .None => continue }
+                let f = match c.get_view("function") { .Some(x) => x, .None => continue }
+                calls.push(Call { id: vstr(c, "id"), name: vstr(f, "name"), args: vstr(f, "arguments") })
+            }
+        },
+        .None => (),
+    }
+    Reply { content: content, calls: calls, raw_calls: raw, ok: true }
+}
+
+fn parse_stream(text: str) -> Reply {
+    let parser = http.SseParser.new()
+    let bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(text))
+    let datas: Vec<str> = []
+    let fed = try parser.feed(bytes, 0, bytes.len(), |ev| { datas.push(ev.data.clone()); true })
+    if fed is .Err(_) { return Reply { content: "", calls: [], raw_calls: "", ok: false } }
+    let content = ""
+    let ids: Vec<str> = []
+    let names: Vec<str> = []
+    let argl: Vec<str> = []
+    for d in datas {
+        if d == "[DONE]" { continue }
+        let v = match try std.json.Value.parse(d) { .Ok(x) => x, .Err(_) => continue }
+        let ch = match v.get_view("choices") { .Some(c) => c.at_view(0), .None => Option<view std.json.Value>.None }
+        let delta = match ch { .Some(c) => c.get_view("delta"), .None => Option<view std.json.Value>.None }
+        let dl = match delta { .Some(x) => x, .None => continue }
+        content = "${content}${vstr(dl, "content")}"
+        match dl.get_view("tool_calls") {
+            .Some(tcs) => {
+                for i in 0..tcs.len() {
+                    let tc = match tcs.at_view(i) { .Some(x) => x, .None => continue }
+                    let idx = vint(tc, "index", 0).to_u64()
+                    while ids.len() <= idx {
+                        ids.push("")
+                        names.push("")
+                        argl.push("")
+                    }
+                    let id = vstr(tc, "id")
+                    if id != "" { ids[idx] = id }
+                    match tc.get_view("function") {
+                        .Some(f) => {
+                            let n = vstr(f, "name")
+                            if n != "" { names[idx] = "${names[idx]}${n}" }
+                            argl[idx] = "${argl[idx]}${vstr(f, "arguments")}"
+                        },
+                        .None => (),
+                    }
+                }
+            },
+            .None => (),
+        }
+    }
+    let calls: Vec<Call> = []
+    let raws: Vec<str> = []
+    for i in 0..ids.len() {
+        calls.push(Call { id: ids[i].clone(), name: names[i].clone(), args: argl[i].clone() })
+        raws.push("{\"id\":${q(ids[i])},\"type\":\"function\",\"function\":{\"name\":${q(names[i])},\"arguments\":${q(argl[i])}}}")
+    }
+    let raw = if raws.len() == 0 { "" } else { "[${std.text.join(raws, ",")}]" }
+    Reply { content: content, calls: calls, raw_calls: raw, ok: true }
+}
+
+fn call_model(url: str, body: str, stream: bool) -> Reply needs { http.Client } {
+    let req = http.ClientRequest.post(url).with_json_body(body).with_header("Authorization", "Bearer fake") ?? http.ClientRequest.post(url).with_json_body(body)
+    let resp = match try http.Client.execute(req) {
+        .Ok(r) => r,
+        .Err(_) => return Reply { content: "", calls: [], raw_calls: "", ok: false },
+    }
+    let text = resp.text() ?? ""
+    if stream { parse_stream(text) } else { parse_reply(text) }
+}
