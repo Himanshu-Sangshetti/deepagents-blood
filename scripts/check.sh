@@ -13,5 +13,6 @@ blood build
 python3 conformance/lint_shim.py
 python3 conformance/scripted/run.py
 conformance/setup.sh
+.venv/bin/python conformance/check_rpc.py
 .venv/bin/python conformance/fuzz_glob.py
 python3 conformance/run.py

@@ -42,10 +42,23 @@ def raises[E: type[Exception]](cls: E) -> E:
     return cls
 
 
+def _close(process: subprocess.Popen[bytes]) -> None:
+    with process:
+        process.kill()
+
+
+@atexit.register
+def _shutdown() -> None:
+    while True:
+        try:
+            process = _idle.get_nowait()
+        except queue.Empty:
+            return
+        _close(process)
+
+
 def _spawn() -> subprocess.Popen[bytes]:
-    process = subprocess.Popen([str(BINARY), "rpc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    atexit.register(process.kill)
-    return process
+    return subprocess.Popen([str(BINARY), "rpc"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
 
 def _well_formed(text: str) -> str:
@@ -145,7 +158,7 @@ def _borrowed() -> Iterator[subprocess.Popen[bytes]]:
     try:
         yield process
     except BaseException:
-        process.kill()
+        _close(process)
         raise
     _idle.put(process)
 
