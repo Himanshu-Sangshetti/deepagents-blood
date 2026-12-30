@@ -1,0 +1,16 @@
+/// The deep agent's middleware over RPC, for callers that run a hook by itself.
+namespace deepagents.rpc
+
+fn state_messages(p: deepagents.py.Params) -> Vec<deepagents.langchain.Message> fails { deepagents.py.Raise } {
+    deepagents.langchain.coerce_messages(deepagents.py.field(p.raw("state"), "messages"))?
+}
+
+pub fn middleware_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        "patch_tool_calls.before_agent" => match deepagents.middleware.patched(state_messages(p)?) {
+            .Some(update) => update.to_value(),
+            .None => .Null,
+        },
+        _ => fail deepagents.py.Raise.not_ported("middleware.$name"),
+    }
+}

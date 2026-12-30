@@ -1,0 +1,43 @@
+namespace deepagents.middleware
+
+fn said(kind: deepagents.langchain.MessageKind, content: str) -> deepagents.langchain.Message {
+    deepagents.langchain.Message { kind, content: .Str(content.clone()) }
+}
+
+fn asking(move calls: Vec<deepagents.langchain.ToolCall>, move invalid: Vec<deepagents.langchain.InvalidToolCall>) -> deepagents.langchain.Message {
+    deepagents.langchain.Message { tool_calls: move calls, invalid_tool_calls: move invalid, ..said(.Ai, "") }
+}
+
+fn call(id: str, name: str) -> deepagents.langchain.ToolCall { deepagents.langchain.ToolCall { id: .Some(id.clone()), name: name.clone(), args: .Null } }
+
+fn answer(id: str) -> deepagents.langchain.Message { deepagents.langchain.Message { tool_call_id: .Some(id.clone()), ..said(.Tool, "ok") } }
+
+fn contents(update: deepagents.langchain.Update) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in update.messages { out.push(m.content.as_str() ?? "") }
+    out
+}
+
+test "nothing to patch: no messages, or every call answered" {
+    let none: Vec<deepagents.langchain.Message> = []
+    assert patched(none).is_none()
+    assert patched([said(.Human, "hi"), asking([call("1", "f")], []), answer("1")]).is_none()
+    assert patched([asking([deepagents.langchain.ToolCall { id: .None, name: "f", args: .Null }], [])]).is_none()
+}
+
+test "each dangling call gets an error answer right after its message, and the conversation is replaced" {
+    let garbled = deepagents.langchain.InvalidToolCall { id: .Some("2"), name: .None, args: .Some("{"), error: .None }
+    let .Some(update) = patched([said(.Human, "hi"), asking([call("1", "f")], [garbled]), said(.Human, "again")]) else { assert false; return }
+    assert update.messages[0].is_remove_all()
+    let texts = contents(update)
+    assert texts[3] == "Tool call f with id 1 did not complete - no result was recorded. It may have been cancelled or interrupted."
+    assert texts[4] == "Tool call unknown with id 2 could not be executed - arguments were malformed or truncated."
+    assert texts[5] == "again" && texts.len() == 6
+    assert update.messages[3].failed && update.messages[3].name == .Some("f") && update.messages[3].tool_call_id == .Some("1")
+}
+
+test "a call id two messages share is patched after each of them" {
+    let .Some(update) = patched([asking([call("1", "f")], []), asking([call("1", "g")], [])]) else { assert false; return }
+    assert update.messages.len() == 5
+    assert update.messages[2].name == .Some("f") && update.messages[4].name == .Some("g")
+}

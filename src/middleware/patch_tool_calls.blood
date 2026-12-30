@@ -1,0 +1,53 @@
+/// `deepagents/middleware/patch_tool_calls.py`: before a run, answer every tool call that no tool message answers, so a
+/// conversation cut short by an interrupt or a crash is one a provider accepts.
+namespace deepagents.middleware
+
+pub const PATCH_TOOL_CALLS: str = "PatchToolCallsMiddleware"
+
+pub fn patch_tool_calls() -> deepagents.langchain.MiddlewareSpec {
+    deepagents.langchain.MiddlewareSpec { name: PATCH_TOOL_CALLS, hooks: [.BeforeAgent] }
+}
+
+/// A call of an AI message: its id, its name, and whether the model garbled its arguments.
+struct Asked { id: Option<str>, name: str, invalid: bool }
+
+fn asked(m: deepagents.langchain.Message) -> Vec<Asked> {
+    let out: Vec<Asked> = []
+    if m.kind != .Ai { return out }
+    for c in m.tool_calls { out.push(Asked { id: c.id.clone(), name: c.name.clone(), invalid: false }) }
+    for c in m.invalid_tool_calls { out.push(Asked { id: c.id.clone(), name: c.name.clone() ?? "", invalid: true }) }
+    out
+}
+
+fn notice(call: Asked, id: str) -> str {
+    let name = if call.name.is_empty() { "unknown" } else { call.name }
+    if call.invalid {
+        return "Tool call $name with id $id could not be executed - arguments were malformed or truncated."
+    }
+    "Tool call $name with id $id did not complete - no result was recorded. It may have been cancelled or interrupted."
+}
+
+/// The whole conversation again with the answers added, or `.None` when nothing is missing.
+pub fn patched(messages: Vec<deepagents.langchain.Message>) -> Option<deepagents.langchain.Update> {
+    if messages.len() == 0 { return .None }
+    let answered: Set<str> = Set.new()
+    for m in messages {
+        if m.kind == .Tool && m.tool_call_id is .Some(id) { let _ = answered.insert(id.clone()) }
+    }
+    let dangling = false
+    for m in messages {
+        for c in asked(m) { if c.id is .Some(id) && !answered.contains(id) { dangling = true } }
+    }
+    if !dangling { return .None }
+    let out: Vec<deepagents.langchain.Message> = [deepagents.langchain.Message.remove_all()]
+    for m in messages {
+        out.push(m.clone())
+        for c in asked(m) {
+            let .Some(id) = c.id else { continue }
+            if answered.contains(id) { continue }
+            let name = if c.name.is_empty() { "unknown" } else { c.name }
+            out.push(deepagents.langchain.Message.tool_error(notice(c, id), name, .Some(id.clone())))
+        }
+    }
+    .Some(deepagents.langchain.Update.messages(move out))
+}
