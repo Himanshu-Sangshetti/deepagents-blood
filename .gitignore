@@ -1,0 +1,9 @@
+/deepagents
+/build/
+/.blood/
+/.venv/
+/.upstream/
+/conformance/out/
+/bench/out/
+__pycache__/
+*.pyc
