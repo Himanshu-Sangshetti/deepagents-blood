@@ -116,18 +116,37 @@ they only inspect Python constants or classes. In `test_local_sandbox_operations
 `CompositeBackend` and one for `FilesystemMiddleware`. In `backends/test_glob_semantics.py`, 27 tests
 wait for `StoreBackend`.
 
-Output that upstream's own scripts never write is handled more strictly than in Python, because the results are typed:
+Values that upstream's own scripts and a sandbox that keeps its contract never produce are handled more strictly than in
+Python, because the results are typed:
 
-- a read whose `content` or window fields have the wrong type is an error result; Python would pass some of them on
-- an edit whose `count` is not a non-negative integer reports no count
-- a line number written `1_0` or below zero is not a match, and a negative `max_count` means 0
+- a response whose `output` is not text or whose `exit_code` is not an integer or None raises `TypeError`; Python fails
+  later, with an error that depends on the operation
+- a read whose `content` or window fields have the wrong type is an error result; a null `encoding` reads as `utf-8`
+- an edit whose `count` is not a non-negative integer reports no count, and `is_dir` in a listing becomes a boolean
+- a grep line number or a capture exit code must be plain ASCII digits that fit 64 bits, with no `_`; a line number below
+  zero is not a match
 - JSON with `NaN` or `Infinity` does not parse
-
-One gap can show up in practice: a file name that is not UTF-8 reaches Python as lone surrogates, which Blood text cannot
-hold. They become U+FFFD, so `ls` and `glob` show such a file under a name that does not open it.
+- `max_count`, `timeout` and the capture sizes must be integers of 64 bits, so a `timeout` of 2.5 raises `TypeError`; a
+  negative `max_count` means 0, and a read offset past 64 bits is held to the largest one
 
 The timeouts of `agrep` and `aglob` run in the shim's event loop, since the sandbox is a Python object there. The shim
-passes the limit, which upstream's tests change, and Blood words the answer. A Blood caller has no such limit until the agent runtime needs one.
+passes the limit, which upstream's tests change, and Blood words the answer. A Blood caller has no such limit until the
+agent runtime needs one.
+
+`conformance/check_sandbox.py` covers what a Python subclass may do that upstream's tests leave out.
+
+### File names that are not UTF-8
+
+Python spells such a name with lone surrogates (`surrogateescape`), which Blood text cannot hold. It is never replaced,
+because the replaced name can belong to another file:
+
+- a request that holds one, in a path, a command or content, raises `UnicodeEncodeError` before Blood sees it. Upstream's
+  `delete` accepts such a path and removes the file; ours refuses. Only content the state and store backends are about to
+  store is repaired, as upstream does
+- a sandbox `ls` leaves the name out and says so in `error` next to the other entries; `glob` leaves it out, warns and
+  reports `unreadable`. Upstream lists it
+- the filesystem backend's `ls` and `glob` leave it out without saying so. Upstream lists it
+- command output that a sandbox decoded with `surrogateescape` raises `UnicodeEncodeError`, after the command has run
 
 ## Phase 2
 
