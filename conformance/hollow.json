@@ -1,0 +1,11 @@
+{
+ "test_harness_profiles.py::TestMaterializeExtraMiddleware::test_callable_factory_is_invoked": "Python resolves the middleware factory; Blood only answers the profile's construction. Remove once middleware is ported.",
+ "test_harness_profiles.py::TestMaterializeExtraMiddleware::test_empty_profile_returns_empty_list": "Python resolves the middleware factory; Blood only answers the profile's construction. Remove once middleware is ported.",
+ "test_harness_profiles.py::TestMaterializeExtraMiddleware::test_returns_fresh_list_each_call": "Python resolves the middleware factory; Blood only answers the profile's construction. Remove once middleware is ported.",
+ "test_harness_profiles.py::TestMaterializeExtraMiddleware::test_static_sequence_returned_as_list": "Python resolves the middleware factory; Blood only answers the profile's construction. Remove once middleware is ported.",
+ "test_models.py::TestBuiltInProfiles::test_anthropic_provider_has_no_built_in_profile": "No built-in profile is registered yet, so every lookup finds nothing. Remove once the built-in profiles are ported.",
+ "test_models.py::TestBuiltInProfiles::test_openai_has_no_built_in_harness_profile": "No built-in profile is registered yet, so every lookup finds nothing. Remove once the built-in profiles are ported.",
+ "test_models.py::TestHarnessProfile::test_defaults_are_empty": "It reads back the defaults of the shim's dataclass; Blood only answers the profile's construction.",
+ "test_selective_delegation_profiles.py::test_other_models_keep_default_descriptions[fireworks:accounts/fireworks/models/glm-5p3]": "No built-in profile is registered yet, so every lookup finds nothing. Remove once the built-in profiles are ported.",
+ "test_selective_delegation_profiles.py::test_other_models_keep_default_descriptions[openai:gpt-5.4]": "No built-in profile is registered yet, so every lookup finds nothing. Remove once the built-in profiles are ported."
+}

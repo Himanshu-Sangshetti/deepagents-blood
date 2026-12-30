@@ -34,7 +34,7 @@ current values with each call. `shutil.which` patched to find nothing, or `_ripg
 | status | meaning |
 |---|---|
 | `pass` | the test passed and Blood answered at least one call in it |
-| `vacuous` | it passed without reaching Blood |
+| `vacuous` | it passed without reaching Blood, or `hollow.json` says why its pass proves nothing yet |
 | `fail` | everything else, including files that do not collect yet |
 
 The list of tests comes from running upstream against itself (`run.py --inventory`), so an uncollected file counts

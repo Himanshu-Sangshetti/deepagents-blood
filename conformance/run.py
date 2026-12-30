@@ -23,6 +23,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 SUITE = REPO / ".upstream/suite/libs/deepagents"
 SCOREBOARD = HERE / "scoreboard.json"
+HOLLOW = HERE / "hollow.json"
 OUT = HERE / "out"
 
 Board = dict[str, dict[str, str]]
@@ -55,7 +56,13 @@ def run_pytest(targets: list[str], *, upstream: bool = False, verbose: bool = Fa
         subprocess.run(command, cwd=SUITE, env=env, stdout=None if verbose else log, stderr=subprocess.STDOUT, check=False)
     if not results.exists():
         sys.exit(f"conformance: pytest did not finish; see {OUT / 'pytest.log'}")
-    return json.loads(results.read_text())
+    statuses = json.loads(results.read_text())
+    if not upstream:
+        # These reach Blood, but would pass whatever it answered.
+        for test in json.loads(HOLLOW.read_text()):
+            if statuses.get(test) == "pass":
+                statuses[test] = "vacuous"
+    return statuses
 
 
 def flat(board: Board) -> dict[str, str]:
