@@ -80,13 +80,6 @@ pub layer StateFiles.Memory(move step: std.sync.Shared<std.sync.Mutex<StateStep>
 
 fn find_file(files: Vec<StoredFile>, path: str) -> Option<StoredFile> { files.find({ f => f.path == path }) }
 
-fn file_info(f: StoredFile) -> FileInfo fails { deepagents.py.Raise } {
-    FileInfo {
-        path: f.path.clone(), is_dir: false, size: .Some(f.usable()?.content.len()),
-        modified_at: .Some(f.file.modified_at.clone() ?? ""),
-    }
-}
-
 fn send_file(path: str, file: FileData) needs { StateFiles } fails { deepagents.py.Raise } {
     StateFiles.send_files_update([FileUpdate { path: path.clone(), file: .Some(file.clone()) }])?
 }
@@ -168,30 +161,7 @@ pub layer StateBackend: BackendProtocol needs { StateFiles, std.sys.Clock } {
     }
 
     fn glob(pattern: str, path: Option<str>) -> GlobResult fails { deepagents.py.Raise } {
-        let files = StateFiles.read_files()?
-        let found: Result<str, deepagents.py.Raise> = try glob_stored(files, pattern, path)
-        match found {
-            // Only a refused pattern is the caller's to fix. A bad path still fails.
-            .Err(e) => if e.kind == "InvalidGlobPatternError" {
-                GlobResult { error: .Some(e.message.clone()), matches: .None, truncation: .None }
-            } else {
-                fail e.clone()
-            },
-            .Ok("No files found") => GlobResult { error: .None, matches: .Some([]), truncation: .None },
-            .Ok(paths) => {
-                let by_path: std.Map<str, u64> = std.Map.new()
-                for i in 0..files.len() { by_path.insert(files[i].path.clone(), i) }
-                let infos: Vec<FileInfo> = []
-                for p in std.text.split(paths, "\n") {
-                    infos.push(match by_path.get_cloned_str(p) {
-                        .Some(i) => file_info(files[i])?,
-                        // Half of a path that holds a line break.
-                        .None => FileInfo { path: p.clone(), is_dir: false, size: .Some(0), modified_at: .Some("") },
-                    })
-                }
-                GlobResult { error: .None, matches: .Some(infos), truncation: .None }
-            },
-        }
+        glob_infos(StateFiles.read_files()?, pattern, path)?
     }
 
     /// Bytes that are not UTF-8 are kept as base64.

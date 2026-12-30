@@ -25,6 +25,39 @@ pub fn glob_stored(files: Vec<StoredFile>, pattern: str, path: Option<str>) -> s
     std.text.join(out, "\n")
 }
 
+fn file_info(f: StoredFile) -> FileInfo fails { deepagents.py.Raise } {
+    FileInfo {
+        path: f.path.clone(), is_dir: false, size: .Some(f.usable()?.content.len()),
+        modified_at: .Some(f.file.modified_at.clone() ?? ""),
+    }
+}
+
+fn glob_infos(files: Vec<StoredFile>, pattern: str, path: Option<str>) -> GlobResult fails { deepagents.py.Raise } {
+    let found: Result<str, deepagents.py.Raise> = try glob_stored(files, pattern, path)
+    match found {
+        // Only a refused pattern is the caller's to fix. A bad path still fails.
+        .Err(e) => if e.kind == "InvalidGlobPatternError" {
+            GlobResult { error: .Some(e.message.clone()), matches: .None, truncation: .None }
+        } else {
+            fail e.clone()
+        },
+        .Ok("No files found") => GlobResult { error: .None, matches: .Some([]), truncation: .None },
+        .Ok(paths) => {
+            let by_path: std.Map<str, u64> = std.Map.new()
+            for i in 0..files.len() { by_path.insert(files[i].path.clone(), i) }
+            let infos: Vec<FileInfo> = []
+            for p in std.text.split(paths, "\n") {
+                infos.push(match by_path.get_cloned_str(p) {
+                    .Some(i) => file_info(files[i])?,
+                    // Half of a path that holds a line break.
+                    .None => FileInfo { path: p.clone(), is_dir: false, size: .Some(0), modified_at: .Some("") },
+                })
+            }
+            GlobResult { error: .None, matches: .Some(infos), truncation: .None }
+        },
+    }
+}
+
 /// Lines containing the literal `pattern`. Stops at `max_count` matches.
 pub fn grep_stored(files: Vec<StoredFile>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
     let matches: Vec<GrepMatch> = []
