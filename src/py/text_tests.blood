@@ -7,6 +7,8 @@ test "strip removes the whitespace Python does" {
 
 test "repr escapes what is not printable" {
     assert repr("a\u{a0}\u{2028}é\x7f") == "'a\\xa0\\u2028é\\x7f'"
+    assert repr("\u{ad}\u{378}\u{180e}\u{e000}\u{feff}") == "'\\xad\\u0378\\u180e\\ue000\\ufeff'"
+    assert repr("\u{e0001}\u{10ffff}\u{1f600}日 ~") == "'\\U000e0001\\U0010ffff\u{1f600}日 ~'"
 }
 
 test "dumps writes ASCII with Python's spacing" {
