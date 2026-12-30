@@ -1,10 +1,40 @@
 /// Python values as the profiles see them. What JSON cannot carry crosses as an object tagged `__host__`, with its type
-/// name, its `repr`, its `__name__` and `serialized_name` when it has them, and its items when it is a tuple or set.
+/// name, its `repr`, and what else Blood asks about: `items` of a collection, `pairs` of a mapping, `fields` of a subagent
+/// profile. The caller's mappings always cross that way, so none of their keys can be taken for the tag.
 namespace deepagents.profiles
 
 fn is_host(v: std.json.Value) -> bool { v.get_view("__host__").is_some() }
 
-fn is_mapping(v: std.json.Value) -> bool { v.is_object() && !is_host(v) }
+/// The entries of a mapping, whose keys may be anything; `.None` for anything else.
+fn pairs(v: std.json.Value) -> Option<Vec<(std.json.Value, std.json.Value)>> {
+    let out: Vec<(std.json.Value, std.json.Value)> = []
+    if is_host(v) {
+        let raw = deepagents.py.field(v, "pairs")
+        if !raw.is_array() { return .None }
+        for pair in members(raw) ?? [] {
+            if pair.at_view(0) is .Some(k) && pair.at_view(1) is .Some(x) { out.push((k.to_owned(), x.to_owned())) }
+        }
+        return .Some(out)
+    }
+    let .Object { keys, values } = v else { return .None }
+    for i in 0..keys.len() { out.push((deepagents.py.text(keys[i]), values[i].clone())) }
+    .Some(out)
+}
+
+/// A new mapping: a handle that names no Python object.
+fn mapping(entries: Vec<(std.json.Value, std.json.Value)>) -> std.json.Value {
+    let wire: Vec<std.json.Value> = []
+    for (k, v) in entries { wire.push(deepagents.py.list([k.clone(), v.clone()])) }
+    let out = std.json.object()
+    out.push("__host__", .Null)
+    out.push("type", deepagents.py.text("dict"))
+    out.push("pairs", deepagents.py.list(move wire))
+    out.finish()
+}
+
+fn no_attribute(v: std.json.Value, name: str) -> deepagents.py.Raise {
+    deepagents.py.Raise.of("AttributeError", "'${type_of(v)}' object has no attribute '$name'")
+}
 
 /// `type(x).__name__`.
 fn type_of(v: std.json.Value) -> str {
@@ -32,11 +62,22 @@ fn repr_of(v: std.json.Value) -> str {
     }
 }
 
-/// The members of a list, tuple or set; `.None` for anything else.
+/// The members of a list or another collection; `.None` for anything else.
 fn members(v: std.json.Value) -> Option<Vec<std.json.Value>> {
     let items = if is_host(v) { deepagents.py.field(v, "items") } else { v.clone() }
     if !items.is_array() { return .None }
     let out: Vec<std.json.Value> = []
     for i in 0..items.len() { if items.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
     .Some(out)
+}
+
+/// `iter(v)`. Null is an unset field, so it has nothing in it.
+fn iterate(v: std.json.Value) -> Vec<std.json.Value> fails { deepagents.py.Raise } {
+    if v.is_null() { return [] }
+    if members(v) is .Some(items) { return items }
+    if pairs(v) is .Some(entries) { return entries.map({ e => e.0.clone() }) }
+    let .Some(s) = v.as_str() else { fail deepagents.py.Raise.type_error("'${type_of(v)}' object is not iterable") }
+    let out: Vec<std.json.Value> = []
+    for i in 0..deepagents.py.char_len(s) { out.push(deepagents.py.text(deepagents.py.char_slice(s, i, i + 1))) }
+    out
 }

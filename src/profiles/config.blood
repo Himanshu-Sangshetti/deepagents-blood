@@ -7,15 +7,25 @@ fn config_fields() -> Vec<str> {
     ["base_system_prompt", "system_prompt_suffix", "tool_description_overrides", "excluded_tools", "excluded_middleware", "general_purpose_subagent"]
 }
 
-fn check_keys(data: std.json.Value, allowed: Vec<str>, name: str) fails { deepagents.py.Raise } {
+/// The mapping `data` as a record, once every key is known to be a field.
+fn known_fields(data: std.json.Value, allowed: Vec<str>, name: str) -> std.json.Value fails { deepagents.py.Raise } {
+    let .Some(entries) = pairs(data) else { fail no_attribute(data, "keys") }
+    let out = std.json.object()
     let unknown: Vec<str> = []
-    if data is .Object { keys, .. } {
-        for i in 0..keys.len() { if !allowed.contains(keys[i]) { unknown.push(keys[i].clone()) } }
+    let others: Vec<str> = []
+    for (key, value) in entries {
+        match key.as_str() {
+            .Some(k) => if allowed.contains(k) { out.push(k, value) } else { unknown.push(k.clone()) },
+            .None => others.push(repr_of(key)),
+        }
     }
-    if !unknown.is_empty() {
+    if !unknown.is_empty() || !others.is_empty() {
         unknown.sort()
-        fail deepagents.py.Raise.type_error("Unknown keys in $name dict: ${deepagents.py.repr_list(unknown)}")
+        let shown = unknown.map({ k => deepagents.py.repr(k) })
+        for o in others { shown.push(o.clone()) }
+        fail deepagents.py.Raise.type_error("Unknown keys in $name dict: [${std.text.join(shown, ", ")}]")
     }
+    out.finish()
 }
 
 /// `data[key]`, which must have the Python type `expected` or be null.
@@ -37,12 +47,19 @@ fn set_fields(data: std.json.Value, names: Vec<str>) -> std.json.Value {
     out.finish()
 }
 
-fn parse_subagent(data: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
-    check_keys(data, subagent_fields(), "GeneralPurposeSubagentProfile")?
+fn parse_subagent(raw: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    let data = known_fields(raw, subagent_fields(), "GeneralPurposeSubagentProfile")?
     typed_field(data, "enabled", "bool")?
     typed_field(data, "description", "str")?
     typed_field(data, "system_prompt", "str")?
     set_fields(data, subagent_fields())
+}
+
+/// The fields of a subagent profile. `wanted` is the attribute upstream would miss first on anything else.
+fn subagent_record(sub: std.json.Value, wanted: str) -> std.json.Value fails { deepagents.py.Raise } {
+    let record = if is_host(sub) { deepagents.py.field(sub, "fields") } else { sub.clone() }
+    if !record.is_object() { fail no_attribute(sub, wanted) }
+    record
 }
 
 fn check_middleware_name(name: str) fails { deepagents.py.Raise } {
@@ -87,24 +104,25 @@ fn check_exclusions(entries: Vec<std.json.Value>, runtime: bool) fails { deepage
     }
 }
 
-/// `tool_keys` holds the keys as they were in Python, since JSON turns every key into text.
-fn check_tools(tools: std.json.Value, tool_keys: Vec<std.json.Value>) fails { deepagents.py.Raise } {
-    if tools.is_null() { return }
-    if !is_mapping(tools) {
+/// The entries of `tool_description_overrides`, all text.
+fn tool_entries(tools: std.json.Value) -> Vec<(std.json.Value, std.json.Value)> fails { deepagents.py.Raise } {
+    if tools.is_null() { return [] }
+    let .Some(entries) = pairs(tools) else {
         fail deepagents.py.Raise.type_error("`tool_description_overrides` must be a mapping, got ${type_of(tools)}")
     }
-    let ok = tool_keys.all({ k => k.is_str() })
-    if tools is .Object { values, .. } {
-        for i in 0..values.len() { if !values[i].is_str() { ok = false } }
+    if !entries.all({ e => e.0.is_str() && e.1.is_str() }) {
+        fail deepagents.py.Raise.type_error("`tool_description_overrides` keys and values must be strings")
     }
-    if !ok { fail deepagents.py.Raise.type_error("`tool_description_overrides` keys and values must be strings") }
+    entries
 }
 
 fn parse_names(data: std.json.Value, key: str) -> Vec<str> fails { deepagents.py.Raise } {
     let raw = deepagents.py.field(data, key)
     let out: Vec<str> = []
     if raw.is_null() { return out }
-    let .Some(entries) = members(raw) else {
+    // Upstream takes lists, tuples and sets here, but no other collection.
+    let listed = raw.is_array() || deepagents.py.bool_or(raw, "listed", false)
+    let .Some(entries) = members(raw).filter({ _ => listed }) else {
         fail deepagents.py.Raise.type_error("`$key` must be a list/set of strings, got ${type_of(raw)}")
     }
     for entry in entries {
@@ -115,17 +133,15 @@ fn parse_names(data: std.json.Value, key: str) -> Vec<str> fails { deepagents.py
 }
 
 /// `HarnessProfileConfig.from_dict`.
-fn parse_config(data: std.json.Value, tool_keys: Vec<std.json.Value>) -> std.json.Value fails { deepagents.py.Raise } {
-    check_keys(data, config_fields(), "HarnessProfileConfig")?
+fn parse_config(raw: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    let data = known_fields(raw, config_fields(), "HarnessProfileConfig")?
     let out = std.json.object()
     for key in ["base_system_prompt", "system_prompt_suffix"] { out.push(key, typed_field(data, key, "str")?) }
-    let tools = deepagents.py.field(data, "tool_description_overrides")
-    check_tools(tools, tool_keys)?
-    out.push("tool_description_overrides", if tools.is_null() { std.json.object().finish() } else { tools })
+    out.push("tool_description_overrides", mapping(tool_entries(deepagents.py.field(data, "tool_description_overrides"))?))
     out.push("excluded_tools", deepagents.py.texts(parse_names(data, "excluded_tools")?))
     let middleware = deepagents.py.texts(parse_names(data, "excluded_middleware")?)
     let sub = deepagents.py.field(data, "general_purpose_subagent")
-    if !sub.is_null() && !is_mapping(sub) {
+    if !sub.is_null() && pairs(sub).is_none() {
         fail deepagents.py.Raise.type_error("`general_purpose_subagent` must be a mapping, got ${type_of(sub)}")
     }
     let nested = if sub.is_null() { std.json.Value.Null } else { parse_subagent(sub)? }
@@ -145,23 +161,20 @@ fn sorted_entries(entries: Vec<std.json.Value>) -> std.json.Value {
 }
 
 /// `HarnessProfileConfig.to_dict`: what is set, and nothing else.
-fn dump_config(data: std.json.Value, tool_keys: Vec<std.json.Value>) -> std.json.Value fails { deepagents.py.Raise } {
+fn dump_config(data: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
     let out = std.json.object()
     for key in ["base_system_prompt", "system_prompt_suffix"] {
         let v = deepagents.py.field(data, key)
         if !v.is_null() { out.push(key, v) }
     }
-    let tools = deepagents.py.field(data, "tool_description_overrides")
-    if tools.len() > 0 {
-        check_tools(tools, tool_keys)?
-        out.push("tool_description_overrides", tools)
-    }
+    let tools = tool_entries(deepagents.py.field(data, "tool_description_overrides"))?
+    if !tools.is_empty() { out.push("tool_description_overrides", mapping(tools)) }
     for key in ["excluded_tools", "excluded_middleware"] {
-        let entries = members(deepagents.py.field(data, key)) ?? []
+        let entries = iterate(deepagents.py.field(data, key))?
         if !entries.is_empty() { out.push(key, sorted_entries(entries)) }
     }
     let sub = deepagents.py.field(data, "general_purpose_subagent")
-    if !sub.is_null() { out.push("general_purpose_subagent", set_fields(sub, subagent_fields())) }
+    if !sub.is_null() { out.push("general_purpose_subagent", set_fields(subagent_record(sub, "to_dict")?, subagent_fields())) }
     out.finish()
 }
 
@@ -170,27 +183,28 @@ fn serialized_name(entry: std.json.Value) -> str fails { deepagents.py.Raise } {
     let alias = deepagents.py.str_or(entry, "alias", "")
     if !alias.is_empty() { return alias }
     let .Some(name) = deepagents.py.opt_str(entry, "name") else {
-        fail deepagents.py.Raise.of("AttributeError", "'${type_of(entry)}' object has no attribute '__name__'")
+        fail no_attribute(entry, "__name__")
     }
     fail deepagents.py.Raise.value_error("HarnessProfileConfig.from_harness_profile() cannot serialize `excluded_middleware` class ${deepagents.py.repr(name)}: it has no public `serialized_name` alias, and arbitrary class-path serialization is not currently supported. Either add a `serialized_name: ClassVar[str]` to the class for stable round-trips, or exclude it by `.name` instead.")
 }
 
 /// `HarnessProfileConfig.from_harness_profile`.
-fn export_config(data: std.json.Value, tool_keys: Vec<std.json.Value>) -> std.json.Value fails { deepagents.py.Raise } {
+fn export_config(data: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
     let extra = deepagents.py.field(data, "extra_middleware")
     if is_factory(extra) || has_extra(extra) {
         fail deepagents.py.Raise.value_error("HarnessProfileConfig.from_harness_profile() cannot export `extra_middleware`. Middleware instances and factories are runtime-only; keep them in `HarnessProfile`.")
     }
-    check_tools(deepagents.py.field(data, "tool_description_overrides"), tool_keys)?
+    let tools = mapping(tool_entries(deepagents.py.field(data, "tool_description_overrides"))?)
     let names: Vec<std.json.Value> = []
-    for entry in members(deepagents.py.field(data, "excluded_middleware")) ?? [] {
+    for entry in iterate(deepagents.py.field(data, "excluded_middleware"))? {
         names.push(deepagents.py.text(serialized_name(entry)?))
     }
     check_exclusions(names, false)?
     let out = std.json.object()
-    for key in config_fields() {
-        if key != "excluded_middleware" { out.push(key, deepagents.py.field(data, key)) }
+    for key in ["base_system_prompt", "system_prompt_suffix", "excluded_tools", "general_purpose_subagent"] {
+        out.push(key, deepagents.py.field(data, key))
     }
+    out.push("tool_description_overrides", tools)
     out.push("excluded_middleware", deepagents.py.list(move names))
     out.finish()
 }

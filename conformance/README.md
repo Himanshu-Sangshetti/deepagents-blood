@@ -45,6 +45,7 @@ They stay `fail` here; `docs/COMPONENTS.md` names the Blood test that covers the
 
 ## Other checks here
 
+- `check_profiles.py` checks that harness profiles keep the caller's own objects on their way through Blood.
 - `scripted/run.py` replays recorded upstream agent runs and compares requests, files and results.
 - `fuzz_glob.py` compares the glob matcher with `wcmatch` on random patterns.
 - `fake_model/server.py` is the scripted model server behind both the checks and the benchmarks.

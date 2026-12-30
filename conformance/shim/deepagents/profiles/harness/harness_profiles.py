@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Mapping, Sequence, Set
+from dataclasses import dataclass, field, fields
 from types import MappingProxyType
 from typing import Any
 
@@ -22,9 +22,22 @@ def _text(value):
     return value if isinstance(value, str) else None
 
 
-def _host(value, refs, **about):
+def _host(value, refs):
     refs[id(value)] = value
-    return {"__host__": id(value), "type": type(value).__name__, "repr": repr(value), **about}
+    about = {"__host__": id(value), "type": type(value).__name__, "repr": repr(value), "class": isinstance(value, type),
+             "name": _text(getattr(value, "__name__", None)), "alias": _text(getattr(value, "serialized_name", None))}
+    match value:
+        case type():
+            pass
+        case GeneralPurposeSubagentProfile():
+            about["fields"] = {f.name: _wire(getattr(value, f.name), refs) for f in fields(GeneralPurposeSubagentProfile)}
+        case Mapping():
+            about["pairs"] = [[_wire(k, refs), _wire(v, refs)] for k, v in value.items()]
+        case Collection():
+            about["items"] = [_wire(v, refs) for v in value]
+            about["set"] = isinstance(value, Set)
+            about["listed"] = isinstance(value, (tuple, set, frozenset))
+    return about
 
 
 def _wire(value, refs):
@@ -32,19 +45,16 @@ def _wire(value, refs):
     match value:
         case None | str() | int():
             return value
-        case Mapping():
-            return {str(k): _wire(v, refs) for k, v in value.items()}
         case list():
             return [_wire(v, refs) for v in value]
-        case tuple() | set() | frozenset():
-            return _host(value, refs, items=[_wire(v, refs) for v in value])
         case _:
-            return _host(value, refs, name=_text(getattr(value, "__name__", None)),
-                         alias=_text(getattr(value, "serialized_name", None)), **{"class": isinstance(value, type)})
+            return _host(value, refs)
 
 
 def _unwire(value, refs):
     match value:
+        case {"__host__": None, "pairs": pairs}:
+            return {_unwire(k, refs): _unwire(v, refs) for k, v in pairs}
         case {"__host__": ref}:
             return refs[ref]
         case dict():
@@ -60,12 +70,6 @@ def _extra(extra, refs):
     return {"__host__": id(extra), "callable": callable(extra), "filled": bool(extra)}
 
 
-def _config_rpc(method, data, refs):
-    tools = data.get("tool_description_overrides")
-    keys = _wire(list(tools), refs) if isinstance(tools, Mapping) else []
-    return _unwire(_rpc(method, data=_wire(data, refs), tool_keys=keys), refs)
-
-
 @dataclass(frozen=True)
 class GeneralPurposeSubagentProfile:
     enabled: bool | None = None
@@ -74,11 +78,12 @@ class GeneralPurposeSubagentProfile:
 
     def to_dict(self):
         refs = {}
-        return _unwire(_rpc("subagent_dump", data=_wire(vars(self), refs)), refs)
+        return _unwire(_rpc("subagent_dump", data=_wire(self, refs)), refs)
 
     @classmethod
     def from_dict(cls, data):
-        return cls(**_rpc("subagent_parse", data=_wire(data, {})))
+        refs = {}
+        return cls(**_unwire(_rpc("subagent_parse", data=_wire(data, refs)), refs))
 
 
 @dataclass(frozen=True)
@@ -101,11 +106,13 @@ class HarnessProfileConfig(_Fields):
     general_purpose_subagent: GeneralPurposeSubagentProfile | None = None
 
     def to_dict(self):
-        return _config_rpc("config_dump", _fields(self), {})
+        refs = {}
+        return _unwire(_rpc("config_dump", data=_pack(self, refs)), refs)
 
     @classmethod
     def from_dict(cls, data):
-        return cls(**_arguments(_config_rpc("config_parse", data, {})))
+        refs = {}
+        return cls(**_arguments(_rpc("config_parse", data=_wire(data, refs)), refs))
 
     def to_harness_profile(self):
         refs = {}
@@ -114,9 +121,7 @@ class HarnessProfileConfig(_Fields):
     @classmethod
     def from_harness_profile(cls, profile):
         refs = {}
-        data = _fields(profile)
-        data["extra_middleware"] = _extra(profile.extra_middleware, refs)
-        return cls(**_arguments(_config_rpc("config_export", data, refs)))
+        return cls(**_arguments(_rpc("config_export", data=_pack(profile, refs)), refs))
 
 
 @dataclass(frozen=True)
@@ -133,28 +138,27 @@ class HarnessProfile(_Fields):
         return _resolve(self.extra_middleware)
 
 
-def _fields(profile):
-    data = vars(profile).copy()
-    if profile.general_purpose_subagent is not None:
-        data["general_purpose_subagent"] = vars(profile.general_purpose_subagent)
-    return data
-
-
-def _arguments(data):
+def _arguments(data, refs):
+    """Constructor arguments. Blood sends its own sets as lists, and a subagent profile it made as plain fields."""
+    arguments = _unwire(data, refs)
     for name in ("excluded_tools", "excluded_middleware"):
-        data[name] = frozenset(data[name])
-    if data["general_purpose_subagent"] is not None:
-        data["general_purpose_subagent"] = GeneralPurposeSubagentProfile(**data["general_purpose_subagent"])
-    return data
+        if isinstance(data[name], list):
+            arguments[name] = frozenset(arguments[name])
+    match data["general_purpose_subagent"]:
+        case {"__host__": _}:
+            pass
+        case dict():
+            arguments["general_purpose_subagent"] = GeneralPurposeSubagentProfile(**arguments["general_purpose_subagent"])
+    return arguments
 
 
 def _pack(profile, refs):
     """A profile for Blood. `ref` lets one that comes back unchanged be the same object."""
     refs[id(profile)] = profile
-    data = _fields(profile)
+    data = {name: _wire(value, refs) for name, value in vars(profile).items()}
     if "extra_middleware" in data:
-        data["extra_middleware"] = _extra(data["extra_middleware"], refs)
-    return {**_wire(data, refs), "ref": id(profile)}
+        data["extra_middleware"] = _extra(profile.extra_middleware, refs)
+    return {**data, "ref": id(profile)}
 
 
 def _profile(data, refs):
@@ -164,14 +168,14 @@ def _profile(data, refs):
         case {"ref": ref}:
             return refs[ref]
         case {"extra_middleware": extra}:
-            arguments = _arguments(_unwire(data, refs))
+            arguments = _arguments(data, refs)
             return HarnessProfile(**{**arguments, "extra_middleware": _merged(extra, refs)})
         case _:
             return HarnessProfile(**data)
 
 
 def _resolve(extra):
-    return list(extra() if _rpc("is_factory", extra=_extra(extra, {})) else extra)
+    return list(extra() if callable(extra) else extra)
 
 
 def _merged(plan, refs):
