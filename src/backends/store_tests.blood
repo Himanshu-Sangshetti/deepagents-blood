@@ -1,0 +1,197 @@
+namespace deepagents.backends
+
+layer Store.Memory(rows: std.sync.Shared<std.sync.Mutex<Vec<StoreItem>>>): Store {
+    fn get(key: str) -> Option<std.json.Value> {
+        std.sync.Shared.with_mutex(rows) { mut items =>
+            match items.find({ item => item.key == key }) {
+                .Some(item) => .Some(item.value.clone()),
+                .None => .None,
+            }
+        }
+    }
+    fn put(key: str, value: std.json.Value) {
+        std.sync.Shared.with_mutex(rows) { mut items =>
+            if items.find_index({ item => item.key == key }) is .Some(i) {
+                items[i].value = value.clone()
+            } else {
+                items.push(StoreItem { key: key.clone(), value: value.clone() })
+            }
+        }
+    }
+    fn search(offset: u64, limit: u64) -> Vec<StoreItem> {
+        std.sync.Shared.with_mutex(rows) { mut items =>
+            let page: Vec<StoreItem> = []
+            for i in offset..std.num.min(offset + limit, items.len()) { page.push(items[i].clone()) }
+            page
+        }
+    }
+    fn delete_batch(keys: Vec<str>) {
+        std.sync.Shared.with_mutex(rows) { mut items =>
+            items = items.filter({ item => !keys.contains(item.key) })
+        }
+    }
+}
+
+/// A store holding JSON values.
+fn store_with(items: Vec<(str, str)>) -> std.sync.Shared<std.sync.Mutex<Vec<StoreItem>>> fails { std.json.Bad } {
+    let rows: Vec<StoreItem> = []
+    for (key, json) in items { rows.push(StoreItem { key: key.clone(), value: std.json.Value.parse(json)? }) }
+    std.sync.Shared.new_mutex(move rows)
+}
+
+test "store deletion spans pages and does not consume sibling prefixes" {
+    let rows: Vec<StoreItem> = []
+    for i in 0..201 { rows.push(StoreItem { key: "/x/$i", value: .Null }) }
+    let db = std.sync.Shared.new_mutex(move rows)
+    defer std.sync.Shared.release_mutex(move db)
+    provide { Store.Memory(db), std.sys.Clock.Live, StoreBackend } {
+        BackendProtocol.write("/xx/file", "ok")?
+        let removed = BackendProtocol.delete("/x///")?
+        assert removed.path == .Some("/x///")
+        let left = store_items()?
+        assert left.len() == 1 && left[0].key == "/xx/file"
+    }
+}
+
+test "store distinguishes absent content from incorrect content even in nested listings" {
+    let db = store_with([])?
+    defer std.sync.Shared.release_mutex(move db)
+    provide { Store.Memory(db), std.sys.Clock.Live, StoreBackend } {
+        Store.put("/empty", std.json.Value.parse(r#"{"other":false}"#)?)?
+        let read = BackendProtocol.read("/empty")?
+        assert read.error == .Some("Store item does not contain valid content field. Got: dict_keys(['other'])")
+        assert paths_of(BackendProtocol.glob("*")?.matches) == ""
+        Store.put("/sub/bad", std.json.Value.parse(r#"{"content":[1]}"#)?)?
+        assert paths_of(BackendProtocol.ls("/")?.entries) == "/sub/"
+        let bad: Result<LsResult, deepagents.py.Raise> = try BackendProtocol.ls("/sub")
+        assert bad is .Err(e) && e.kind == "TypeError" && e.message.ends_with("got list.")
+    }
+}
+
+test "store upload distinguishes text, NUL, and non UTF-8" {
+    assert store_upload([]) == ("", "utf-8")
+    assert store_upload([65, 0]) == ("QQA=", "base64")
+    assert store_upload([255]) == ("/w==", "base64")
+}
+
+test "namespace validation follows Python end anchor and ASCII alphabet" {
+    assert validate_namespace(deepagents.py.texts(["id\n"]))? == ["id\n"]
+    for invalid in ["\n", "user\n\n", "é", "a*b", "ab/cd"] {
+        assert (try validate_namespace(deepagents.py.texts([invalid.clone()]))) is .Err(_)
+    }
+}
+
+test "namespace errors name the index and the Python type a host sent" {
+    let cases: Vec<(str, str, str)> = [
+        ("[]", "ValueError", "Namespace tuple must not be empty."),
+        (r#"["a",""]"#, "ValueError", "Namespace component at index 1 must not be empty."),
+        (r#"["a",null]"#, "TypeError", "Namespace component at index 1 must be a string, got NoneType."),
+        (r#"["a",7]"#, "TypeError", "Namespace component at index 1 must be a string, got int."),
+        (r#"[{"__type__":"UUID"}]"#, "TypeError", "Namespace component at index 0 must be a string, got UUID."),
+    ]
+    for (sent, kind, message) in cases {
+        let r: Result<Vec<str>, deepagents.py.Raise> = try validate_namespace(std.json.Value.parse(sent)?)
+        assert r is .Err(e) && e.kind == kind && e.message == message
+    }
+}
+
+test "legacy line lists are joined and stay as they were until an edit" {
+    let db = store_with([("/old.txt", r#"{"content":["a","b"],"created_at":"2020","modified_at":{"__type__":"datetime"}}"#)])?
+    defer std.sync.Shared.release_mutex(move db)
+    provide { Store.Memory(db), std.sys.Clock.Live, StoreBackend } {
+        assert BackendProtocol.read("/old.txt")?.file is .Some(f) && f.content == "a\nb" && f.modified_at.is_none()
+        assert Store.get("/old.txt")? is .Some(v) && v.get_view("content") is .Some(c) && c.is_array()
+        assert BackendProtocol.edit("/old.txt", "a\nb", "c")?.occurrences == .Some(1)
+        let after = store_file(Store.get("/old.txt")? ?? .Null)?
+        assert after.content == "c" && after.created_at == .Some("2020") && after.modified_at.is_some()
+    }
+}
+
+test "an item without content: edit reports it, write raises, and neither touches it" {
+    let db = store_with([("/none", r#"{"content":null,"x":1}"#),
+        ("/tuple", r#"{"content":{"__type__":"tuple"}}"#)])?
+    defer std.sync.Shared.release_mutex(move db)
+    provide { Store.Memory(db), std.sys.Clock.Live, StoreBackend } {
+        let gone = "Store item does not contain valid content field. Got: dict_keys(['content', 'x'])"
+        assert BackendProtocol.edit("/none", "a", "b")?.error == .Some("Error: $gone")
+        let w: Result<WriteResult, deepagents.py.Raise> = try BackendProtocol.write("/none", "b")
+        assert w is .Err(e) && e.kind == "ValueError" && e.message == gone
+        let r: Result<ReadResult, deepagents.py.Raise> = try BackendProtocol.read("/tuple")
+        assert r is .Err(e) && e.kind == "TypeError" && e.message == "Store item `content` must be a `str` or legacy `list[str]`, got tuple."
+        assert Store.get("/none")? is .Some(v) && v.encode() == r#"{"content":null,"x":1}"#
+    }
+}
+
+test "binary uploads come back whole, refuse edits, and become text when written" {
+    let db = store_with([])?
+    defer std.sync.Shared.release_mutex(move db)
+    provide { Store.Memory(db), std.sys.Clock.Live, StoreBackend } {
+        let raw: Vec<u8> = [0x41, 0x00, 0xff]
+        BackendProtocol.upload_files([("/raw", raw.clone())])?
+        let downs = BackendProtocol.download_files(["/raw", "/none"])?
+        assert downs[0].content == .Some(raw) && downs[1].error == .Some(FILE_NOT_FOUND)
+        assert BackendProtocol.edit("/raw", "Q", "R")?.error == .Some("Error: Cannot edit binary files with text replacements.")
+        assert BackendProtocol.grep("Q")?.matches is .Some(ms) && ms.is_empty()
+        BackendProtocol.write("/raw", "text")?
+        assert store_file(Store.get("/raw")? ?? .Null)?.encoding == "utf-8"
+    }
+}
+
+test "delete takes wildcards literally and reports a path that is not there" {
+    let db = store_with([("/a/x", "null"), ("/*/y", "null")])?
+    defer std.sync.Shared.release_mutex(move db)
+    provide { Store.Memory(db), std.sys.Clock.Live, StoreBackend } {
+        assert BackendProtocol.delete("/*")?.path == .Some("/*")
+        let left = store_items()?
+        assert left.len() == 1 && left[0].key == "/a/x"
+        assert BackendProtocol.delete("/*")?.error == .Some("Error: File '/*' not found")
+    }
+}
+
+/// Answers by operation name. An answer is a JSON value, or the kind of error to raise.
+layer deepagents.rpc.Host.Fixed(move answers: std.Map<str, Result<str, str>>): deepagents.rpc.Host {
+    fn call(op: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        match answers.get_cloned(op) {
+            .Some(.Ok(json)) => match try std.json.Value.parse(json) {
+                .Ok(v) => v.clone(),
+                .Err(_) => fail deepagents.py.Raise.value_error(json),
+            },
+            .Some(.Err(kind)) => fail deepagents.py.Raise { kind: kind.clone(), message: "host", cause: .Str(op.clone()) },
+            .None => fail deepagents.py.Raise.value_error("unexpected $op"),
+        }
+    }
+    fn wrap(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json.Value, deepagents.py.Raise>)
+        -> std.json.Value fails { deepagents.py.Raise } { fail deepagents.py.Raise.value_error("unexpected $op") }
+}
+
+fn resolved_store(explicit: str, context: Result<str, str>) -> Result<std.json.Value, deepagents.py.Raise> fails { std.json.Bad } {
+    let answers: std.Map<str, Result<str, str>> = std.Map.new()
+    answers.insert("store.context", context.clone())
+    let given = std.json.Value.parse(explicit)?
+    provide { deepagents.rpc.Host.Fixed(move answers) } { try resolve_store(given) }
+}
+
+fn resolved_namespace(runtime: Result<str, str>, answer: Result<str, str>) -> Result<Vec<str>, deepagents.py.Raise> {
+    let answers: std.Map<str, Result<str, str>> = std.Map.new()
+    answers.insert("store.runtime", runtime.clone())
+    answers.insert("store.namespace", answer.clone())
+    provide { deepagents.rpc.Host.Fixed(move answers) } { try resolve_namespace() }
+}
+
+test "an explicit store wins, and only a missing graph gets the graph error" {
+    assert resolved_store("1", .Err("RuntimeError"))? is .Ok(v) && v.encode() == "1"
+    assert resolved_store("null", .Ok("2"))? is .Ok(v) && v.encode() == "2"
+    for kind in ["RuntimeError", "KeyError"] {
+        assert resolved_store("null", .Err(kind.clone()))? is .Err(e) && e.kind == "RuntimeError" && e.message.starts_with("StoreBackend must be used inside")
+    }
+    assert resolved_store("null", .Err("OSError"))? is .Err(e) && e.kind == "OSError" && e.message == "host"
+}
+
+test "a factory that reads a missing runtime is told so, and its own errors pass through" {
+    assert resolved_namespace(.Err("RuntimeError"), .Ok(r#"["fs"]"#)) is .Ok(parts) && parts == ["fs"]
+    let missing = resolved_namespace(.Err("KeyError"), .Err("AttributeError"))
+    assert missing is .Err(e) && e.kind == "RuntimeError" && e.cause.encode() == r#"{"from":"store.namespace"}"#
+    assert resolved_namespace(.Ok("1"), .Err("AttributeError")) is .Err(e) && e.kind == "AttributeError"
+    assert resolved_namespace(.Err("RuntimeError"), .Err("ZeroDivisionError")) is .Err(e) && e.kind == "ZeroDivisionError"
+    assert resolved_namespace(.Err("OSError"), .Ok(r#"["fs"]"#)) is .Err(e) && e.kind == "OSError"
+}

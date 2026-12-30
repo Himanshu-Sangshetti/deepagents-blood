@@ -1,0 +1,87 @@
+/// Resolve the host's graph context once per backend operation.
+namespace deepagents.backends
+
+fn resolve_store(explicit: std.json.Value) -> std.json.Value needs { deepagents.rpc.Host } fails { deepagents.py.Raise } {
+    if !explicit.is_null() { return explicit.clone() }
+    match try deepagents.rpc.Host.call("store.context", .Null) {
+        .Ok(store) => store.clone(),
+        .Err(e) => {
+            if e.kind != "RuntimeError" && e.kind != "KeyError" { fail e.clone() }
+            fail deepagents.py.Raise.of("RuntimeError", "StoreBackend must be used inside a LangGraph graph execution (e.g. via create_deep_agent), or initialized with an explicit store and namespace: StoreBackend(store=my_store, namespace=lambda _rt: ('filesystem',))")
+        },
+    }
+}
+
+fn resolve_namespace() -> Vec<str> needs { deepagents.rpc.Host } fails { deepagents.py.Raise } {
+    let runtime = match try deepagents.rpc.Host.call("store.runtime", .Null) {
+        .Ok(rt) => rt.clone(),
+        .Err(e) => if e.kind == "RuntimeError" || e.kind == "KeyError" { std.json.Value.Null } else { fail e.clone() },
+    }
+    match try deepagents.rpc.Host.call("store.namespace", runtime) {
+        .Ok(ns) => validate_namespace(ns)?,
+        .Err(e) => {
+            if !runtime.is_null() || e.kind != "AttributeError" { fail e.clone() }
+            let cause = std.json.object()
+            cause.push("from", e.cause)
+            fail deepagents.py.Raise {
+                kind: "RuntimeError", cause: cause.finish(),
+                message: "The namespace factory tried to read the Runtime, but it is unavailable (running outside a LangGraph graph execution). Use StoreBackend inside a graph (e.g. via create_deep_agent), or pass a namespace factory that does not read the Runtime.",
+            }
+        },
+    }
+}
+
+struct StoreScope { store: std.json.Value, parts: Vec<str> }
+
+fn StoreScope.params(scope: StoreScope) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    o.push("store", scope.store)
+    o.push("namespace", deepagents.py.texts(scope.parts))
+    o
+}
+
+layer Store.Client(move scope: StoreScope): Store needs { deepagents.rpc.Host } {
+    fn get(key: str) -> Option<std.json.Value> fails { deepagents.py.Raise } {
+        let o = scope.params()
+        o.push("key", deepagents.py.text(key))
+        let item = deepagents.rpc.Host.call("store.get", o.finish())?
+        if item.is_null() { .None } else { .Some(move item) }
+    }
+
+    fn put(key: str, value: std.json.Value) fails { deepagents.py.Raise } {
+        let o = scope.params()
+        o.push("key", deepagents.py.text(key))
+        o.push("value", value)
+        let _ = deepagents.rpc.Host.call("store.put", o.finish())?
+    }
+
+    fn search(offset: u64, limit: u64) -> Vec<StoreItem> fails { deepagents.py.Raise } {
+        let o = scope.params()
+        o.push("offset", deepagents.py.uint(offset))
+        o.push("limit", deepagents.py.uint(limit))
+        o.push("query", .Null)
+        o.push("filter", .Null)
+        let page = deepagents.rpc.Host.call("store.search", o.finish())?
+        let items: Vec<StoreItem> = []
+        for i in 0..page.len() {
+            if page.at_view(i) is .Some(row) {
+                items.push(StoreItem { key: deepagents.py.str_or(row, "key", ""), value: deepagents.py.field(row, "value") })
+            }
+        }
+        items
+    }
+
+    fn delete_batch(keys: Vec<str>) fails { deepagents.py.Raise } {
+        let o = scope.params()
+        o.push("keys", deepagents.py.texts(keys))
+        o.push("value", .Null)
+        let _ = deepagents.rpc.Host.call("store.batch", o.finish())?
+    }
+}
+
+pub fn store_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.rpc.Host, std.sys.Clock } fails { deepagents.py.Raise } {
+    if name == "validate_namespace" { return deepagents.py.texts(validate_namespace(p.raw("namespace"))?) }
+    let store = resolve_store(p.raw("store"))?
+    let scope = StoreScope { store: store, parts: resolve_namespace()? }
+    provide { Store.Client(move scope), StoreBackend } { backend_rpc(name, p)? }
+}

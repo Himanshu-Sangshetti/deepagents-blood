@@ -1,0 +1,202 @@
+/// Persistent files over one namespace of a LangGraph-compatible store.
+namespace deepagents.backends
+
+pub struct StoreItem { pub key: str, pub value: std.json.Value }
+
+pub shareable service Store {
+    fn get(key: str) -> Option<std.json.Value> fails { deepagents.py.Raise }
+    fn put(key: str, value: std.json.Value) fails { deepagents.py.Raise }
+    fn search(offset: u64, limit: u64) -> Vec<StoreItem> fails { deepagents.py.Raise }
+    fn delete_batch(keys: Vec<str>) fails { deepagents.py.Raise }
+}
+
+/// The Python type of a value. A host sends one that JSON cannot carry as `{"__type__": name}`.
+fn host_type_name(v: std.json.Value) -> str { deepagents.py.str_or(v, "__type__", deepagents.py.type_name(v)) }
+
+fn valid_component(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '@' || b == '+' || b == ':' || b == '~' { continue }
+        // Python's `$` also matches just before a final newline.
+        return b == '\n' && i > 0 && i + 1 == s.len()
+    }
+    true
+}
+
+pub fn validate_namespace(parts: std.json.Value) -> Vec<str> fails { deepagents.py.Raise } {
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let .Some(part) = parts.at_view(i) else { break }
+        let .Some(s) = part.as_str() else {
+            fail deepagents.py.Raise.type_error("Namespace component at index $i must be a string, got ${host_type_name(part)}.")
+        }
+        if s.is_empty() { fail deepagents.py.Raise.value_error("Namespace component at index $i must not be empty.") }
+        if !valid_component(s) {
+            fail deepagents.py.Raise.value_error("Namespace component at index $i contains disallowed characters: ${deepagents.py.repr(s)}. Only alphanumeric characters, hyphens, underscores, dots, @, +, colons, and tildes are allowed.")
+        }
+        out.push(s.clone())
+    }
+    if out.is_empty() { fail deepagents.py.Raise.value_error("Namespace tuple must not be empty.") }
+    out
+}
+
+fn store_file(value: std.json.Value) -> FileData fails { deepagents.py.Raise } {
+    if value.get_view("content") is .Some(raw) && !raw.is_null() {
+        match try FileData.from_value(value) {
+            .Ok(file) => return file.clone(),
+            .Err(_) => fail deepagents.py.Raise.type_error("Store item `content` must be a `str` or legacy `list[str]`, got ${host_type_name(raw)}."),
+        }
+    }
+    let names: Vec<str> = []
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() { names.push(keys[i].clone()) }
+    }
+    fail deepagents.py.Raise.value_error("Store item does not contain valid content field. Got: dict_keys(${deepagents.py.repr_list(names)})")
+}
+
+fn store_items() -> Vec<StoreItem> needs { Store } fails { deepagents.py.Raise } {
+    let items: Vec<StoreItem> = []
+    let offset: u64 = 0
+    while true {
+        let page = Store.search(offset, 100)?
+        let count = page.len()
+        for item in move page { items.push(move item) }
+        if count < 100 { break }
+        offset += 100
+    }
+    items
+}
+
+fn indexed_files() -> Vec<StoredFile> needs { Store } fails { deepagents.py.Raise } {
+    let files: Vec<StoredFile> = []
+    let by_key: std.Map<str, u64> = std.Map.new()
+    for item in store_items()? {
+        match try store_file(item.value) {
+            .Err(e) => if e.kind != "ValueError" { fail e.clone() },
+            .Ok(file) => {
+                let f = StoredFile.of(item.key, file)
+                if by_key.get_cloned_str(item.key) is .Some(i) {
+                    files[i] = f
+                } else {
+                    by_key.insert(item.key.clone(), files.len())
+                    files.push(move f)
+                }
+            },
+        }
+    }
+    files
+}
+
+fn store_upload(bytes: Vec<u8>) -> (str, str) {
+    if !bytes.contains(0) {
+        let text: Option<str> = try std.text.from_utf8_slice(bytes.view_of())
+        if text is .Some(s) { return (s.clone(), "utf-8") }
+    }
+    (std.enc.base64_str(bytes.view_of(), .Standard), "base64")
+}
+
+pub layer StoreBackend: BackendProtocol needs { Store, std.sys.Clock } {
+    fn ls(path: str) -> LsResult fails { deepagents.py.Raise } {
+        let prefix = if path.ends_with("/") { path.clone() } else { "$path/" }
+        let infos: Vec<FileInfo> = []
+        let subdirs: std.Set<str> = std.Set.new()
+        for item in store_items()? {
+            if !item.key.starts_with(prefix) { continue }
+            let relative = deepagents.py.cut(item.key, prefix.len(), item.key.len())
+            match try std.text.find(relative, "/") {
+                .Ok(at) => { subdirs.insert("$prefix${deepagents.py.cut(relative, 0, at)}/") },
+                .Err(_) => match try store_file(item.value) {
+                    .Ok(file) => infos.push(file_info(StoredFile.of(item.key, file))?),
+                    .Err(e) => if e.kind != "ValueError" { fail e.clone() },
+                },
+            }
+        }
+        for d in subdirs.items_view() { infos.push(FileInfo { path: d.clone(), is_dir: true, size: .Some(0), modified_at: .Some("") }) }
+        infos.sort_by_key({ i => i.path.clone() })
+        LsResult { error: .None, entries: .Some(infos) }
+    }
+
+    fn read(file_path: str, offset: i64, limit: i64) -> ReadResult fails { deepagents.py.Raise } {
+        let .Some(value) = Store.get(file_path)? else { return ReadResult.failed("File '$file_path' not found") }
+        match try store_file(value) {
+            .Err(e) => if e.kind == "ValueError" { ReadResult.failed(e.message) } else { fail e.clone() },
+            .Ok(file) => if backend_file_type(file_path) != "text" {
+                read_ok(file.clone(), .None, false)
+            } else {
+                slice_read_response(file, offset, limit)
+            },
+        }
+    }
+
+    fn write(file_path: str, content: str) -> WriteResult fails { deepagents.py.Raise } {
+        let file = match Store.get(file_path)? {
+            .Some(value) => update_file_data(store_file(value)?, content),
+            .None => create_file_data(content, .None, "utf-8"),
+        }
+        file.encoding = "utf-8"
+        Store.put(file_path, file.to_value())?
+        WriteResult.ok(file_path)
+    }
+
+    fn edit(file_path: str, old_string: str, new_string: str, replace_all: bool) -> EditResult fails { deepagents.py.Raise } {
+        let .Some(value) = Store.get(file_path)? else { return EditResult.failed("Error: File '$file_path' not found") }
+        let file = match try store_file(value) {
+            .Err(e) => if e.kind == "ValueError" { return EditResult.failed("Error: ${e.message}") } else { fail e.clone() },
+            .Ok(f) => f.clone(),
+        }
+        if file.encoding == "base64" { return EditResult.failed("Error: Cannot edit binary files with text replacements.") }
+        match replace_string(file.content, old_string, new_string, replace_all) {
+            .Err(message) => EditResult.failed(message),
+            .Ok(r) => {
+                Store.put(file_path, update_file_data(file, r.content).to_value())?
+                EditResult { error: .None, path: .Some(file_path.clone()), occurrences: .Some(r.occurrences) }
+            },
+        }
+    }
+
+    fn delete(file_path: str) -> DeleteResult fails { deepagents.py.Raise } {
+        let base = deepagents.py.rstrip(file_path, '/')
+        let keys: Vec<str> = []
+        for item in store_items()? {
+            if item.key == base || item.key.starts_with("$base/") { keys.push(item.key.clone()) }
+        }
+        if keys.is_empty() { return DeleteResult { error: .Some("Error: File '$file_path' not found"), path: .None } }
+        Store.delete_batch(keys)?
+        DeleteResult { error: .None, path: .Some(file_path.clone()) }
+    }
+
+    fn supports_delete() -> bool { true }
+
+    fn grep(pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
+        grep_stored(indexed_files()?, pattern, path, glob, max_count, ignore_case)?
+    }
+
+    fn glob(pattern: str, path: Option<str>) -> GlobResult fails { deepagents.py.Raise } {
+        glob_infos(indexed_files()?, pattern, path)?
+    }
+
+    fn upload_files(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } {
+        let out: Vec<FileUploadResponse> = []
+        for (path, bytes) in files {
+            let (content, encoding) = store_upload(bytes)
+            Store.put(path, create_file_data(content, .None, encoding).to_value())?
+            out.push(FileUploadResponse { path: path.clone(), error: .None })
+        }
+        out
+    }
+
+    fn download_files(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } {
+        let out: Vec<FileDownloadResponse> = []
+        for path in paths {
+            out.push(match Store.get(path)? {
+                .None => FileDownloadResponse { path: path.clone(), content: .None, error: .Some(FILE_NOT_FOUND) },
+                .Some(value) => {
+                    let file = store_file(value)?
+                    let bytes = if file.encoding == "base64" { deepagents.py.b64decode(file.content)? } else { std.bytes.of_str(file.content) }
+                    FileDownloadResponse { path: path.clone(), content: .Some(bytes), error: .None }
+                },
+            })
+        }
+        out
+    }
+}
