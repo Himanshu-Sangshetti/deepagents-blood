@@ -10,9 +10,14 @@ pub fn FileData.from_value(v: std.json.Value) -> FileData fails { deepagents.py.
             "File content must be a string or a legacy list of strings, got ${deepagents.py.type_name(c)}."),
         .None => fail deepagents.py.Raise.of("KeyError", "content"),
     }
+    let odd: Option<std.json.Value> = match v.get_view("encoding") {
+        .Some(e) if !e.is_str() => .Some(e.to_owned()),
+        _ => .None,
+    }
     FileData {
         content: content,
-        encoding: deepagents.py.str_or(v, "encoding", "utf-8"),
+        encoding: if odd.is_some() { "" } else { deepagents.py.str_or(v, "encoding", "utf-8") },
+        odd_encoding: odd,
         created_at: deepagents.py.opt_str(v, "created_at"),
         modified_at: deepagents.py.opt_str(v, "modified_at"),
     }
@@ -28,7 +33,7 @@ fn all_text(list: std.json.Value) -> bool {
 pub fn FileData.to_value(f: FileData) -> std.json.Value {
     let o = std.json.object()
     o.push("content", deepagents.py.text(f.content))
-    o.push("encoding", deepagents.py.text(f.encoding))
+    o.push("encoding", f.odd_encoding.clone() ?? deepagents.py.text(f.encoding))
     if f.created_at is .Some(t) { o.push("created_at", deepagents.py.text(t)) }
     if f.modified_at is .Some(t) { o.push("modified_at", deepagents.py.text(t)) }
     o.finish()

@@ -7,6 +7,8 @@ pub struct FileData {
     pub encoding: str
     pub created_at: Option<str>
     pub modified_at: Option<str>
+    /// A stored encoding that is not text. It is neither UTF-8 nor base64, and is handed back as it came.
+    pub odd_encoding: Option<std.json.Value> = .None
 }
 
 pub struct ReadResult {

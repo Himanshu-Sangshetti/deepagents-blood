@@ -121,6 +121,7 @@ pub layer StateBackend: BackendProtocol needs { StateFiles, std.sys.Clock } {
             .None => create_file_data(content, .None, "utf-8"),
         }
         file.encoding = "utf-8"
+        file.odd_encoding = .None
         send_file(file_path, file)?
         WriteResult.ok(file_path)
     }

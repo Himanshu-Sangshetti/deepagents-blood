@@ -80,7 +80,7 @@ pub fn number_lines(lines: Vec<str>, start_line: i64) -> str {
 pub fn number_content(content: str, start_line: i64) -> str { number_lines(content_lines(content), start_line) }
 
 fn with_content(f: FileData, content: str) -> FileData {
-    FileData { content: content.clone(), encoding: f.encoding.clone(), created_at: f.created_at.clone(), modified_at: f.modified_at.clone() }
+    FileData { content: content.clone(), encoding: f.encoding.clone(), created_at: f.created_at.clone(), modified_at: f.modified_at.clone(), odd_encoding: f.odd_encoding.clone() }
 }
 
 fn read_ok(move file: FileData, page: Option<Page>, no_lines_requested: bool) -> ReadResult {
@@ -191,7 +191,7 @@ pub fn create_file_data(content: str, created_at: Option<str>, encoding: str) ->
 /// `f` with new content, keeping its creation time.
 pub fn update_file_data(f: FileData, content: str) -> FileData needs { std.sys.Clock } {
     FileData {
-        content: content.clone(), encoding: f.encoding.clone(),
+        content: content.clone(), encoding: f.encoding.clone(), odd_encoding: f.odd_encoding.clone(),
         created_at: f.created_at.clone(), modified_at: .Some(deepagents.py.utc_now_iso()),
     }
 }
