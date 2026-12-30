@@ -24,6 +24,9 @@ fn strerror(code: i32) -> str {
         1 => "Operation not permitted",
         2 => "No such file or directory",
         5 => "Input/output error",
+        7 => "Argument list too long",
+        8 => "Exec format error",
+        12 => "Cannot allocate memory",
         13 => "Permission denied",
         16 => "Device or resource busy",
         17 => "File exists",
@@ -40,6 +43,7 @@ fn strerror(code: i32) -> str {
         _ => if code == std.os.ELOOP { "Too many levels of symbolic links" }
             else if code == std.os.ENAMETOOLONG { "File name too long" }
             else if code == std.os.ENOTEMPTY { "Directory not empty" }
+            else if code == std.os.EAGAIN { "Resource temporarily unavailable" }
             else { "Unknown error $code" },
     }
 }

@@ -1,85 +1,120 @@
-/// `backends.local_shell.*` over RPC. Each request carries the whole backend, as `new` answered it.
+/// `backends.local_shell.*` over RPC. Each request carries the whole backend, as its Python object holds it.
+///
+/// What JSON cannot carry crosses as an object: `{"float": "inf"}`, `{"type": "bytes"}` for a value only its type matters
+/// of, and in `new`, `{"__host__": 0}` for one the client gets back.
 namespace deepagents.backends
 
-/// A Python timeout: an int, a float or a bool. `.None` for `None`.
-fn seconds_param(v: std.json.Value) -> Option<Seconds> fails { deepagents.py.Raise } {
+/// The Python type of a value on the wire.
+fn wire_type(v: std.json.Value) -> str { deepagents.py.opt_str(v, "type") ?? deepagents.py.type_name(v) }
+
+/// A Python timeout: an int, a float or a bool, or something Python fails to compare.
+fn seconds_param(v: std.json.Value) -> Seconds {
+    if deepagents.py.opt_str(v, "float") is .Some(name) { return Seconds { value: special_float(name), shown: name } }
     match v {
-        .Null => .None,
-        .Bool(b) => .Some(if b { Seconds { value: 1.0, shown: "True" } } else { Seconds { value: 0.0, shown: "False" } }),
-        .Number(n) => .Some(Seconds { value: std.num.parse_f64(n.text) ?? 0.0, shown: n.text.clone() }),
-        _ => fail deepagents.py.Raise.type_error("'<=' not supported between instances of '${deepagents.py.type_name(v)}' and 'int'"),
+        .Bool(b) => if b { Seconds { value: 1.0, shown: "True" } } else { Seconds { value: 0.0, shown: "False" } },
+        .Number(n) => Seconds { value: std.num.parse_f64(n.text) ?? 0.0, shown: n.text.clone() },
+        _ => Seconds { value: 0.0, shown: "", not_number: .Some(wire_type(v)) },
     }
 }
 
-fn seconds_value(s: Seconds) -> std.json.Value {
-    match s.shown {
-        "True" => .Bool(true),
-        "False" => .Bool(false),
-        _ => .Number(std.json.Number { text: s.shown.clone() }),
+/// The floats JSON has no text for, by their Python `repr`.
+fn special_float(name: str) -> f64 {
+    match name { "inf" => std.f64.INFINITY, "-inf" => 0.0 - std.f64.INFINITY, _ => std.f64.NAN }
+}
+
+fn limit_param(v: std.json.Value) -> ByteLimit {
+    if deepagents.py.opt_str(v, "float") is .Some(name) { return .Float(special_float(name)) }
+    match v {
+        .Bool(b) => .Int { n: if b { 1 } else { 0 }, shown: if b { "True" } else { "False" } },
+        .Number(n) => {
+            if deepagents.py.type_name(v) == "float" { return .Float(std.num.parse_f64(n.text) ?? 0.0) }
+            // Past 64 bits only the sign matters.
+            let far = if n.text.starts_with("-") { std.i64.MIN } else { std.i64.MAX }
+            .Int { n: v.as_i64() ?? far, shown: n.text.clone() }
+        },
+        _ => .Other(wire_type(v)),
     }
 }
 
-/// Variables as a `dict[str, str]`. Python would only refuse other values once a command starts.
-fn env_param(v: std.json.Value) -> Option<Map<str, str>> fails { deepagents.py.Raise } {
-    let .Object { keys, values } = v else { return .None }
+fn not_path(v: std.json.Value) -> deepagents.py.Raise {
+    deepagents.py.Raise.type_error("expected str, bytes or os.PathLike object, not ${wire_type(v)}")
+}
+
+/// The `[name, value]` pairs of `env`, checked in the order Python's `Popen` does.
+fn env_param(v: std.json.Value) -> Map<str, str> fails { deepagents.py.Raise } {
+    if !v.is_array() {
+        fail deepagents.py.Raise.of("AttributeError", "'${wire_type(v)}' object has no attribute 'items'")
+    }
     let out: Map<str, str> = Map.new()
-    for i in 0..keys.len() {
-        let .Some(text) = values[i].as_str() else {
-            fail deepagents.py.Raise.type_error("expected str, bytes or os.PathLike object, not ${deepagents.py.type_name(values[i])}")
-        }
-        out.insert(keys[i].clone(), text)
+    for i in 0..v.len() {
+        let .Some(pair) = v.at_view(i) else { continue }
+        let (name, value) = (pair.at(0) ?? .Null, pair.at(1) ?? .Null)
+        let .Some(key) = name.as_str() else { fail not_path(name) }
+        if key.contains("=") { fail deepagents.py.Raise.value_error("illegal environment variable name") }
+        let .Some(text) = value.as_str() else { fail not_path(value) }
+        out.insert(key, text)
     }
-    .Some(out)
-}
-
-fn env_value(env: Map<str, str>) -> std.json.Value {
-    let o = std.json.object()
-    env.for_each { k, v => o.push(k, deepagents.py.text(v)) }
-    o.finish()
-}
-
-fn pairs(env: Map<str, str>) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    env.for_each { k, v => out.push((k.clone(), v.clone())) }
     out
 }
 
-fn shell_value(s: LocalShell) -> std.json.Value {
-    let o = std.json.object()
-    o.push("root_dir", deepagents.py.text(s.disk.root))
-    o.push("virtual_mode", deepagents.py.flag(s.disk.virtual))
-    o.push("max_file_size_bytes", deepagents.py.uint(s.disk.max_file_size))
-    o.push("default_timeout", seconds_value(s.timeout))
-    o.push("max_output_bytes", deepagents.py.int(s.max_output_bytes))
-    o.push("env", env_value(s.env))
-    o.push("id", deepagents.py.text(s.id))
-    o.finish()
+fn has_name(pair: std.json.Value, key: str) -> bool {
+    match (pair.at(0) ?? .Null).as_str() { .Some(name) => name == key, .None => false }
+}
+
+/// `inherited.update(given)` on `[name, value]` pairs.
+fn updated(move inherited: Vec<std.json.Value>, given: std.json.Value) -> Vec<std.json.Value> fails { deepagents.py.Raise } {
+    if given.is_null() { return inherited }
+    if !given.is_array() { fail deepagents.py.Raise.type_error("'${wire_type(given)}' object is not iterable") }
+    for i in 0..given.len() {
+        let .Some(pair) = given.at_view(i) else { continue }
+        let name = pair.at(0) ?? .Null
+        let known: Option<u64> = if name.as_str() is .Some(key) { inherited.find_index(|p| has_name(p, key)) } else { .None }
+        match known {
+            .Some(at) => inherited[at] = pair.to_owned(),
+            .None => inherited.push(pair.to_owned()),
+        }
+    }
+    inherited
 }
 
 fn shell_param(v: std.json.Value, encoding: str) -> LocalShell needs { std.sys.Fs } fails { deepagents.py.Raise } {
     let p = deepagents.py.Params.of(v)
+    let env: Result<Map<str, str>, deepagents.py.Raise> = try env_param(p.raw("env"))
+    let (vars, env_error): (Map<str, str>, Option<deepagents.py.Raise>) = match env {
+        .Ok(m) => (m, .None),
+        .Err(e) => (Map.new(), .Some(e)),
+    }
     LocalShell {
         disk: disk_param(p)?,
-        timeout: seconds_param(p.raw("default_timeout"))? ?? Seconds.of(DEFAULT_EXECUTE_TIMEOUT),
-        max_output_bytes: p.int("max_output_bytes", DEFAULT_MAX_OUTPUT_BYTES),
-        env: env_param(p.raw("env"))? ?? Map.new(),
+        timeout: seconds_param(p.raw("default_timeout")),
+        max_output_bytes: limit_param(p.raw("max_output_bytes")),
+        env: vars,
+        env_error: env_error,
         encoding: encoding.clone(),
         id: p.text("id"),
     }
 }
 
+/// Upstream's constructor. `env` comes back as the caller's own object, so later changes to it count, or as new pairs.
 fn new_rpc(p: deepagents.py.Params) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { deepagents.py.Raise } {
     // Upstream checks the timeout before it looks at the directory.
-    let timeout = seconds_param(p.raw("timeout"))?
-    if timeout is .Some(t) { t.check()? }
-    let options = ShellOptions {
-        timeout: timeout,
-        max_output_bytes: p.int("max_output_bytes", DEFAULT_MAX_OUTPUT_BYTES),
-        env: env_param(p.raw("env"))?,
-        inherit_env: p.flag("inherit_env"),
-        inherited: match env_param(p.raw("environ"))? { .Some(m) => .Some(pairs(m)), .None => .None },
+    let timeout = seconds_param(p.raw("timeout"))
+    timeout.check()?
+    let shell = LocalShell.new(disk_param(p)?, ShellOptions { timeout: .Some(timeout) })?
+    let env = if p.flag("inherit_env") {
+        deepagents.py.list(updated(p.items("environ"), p.raw("env"))?)
+    } else if p.is_null("env") {
+        deepagents.py.list([])
+    } else {
+        p.raw("env_object")
     }
-    shell_value(LocalShell.new(disk_param(p)?, options)?)
+    let o = std.json.object()
+    o.push("root_dir", deepagents.py.text(shell.disk.root))
+    o.push("virtual_mode", deepagents.py.flag(shell.disk.virtual))
+    o.push("max_file_size_bytes", deepagents.py.uint(shell.disk.max_file_size))
+    o.push("env", env)
+    o.push("id", deepagents.py.text(shell.id))
+    o.finish()
 }
 
 /// Ask the client, which holds the event a caller cancels with. A client that cannot answer has gone.
@@ -87,11 +122,13 @@ layer ShellCancel.Client: ShellCancel needs { deepagents.rpc.Host } {
     fn requested() -> bool {
         match try deepagents.rpc.Host.call("cancelled", .Null) { .Ok(v) => v.as_bool() ?? true, .Err(_) => true }
     }
+    fn possible() -> bool { true }
 }
 
 /// Nobody can cancel but by ending this process, which the command's guard sees.
 layer ShellCancel.Never: ShellCancel {
     fn requested() -> bool { false }
+    fn possible() -> bool { false }
 }
 
 fn execute_rpc(p: deepagents.py.Params, in_thread: bool) -> std.json.Value
@@ -101,7 +138,8 @@ fn execute_rpc(p: deepagents.py.Params, in_thread: bool) -> std.json.Value
     let shell = shell_param(p.raw("backend"), p.text_or("encoding", "utf-8"))?
     // Anything but text is refused like an empty command.
     let command = p.raw("command").as_str() ?? ""
-    let timeout = seconds_param(p.raw("timeout"))?
+    let given = p.raw("timeout")
+    let timeout: Option<Seconds> = if given.is_null() { .None } else { .Some(seconds_param(given)) }
     let response = if in_thread { shell.execute(command, timeout)? } else { shell.run(command, timeout)? }
     response.to_value()
 }

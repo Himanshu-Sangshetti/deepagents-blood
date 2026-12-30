@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import os
 import threading
 from contextvars import copy_context
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from deepagents import _blood, _stubs
 from deepagents.backends.filesystem import FilesystemBackend
 from deepagents.backends.protocol import ExecuteResponse, SandboxBackendProtocol
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _blood.raises(asyncio.CancelledError)
 
@@ -45,6 +49,34 @@ def _finished(worker: asyncio.Future[ExecuteResponse]) -> None:
         worker.exception()
 
 
+def _number(value: Any) -> Any:
+    """A number for Blood, or the name of what it is instead."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return {"float": repr(value)}
+    return value if value is None or isinstance(value, (int, float)) else {"type": type(value).__name__}
+
+
+def _os_text(value: Any) -> Any:
+    return os.fsdecode(value) if isinstance(value, (str, bytes, os.PathLike)) else {"type": type(value).__name__}
+
+
+def _from_blood(env: Any, host: _blood.Host) -> Any:
+    """The object Blood was told of, or a new `dict` of its pairs."""
+
+    def own(value: Any) -> Any:
+        return host.kept(value) if isinstance(value, dict) else value
+
+    return own(env) if isinstance(env, dict) else {own(name): own(value) for name, value in env}
+
+
+def _pairs(env: Any, convert: Callable[[Any], Any]) -> Any:
+    if env is None:
+        return None
+    if not hasattr(env, "items"):
+        return {"type": type(env).__name__}
+    return [[convert(name), convert(value)] for name, value in env.items()]
+
+
 class LocalShellBackend(FilesystemBackend, SandboxBackendProtocol):
     def __init__(
         self,
@@ -56,22 +88,24 @@ class LocalShellBackend(FilesystemBackend, SandboxBackendProtocol):
         env: dict[str, str] | None = None,
         inherit_env: bool = False,
     ) -> None:
+        host = _blood.Host()
         made = _blood.call(
             "backends.local_shell.new",
+            host=host,
             root_dir=str(root_dir or Path.cwd()),
             virtual_mode=virtual_mode,
-            timeout=timeout,
-            max_output_bytes=max_output_bytes,
-            env=env,
-            inherit_env=inherit_env,
-            environ=dict(os.environ) if inherit_env else None,
+            timeout=_number(timeout),
+            env=_pairs(env, lambda value: value if isinstance(value, str) else host.keep(value)),
+            env_object=host.keep(env),
+            inherit_env=bool(inherit_env),
+            environ=_pairs(os.environ, str) if inherit_env else None,
         )
         self.cwd = Path(made["root_dir"])
         self.virtual_mode = made["virtual_mode"]
         self.max_file_size_bytes = made["max_file_size_bytes"]
-        self._default_timeout = made["default_timeout"]
-        self._max_output_bytes = made["max_output_bytes"]
-        self._env = made["env"]
+        self._default_timeout = timeout
+        self._max_output_bytes = max_output_bytes
+        self._env = _from_blood(made["env"], host)
         self._sandbox_id = made["id"]
 
     @property
@@ -83,9 +117,9 @@ class LocalShellBackend(FilesystemBackend, SandboxBackendProtocol):
             "root_dir": str(self.cwd),
             "virtual_mode": self.virtual_mode,
             "max_file_size_bytes": self.max_file_size_bytes,
-            "default_timeout": self._default_timeout,
-            "max_output_bytes": self._max_output_bytes,
-            "env": self._env,
+            "default_timeout": _number(self._default_timeout),
+            "max_output_bytes": _number(self._max_output_bytes),
+            "env": _pairs(self._env, _os_text),
             "id": self._sandbox_id,
         }
 
@@ -96,7 +130,7 @@ class LocalShellBackend(FilesystemBackend, SandboxBackendProtocol):
             cancellable=event is not None,
             backend=self._backend(),
             command=command if isinstance(command, str) else None,
-            timeout=timeout,
+            timeout=_number(timeout),
             encoding=_blood.text_encoding(),
         )
         return ExecuteResponse(**reply)

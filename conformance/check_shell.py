@@ -1,4 +1,7 @@
-"""A shell command must not outlive the call that ran it, whatever ends the call. Uses real signals and processes."""
+"""What no Blood test can reach about shell commands, checked with real signals and processes.
+
+A command must not outlive the call that ran it, whatever ends the call, and arguments JSON has no form for must arrive.
+"""
 
 import contextlib
 import os
@@ -110,6 +113,32 @@ else:
 assert_stopped()
 """
 
+ARGUMENTS = """
+def output(command, timeout=None, **settings):
+    return LocalShellBackend(root_dir=".", **settings).execute(command, timeout=timeout).output
+
+env = {"A": "1"}
+shell = LocalShellBackend(root_dir=".", env=env)
+env["A"] = "2"
+assert shell.execute("echo $A").output == "2\\n"
+assert shell._env is env
+
+not_path = "Error executing command (TypeError): expected str, bytes or os.PathLike object, not int"
+for inherit_env in (False, True):
+    assert output("true", env={"A": 1}, inherit_env=inherit_env) == not_path
+    assert output("true", env={1: "x"}, inherit_env=inherit_env) == not_path
+    assert output("echo $A", env={b"A": Path("/p")}, inherit_env=inherit_env) == "/p\\n"
+assert output("echo hi", timeout=float("inf")).endswith("(OverflowError): cannot convert float infinity to integer")
+assert output("echo hi", max_output_bytes=1.5).endswith("slice indices must be integers or None or have an __index__ method")
+assert output("echo hi", max_output_bytes=b"x").endswith("not supported between instances of 'int' and 'bytes'")
+try:
+    LocalShellBackend(timeout=None)
+except TypeError as error:
+    assert str(error) == "'<=' not supported between instances of 'NoneType' and 'int'"
+else:
+    raise AssertionError("timeout=None was accepted")
+"""
+
 SCENARIOS = {
     "SIGINT to the caller": INTERRUPTED.format(act="os.kill(os.getpid(), signal.SIGINT)"),
     "Ctrl-C to the caller's process group": INTERRUPTED.format(act="os.killpg(0, signal.SIGINT)"),
@@ -117,6 +146,7 @@ SCENARIOS = {
     "one cancellation": CANCELLED.format(cancels=1),
     "repeated cancellation": CANCELLED.format(cancels=3),
     "an event set while the command runs": LATE_EVENT,
+    "arguments only Python can hold": ARGUMENTS,
 }
 
 

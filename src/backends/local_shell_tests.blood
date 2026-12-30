@@ -4,11 +4,13 @@ namespace deepagents.backends
 /// Stop once a file appears at `path`: how a caller in another process cancels.
 pub layer ShellCancel.Marker(move path: str): ShellCancel needs { std.sys.Fs } {
     fn requested() -> bool { std.tasks.scope_cancelled() || (std.sys.Fs.exists(path) ?? false) }
+    fn possible() -> bool { true }
 }
 
 /// Cancelled before the command could start.
 pub layer ShellCancel.Requested: ShellCancel {
     fn requested() -> bool { true }
+    fn possible() -> bool { true }
 }
 
 fn shell_at(root: str, options: ShellOptions) -> LocalShell needs { std.sys.Env, std.sys.Random } fails { deepagents.py.Raise } {

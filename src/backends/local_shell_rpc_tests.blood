@@ -1,0 +1,109 @@
+/// Arguments of the wrong type or size, which upstream reports from different places. The expected text is upstream's.
+namespace deepagents.backends
+
+/// One shell RPC. `true` as `cancellable` needs a client to ask, so these tests leave it out.
+fn asked(name: str, params: str) -> Result<str, deepagents.py.Raise>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, deepagents.rpc.Host }
+{
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(params)
+    let .Ok(v) = parsed else { return .Ok("bad test JSON: $params") }
+    match try local_shell_rpc(name, deepagents.py.Params.of(v)) {
+        .Ok(reply) => .Ok(deepagents.py.opt_str(reply, "output") ?? deepagents.py.field(reply, "env").encode()),
+        .Err(e) => .Err(e.clone()),
+    }
+}
+
+/// `execute` on a backend with these JSON settings.
+fn executed(command: str, timeout: str, limit: str, env: str) -> Result<str, deepagents.py.Raise>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, deepagents.rpc.Host }
+{
+    let backend = "{\"root_dir\": \"/tmp\", \"default_timeout\": 5, \"max_output_bytes\": $limit, \"env\": $env, \"id\": \"local-0\"}"
+    asked("execute", "{\"backend\": $backend, \"command\": ${deepagents.py.text(command).encode()}, \"timeout\": $timeout}")
+}
+
+layer deepagents.rpc.Host.Gone: deepagents.rpc.Host {
+    fn call(op: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.of("ProtocolError", "nobody to ask $op of ${params.encode()}")
+    }
+    fn wrap(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json.Value, deepagents.py.Raise>)
+        -> std.json.Value fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.of("ProtocolError", "nobody to ask $op of ${next(params) is .Ok(_)}")
+    }
+}
+
+const NOT_A_SLICE: str = "Error executing command (TypeError): slice indices must be integers or None or have an __index__ method"
+
+test "timeouts Python cannot wait for are errors of the command" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, deepagents.rpc.Host.Gone } {
+        let huge = "1${"0".repeat(400)}"
+        for (timeout, error) in [
+            ("{\"float\": \"inf\"}", "OverflowError): cannot convert float infinity to integer"),
+            ("{\"float\": \"nan\"}", "ValueError): cannot convert float NaN to integer"),
+            ("2147484", "OverflowError): timeout is too large"),
+            ("1e+20", "OverflowError): timestamp out of range for platform time_t"),
+            (huge, "OverflowError): int too large to convert to float"),
+        ] {
+            assert executed("echo hi", timeout, "100", "[]")? == "Error executing command ($error"
+        }
+        assert executed("echo hi", "2147483", "100", "[]")? == "hi\n"
+        let text = executed("echo hi", "{\"type\": \"str\"}", "100", "[]")
+        assert text is .Err(e) && e.kind == "TypeError" && e.message == "'<=' not supported between instances of 'str' and 'int'"
+        // An empty command is refused before anyone looks at the timeout.
+        assert executed("", "{\"type\": \"str\"}", "100", "[]")? == "Error: Command must be a non-empty string."
+    }
+}
+
+test "a cancellable command waits in short steps, so only its deadline can be out of range" {
+    let long = Seconds { value: 1.0e20, shown: "1e+20" }
+    assert (try long.check_wait(false)) is .Ok(_)
+    assert (try long.check_wait(true)) is .Err(_)
+    assert (try Seconds { value: std.f64.INFINITY, shown: "inf" }.check_wait(false)) is .Ok(_)
+    assert (try Seconds { value: std.f64.NAN, shown: "nan" }.check_wait(false)) is .Err(_)
+}
+
+test "an output limit that is not an integer fails as Python does" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, deepagents.rpc.Host.Gone } {
+        assert executed("echo hello", "null", "1.5", "[]")? == NOT_A_SLICE
+        assert executed("echo hello", "null", "{\"float\": \"-inf\"}", "[]")? == NOT_A_SLICE
+        assert executed("echo hello", "null", "100.0", "[]")? == "hello\n"
+        assert executed("echo hello", "null", "{\"float\": \"nan\"}", "[]")? == "hello\n"
+        assert executed("echo hello", "null", "null", "[]")?
+            == "Error executing command (TypeError): '>' not supported between instances of 'int' and 'NoneType'"
+        assert executed("echo hello", "null", "true", "[]")? == "h\n\n... Output truncated at True bytes."
+        let far = "-1${"0".repeat(30)}"
+        assert executed("echo hello", "null", far, "[]")? == "\n\n... Output truncated at $far bytes."
+        // After a timeout nothing turns the error into a response.
+        let late = executed("sleep 5", "0.1", "{\"type\": \"str\"}", "[]")
+        assert late? .starts_with("Error: Command timed out after 0.1 seconds")
+        assert executed("echo x; sleep 5", "0.2", "1.5", "[]") is .Err(e) && e.kind == "TypeError"
+    }
+}
+
+test "a bad environment is found when the command starts" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, deepagents.rpc.Host.Gone } {
+        let refused = "Error executing command (TypeError): expected str, bytes or os.PathLike object, not"
+        assert executed("true", "null", "100", "[[\"A\", {\"type\": \"int\"}]]")? == "$refused int"
+        assert executed("true", "null", "100", "[[{\"type\": \"float\"}, \"x\"]]")? == "$refused float"
+        assert executed("true", "null", "100", "[[\"A=B\", {\"type\": \"int\"}]]")?
+            == "Error executing command (ValueError): illegal environment variable name"
+        assert executed("true", "null", "100", "{\"type\": \"list\"}")?
+            == "Error executing command (AttributeError): 'list' object has no attribute 'items'"
+        assert executed("echo $$A", "null", "100", "[[\"\", \"x\"], [\"A\", \"1\"]]")? == "1\n"
+        assert executed(": ${"x".repeat(140_000)}", "null", "100", "[]")?
+            == "Error executing command (OSError): [Errno 7] Argument list too long: '/bin/sh'"
+    }
+}
+
+test "the constructor checks only the timeout and hands the environment back" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, deepagents.rpc.Host.Gone } {
+        let none = asked("new", "{\"root_dir\": \"/tmp\", \"timeout\": null}")
+        assert none is .Err(e) && e.message == "'<=' not supported between instances of 'NoneType' and 'int'"
+        let own = "{\"root_dir\": \"/tmp\", \"timeout\": 1, \"env_object\": {\"__host__\": 1}, \"env\": [[\"A\", {\"__host__\": 0}]]"
+        assert asked("new", "$own}")? == "{\"__host__\":1}"
+        assert asked("new", "$own, \"inherit_env\": true, \"environ\": [[\"A\", \"1\"], [\"B\", \"2\"]]}")?
+            == "[[\"A\",{\"__host__\":0}],[\"B\",\"2\"]]"
+        assert asked("new", "{\"root_dir\": \"/tmp\", \"timeout\": 1, \"env\": null}")? == "[]"
+        let number = asked("new", "{\"root_dir\": \"/tmp\", \"timeout\": 1, \"env\": {\"type\": \"int\"}, \"inherit_env\": true}")
+        assert number is .Err(e) && e.message == "'int' object is not iterable"
+    }
+}

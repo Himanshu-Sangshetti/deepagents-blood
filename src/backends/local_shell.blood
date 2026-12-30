@@ -13,12 +13,17 @@ const CANCELLATION_POLL_NS: u64 = 100_000_000
 const PROCESS_CLEANUP_NS: u64 = 1_000_000_000
 /// Longer timeouts are clamped, which keeps deadlines inside the clock. It is over thirty years.
 const LONGEST_TIMEOUT_NS: f64 = 1.0e18
+/// `epoll` counts milliseconds in an `int`, and Python counts nanoseconds in 64 bits.
+const LONGEST_EPOLL_WAIT: f64 = 2147483.647
+const LONGEST_PYTHON_TIME: f64 = 9223372036.0
 const SIGKILL: i32 = 9
 
 /// A timeout in seconds, kept with the text Python prints for it: `1`, `1.5` or `1.0`.
 pub struct Seconds {
     pub value: f64
     pub shown: str
+    /// The Python type of a timeout that is not a number. Python notices when it compares it.
+    pub not_number: Option<str> = .None
 }
 
 pub fn Seconds.of(n: i64) -> Seconds { Seconds { value: n.to_f64(), shown: "$n" } }
@@ -29,17 +34,66 @@ fn Seconds.ns(s: Seconds) -> u64 {
 }
 
 fn Seconds.check(s: Seconds) fails { deepagents.py.Raise } {
-    if !(s.value > 0.0) { fail deepagents.py.Raise.value_error("timeout must be positive, got ${s.shown}") }
+    if s.not_number is .Some(kind) {
+        fail deepagents.py.Raise.type_error("'<=' not supported between instances of '$kind' and 'int'")
+    }
+    if s.value <= 0.0 { fail deepagents.py.Raise.value_error("timeout must be positive, got ${s.shown}") }
+}
+
+/// What Python's clock and `epoll` refuse. A command nobody can cancel is waited for in one step of the whole timeout.
+fn Seconds.check_wait(s: Seconds, whole: bool) fails { deepagents.py.Raise } {
+    if s.value == std.f64.INFINITY && s.shown != "inf" {
+        fail deepagents.py.Raise.of("OverflowError", "int too large to convert to float")
+    }
+    if s.value != s.value { fail deepagents.py.Raise.value_error("cannot convert float NaN to integer") }
+    if !whole { return }
+    let problem = if s.value * 1.0e3 == std.f64.INFINITY { "cannot convert float infinity to integer" }
+        else if s.value >= LONGEST_PYTHON_TIME { "timestamp out of range for platform time_t" }
+        else if s.value > LONGEST_EPOLL_WAIT { "timeout is too large" }
+        else { return }
+    fail deepagents.py.Raise.of("OverflowError", problem)
+}
+
+/// `max_output_bytes`: an integer, or something Python only fails on once it is compared or sliced with.
+pub enum ByteLimit {
+    Int { n: i64, shown: str },
+    Float(f64),
+    /// The name of a type that is not a number.
+    Other(str),
+}
+
+pub fn ByteLimit.of(n: i64) -> ByteLimit { .Int { n: n, shown: "$n" } }
+
+/// What one pipe may keep: enough to see that the limit is passed, with room for CRLF and a partial character.
+/// `.None` keeps everything, for a limit counted from the end or one nothing exceeds.
+fn ByteLimit.budget(l: ByteLimit) -> Option<u64> {
+    match l {
+        .Int { n, .. } => if n < 0 { .None } else { .Some(std.u64.saturating_add(std.u64.saturating_mul(n.to_u64(), 2), 64)) },
+        .Float(f) => if f != f || f > 1.0e15 { .None } else { .Some(std.num.max(f, 0.0).to_u64() * 2 + 64) },
+        .Other(_) => .Some(64),
+    }
+}
+
+/// `length > limit`.
+fn ByteLimit.passed_by(l: ByteLimit, length: i64) -> bool fails { deepagents.py.Raise } {
+    match l {
+        .Int { n, .. } => length > n,
+        .Float(f) => length.to_f64() > f,
+        .Other(kind) => fail deepagents.py.Raise.type_error("'>' not supported between instances of 'int' and '$kind'"),
+    }
 }
 
 /// Whether the caller has asked a running command to stop. Checked between waits on its output.
 pub shareable service ShellCancel {
     fn requested() -> bool
+    /// Whether anyone can ask at all.
+    fn possible() -> bool
 }
 
 /// Stop when the task running the command is cancelled.
 pub layer ShellCancel.Scope: ShellCancel {
     fn requested() -> bool { std.tasks.scope_cancelled() }
+    fn possible() -> bool { true }
 }
 
 /// What `LocalShell.new` accepts besides the files, with upstream's names and defaults.
@@ -50,8 +104,6 @@ pub struct ShellOptions {
     /// The variables commands see. With `inherit_env`, these override the inherited ones.
     pub env: Option<Map<str, str>> = .None
     pub inherit_env: bool = false
-    /// What `inherit_env` copies. `.None` is this process's environment.
-    pub inherited: Option<Vec<(str, str)>> = .None
     /// The encoding output is decoded with, as Python's `subprocess` would pick it.
     pub encoding: str = "utf-8"
 }
@@ -60,8 +112,10 @@ pub struct LocalShell {
     /// The files. Its root is where commands run.
     pub disk: Disk
     pub timeout: Seconds
-    pub max_output_bytes: i64
+    pub max_output_bytes: ByteLimit
     pub env: Map<str, str>
+    /// Why Python would refuse the environment. It finds out when a command starts.
+    pub env_error: Option<deepagents.py.Raise> = .None
     pub encoding: str
     /// `local-` and eight hex digits.
     pub id: str
@@ -77,6 +131,18 @@ pub layer LocalShellBackend(move backend: LocalShell): SandboxBackendProtocol
     }
 }
 
+/// `local-` and eight random hex digits.
+fn new_shell_id() -> str needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let random: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(4)
+    let bytes = match random {
+        .Ok(b) => b,
+        .Err(e) => fail deepagents.py.Raise.of("OSError", "cannot read random bytes: errno ${e.code}"),
+    }
+    let number: u64 = 0
+    for b in bytes { number = number * 256 + b.to_u64() }
+    "local-${std.text.fmt_hex_u64(number, 8)}"
+}
+
 pub fn LocalShell.new(move disk: Disk, options: ShellOptions) -> LocalShell
     needs { std.sys.Env, std.sys.Random }
     fails { deepagents.py.Raise }
@@ -85,22 +151,14 @@ pub fn LocalShell.new(move disk: Disk, options: ShellOptions) -> LocalShell
     timeout.check()?
     let env: Map<str, str> = Map.new()
     if options.inherit_env {
-        let inherited = options.inherited ?? std.sys.Env.vars()
-        for pair in inherited { env.insert(pair.0.clone(), pair.1.clone()) }
+        for pair in std.sys.Env.vars() { env.insert(pair.0.clone(), pair.1.clone()) }
     }
     if options.env is .Some(given) {
         given.for_each { k, v => env.insert(k.clone(), v.clone()) }
     }
-    let random: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(4)
-    let bytes = match random {
-        .Ok(b) => b,
-        .Err(e) => fail deepagents.py.Raise.of("OSError", "cannot read random bytes: errno ${e.code}"),
-    }
-    let number: u64 = 0
-    for b in bytes { number = number * 256 + b.to_u64() }
     LocalShell {
-        disk: disk, timeout: timeout, max_output_bytes: options.max_output_bytes, env: env,
-        encoding: options.encoding.clone(), id: "local-${std.text.fmt_hex_u64(number, 8)}",
+        disk: disk, timeout: timeout, max_output_bytes: ByteLimit.of(options.max_output_bytes), env: env,
+        encoding: options.encoding.clone(), id: new_shell_id()?,
     }
 }
 
@@ -114,8 +172,8 @@ const COMMAND_CANCELLED: str = "_CommandCancelled"
 /// Run `command` with `/bin/sh -c` in the root, in a new session, with stdin closed and only `env` set.
 ///
 /// A timeout or a cancellation kills the command's whole process group. A descendant that leaves the group, as
-/// `setsid` does, survives. The group is also killed if this process dies first. Fails with `ValueError` when the timeout is not positive and `CancelledError` when
-/// cancelled; every other problem comes back in the response.
+/// `setsid` does, survives. The group is also killed if this process dies first. Fails with `ValueError` when the
+/// timeout is not positive and `CancelledError` when cancelled; every other problem comes back in the response.
 pub fn LocalShell.execute(b: LocalShell, command: str, timeout: Option<Seconds> = .None) -> ExecuteResponse
     needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.Log, ShellCancel }
     fails { deepagents.py.Raise }
@@ -139,7 +197,7 @@ fn LocalShell.run(b: LocalShell, command: str, timeout: Option<Seconds>) -> Exec
     let started: Result<CommandGuard, std.sys.IoError> = try CommandGuard.start()
     let guard = match started {
         .Ok(g) => g,
-        .Err(e) => return b.broke(spawn_error(e)),
+        .Err(e) => return b.broke(deepagents.py.Raise.from_io(e)),
     }
     let child = match try b.start(command) {
         .Ok(c) => c,
@@ -150,9 +208,7 @@ fn LocalShell.run(b: LocalShell, command: str, timeout: Option<Seconds>) -> Exec
     }
     let watched: Result<(), std.sys.IoError> = try guard.watch(child.pid())
     if watched is .Err(_) { std.Log.warn("Failed to guard local shell process ${child.pid()}") }
-    let limit: Option<u64> = if b.max_output_bytes < 0 { .None } else {
-        .Some(std.u64.saturating_add(std.u64.saturating_mul(b.max_output_bytes.to_u64(), 2), 64))
-    }
+    let limit = b.max_output_bytes.budget()
     let reader = PosixProcessReader.new(move child, Capture.new(limit, false, b.encoding), Capture.new(limit, true, b.encoding))
     let collected: Result<ExecuteResponse, deepagents.py.Raise> = try b.collect(move reader, seconds, timeout is .Some(_))
     guard.release()
@@ -167,6 +223,7 @@ fn LocalShell.broke(b: LocalShell, error: deepagents.py.Raise) -> ExecuteRespons
 
 /// The environment as `KEY=VALUE`, refused where Python's `Popen` refuses it.
 fn LocalShell.environment(b: LocalShell, command: str) -> Vec<str> fails { deepagents.py.Raise } {
+    if b.env_error is .Some(e) { fail e.clone() }
     let entries: Vec<str> = []
     let named = true
     b.env.for_each { k, v =>
@@ -176,20 +233,9 @@ fn LocalShell.environment(b: LocalShell, command: str) -> Vec<str> fails { deepa
     if !named { fail deepagents.py.Raise.value_error("illegal environment variable name") }
     if deepagents.py.has_nul(command) || deepagents.py.has_nul(b.disk.root) { fail deepagents.py.embedded_null() }
     for e in entries { if deepagents.py.has_nul(e) { fail deepagents.py.embedded_null() } }
+    // Blood refuses a variable without a name. Python passes it on, and the shell drops it.
+    entries.retain(|e| !e.starts_with("="))
     entries
-}
-
-/// How `str(OSError)` describes a command that could not be started.
-fn spawn_error(e: std.sys.IoError) -> deepagents.py.Raise {
-    let (kind, errno, reason): (str, i32, str) = match e.kind {
-        .NotFound => ("FileNotFoundError", 2, "No such file or directory"),
-        .NotDir => ("NotADirectoryError", 20, "Not a directory"),
-        .Denied => ("PermissionError", 13, "Permission denied"),
-        .NotPermitted => ("PermissionError", 1, "Operation not permitted"),
-        .Other { code } => ("OSError", code, e.kind.message()),
-        _ => ("OSError", 0, e.kind.message()),
-    }
-    deepagents.py.Raise.of(kind, "[Errno $errno] $reason: ${deepagents.py.repr(e.path)}")
 }
 
 fn LocalShell.start(b: LocalShell, command: str) -> std.sys.IoChild needs { std.sys.Process } fails { deepagents.py.Raise } {
@@ -204,7 +250,7 @@ fn LocalShell.start(b: LocalShell, command: str) -> std.sys.IoChild needs { std.
         stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true, detached: true,
     }) {
         .Ok(child) => child,
-        .Err(e) => fail spawn_error(e),
+        .Err(e) => fail deepagents.py.Raise.from_io(e),
     }
 }
 
@@ -217,6 +263,8 @@ enum Outcome {
 
 /// Wait in short steps, so a cancellation is noticed while the command is quiet.
 fn watch(mut reader: PosixProcessReader, seconds: Seconds) -> Outcome needs { std.sys.Clock, ShellCancel } {
+    let waited: Result<(), deepagents.py.Raise> = try seconds.check_wait(!ShellCancel.possible())
+    if waited is .Err(e) { return .Broken(e.clone()) }
     let deadline = std.u64.saturating_add(std.sys.Clock.now(), seconds.ns())
     while !ShellCancel.requested() {
         let now = std.sys.Clock.now()
@@ -279,14 +327,17 @@ fn LocalShell.collect(b: LocalShell, move reader: PosixProcessReader, seconds: S
         .Finished => {
             let code = reader.returncode ?? -1
             let (stdout, stderr) = reader.close()
-            let (output, truncated) = b.combine_output(stdout, stderr)
+            let (output, truncated) = match try b.combine_output(stdout, stderr) {
+                .Ok(combined) => combined,
+                .Err(e) => return b.broke(e),
+            }
             let shown = if code == 0 { output } else { "${deepagents.py.rstrip_space(output)}\n\nExit code: $code" }
             ExecuteResponse { output: shown, exit_code: .Some(code), truncated: truncated }
         },
         .TimedOut => {
             let terminated = kill_and_reap(mut reader, true)
             let (stdout, stderr) = reader.close()
-            b.timed_out(stdout, stderr, seconds, custom, terminated)
+            b.timed_out(stdout, stderr, seconds, custom, terminated)?
         },
         .Cancelled => {
             let _ = kill_and_reap(mut reader, false)
@@ -301,7 +352,9 @@ fn LocalShell.collect(b: LocalShell, move reader: PosixProcessReader, seconds: S
     }
 }
 
-priv fn LocalShell.timed_out(b: LocalShell, stdout: Capture, stderr: Capture, seconds: Seconds, custom: bool, terminated: bool) -> ExecuteResponse {
+priv fn LocalShell.timed_out(b: LocalShell, stdout: Capture, stderr: Capture, seconds: Seconds, custom: bool, terminated: bool) -> ExecuteResponse
+    fails { deepagents.py.Raise }
+{
     let message = if custom {
         "Error: Command timed out after ${seconds.shown} seconds (custom timeout). The command may be stuck or require more time."
     } else {
@@ -310,7 +363,7 @@ priv fn LocalShell.timed_out(b: LocalShell, stdout: Capture, stderr: Capture, se
     // What the command printed before it stopped is usually the only clue about where it stopped.
     let truncated = false
     if stdout.any || stderr.any {
-        let (partial, cut) = b.combine_output(stdout, stderr)
+        let (partial, cut) = b.combine_output(stdout, stderr)?
         message = "$message\n\nOutput before the timeout:\n$partial"
         truncated = cut
     }
@@ -321,7 +374,7 @@ priv fn LocalShell.timed_out(b: LocalShell, stdout: Capture, stderr: Capture, se
 }
 
 /// Both streams in one string, stderr lines marked, cut to `max_output_bytes`. The flag says whether it was cut.
-fn LocalShell.combine_output(b: LocalShell, stdout: Capture, stderr: Capture) -> (str, bool) {
+fn LocalShell.combine_output(b: LocalShell, stdout: Capture, stderr: Capture) -> (str, bool) fails { deepagents.py.Raise } {
     let parts: Vec<str> = []
     if stdout.any { parts.push(b.decode(stdout)) }
     if stderr.any {
@@ -332,11 +385,13 @@ fn LocalShell.combine_output(b: LocalShell, stdout: Capture, stderr: Capture) ->
     }
     let output = if parts.len() == 0 { "<no output>" } else { std.text.join(parts, "\n") }
     let length = output.len().to_i64()
-    let max = b.max_output_bytes
-    if length <= max { return (output, false) }
+    if !b.max_output_bytes.passed_by(length)? { return (output, false) }
+    let .Int { n: max, shown } = b.max_output_bytes else {
+        fail deepagents.py.Raise.type_error("slice indices must be integers or None or have an __index__ method")
+    }
     // A negative limit counts from the end, as a Python slice does.
     let keep = std.num.max(if max < 0 { length + max } else { max }, 0).to_u64()
     let bytes: [u8] = output
     while keep > 0 && bytes[keep] >= 0x80 && bytes[keep] < 0xC0 { keep -= 1 }
-    ("${deepagents.py.cut(output, 0, keep)}\n\n... Output truncated at $max bytes.", true)
+    ("${deepagents.py.cut(output, 0, keep)}\n\n... Output truncated at $shown bytes.", true)
 }
