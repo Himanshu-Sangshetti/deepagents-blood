@@ -42,7 +42,7 @@ fn outcome_frame(outcome: Result<std.json.Value, deepagents.py.Raise>) -> str {
     o.finish().encode()
 }
 
-fn error_of(error: std.json.Value) -> deepagents.py.Raise {
+pub fn error_of(error: std.json.Value) -> deepagents.py.Raise {
     deepagents.py.Raise {
         kind: deepagents.py.str_or(error, "type", "RuntimeError"),
         message: deepagents.py.str_or(error, "message", ""),

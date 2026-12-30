@@ -129,7 +129,9 @@ class Host:
         return self._objects[reference["__host__"]]
 
     def failure(self, error: Exception) -> dict[str, Any]:
-        return {"error": {"type": type(error).__name__, "message": _well_formed(str(error)), "cause": self.keep(error)}}
+        """`is` names the classes `error` derives from, so Blood can tell what an `except` would catch."""
+        cause = {**self.keep(error), "is": [base.__name__ for base in type(error).__mro__]}
+        return {"error": {"type": type(error).__name__, "message": _well_formed(str(error)), "cause": cause}}
 
 
 def _send(process: subprocess.Popen[bytes], frame: bytes) -> None:

@@ -13,6 +13,9 @@ pub fn Raise.of(kind: str, message: str) -> Raise {
     Raise { kind: kind.clone(), message: message.clone() }
 }
 
+/// `except kind`: an exception a host raised also matches the classes it derives from.
+pub fn Raise.is_a(e: Raise, kind: str) -> bool { e.kind == kind || str_list(e.cause, "is").contains(kind) }
+
 pub fn Raise.value_error(message: str) -> Raise { Raise.of("ValueError", message) }
 
 pub fn Raise.type_error(message: str) -> Raise { Raise.of("TypeError", message) }
