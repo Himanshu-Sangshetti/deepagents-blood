@@ -1,0 +1,294 @@
+/// The part of LangChain and LangGraph that deepagents stands on, rebuilt from langchain 1.7, langgraph 1.3 and
+/// langchain-core 1.9. Upstream imports these as libraries, so no file here maps to one of upstream's.
+///
+/// This file: `langchain_core.messages`.
+namespace deepagents.langchain
+
+@derive(Copy, Eq, Show)
+pub enum MessageKind { System, Human, Ai, Tool, Function, Remove }
+
+/// A request by the model to run a tool. `args` is an object.
+pub struct ToolCall {
+    pub id: Option<str>
+    pub name: str
+    pub args: std.json.Value
+}
+
+/// A tool call whose arguments the model got wrong; `args` is the text it wrote.
+pub struct InvalidToolCall {
+    pub id: Option<str>
+    pub name: Option<str>
+    pub args: Option<str>
+    pub error: Option<str>
+}
+
+pub struct Message {
+    pub kind: MessageKind
+    /// Text, or a list of content blocks.
+    pub content: std.json.Value
+    pub id: Option<str> = .None
+    pub name: Option<str> = .None
+    /// AI messages only.
+    pub tool_calls: Vec<ToolCall> = []
+    pub invalid_tool_calls: Vec<InvalidToolCall> = []
+    /// Tool messages only.
+    pub tool_call_id: Option<str> = .None
+    pub failed: bool = false
+    /// Every other field, by name: `additional_kwargs`, `usage_metadata`, `artifact` and so on.
+    pub rest: std.json.Value = .Null
+}
+
+/// The id of the `RemoveMessage` that clears the whole conversation.
+pub const REMOVE_ALL: str = "__remove_all__"
+
+fn plain(kind: MessageKind, content: str) -> Message { Message { kind, content: .Str(content.clone()) } }
+
+pub fn Message.system(content: str) -> Message { plain(.System, content) }
+
+pub fn Message.human(content: str) -> Message { plain(.Human, content) }
+
+pub fn Message.ai(content: str) -> Message { plain(.Ai, content) }
+
+pub fn Message.tool(content: str, call: ToolCall) -> Message {
+    Message { tool_call_id: call.id.clone(), name: .Some(call.name.clone()), ..plain(.Tool, content) }
+}
+
+/// A tool message that tells the model its call failed.
+pub fn Message.tool_error(content: str, name: str, call_id: Option<str>) -> Message {
+    Message { tool_call_id: call_id.clone(), name: .Some(name.clone()), failed: true, ..plain(.Tool, content) }
+}
+
+pub fn Message.remove(id: str) -> Message { Message { id: .Some(id.clone()), ..plain(.Remove, "") } }
+
+pub fn Message.remove_all() -> Message { Message.remove(REMOVE_ALL) }
+
+pub fn Message.is_remove_all(m: Message) -> bool { m.kind == .Remove && m.id == .Some(REMOVE_ALL) }
+
+/// The text of the content: the content itself, or its text blocks joined.
+pub fn Message.text(m: Message) -> str {
+    if m.content is .Str(s) { return s.clone() }
+    let out = ""
+    for i in 0..m.content.len() {
+        let .Some(block) = m.content.at_view(i) else { continue }
+        if block is .Str(s) { out.push(s) } else if deepagents.py.str_or(block, "type", "") == "text" {
+            out.push(deepagents.py.str_or(block, "text", ""))
+        }
+    }
+    out
+}
+
+fn kind_name(kind: MessageKind) -> str {
+    match kind {
+        .System => "system",
+        .Human => "human",
+        .Ai => "ai",
+        .Tool => "tool",
+        .Function => "function",
+        .Remove => "remove",
+    }
+}
+
+fn kind_of(role: str) -> Option<MessageKind> {
+    match role {
+        "human" | "user" => .Some(.Human),
+        "ai" | "assistant" => .Some(.Ai),
+        "system" | "developer" => .Some(.System),
+        "function" => .Some(.Function),
+        "tool" => .Some(.Tool),
+        "remove" => .Some(.Remove),
+        _ => .None,
+    }
+}
+
+pub fn ToolCall.to_value(c: ToolCall) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", deepagents.py.text(c.name))
+    o.push("args", c.args)
+    o.push("id", deepagents.py.opt_text(c.id))
+    o.push("type", .Str("tool_call"))
+    o.finish()
+}
+
+pub fn ToolCall.from_value(v: std.json.Value) -> ToolCall {
+    ToolCall { id: deepagents.py.opt_str(v, "id"), name: deepagents.py.str_or(v, "name", ""), args: deepagents.py.field(v, "args") }
+}
+
+fn InvalidToolCall.to_value(c: InvalidToolCall) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", deepagents.py.opt_text(c.name))
+    o.push("args", deepagents.py.opt_text(c.args))
+    o.push("id", deepagents.py.opt_text(c.id))
+    o.push("error", deepagents.py.opt_text(c.error))
+    o.push("type", .Str("invalid_tool_call"))
+    o.finish()
+}
+
+fn InvalidToolCall.from_value(v: std.json.Value) -> InvalidToolCall {
+    InvalidToolCall {
+        id: deepagents.py.opt_str(v, "id"),
+        name: deepagents.py.opt_str(v, "name"),
+        args: deepagents.py.opt_str(v, "args"),
+        error: deepagents.py.opt_str(v, "error"),
+    }
+}
+
+/// The fields as `model_dump` names them. `coerce` reads them back.
+pub fn Message.to_value(m: Message) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", .Str(kind_name(m.kind)))
+    o.push("content", m.content)
+    o.push("id", deepagents.py.opt_text(m.id))
+    o.push("name", deepagents.py.opt_text(m.name))
+    if m.kind == .Ai {
+        let calls: Vec<std.json.Value> = []
+        for c in m.tool_calls { calls.push(c.to_value()) }
+        o.push("tool_calls", deepagents.py.list(move calls))
+        let invalid: Vec<std.json.Value> = []
+        for c in m.invalid_tool_calls { invalid.push(c.to_value()) }
+        o.push("invalid_tool_calls", deepagents.py.list(move invalid))
+    }
+    if m.kind == .Tool {
+        o.push("tool_call_id", deepagents.py.opt_text(m.tool_call_id))
+        o.push("status", .Str(if m.failed { "error" } else { "success" }))
+    }
+    if m.rest is .Object { keys, values } {
+        for i in 0..keys.len() { o.push(keys[i], values[i]) }
+    }
+    o.finish()
+}
+
+fn coercion_error(kind: str, message: str) -> deepagents.py.Raise {
+    deepagents.py.Raise.of(kind,
+        "$message\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langchain/errors/MESSAGE_COERCION_FAILURE ")
+}
+
+/// OpenAI's `{"function": {"name", "arguments"}}` or LangChain's own shape.
+fn coerce_call(v: std.json.Value) -> ToolCall fails { deepagents.py.Raise } {
+    let .Some(function) = v.get_view("function") else { return ToolCall.from_value(v) }
+    let args = deepagents.py.field(function, "arguments")
+    if args is .Str(text) {
+        args = match try std.json.Value.parse(text) {
+            .Ok(parsed) => parsed,
+            .Err(e) => fail deepagents.py.Raise.value_error("$e"),
+        }
+    }
+    ToolCall { id: deepagents.py.opt_str(v, "id"), name: deepagents.py.str_or(function, "name", ""), args: move args }
+}
+
+/// Fields of a message besides the ones `Message` names. Any other key belongs in `additional_kwargs`.
+fn is_rest_field(kind: MessageKind, key: str) -> bool {
+    match key {
+        "additional_kwargs" | "response_metadata" | "example" | "__host__" => true,
+        "usage_metadata" => kind == .Ai,
+        "artifact" => kind == .Tool,
+        _ => false,
+    }
+}
+
+fn build(role: str, content: std.json.Value, fields: std.json.Value) -> Message fails { deepagents.py.Raise } {
+    let .Some(kind) = kind_of(role) else {
+        fail coercion_error("ValueError",
+            "Unexpected message type: '$role'. Use one of 'human', 'user', 'ai', 'assistant', 'function', 'tool', 'system', or 'developer'.")
+    }
+    let m = Message { kind, content: content.clone() }
+    let extra = std.json.object()
+    let rest = std.json.object()
+    if fields is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let v = values[i]
+            match keys[i] {
+                "role" | "type" | "content" => (),
+                "id" => m.id = v.as_str(),
+                "name" => m.name = v.as_str(),
+                "tool_call_id" => m.tool_call_id = v.as_str(),
+                "tool_calls" if kind == .Ai => for j in 0..v.len() {
+                    if v.at_view(j) is .Some(c) { m.tool_calls.push(coerce_call(c)?) }
+                },
+                "invalid_tool_calls" if kind == .Ai => for j in 0..v.len() {
+                    if v.at_view(j) is .Some(c) { m.invalid_tool_calls.push(InvalidToolCall.from_value(c)) }
+                },
+                "status" if kind == .Tool => m.failed = v.as_str() == .Some("error"),
+                "additional_kwargs" => (),
+                key => if !is_rest_field(kind, key) { extra.push(key, v) } else if !v.is_null() { rest.push(key, v) },
+            }
+        }
+    }
+    if deepagents.py.field(fields, "additional_kwargs") is .Object { keys, values } {
+        for i in 0..keys.len() { extra.push(keys[i], values[i]) }
+    }
+    if role == "developer" { extra.push("__openai_role__", .Str("developer")) }
+    let kwargs = extra.finish()
+    if kwargs.len() > 0 { rest.push("additional_kwargs", kwargs) }
+    m.rest = rest.finish()
+    m
+}
+
+/// The message type a serialized LangChain class stands for, from a fixed list so input never picks a class.
+fn envelope_type(class_name: str) -> Option<str> {
+    match class_name {
+        "HumanMessage" | "HumanMessageChunk" => .Some("human"),
+        "AIMessage" | "AIMessageChunk" => .Some("ai"),
+        "SystemMessage" | "SystemMessageChunk" => .Some("system"),
+        "FunctionMessage" | "FunctionMessageChunk" => .Some("function"),
+        "ToolMessage" | "ToolMessageChunk" => .Some("tool"),
+        "RemoveMessage" => .Some("remove"),
+        _ => .None,
+    }
+}
+
+/// Opens `{"lc": 1, "type": "constructor", "id": [..., "HumanMessage"], "kwargs": {...}}` into the plain form.
+fn open_envelope(v: std.json.Value) -> Option<std.json.Value> {
+    if deepagents.py.i64_or(v, "lc", 0) != 1 || deepagents.py.str_or(v, "type", "") != "constructor" { return .None }
+    let path = deepagents.py.str_list(v, "id")
+    if path.len() == 0 { return .None }
+    let .Some(role) = envelope_type(path[path.len() - 1]) else { return .None }
+    let .Object { keys, values } = deepagents.py.field(v, "kwargs") else { return .None }
+    let o = std.json.object()
+    o.push("type", .Str(role))
+    for i in 0..keys.len() { o.push(keys[i], values[i]) }
+    .Some(o.finish())
+}
+
+/// `content or ""`.
+fn some_content(content: std.json.Value) -> std.json.Value {
+    if content.is_null() { .Str("") } else { content.clone() }
+}
+
+/// `convert_to_messages` for one message: text, `[role, content]`, or an object with `role` or `type`.
+pub fn Message.coerce(v: std.json.Value) -> Message fails { deepagents.py.Raise } {
+    match v {
+        .Str(_) => build("human", v, .Null)?,
+        .List(items) => {
+            if items.len() != 2 {
+                fail deepagents.py.Raise.of("NotImplementedError", "Message as a sequence must be (role string, template)")
+            }
+            build(items[0].as_str() ?? "", items[1], .Null)?
+        },
+        .Object { .. } => {
+            if open_envelope(v) is .Some(opened) { return Message.coerce(opened)? }
+            let role = deepagents.py.opt_str(v, "role")
+            if role is .None { role = deepagents.py.opt_str(v, "type") }
+            if role is .Some(r) && v.get_view("content") is .Some(content) { return build(r, some_content(content), v)? }
+            fail coercion_error("ValueError",
+                "Message dict must contain 'role' and 'content' keys, got ${deepagents.py.repr_value(v)}")
+        },
+        _ => fail coercion_error("NotImplementedError", "Unsupported message type: <class '${deepagents.py.type_name(v)}'>"),
+    }
+}
+
+/// `convert_to_messages`: a list of messages, or a single one.
+pub fn coerce_messages(v: std.json.Value) -> Vec<Message> fails { deepagents.py.Raise } {
+    let out: Vec<Message> = []
+    if v is .List(items) {
+        for i in 0..items.len() { out.push(Message.coerce(items[i])?) }
+    } else {
+        out.push(Message.coerce(v)?)
+    }
+    out
+}
+
+pub fn messages_value(messages: Vec<Message>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for m in messages { out.push(m.to_value()) }
+    deepagents.py.list(move out)
+}

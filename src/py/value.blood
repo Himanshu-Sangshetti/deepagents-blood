@@ -164,7 +164,8 @@ pub fn display(v: std.json.Value) -> str {
     match v { .Str(s) => s.clone(), _ => repr_value(v) }
 }
 
-fn repr_value(v: std.json.Value) -> str {
+/// `repr(v)`.
+pub fn repr_value(v: std.json.Value) -> str {
     match v {
         .Null => "None",
         .Bool(b) => if b { "True" } else { "False" },
