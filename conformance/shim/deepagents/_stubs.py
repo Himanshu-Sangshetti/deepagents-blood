@@ -1,0 +1,66 @@
+"""Stand-ins for everything upstream has and Blood does not, yet.
+
+Upstream test files import dozens of names at the top. Without stubs, one missing name would keep a
+whole file from being collected. With them, only the tests that use the name fail.
+"""
+
+from __future__ import annotations
+
+import importlib.abc
+import importlib.machinery
+import sys
+import types
+
+from deepagents._blood import NotPortedError
+
+
+class _Missing(type):
+    """Using a missing name fails; naming it in an annotation, a base class or a tuple does not."""
+
+    def __call__(cls, *args: object, **kwargs: object) -> object:
+        raise NotPortedError(f"{cls.__module__}.{cls.__qualname__} is not ported to Blood")
+
+    def __getattr__(cls, name: str) -> object:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return missing(cls.__module__, f"{cls.__qualname__}.{name}")
+
+    def __iter__(cls) -> object:
+        raise NotPortedError(f"{cls.__module__}.{cls.__qualname__} is not ported to Blood")
+
+    def __getitem__(cls, item: object) -> object:
+        return cls
+
+
+def missing(module: str, name: str) -> type:
+    return _Missing(name, (), {"__module__": module, "__qualname__": name})
+
+
+def attribute(module: str):
+    """A module `__getattr__` that answers with stubs, so a half-ported module can still be imported."""
+
+    def __getattr__(name: str) -> object:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return missing(module, name)
+
+    return __getattr__
+
+
+class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Last on `sys.meta_path`: only asked for `deepagents.*` modules that do not exist here."""
+
+    def find_spec(self, fullname: str, path: object, target: object = None) -> importlib.machinery.ModuleSpec | None:
+        if not fullname.startswith("deepagents."):
+            return None
+        return importlib.machinery.ModuleSpec(fullname, self, is_package=True)
+
+    def create_module(self, spec: importlib.machinery.ModuleSpec) -> None:
+        return None
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        module.__getattr__ = attribute(module.__name__)
+
+
+def install() -> None:
+    sys.meta_path.append(_Finder())
