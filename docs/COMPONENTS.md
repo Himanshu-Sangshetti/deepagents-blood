@@ -66,7 +66,8 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | `profiles/harness/harness_profiles.py`, `profiles/_builtin_profiles.py`, `_keys.py` | 1690 | to do | |
 | `profiles/harness/_*.py` (one per model) | 2183 | to do | Nemotron is 1856 of these lines |
 | `profiles/provider/*` | 704 | to do | |
-| `_api/deprecation.py`, `_version.py` | 344 | to do | |
+| `_api/deprecation.py` | 114 | to do | |
+| `_version.py` | 225 | ported | `src/_version*.blood`, with a PEP 440 reader; the shim lists the installed distributions and reads their metadata files, Blood decides the rest |
 
 ## Tests out of reach
 

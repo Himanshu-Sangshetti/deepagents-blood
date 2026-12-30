@@ -15,6 +15,8 @@ fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { std.s
     if utils is .Some(name) { return deepagents.backends.utils_rpc(name, p)? }
     let disk: Option<str> = try std.text.strip_prefix(method, "backends.filesystem.")
     if disk is .Some(name) { return deepagents.backends.disk_rpc(name, p)? }
+    let version: Option<str> = try std.text.strip_prefix(method, "_version.")
+    if version is .Some(name) { return deepagents._version_rpc(name, p)? }
     fail deepagents.py.Raise.not_ported(method)
 }
 

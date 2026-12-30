@@ -7,6 +7,14 @@ pub fn cut(s: str, a: u64, b: u64) -> str {
     part.to_owned()
 }
 
+/// The two sides of the first `sep`, as `s.partition(sep)` finds them; `.None` when there is none.
+pub fn partition(s: str, sep: str) -> Option<(str, str)> {
+    let found: Option<u64> = try std.text.find(s, sep)
+    let .Some(at) = found else { return .None }
+    let head = cut(s, 0, at)
+    .Some((head, cut(s, at + sep.len(), s.len())))
+}
+
 /// `len(s)` in code points.
 pub fn char_len(s: str) -> u64 {
     let n: u64 = 0

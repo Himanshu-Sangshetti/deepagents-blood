@@ -1,0 +1,46 @@
+namespace deepagents
+
+fn canonical(text: str) -> str {
+    match PackagingVersion.parse(text) {
+        .Some(v) => match v.local {
+            .Some(l) => "${v.public}+$l",
+            .None => v.public.clone(),
+        },
+        .None => "invalid",
+    }
+}
+
+test "spellings reduce to the canonical form" {
+    assert canonical(" v01.002.0-ALPHA.1 ") == "1.2.0a1"
+    assert canonical("1.0preview") == "1.0rc0"
+    assert canonical("1.0-1") == "1.0.post1"
+    assert canonical("1.0.rev_2.dev") == "1.0.post2.dev0"
+    assert canonical("2!1.0+Build-007.x_1") == "2!1.0+build.7.x.1"
+    assert canonical("1.0a.") == "1.0a0"
+    assert canonical("99999999999999999999999.1") == "99999999999999999999999.1"
+}
+
+test "what packaging refuses is refused" {
+    for bad in ["", "v", "1.", "1.0.", "1.0+", "1.0+a..b", "1.0-", "not-a-version", "1.0 1", "1!", "1.0.x"] {
+        assert canonical(bad) == "invalid"
+    }
+}
+
+test "parsing never traps" {
+    let alphabet = ["1", "0", ".", "-", "_", "+", "!", "a", "v", "r", "post", "dev", "rc", " ", "é", "x"]
+    let seed: u64 = 7
+    let parsed: u64 = 0
+    for _ in 0..20000 {
+        let text = ""
+        let len = seed % 12
+        for _ in 0..len {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            text.push(alphabet[(seed / 65536) % alphabet.len()])
+        }
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let read = PackagingVersion.parse(text)
+        if read is .Some(_) { parsed += 1 }
+        assert (read.map({ move v => v.public != "" }) ?? true)
+    }
+    assert parsed > 0
+}

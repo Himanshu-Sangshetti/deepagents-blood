@@ -1,0 +1,136 @@
+/// This port's version, and whether it runs from an editable install of the Python distribution it
+/// replaces (PEP 610). A Blood program has no installed distributions of its own, so the caller lists
+/// them; everything read from them is decided here.
+namespace deepagents
+
+pub const __version__: str = "0.7.58"
+
+/// One installed distribution. Either part is `.None` when it could not be read.
+pub struct Distribution {
+    pub name: Option<str>
+    /// The text of `direct_url.json`.
+    pub direct_url: Option<str>
+}
+
+fn _distribution_name(dist: Distribution) -> str {
+    std.text.ascii_lower_str(dist.name ?? "").replace("_", "-")
+}
+
+fn _read_direct_url(dist: Distribution) -> Option<std.json.Value> {
+    let raw = dist.direct_url.clone()?
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(raw)
+    let data = parsed?
+    if data.is_object() { .Some(data.clone()) } else { .None }
+}
+
+fn is_scheme(text: str) -> bool {
+    let b: [u8] = text
+    if b.len() == 0 { return false }
+    for i in 0..b.len() {
+        let c = b[i]
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if !letter && (i == 0 || !((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) { return false }
+    }
+    true
+}
+
+/// Whether the first `[...]` of `netloc` holds what `urlsplit` accepts there: an IPv6 address, with an
+/// optional zone, or a `v<hex>.<anything>` future form.
+fn is_bracketed_host(netloc: str) -> bool {
+    let (_, after) = deepagents.py.partition(netloc, "[") ?? ("", "")
+    let (host, _) = deepagents.py.partition(after, "]") ?? (after.clone(), "")
+    if host.starts_with("v") {
+        let (version, rest) = deepagents.py.partition(host, ".") ?? (host.clone(), "")
+        let digits: [u8] = version
+        if digits.len() < 2 || rest == "" || host.contains("\n") { return false }
+        for i in 1..digits.len() {
+            let c = digits[i]
+            if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+        }
+        return true
+    }
+    let address = match deepagents.py.partition(host, "%") {
+        .Some((head, zone)) => { if zone == "" || zone.contains("%") { return false }; head },
+        .None => host.clone(),
+    }
+    let parsed: Result<std.sys.Ipv6Addr, std.Malformed> = try std.sys.Ipv6Addr.parse(address)
+    parsed is .Ok(_)
+}
+
+/// The local path of a `file://` URL, read as `urlparse` and `url2pathname` read it.
+fn _file_url_to_path(url: str) -> Option<str> {
+    let b: [u8] = url
+    let start: u64 = 0
+    while start < b.len() && b[start] <= 32 { start += 1 }
+    let text = deepagents.py.cut(url, start, url.len()).replace("\t", "").replace("\r", "").replace("\n", "")
+    let (scheme, path) = deepagents.py.partition(text, ":")?
+    if !is_scheme(scheme) || std.text.ascii_lower_str(scheme) != "file" { return .None }
+    let netloc = ""
+    if path.starts_with("//") {
+        let r: [u8] = path
+        let end: u64 = 2
+        while end < r.len() && r[end] != '/' && r[end] != '?' && r[end] != '#' { end += 1 }
+        netloc = deepagents.py.cut(path, 2, end)
+        if netloc.contains("[") != netloc.contains("]") { return .None }
+        if netloc.contains("[") && !is_bracketed_host(netloc) { return .None }
+        path = deepagents.py.cut(path, end, path.len())
+    }
+    if deepagents.py.partition(path, "#") is .Some((head, _)) { path = head }
+    if deepagents.py.partition(path, "?") is .Some((head, _)) { path = head }
+    let decoded = ""
+    std.enc.push_percent_decode_lossy(mut decoded, path)
+    // A UNC path such as `file://server/share/proj`.
+    if netloc != "" && netloc != "localhost" { return .Some("//$netloc$decoded") }
+    .Some(decoded)
+}
+
+fn _editable_source_root(dist: Distribution) -> Option<str> {
+    let data = _read_direct_url(dist)?
+    let dir_info = data.get_view("dir_info")?
+    if !(dir_info.get_view("editable")?.as_bool() ?? false) { return .None }
+    _file_url_to_path(data.get_view("url")?.as_str()?)
+}
+
+/// Whether `candidate`, already resolved, is `root` or lives inside it. `root` is resolved as
+/// `Path.resolve` does, so a link cycle raises `RuntimeError` and a relative root is read from the
+/// working directory.
+fn _is_under(root: str, candidate: str) -> bool needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let absolute = if root.starts_with("/") { root.clone() } else { std.path.join(std.sys.Fs.resolve(".") ?? "/", root) }
+    let a = deepagents.py.path_parts(deepagents.py.resolve_path(absolute)?)
+    let b = deepagents.py.path_parts(candidate)
+    if a.len() > b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// Whether an editable record of this distribution supplies the package at `package_root`. Records are
+/// read in order. A root holding a NUL byte raises `ValueError` upstream, which ends the whole scan.
+pub fn _is_editable_install(package_root: Option<str>, distributions: Vec<Distribution>) -> bool needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let .Some(root) = package_root else { return false }
+    for i in 0..distributions.len() {
+        if _distribution_name(distributions[i]) != "deepagents" { continue }
+        let .Some(source_root) = _editable_source_root(distributions[i]) else { continue }
+        if deepagents.py.has_nul(source_root) { return false }
+        if _is_under(source_root, root)? { return true }
+    }
+    false
+}
+
+/// `value` with an `editable` local segment, in canonical form. Text that is not a version is returned
+/// unchanged, and a second call stacks a second segment, as upstream does.
+pub fn _with_editable_local_version(value: str) -> str {
+    match PackagingVersion.parse(value) {
+        .Some(v) => match v.local {
+            .Some(l) => "${v.public}+$l.editable",
+            .None => "${v.public}+editable",
+        },
+        .None => value.clone(),
+    }
+}
+
+/// The version reported in trace metadata.
+pub fn _lc_version(editable: bool) -> str {
+    if editable { _with_editable_local_version(__version__) } else { __version__.clone() }
+}

@@ -1,0 +1,20 @@
+/// `_version.*` over RPC.
+namespace deepagents
+
+fn distributions_param(p: deepagents.py.Params) -> Vec<Distribution> {
+    let out: Vec<Distribution> = []
+    for item in p.items("distributions") {
+        out.push(Distribution { name: deepagents.py.opt_str(item, "name"), direct_url: deepagents.py.opt_str(item, "direct_url") })
+    }
+    out
+}
+
+pub fn _version_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    match name {
+        "__version__" => deepagents.py.text(__version__),
+        "_lc_version" => deepagents.py.text(_lc_version(p.flag("editable"))),
+        "_with_editable_local_version" => deepagents.py.text(_with_editable_local_version(p.text("value"))),
+        "_is_editable_install" => deepagents.py.flag(_is_editable_install(p.opt_text("package_root"), distributions_param(p))?),
+        _ => fail deepagents.py.Raise.not_ported("_version.$name"),
+    }
+}

@@ -11,7 +11,7 @@ import importlib.machinery
 import sys
 import types
 
-from deepagents._blood import NotPortedError
+from deepagents._blood import NotPortedError, call
 
 
 class _Missing(type):
@@ -36,10 +36,15 @@ def missing(module: str, name: str) -> type:
     return _Missing(name, (), {"__module__": module, "__qualname__": name})
 
 
-def attribute(module: str):
-    """A module `__getattr__` that answers with stubs, so a half-ported module can still be imported."""
+def attribute(module: str, answered: dict[str, str] | None = None):
+    """A module `__getattr__` that answers with stubs, so a half-ported module can still be imported.
+
+    `answered` maps names to the Blood method that answers them, asked again on every read.
+    """
 
     def __getattr__(name: str) -> object:
+        if answered and name in answered:
+            return call(answered[name])
         if name.startswith("__"):
             raise AttributeError(name)
         return missing(module, name)

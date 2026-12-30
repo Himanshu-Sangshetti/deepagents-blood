@@ -1,0 +1,78 @@
+namespace deepagents
+
+fn record(direct_url: str) -> Distribution {
+    Distribution { name: .Some("DeepAgents"), direct_url: .Some(direct_url.clone()) }
+}
+
+test "file URLs become paths" {
+    assert _file_url_to_path("file:///a%20b/c?q#f") == .Some("/a b/c")
+    assert _file_url_to_path("  FILE://localhost/x") == .Some("/x")
+    assert _file_url_to_path("file://server/share") == .Some("//server/share")
+    assert _file_url_to_path("file:rel/100%") == .Some("rel/100%")
+    assert _file_url_to_path("file://[bad/x") == .None
+    assert _file_url_to_path("file://[x]/a") == .None
+    assert _file_url_to_path("file://[1.2.3.4]/a") == .None
+    assert _file_url_to_path("file://[v]/a") == .None
+    assert _file_url_to_path("file://[::1]/a") == .Some("//[::1]/a")
+    assert _file_url_to_path("file://[fe80::1%eth0]/a") == .Some("//[fe80::1%eth0]/a")
+    assert _file_url_to_path("file://[v1.x]/a") == .Some("//[v1.x]/a")
+    assert _file_url_to_path("file://[::ffff:1.2.3.4]/a") == .Some("//[::ffff:1.2.3.4]/a")
+    assert _file_url_to_path("file://[1::2::3]/a") == .None
+    assert _file_url_to_path("https://example.com/x") == .None
+    assert _file_url_to_path("/plain/path") == .None
+    assert _file_url_to_path("") == .None
+}
+
+fn source_root(direct_url: str) -> Option<str> { _editable_source_root(record(direct_url)) }
+
+test "only a true editable flag with a text url counts" {
+    assert source_root("{\"url\":\"file:///u\",\"dir_info\":{\"editable\":true}}") == .Some("/u")
+    for text in [
+        "{not json", "[1, 2]", "\"a string\"", "{}", "{\"dir_info\":null}", "{\"dir_info\":\"yes\"}",
+        "{\"url\":\"u\",\"dir_info\":{\"editable\":1}}", "{\"url\":\"u\",\"dir_info\":{\"editable\":\"false\"}}",
+        "{\"url\":7,\"dir_info\":{\"editable\":true}}",
+    ] {
+        assert source_root(text) == .None
+    }
+}
+
+test "deeply nested metadata is refused, not a crash" {
+    let text = std.text.Builder.with_capacity(100000)
+    for _ in 0..100000 { text.push_str("[") }
+    assert source_root(text.finish()) == .None
+}
+
+test "a record counts only when its root holds the running package" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/deepagents")?
+        std.sys.Fs.make_dir_all("/other")?
+        let ours = "{\"url\":\"file:///other/../src\",\"dir_info\":{\"editable\":true}}"
+        let theirs = "{\"url\":\"file:///other\",\"dir_info\":{\"editable\":true}}"
+        assert _is_editable_install(.Some("/src/deepagents"), [record(theirs), record(ours)])?
+        assert !_is_editable_install(.Some("/src/deepagents"), [record(theirs)])?
+        assert !_is_editable_install(.None, [record(ours)])?
+        assert !_is_editable_install(.Some("/src/deepagents"), [Distribution { name: .Some("other"), direct_url: .Some(ours.clone()) }])?
+        let nul = "{\"url\":\"file:///%00\",\"dir_info\":{\"editable\":true}}"
+        assert !_is_editable_install(.Some("/src/deepagents"), [record(nul), record(ours)])?
+    }
+}
+
+test "the editable segment extends an existing one" {
+    assert _lc_version(false) == __version__
+    assert _lc_version(true) == "$__version__+editable"
+    assert _with_editable_local_version("1.0+Build") == "1.0+build.editable"
+    assert _with_editable_local_version("nope") == "nope"
+}
+
+test "a link cycle at the source root raises, as Path.resolve does" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("version", |dir| {
+            std.sys.Fs.make_dir_all("$dir/pkg/deepagents")?
+            std.sys.Fs.symlink("$dir/b", "$dir/a")?
+            std.sys.Fs.symlink("$dir/a", "$dir/b")?
+            let looped = "{\"url\":\"file://$dir/a\",\"dir_info\":{\"editable\":true}}"
+            let got: Result<bool, deepagents.py.Raise> = try _is_editable_install(.Some("$dir/pkg/deepagents"), [record(looped)])
+            assert got is .Err(e) && e.kind == "RuntimeError" && e.message.starts_with("Symlink loop from ")
+        })?
+    }
+}
