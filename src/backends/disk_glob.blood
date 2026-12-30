@@ -1,0 +1,84 @@
+/// Walking a directory tree, and glob on top of it.
+namespace deepagents.backends
+
+struct Entry { rel: str, path: str, is_dir: bool }
+
+/// A lazy walk, so that a time limit can stop it anywhere. Does not follow links to directories, and passes over
+/// directories it cannot read.
+struct Walk {
+    root: str
+    /// Prefixes of directories still to list; each is empty or ends in `/`.
+    pending: Vec<str>
+    ready: Vec<Entry>
+    skip_hidden_dirs: bool
+}
+
+fn Walk.of(root: str, skip_hidden_dirs: bool) -> Walk {
+    Walk { root: root.clone(), pending: [""], ready: [], skip_hidden_dirs: skip_hidden_dirs }
+}
+
+fn Walk.next(mut w: Walk) -> Option<Entry> needs { std.sys.Fs } {
+    while w.ready.len() == 0 {
+        let popped: Option<str> = try w.pending.pop()
+        let prefix = match popped { .Some(p) => p, .None => return .None }
+        let base = if w.root.ends_with("/") { w.root.clone() } else { "${w.root}/" }
+        let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("$base$prefix")
+        for e in listed ?? [] {
+            let is_dir = e.kind == .Dir
+            if is_dir && !(w.skip_hidden_dirs && e.name.starts_with(".")) { w.pending.push("$prefix${e.name}/") }
+            w.ready.push(Entry { rel: "$prefix${e.name}", path: "$base$prefix${e.name}", is_dir: is_dir })
+        }
+        w.ready.reverse()
+    }
+    try w.ready.pop()
+}
+
+fn deadline_after(limit: std.time.Duration) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() + std.num.max(limit.ns, 0).to_u64()
+}
+
+/// Whether `path` leads to a regular file. Anything that cannot be examined does not.
+fn leads_to_file(path: str) -> bool needs { std.sys.Fs } {
+    let kind: Option<std.sys.Stat> = try deepagents.py.stat(path)
+    kind is .Some(s) && s.kind == .File
+}
+
+/// Files matching `pattern` under `path`, sorted. Stops at the time limit with what it has.
+pub fn Disk.glob(d: Disk, pattern: str, path: Option<str>) -> GlobResult needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
+    let glob = match try Glob.compile(pattern) {
+        .Ok(g) => g,
+        .Err(e) => return GlobResult { error: .Some(e.message), matches: .None, truncation: .None },
+    }
+    let found: Vec<FileInfo> = []
+    let given = path ?? "/"
+    let located: Result<str, deepagents.py.Raise> = if given == "/" { .Ok(d.root.clone()) } else { try d.locate(given) }
+    let kind: Result<Option<std.sys.FileKind>, str> = match located {
+        .Ok(root) => match try deepagents.py.kind_of(root) {
+            .Ok(k) => .Ok(k),
+            .Err(e) => .Err(deepagents.py.Raise.from_io(e).message),
+        },
+        .Err(e) => if is_answer(e) { .Err(e.message.clone()) } else { fail e.clone() },
+    }
+    match kind {
+        .Err(message) => {
+            let shown = path ?? "<default>"
+            return GlobResult { error: .Some("Error globbing path '$shown': $message"), matches: .Some(move found), truncation: .None }
+        },
+        .Ok(.Some(k)) if k == .Dir => (),
+        .Ok(_) => return GlobResult { error: .None, matches: .Some(move found), truncation: .None },
+    }
+    let root = match located { .Ok(p) => p, .Err(e) => fail e }
+    let deadline = deadline_after(d.glob_timeout)
+    let walk = Walk.of(root, !can_match_in_hidden_dir(pattern))
+    let truncation: Option<str> = .None
+    while walk.next() is .Some(e) {
+        if std.sys.Clock.now() > deadline {
+            truncation = .Some("budget")
+            break
+        }
+        if e.is_dir || !glob.matches(e.rel) || !leads_to_file(e.path) { continue }
+        if d.shown(e.path) is .Some(shown) { found.push(info(shown, e.path, false)) }
+    }
+    sort_infos(mut found)
+    GlobResult { error: .None, matches: .Some(move found), truncation: truncation }
+}
