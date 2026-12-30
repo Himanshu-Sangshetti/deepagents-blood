@@ -1,0 +1,190 @@
+/// Operating system errors and path resolution as Python reports them.
+namespace deepagents.py
+
+fn errno_of(kind: std.sys.IoKind) -> i32 {
+    match kind {
+        .NotFound => 2,
+        .Denied => 13,
+        .Exists => 17,
+        .NotDir => 20,
+        .IsDir => 21,
+        .Invalid => 22,
+        .NotEmpty => std.os.ENOTEMPTY,
+        .TimedOut => std.os.ETIMEDOUT,
+        .BrokenPipe => 32,
+        .UnexpectedEof => 5,
+        .WouldBlock => std.os.EAGAIN,
+        .NotPermitted => 1,
+        .Other { code } => code,
+    }
+}
+
+fn strerror(code: i32) -> str {
+    match code {
+        1 => "Operation not permitted",
+        2 => "No such file or directory",
+        5 => "Input/output error",
+        13 => "Permission denied",
+        16 => "Device or resource busy",
+        17 => "File exists",
+        20 => "Not a directory",
+        21 => "Is a directory",
+        22 => "Invalid argument",
+        23 => "Too many open files in system",
+        24 => "Too many open files",
+        26 => "Text file busy",
+        27 => "File too large",
+        28 => "No space left on device",
+        30 => "Read-only file system",
+        32 => "Broken pipe",
+        _ => if code == std.os.ELOOP { "Too many levels of symbolic links" }
+            else if code == std.os.ENAMETOOLONG { "File name too long" }
+            else if code == std.os.ENOTEMPTY { "Directory not empty" }
+            else { "Unknown error $code" },
+    }
+}
+
+/// The `OSError` subclass for `code`.
+fn os_error_class(code: i32) -> str {
+    match code {
+        1 | 13 => "PermissionError",
+        2 => "FileNotFoundError",
+        17 => "FileExistsError",
+        20 => "NotADirectoryError",
+        21 => "IsADirectoryError",
+        32 => "BrokenPipeError",
+        _ => if code == std.os.EAGAIN { "BlockingIOError" }
+            else if code == std.os.ETIMEDOUT { "TimeoutError" }
+            else { "OSError" },
+    }
+}
+
+/// `[Errno 2] No such file or directory: '/x'`.
+pub fn Raise.from_io(e: std.sys.IoError) -> Raise {
+    let code = errno_of(e.kind)
+    Raise.of(os_error_class(code), "[Errno $code] ${strerror(code)}: ${repr(e.path)}")
+}
+
+/// `PermissionError: Permission denied`: an `OSError` without its path.
+pub fn io_detail(e: std.sys.IoError) -> str {
+    let code = errno_of(e.kind)
+    "${os_error_class(code)}: ${strerror(code)}"
+}
+
+pub fn is_symlink_loop(e: std.sys.IoError) -> bool { errno_of(e.kind) == std.os.ELOOP }
+
+/// `os.stat`, following links.
+pub fn stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    let got: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    match got {
+        .Ok(s) => s,
+        .Err(e) => fail e.with_path(path),
+    }
+}
+
+pub fn is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) { .Ok(s) => s.kind == .Symlink, .Err(_) => false }
+}
+
+/// The kind of file at `path` after following links. Like `Path.is_file`, a missing file or a link cycle is `.None`,
+/// and any other failure is an error.
+pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let got: Result<std.sys.Stat, std.sys.IoError> = try stat(path)
+    match got {
+        .Ok(s) => .Some(s.kind),
+        .Err(e) => if e.kind == .NotFound || e.kind == .NotDir || is_symlink_loop(e) { .None } else { fail e },
+    }
+}
+
+struct Walked { path: str, complete: bool }
+
+/// `posixpath._joinrealpath` without `strict`: a link cycle leaves the rest of the path as written.
+fn join_real(base: str, rest: str, mut seen: std.Map<str, Option<str>>) -> Walked needs { std.sys.Fs } {
+    let path = if rest.starts_with("/") { "/" } else { base.clone() }
+    let names = std.text.split(rest, "/")
+    for i in 0..names.len() {
+        let name = names[i].clone()
+        if name == "" || name == "." { continue }
+        if name == ".." {
+            path = normpath("$path/..")
+            continue
+        }
+        let next = if path.ends_with("/") { "$path$name" } else { "$path/$name" }
+        let target: Option<str> = if is_symlink(next) { try std.sys.Fs.read_link(next) } else { .None }
+        let link = match target {
+            .Some(t) => t,
+            .None => {
+                path = next
+                continue
+            },
+        }
+        let left: Vec<str> = []
+        for k in i + 1..names.len() { left.push(names[k].clone()) }
+        if seen.get_cloned_str(next) is .Some(known) {
+            if known is .Some(done) {
+                path = done
+                continue
+            }
+            return Walked { path: "$next/${std.text.join(left, "/")}", complete: false }
+        }
+        seen.insert(next.clone(), .None)
+        let inner = join_real(path, link, mut seen)
+        path = inner.path
+        if !inner.complete { return Walked { path: "$path/${std.text.join(left, "/")}", complete: false } }
+        seen.insert(next, .Some(path.clone()))
+    }
+    Walked { path: path, complete: true }
+}
+
+/// `os.path.realpath(path)` for an absolute path.
+pub fn realpath(path: str) -> str needs { std.sys.Fs } {
+    let seen: std.Map<str, Option<str>> = std.Map.new()
+    normpath(join_real("/", path, mut seen).path)
+}
+
+/// `Path(path).resolve()` for an absolute path. Python 3.12 turns a link cycle into a `RuntimeError`.
+pub fn resolve_path(path: str) -> str needs { std.sys.Fs } fails { Raise } {
+    let real = realpath(path)
+    let got: Result<std.sys.Stat, std.sys.IoError> = try stat(real)
+    if got is .Err(e) && is_symlink_loop(e) { fail Raise.of("RuntimeError", "Symlink loop from ${repr(real)}") }
+    real
+}
+
+/// Why bytes are not UTF-8: `'utf-8' codec can't decode byte 0xff in position 0: invalid start byte`.
+pub struct BadUtf8 {
+    pub start: u64
+    pub end: u64
+    pub reason: str
+    first: u8
+}
+
+pub fn BadUtf8.message(e: BadUtf8) -> str {
+    if e.end == e.start + 1 {
+        return "'utf-8' codec can't decode byte 0x${std.text.fmt_hex_u64(e.first.to_u64(), 2)} in position ${e.start}: ${e.reason}"
+    }
+    "'utf-8' codec can't decode bytes in position ${e.start}-${e.end - 1}: ${e.reason}"
+}
+
+/// The first decoding error in `b`, with the same extent and reason CPython gives it.
+pub fn utf8_error(b: [u8]) -> Option<BadUtf8> {
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c < 128 {
+            i += 1
+            continue
+        }
+        let size: u64 = if c >= 194 && c <= 223 { 2 } else if c >= 224 && c <= 239 { 3 } else if c >= 240 && c <= 244 { 4 } else { 0 }
+        if size == 0 { return .Some(BadUtf8 { start: i, end: i + 1, reason: "invalid start byte", first: c }) }
+        for k in 1..size {
+            if i + k >= b.len() { return .Some(BadUtf8 { start: i, end: b.len(), reason: "unexpected end of data", first: c }) }
+            let lo: u8 = if k > 1 { 128 } else if c == 224 { 160 } else if c == 240 { 144 } else { 128 }
+            let hi: u8 = if k > 1 { 191 } else if c == 237 { 159 } else if c == 244 { 143 } else { 191 }
+            if b[i + k] < lo || b[i + k] > hi {
+                return .Some(BadUtf8 { start: i, end: i + k, reason: "invalid continuation byte", first: c })
+            }
+        }
+        i += size
+    }
+    .None
+}

@@ -14,3 +14,10 @@ pub fn iso(dt: std.time.DateTime) -> str {
 pub fn utc_now_iso() -> str needs { std.sys.Clock } {
     "${iso(std.time.utc(std.sys.Clock.wall()))}+00:00"
 }
+
+/// `datetime.fromtimestamp(t).isoformat()`: local time, to the nearest microsecond, without an offset.
+pub fn local_iso(t: std.time.Timestamp) -> str needs { std.sys.Clock } {
+    let offset: i64 = std.sys.Clock.zone_offset(t) ?? 0
+    let shifted = t.ns + offset * 1_000_000_000
+    iso(std.time.utc(std.time.Timestamp { ns: (shifted + 500) / 1000 * 1000 }))
+}
