@@ -1,0 +1,97 @@
+/// The model/tool loop. `task` calls run as parallel subagents.
+namespace deepagents.agent
+
+fn sub_system() -> str {
+    "In order to complete the objective that the user asks of you, you have access to a number of standard tools.\n\nThe calling agent only sees your final assistant message, not your intermediate work, tool results, or status tracking. Ensure your final\nresponse contains the complete answer."
+}
+
+fn todo_system() -> str {
+    "## `write_todos`\n\nYou have access to the `write_todos` tool to help you manage and plan complex objectives.\nUse this tool for complex objectives to ensure that you are tracking each necessary step.\nThis tool is very helpful for planning complex objectives, and for breaking down these larger complex objectives into smaller steps.\n\nIt is critical that you mark todos as completed as soon as you are done with a step. Do not batch up multiple steps before marking them as completed.\nFor simple objectives that only require a few steps, it is better to just complete the objective directly and NOT use this tool.\nWriting todos takes time and tokens, use it when it is helpful for managing complex many-step problems! But not for simple few-step requests.\n\n## Important To-Do List Usage Notes to Remember\n\n- The `write_todos` tool should never be called multiple times in parallel.\n- Don't be afraid to revise the To-Do list as you go. New information may reveal new tasks that need to be done, or old tasks that are irrelevant.\n\n## Finishing a task\n\nWhen you finish all work, write your final answer in the message AFTER your last `write_todos` call — not in the same turn as that call. Start the final message with the substantive content the user asked for — the data, computation, summary, or analysis. The user wants the result, not confirmation that the work is done."
+}
+
+fn drop_tool(tools: str, name: str) -> str {
+    let v = match try std.json.Value.parse(tools) { .Ok(x) => x, .Err(_) => return tools.clone() }
+    let keep: Vec<str> = []
+    for i in 0..v.len() {
+        let t = match v.at_view(i) { .Some(x) => x, .None => continue }
+        let f = match t.get_view("function") { .Some(x) => x, .None => continue }
+        if vstr(f, "name") != name { keep.push(t.encode()) }
+    }
+    "[${std.text.join(keep, ",")}]"
+}
+
+pub struct Cfg {
+    pub root: str,
+    pub url: str,
+    pub model: str,
+    pub stream: bool,
+    pub todos: bool,
+    pub tools: str,
+}
+
+pub fn run_agent(cfg: Cfg, user: str, is_sub: bool) -> str needs { http.Client, std.sys.Fs, std.tasks.Tasks } {
+    let msgs: Vec<Msg> = []
+    if is_sub {
+        msgs.push(Msg { role: "system", content: sub_system(), tool_call_id: "", tool_calls: "" })
+    } else if cfg.todos {
+        msgs.push(Msg { role: "system", content: todo_system(), tool_call_id: "", tool_calls: "" })
+    }
+    msgs.push(Msg { role: "user", content: user.clone(), tool_call_id: "", tool_calls: "" })
+    let tools = if is_sub { drop_tool(cfg.tools, "task") } else { cfg.tools.clone() }
+    if !cfg.todos {
+        tools = drop_tool(tools, "write_todos")
+    }
+    let st = State { todos: "[]" }
+    let final_text = ""
+    let steps: u64 = 0
+    while steps < 100 {
+        steps += 1
+        let reply = call_model(cfg.url, request_json(cfg.model, msgs, tools, cfg.stream), cfg.stream)
+        if !reply.ok {
+            final_text = "model call failed"
+            break
+        }
+        if reply.calls.len() == 0 {
+            final_text = reply.content
+            break
+        }
+        msgs.push(Msg { role: "assistant", content: reply.content, tool_call_id: "", tool_calls: reply.raw_calls })
+        let results: Vec<str> = []
+        let task_idx: Vec<u64> = []
+        for i in 0..reply.calls.len() {
+            let c = reply.calls[i]
+            if c.name == "task" && !is_sub {
+                results.push("")
+                task_idx.push(i)
+            } else {
+                results.push(run_tool(cfg.root, c.name, c.args, mut st))
+            }
+        }
+        if task_idx.len() > 0 {
+            let sub_results = scope {
+                let descs: Vec<str> = []
+                for i in task_idx {
+                    let c = reply.calls[i]
+                    let a = match try std.json.Value.parse(c.args) { .Ok(x) => x, .Err(_) => continue }
+                    descs.push(vstr(a, "description").clone())
+                }
+                let handles: Vec<std.tasks.Task<str, std.tasks.NoError>> = []
+                for d in descs {
+                    handles.push(fork { run_agent(cfg, d, true) })
+                }
+                let outs: Vec<str> = []
+                for h in move handles {
+                    outs.push(h.join_ok())
+                }
+                outs
+            }
+            for k in 0..task_idx.len() {
+                if k < sub_results.len() { results[task_idx[k]] = sub_results[k].clone() }
+            }
+        }
+        for i in 0..reply.calls.len() {
+            msgs.push(Msg { role: "tool", content: results[i].clone(), tool_call_id: reply.calls[i].id.clone(), tool_calls: "" })
+        }
+    }
+    final_text
+}

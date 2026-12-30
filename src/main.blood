@@ -1,7 +1,39 @@
-/// The `deepagents` binary.
+/// The `deepagents` binary. `run` drives one agent, configured by environment variables.
 namespace deepagents
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: deepagents run")
-    2
+fn env_flag(name: str) -> bool needs { std.sys.Env } {
+    (std.sys.Env.var(name) ?? "0") == "1"
+}
+
+fn run_command() -> u8 needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let tools_file = std.sys.Env.var("TOOLS_FILE") ?? "assets/tools_default.json"
+    let tools_text: Option<str> = try std.sys.Fs.read_text(tools_file)
+    let tools = match tools_text {
+        .Some(t) => std.text.trim(t),
+        .None => {
+            std.sys.Stdio.eprintln("deepagents: cannot read TOOLS_FILE $tools_file")
+            return 2
+        },
+    }
+    let cfg = agent.Cfg {
+        root: std.sys.Env.var("ROOT") ?? ".",
+        url: std.sys.Env.var("URL") ?? "http://127.0.0.1:8765/v1/chat/completions",
+        model: std.sys.Env.var("MODEL") ?? "gpt-4.1-mini",
+        stream: env_flag("STREAM"),
+        todos: env_flag("TODOS"),
+        tools: tools,
+    }
+    let out = agent.run_agent(cfg, std.sys.Env.var("PROMPT") ?? "do the task", false)
+    try { std.sys.Stdio.write_out("RESULT $out\n")?; 0 } catch { e => { std.sys.Stdio.eprintln("deepagents: $e"); 1 } }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let command = std.sys.Env.arg(0) ?? ""
+    if command != "run" {
+        std.sys.Stdio.eprintln("usage: deepagents run")
+        return 2
+    }
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), tls.Disabled, std.tasks.PoolTasks } {
+        run_command()
+    }
 }
