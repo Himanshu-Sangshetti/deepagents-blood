@@ -25,9 +25,11 @@ layer Store.Memory(rows: std.sync.Shared<std.sync.Mutex<Vec<StoreItem>>>): Store
             page
         }
     }
-    fn delete_batch(keys: Vec<str>) {
+    fn delete_batch(keys: Vec<std.json.Value>) {
         std.sync.Shared.with_mutex(rows) { mut items =>
-            items = items.filter({ item => !keys.contains(item.key) })
+            let gone: Vec<str> = []
+            for k in keys { gone.push(k.encode()) }
+            items = items.filter({ item => !gone.contains(item.name().encode()) })
         }
     }
 }
@@ -171,7 +173,7 @@ fn resolved_store(explicit: str, context: Result<str, str>) -> Result<std.json.V
     provide { deepagents.rpc.Host.Fixed(move answers) } { try resolve_store(given) }
 }
 
-fn resolved_namespace(runtime: Result<str, str>, answer: Result<str, str>) -> Result<Vec<str>, deepagents.py.Raise> {
+fn resolved_namespace(runtime: Result<str, str>, answer: Result<str, str>) -> Result<std.json.Value, deepagents.py.Raise> {
     let answers: std.Map<str, Result<str, str>> = std.Map.new()
     answers.insert("store.runtime", runtime.clone())
     answers.insert("store.namespace", answer.clone())
@@ -188,10 +190,71 @@ test "an explicit store wins, and only a missing graph gets the graph error" {
 }
 
 test "a factory that reads a missing runtime is told so, and its own errors pass through" {
-    assert resolved_namespace(.Err("RuntimeError"), .Ok(r#"["fs"]"#)) is .Ok(parts) && parts == ["fs"]
+    assert resolved_namespace(.Err("RuntimeError"), .Ok(r#"{"components":["fs"],"exact":7}"#)) is .Ok(ns) && ns.encode() == "7"
     let missing = resolved_namespace(.Err("KeyError"), .Err("AttributeError"))
     assert missing is .Err(e) && e.kind == "RuntimeError" && e.cause.encode() == r#"{"from":"store.namespace"}"#
     assert resolved_namespace(.Ok("1"), .Err("AttributeError")) is .Err(e) && e.kind == "AttributeError"
     assert resolved_namespace(.Err("RuntimeError"), .Err("ZeroDivisionError")) is .Err(e) && e.kind == "ZeroDivisionError"
-    assert resolved_namespace(.Err("OSError"), .Ok(r#"["fs"]"#)) is .Err(e) && e.kind == "OSError"
+    assert resolved_namespace(.Err("OSError"), .Ok(r#"{"components":["fs"],"exact":7}"#)) is .Err(e) && e.kind == "OSError"
+}
+
+/// An item the host could only name in part: `key` is what comes before the character it cannot send.
+fn nameless(key: str, exact: i64) -> StoreItem { StoreItem { key: key.clone(), exact: deepagents.py.int(exact) } }
+
+test "a key without a usable name is reported, hides nothing else, and goes with its directory" {
+    let good = std.json.Value.parse(r#"{"content":"x"}"#)?
+    let rows: Vec<StoreItem> = [
+        nameless("/d/", 1), nameless("/d", 2), nameless("/d/sub/a", 3), StoreItem { key: "/d/ok.txt", value: good.clone() },
+        StoreItem { key: "/e/ok.txt", value: good.clone() }]
+    let db = std.sync.Shared.new_mutex(move rows)
+    defer std.sync.Shared.release_mutex(move db)
+    provide { Store.Memory(db), std.sys.Clock.Live, StoreBackend } {
+        let listed = BackendProtocol.ls("/d")?
+        assert paths_of(listed.entries) == "/d/ok.txt /d/sub/" && listed.error == .Some("Path '/d': left out 1 name(s) that are not UTF-8")
+        let g = BackendProtocol.glob("*.txt", .Some("/d"))?
+        assert paths_of(g.matches) == "/d/ok.txt" && g.truncation == .Some("unreadable")
+        assert BackendProtocol.glob("*.txt", .Some("/e"))?.truncation.is_none() && !BackendProtocol.grep("x", .Some("/e"))?.truncated
+        assert BackendProtocol.grep("x", .Some("/d"))?.truncated
+        assert BackendProtocol.delete("/d/sub/a")?.error.is_some()
+        assert BackendProtocol.delete("/d")?.error.is_none()
+        let left = store_items()?
+        assert left.len() == 2 && left[0].key == "/d" && left[0].is_nameless() && left[1].key == "/e/ok.txt"
+    }
+}
+
+test "a broken value counts only against operations that read it" {
+    let kinds: Vec<(str, bool)> = [("AttributeError", false), ("UnicodeEncodeError", true)]
+    for (kind, globs) in kinds {
+        let rows: Vec<StoreItem> = [
+            StoreItem { key: "/bad/a", broken: .Some(deepagents.py.Raise.of(kind, "no")) },
+            StoreItem { key: "/ok", value: std.json.Value.parse(r#"{"content":"x"}"#)? }]
+        let db = std.sync.Shared.new_mutex(move rows)
+        defer std.sync.Shared.release_mutex(move db)
+        provide { Store.Memory(db), std.sys.Clock.Live, StoreBackend } {
+            assert paths_of(BackendProtocol.ls("/")?.entries) == "/bad/ /ok"
+            assert (try BackendProtocol.ls("/bad")) is .Err(e) && e.kind == kind
+            assert (try BackendProtocol.glob("ok")).is_ok() == globs && (try BackendProtocol.glob("a")) is .Err(_)
+            assert BackendProtocol.delete("/ok")?.error.is_none() && BackendProtocol.delete("/bad")?.error.is_none()
+        }
+    }
+}
+
+test "an encoding that is not text survives read and edit, and a write replaces it" {
+    for odd in ["null", "7", r#"["base64"]"#, r#"{"__host__":3}"#] {
+        let db = store_with([("/f", "{\"content\":\"ab\",\"encoding\":$odd}")])?
+        defer std.sync.Shared.release_mutex(move db)
+        provide { Store.Memory(db), std.sys.Clock.Live, StoreBackend } {
+            assert BackendProtocol.read("/f")?.file is .Some(f) && deepagents.py.field(f.to_value(), "encoding").encode() == odd
+            assert BackendProtocol.edit("/f", "a", "c")?.error.is_none()
+            assert deepagents.py.field(Store.get("/f")? ?? .Null, "encoding").encode() == odd
+            assert BackendProtocol.download_files(["/f"])?[0].content == .Some(std.bytes.of_str("cb"))
+            BackendProtocol.write("/f", "z")?
+            assert deepagents.py.field(Store.get("/f")? ?? .Null, "encoding").encode() == "\"utf-8\""
+        }
+    }
+}
+
+test "a host error matches the classes it derives from" {
+    let e = deepagents.py.Raise { kind: "NoStore", message: "", cause: std.json.Value.parse(r#"{"__host__":0,"is":["NoStore","KeyError"]}"#)? }
+    assert e.is_a("KeyError") && e.is_a("NoStore") && !e.is_a("RuntimeError") && !deepagents.py.Raise.value_error("x").is_a("KeyError")
 }
