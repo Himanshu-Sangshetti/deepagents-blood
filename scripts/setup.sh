@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the pinned toolchain: Blood (.blood-version), Clang >= 16, uv. Safe to re-run.
+# Install the pinned toolchain: Blood (.blood-version, .blood-checksums), Clang >= 16, uv. Safe to re-run.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -26,13 +26,26 @@ if [ "$(uname -s)" = Linux ]; then
     command -v curl >/dev/null 2>&1 || need="$need curl ca-certificates"
     command -v git >/dev/null 2>&1 || need="$need git"
     command -v python3 >/dev/null 2>&1 || need="$need python3"
+    command -v rg >/dev/null 2>&1 || need="$need ripgrep"
     [ -x /usr/bin/time ] || need="$need time"
     # shellcheck disable=SC2086
     [ -z "$need" ] || apt_install $need
 fi
 
 if [ "$(blood --version 2>/dev/null | grep -o '[0-9][0-9.]*' | head -1)" != "$want" ]; then
-    curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version "$want"
+    case "$(uname -sm)" in
+        "Linux x86_64") host=linux-x86_64 ;;
+        "Linux aarch64") host=linux-arm64 ;;
+        "Darwin arm64") host=macos-arm64 ;;
+        *) echo "setup: Blood has no build for $(uname -sm)" >&2; exit 1 ;;
+    esac
+    # The installer checks the archive against .blood-checksums, not against whatever the release says today.
+    tmp=$(mktemp -d)
+    archive="blood-$want-$host.tar.gz"
+    curl -fsSL --retry 3 -o "$tmp/$archive" "https://github.com/anomalyco/blood/releases/download/v$want/$archive"
+    curl -fsSL --retry 3 -o "$tmp/install.sh" https://blood-lang.org/install.sh
+    sh "$tmp/install.sh" --version "$want" --archive "$tmp/$archive" --checksums "$PWD/.blood-checksums"
+    rm -rf "$tmp"
 fi
 command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh
 
