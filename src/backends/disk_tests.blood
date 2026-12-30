@@ -182,3 +182,10 @@ test "a path with a NUL in it is a ValueError, and a code where upstream gives o
         })?
     }
 }
+
+test "a ripgrep path under the filesystem root keeps a single leading slash" {
+    provide { std.sys.Host } {
+        let d = Disk { virtual: false, ..test_disk("/", .None) }
+        assert d.shown_match("./tmp/x.txt", "/", "/") == .Some("/tmp/x.txt")
+    }
+}

@@ -104,7 +104,7 @@ pub fn only_skipped_paths(stderr: str, search_path: str) -> bool {
 
 /// What the caller sees for a path ripgrep printed, or `.None` when it leads outside the search.
 fn Disk.shown_match(d: Disk, printed: str, base: str, real_base: str) -> Option<str> needs { std.sys.Fs } {
-    let path = if printed.starts_with("/") { printed.clone() } else { deepagents.py.join_parts(deepagents.py.path_parts("$base/$printed")) }
+    let path = if printed.starts_with("/") { printed.clone() } else { deepagents.py.join_parts(deepagents.py.path_parts(if base.ends_with("/") { "$base$printed" } else { "$base/$printed" })) }
     if !within(deepagents.py.realpath(path), real_base) { return .None }
     d.shown(path)
 }
