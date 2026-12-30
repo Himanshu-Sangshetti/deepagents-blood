@@ -2,9 +2,11 @@
 
 from deepagents import _stubs
 
+_BOOTSTRAP_HARNESS_KEYS: frozenset[str] = frozenset()
+
 
 def _ensure_builtin_profiles_loaded() -> None:
-    """Profiles are not ported, so there is no registry to fill."""
+    """The built-in registrations are not ported yet."""
 
 
 __getattr__ = _stubs.attribute(__name__)
