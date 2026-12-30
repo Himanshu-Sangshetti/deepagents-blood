@@ -259,16 +259,16 @@ class _Connection:
                 self.lanes[number] = _Lane(self, number, reply)
                 self.lanes[number].thread.start()
 
-    def converse(self, frame: dict[str, Any], lane: _Lane | _Connection) -> dict[str, Any]:
+    def converse(self, frame: bytes, lane: _Lane | _Connection) -> dict[str, Any]:
         """Send a frame, then serve Blood's callbacks until it answers."""
-        lane.send(lane.encode(frame))
+        lane.send(frame)
         while "callback" in (reply := lane.receive()):
             self.answer(reply, lane)
         return reply
 
     def answer(self, call: dict[str, Any], lane: _Lane | _Connection) -> None:
         def handler(request: Any) -> Any:
-            return _value(self.converse({"next": request}, lane), self.host)
+            return _value(self.converse(lane.encode({"next": request}), lane), self.host)
 
         try:
             frame = lane.encode({"result": self.host.operations[call["callback"]](call["params"], handler)})
@@ -359,15 +359,15 @@ class _AsyncConnection:
                 self.lanes[number] = _AsyncLane(self, number)
             self.lanes[number].inbox.put_nowait(reply)
 
-    async def converse(self, frame: dict[str, Any], lane: _AsyncLane | _AsyncConnection) -> dict[str, Any]:
-        await lane.send(lane.encode(frame))
+    async def converse(self, frame: bytes, lane: _AsyncLane | _AsyncConnection) -> dict[str, Any]:
+        await lane.send(frame)
         while "callback" in (reply := await lane.receive()):
             await self.answer(reply, lane)
         return reply
 
     async def answer(self, call: dict[str, Any], lane: _AsyncLane | _AsyncConnection) -> None:
         async def handler(request: Any) -> Any:
-            return _value(await self.converse({"next": request}, lane), self.host)
+            return _value(await self.converse(lane.encode({"next": request}), lane), self.host)
 
         try:
             result: Any | Awaitable[Any] = self.host.operations[call["callback"]](call["params"], handler)
@@ -426,10 +426,11 @@ def _answered(reply: dict[str, Any], host: Host) -> Any:
 def call(method: str, *, host: Host | None = None, **params: Any) -> Any:
     """Run one Blood function. Its failures come back as the Python exception they name."""
     host = host or Host()
+    frame = _encode({"method": method, "params": params})
     with _borrowed() as process:
         connection = _Connection(process, host)
         try:
-            reply = connection.converse({"method": method, "params": params}, connection)
+            reply = connection.converse(frame, connection)
         except BaseException:
             process.kill()
             raise
@@ -441,10 +442,11 @@ def call(method: str, *, host: Host | None = None, **params: Any) -> Any:
 async def acall(method: str, *, host: Host | None = None, **params: Any) -> Any:
     """`call` for an event loop: callbacks may be coroutines."""
     host = host or Host()
+    frame = _encode({"method": method, "params": params})
     with _borrowed() as process:
         connection = _AsyncConnection(process, host)
         try:
-            reply = await connection.converse({"method": method, "params": params}, connection)
+            reply = await connection.converse(frame, connection)
         except BaseException:
             process.kill()
             raise
