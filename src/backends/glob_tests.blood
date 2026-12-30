@@ -35,3 +35,9 @@ test "traversal and oversized expansions are refused" {
     assert (try hit("a/../b", "b")) is .Err(_)
     assert (try hit("{a,b}".repeat(12), "a")) is .Err(_)
 }
+
+test "an escaped slash separates segments like a plain one" {
+    assert hit("a/**\\/b.txt", "a/x/y/b.txt")?
+    assert hit("a/\\/b", "a//b")?
+    assert !hit("a/\\/b", "a/b")?
+}

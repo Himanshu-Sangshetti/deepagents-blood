@@ -114,6 +114,13 @@ fn parse_set(p: Vec<u32>, at: u64, guard: bool) -> Option<(Token, u64)> {
     .None
 }
 
+/// The index after a slash at `at`, which may be escaped, and any plain ones that follow; `at` when there is none.
+fn after_slash(p: Vec<u32>, at: u64) -> u64 {
+    let i = if at + 1 < p.len() && p[at] == BACKSLASH && p[at + 1] == SLASH { at + 1 } else { at }
+    while i < p.len() && p[i] == SLASH { i += 1 }
+    i
+}
+
 fn tokenize(pattern: str) -> Vec<Token> {
     let p = code_points(pattern)
     // A final backslash escapes nothing and is dropped.
@@ -144,12 +151,11 @@ fn tokenize(pattern: str) -> Vec<Token> {
         if c == STAR {
             let from = i
             while i < p.len() && p[i] == STAR { i += 1 }
-            if guard && i - from == 2 && (i == p.len() || p[i] == SLASH) {
-                while i < p.len() && p[i] == SLASH { i += 1 }
+            if guard && i - from == 2 && (i == p.len() || after_slash(p, i) > i) {
+                i = after_slash(p, i)
                 // `**/**` is one `**`.
-                while i + 1 < p.len() && p[i] == STAR && p[i + 1] == STAR && (i + 2 == p.len() || p[i + 2] == SLASH) {
-                    i += 2
-                    while i < p.len() && p[i] == SLASH { i += 1 }
+                while i + 1 < p.len() && p[i] == STAR && p[i + 1] == STAR && (i + 2 == p.len() || after_slash(p, i + 2) > i + 2) {
+                    i = after_slash(p, i + 2)
                 }
                 if out.len() > 0 { out[out.len() - 1] = Token.SepAhead }
                 out.push(Token.GlobStar { last: i == p.len() })
@@ -218,7 +224,13 @@ fn match_from(tokens: Vec<Token>, ti: u64, text: Vec<u32>, si: u64, mut failed: 
         .Sep => {
             let k = si
             while k < n && text[k] == SLASH { k += 1 }
-            k > si && match_from(tokens, ti + 1, text, k, mut failed)
+            // `/\/` is two separators, so the first must leave a slash for the second.
+            let found = false
+            while k > si && !found {
+                found = match_from(tokens, ti + 1, text, k, mut failed)
+                k -= 1
+            }
+            found
         },
         .SepAhead => si < n && text[si] == SLASH && match_from(tokens, ti + 1, text, si, mut failed),
         .GlobStar { last } => {
@@ -227,9 +239,16 @@ fn match_from(tokens: Vec<Token>, ti: u64, text: Vec<u32>, si: u64, mut failed: 
             while true {
                 let next = k
                 while next < n && text[next] == SLASH { next += 1 }
-                if (k == 0 || next > k || (last && k == n)) && match_from(tokens, ti + 1, text, next, mut failed) {
-                    found = true
-                    break
+                if k == 0 || next > k || (last && k == n) {
+                    // Like `Sep`, it may have to leave a slash for an escaped one after it.
+                    let least = if k == 0 || next == k { k } else { k + 1 }
+                    let from = next
+                    while true {
+                        found = match_from(tokens, ti + 1, text, from, mut failed)
+                        if found || from == least { break }
+                        from -= 1
+                    }
+                    if found { break }
                 }
                 if k >= n { break }
                 let into_hidden = if text[k] == SLASH { k + 1 < n && text[k + 1] == DOT } else { k == 0 && text[k] == DOT }
