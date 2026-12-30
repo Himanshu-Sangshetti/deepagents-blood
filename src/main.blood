@@ -1,4 +1,5 @@
-/// The `deepagents` binary. `run` drives one agent, configured by environment variables.
+/// The `deepagents` binary. `run` drives one agent, configured by environment variables; `rpc` serves
+/// the SDK's functions as JSON lines on stdin and stdout.
 namespace deepagents
 
 fn env_flag(name: str) -> bool needs { std.sys.Env } {
@@ -27,13 +28,23 @@ fn run_command() -> u8 needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Std
     try { std.sys.Stdio.write_out("RESULT $out\n")?; 0 } catch { e => { std.sys.Stdio.eprintln("deepagents: $e"); 1 } }
 }
 
-pub fn main() -> u8 needs { std.sys.Host } {
-    let command = std.sys.Env.arg(0) ?? ""
-    if command != "run" {
-        std.sys.Stdio.eprintln("usage: deepagents run")
-        return 2
+fn rpc_command() -> u8 needs { std.sys.Clock, std.sys.Stdio } {
+    try { rpc.serve()?; 0 } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("deepagents rpc: $path: $kind"); 1 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("deepagents rpc: request is not UTF-8"); 1 },
+        std.io.TooLong { max } => { std.sys.Stdio.eprintln("deepagents rpc: request is over $max bytes"); 1 },
     }
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), tls.Disabled, std.tasks.PoolTasks } {
-        run_command()
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    match std.sys.Env.arg(0) ?? "" {
+        "run" => provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), tls.Disabled, std.tasks.PoolTasks } {
+            run_command()
+        },
+        "rpc" => rpc_command(),
+        _ => {
+            std.sys.Stdio.eprintln("usage: deepagents run | rpc")
+            2
+        },
     }
 }
