@@ -95,6 +95,37 @@ pub fn is_blank(s: str) -> bool {
     true
 }
 
+/// Where `s.lstrip()` would start.
+fn space_prefix(s: str) -> u64 {
+    for (at, c) in std.text.char_indices(s) {
+        let u: u32 = c
+        if !is_space(u) { return at }
+    }
+    s.len()
+}
+
+/// Where `s.rstrip()` would end.
+fn space_suffix(s: str) -> u64 {
+    let end: u64 = 0
+    for (at, c) in std.text.char_indices(s) {
+        let u: u32 = c
+        if !is_space(u) { end = at + std.text.scalar_len(s.byte(at)) }
+    }
+    end
+}
+
+/// `s.lstrip()`.
+pub fn lstrip_space(s: str) -> str { cut(s, space_prefix(s), s.len()) }
+
+/// `s.rstrip()`.
+pub fn rstrip_space(s: str) -> str { cut(s, 0, space_suffix(s)) }
+
+/// `s.strip()`.
+pub fn strip_space(s: str) -> str {
+    let end = space_suffix(s)
+    cut(s, std.num.min(space_prefix(s), end), end)
+}
+
 /// `s.splitlines(keepends=True)`.
 pub fn splitlines_keep(s: str) -> Vec<str> {
     let b: [u8] = s
@@ -208,4 +239,11 @@ pub fn join_parts(parts: Vec<str>) -> str {
         out = if out == "" || out.ends_with("/") { "$out$p" } else { "$out/$p" }
     }
     if out == "" { "." } else { out }
+}
+
+test "stripping uses Python's whitespace" {
+    assert strip_space(" \u{3000}a b\u{85}\n") == "a b"
+    assert lstrip_space("\t é ") == "é "
+    assert rstrip_space(" é\u{2028}") == " é"
+    assert strip_space(" \n ") == ""
 }

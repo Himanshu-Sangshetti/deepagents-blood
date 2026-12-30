@@ -1,0 +1,64 @@
+/// `bytes.decode(encoding, errors="replace")` for the encodings a pipe's locale can name.
+namespace deepagents.py
+
+/// The codec Python's lookup finds for `name`, or `.None` for one not ported.
+@derive(Copy)
+enum Codec { Utf8, Cp1252, Latin1, Ascii }
+
+/// Python's codec lookup: case and `-`, ` ` or `_` do not matter.
+fn codec(name: str) -> Option<Codec> {
+    let key = std.text.ascii_lower_str(name).replace("-", "_").replace(" ", "_")
+    match key {
+        "utf_8" | "utf8" | "u8" | "utf" | "cp65001" => .Some(.Utf8),
+        "cp1252" | "windows_1252" | "1252" => .Some(.Cp1252),
+        "latin_1" | "latin1" | "latin" | "l1" | "iso8859_1" | "iso_8859_1" | "8859" | "cp819" => .Some(.Latin1),
+        "ascii" | "us_ascii" | "646" | "us" => .Some(.Ascii),
+        _ => .None,
+    }
+}
+
+/// The five bytes code page 1252 leaves unassigned, which Python's decoder refuses.
+fn cp1252_unassigned(b: u8) -> bool { b == 0x81 || b == 0x8D || b == 0x8F || b == 0x90 || b == 0x9D }
+
+fn lookup(encoding: str) -> Codec fails { Raise } {
+    match codec(encoding) {
+        .Some(c) => c,
+        .None => fail Raise.of("LookupError", "unknown encoding: $encoding"),
+    }
+}
+
+/// Fails with `LookupError` for an encoding Python would not find, or one not ported.
+pub fn check_encoding(encoding: str) fails { Raise } { let _ = lookup(encoding)? }
+
+/// `data.decode(encoding, "replace")`. Fails as `check_encoding` does.
+pub fn decode_replace(data: [u8], encoding: str) -> str fails { Raise } {
+    let found = lookup(encoding)?
+    if found is .Utf8 { return std.text.from_utf8_lossy(data) }
+    let out = ""
+    for b in data {
+        let c: std.text.Char = match found {
+            .Cp1252 => if cp1252_unassigned(b) { std.text.Char(0xFFFD) } else { std.text.windows_1252_char(b) },
+            .Ascii => if b >= 0x80 { std.text.Char(0xFFFD) } else { std.text.Char(b.to_u32()) },
+            _ => std.text.Char(b.to_u32()),
+        }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+
+test "code page 1252 replaces the bytes it leaves unassigned" {
+    let text = decode_replace([0xE9, 0x81, 0x8D, 0x8F, 0x90, 0x9D, 0x80, 0x41], "cp1252")?
+    assert text == "\u{e9}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{20ac}A"
+}
+
+test "UTF-8 replaces each maximal bad subsequence once" {
+    assert decode_replace([0x61, 0xE2, 0x82], "UTF-8")? == "a\u{fffd}"
+    assert decode_replace([0xFF, 0x62], "utf8")? == "\u{fffd}b"
+    assert decode_replace([0xC3, 0xA9], "latin-1")? == "\u{c3}\u{a9}"
+    assert decode_replace([0xC3, 0x41], "ascii")? == "\u{fffd}A"
+}
+
+test "an unknown encoding is a LookupError" {
+    let got: Result<str, Raise> = try decode_replace([0x41], "klingon")
+    assert got is .Err(e) && e.kind == "LookupError" && e.message == "unknown encoding: klingon"
+}

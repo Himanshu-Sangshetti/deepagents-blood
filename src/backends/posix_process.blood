@@ -1,0 +1,168 @@
+/// Collect a shell command's two output pipes across polling attempts: upstream's `_posix_process.py`.
+///
+/// Nothing is joined or decoded until the command ends, so polling for cancellation costs no copies. Unlike upstream,
+/// each pipe keeps only what its caller can show: the rest is read, so the command never stalls, and dropped.
+namespace deepagents.backends
+
+/// The longest wait on one pipe while the other is open. The open sibling is drained into the child's own buffer
+/// during that wait, so this also bounds how much gathers there.
+const PIPE_SLICE_NS: u64 = 10_000_000
+
+/// What one pipe printed, kept up to a byte budget.
+pub struct Capture {
+    pub bytes: std.bytes.Bytes
+    /// `.None` keeps everything.
+    limit: Option<u64>
+    /// Leading ASCII whitespace is dropped as it arrives, for a caller that strips it anyway.
+    trim_leading: bool
+    /// Some byte arrived, even if it was dropped.
+    pub any: bool
+    /// Bytes past `limit` were dropped.
+    pub clipped: bool
+    /// One of the dropped bytes was not ASCII whitespace.
+    pub clipped_text: bool
+}
+
+pub fn Capture.new(limit: Option<u64>, trim_leading: bool) -> Capture {
+    Capture { bytes: std.bytes.Bytes.new(), limit: limit, trim_leading: trim_leading, any: false, clipped: false, clipped_text: false }
+}
+
+fn ascii_space(b: u8) -> bool { b < 0x80 && deepagents.py.is_space(b.to_u32()) }
+
+pub fn Capture.add(mut c: Capture, data: [u8]) {
+    if data.len() == 0 { return }
+    c.any = true
+    let start: u64 = 0
+    if c.trim_leading && c.bytes.is_empty() {
+        while start < data.len() && ascii_space(data[start]) { start += 1 }
+    }
+    let room = match c.limit {
+        .Some(n) => if c.bytes.len() >= n { 0 } else { n - c.bytes.len() },
+        .None => data.len(),
+    }
+    let keep = std.num.min(room, data.len() - start)
+    c.bytes.push_bytes(data[start..start + keep])
+    let rest = start + keep
+    if rest == data.len() { return }
+    c.clipped = true
+    if c.clipped_text { return }
+    for i in rest..data.len() {
+        if !ascii_space(data[i]) {
+            c.clipped_text = true
+            return
+        }
+    }
+}
+
+/// A running command and what it has printed so far. Nothing else may read its pipes.
+///
+/// Owns the child. The caller stops it if `communicate` does not finish, then gives it back with `close`.
+pub struct PosixProcessReader {
+    child: std.sys.IoChild
+    /// Also its process group. Kept because the handle forgets it once the child is reaped.
+    pub pid: u32
+    /// Set once the child is reaped. Negative is the signal that killed it.
+    pub returncode: Option<i64>
+    pub stdout: Capture
+    pub stderr: Capture
+    stdout_open: bool
+    stderr_open: bool
+    scratch: std.bytes.Bytes
+}
+
+/// Takes a newly spawned child, with both output pipes captured, before anything has read them.
+pub fn PosixProcessReader.new(move child: std.sys.IoChild, move stdout: Capture, move stderr: Capture) -> PosixProcessReader {
+    let pid = child.pid()
+    PosixProcessReader {
+        child: child, pid: pid, returncode: .None, stdout: stdout, stderr: stderr,
+        stdout_open: true, stderr_open: true, scratch: std.bytes.Bytes.new(),
+    }
+}
+
+/// Read what one pipe has within `wait_ns`. `false` means nothing came.
+fn PosixProcessReader.pull(mut r: PosixProcessReader, stderr: bool, wait_ns: u64) -> bool fails { std.sys.IoError } {
+    let got: Result<u64, std.sys.IoError> = if stderr {
+        try r.child.read_stderr_within(mut r.scratch, wait_ns)
+    } else {
+        try r.child.read_stdout_within(mut r.scratch, wait_ns)
+    }
+    let n = match got {
+        .Ok(n) => n,
+        .Err(e) => if e.kind is .TimedOut { return false } else { fail e.clone() },
+    }
+    if n == 0 {
+        if stderr { r.stderr_open = false } else { r.stdout_open = false }
+        return true
+    }
+    if stderr { r.stderr.add(r.scratch.view_of()) } else { r.stdout.add(r.scratch.view_of()) }
+    r.scratch.clear()
+    true
+}
+
+/// Read until both pipes end, even if the shell exits before a background child stops writing.
+/// `false` if the clock reaches `deadline` first.
+pub fn PosixProcessReader.drain(mut r: PosixProcessReader, deadline: u64) -> bool needs { std.sys.Clock } fails { std.sys.IoError } {
+    let stderr_turn = false
+    while r.stdout_open || r.stderr_open {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return false }
+        let ready = false
+        if r.stdout_open { ready = r.pull(false, 0)? }
+        if r.stderr_open { ready = r.pull(true, 0)? || ready }
+        if ready { continue }
+        let both = r.stdout_open && r.stderr_open
+        let wait = if both { std.num.min(deadline - now, PIPE_SLICE_NS) } else { deadline - now }
+        let _ = r.pull(r.stderr_open && (stderr_turn || !r.stdout_open), wait)?
+        stderr_turn = !stderr_turn
+    }
+    true
+}
+
+fn returncode(exit: std.sys.Exit) -> i64 {
+    match exit {
+        .Code { code } => code.to_i64(),
+        .Signal { number } => 0 - number.to_i64(),
+        .Unknown => -1,
+    }
+}
+
+/// Reap the child, waiting at most `wait_ns`. `false` if it is still running.
+pub fn PosixProcessReader.wait(mut r: PosixProcessReader, wait_ns: u64) -> bool fails { std.sys.IoError } {
+    if r.returncode is .Some(_) { return true }
+    match r.child.wait_within(wait_ns)? {
+        .Some(exit) => {
+            r.returncode = .Some(returncode(exit))
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Whether both pipes ended and the child exited within `timeout_ns`. What was read stays for the next attempt.
+pub fn PosixProcessReader.communicate(mut r: PosixProcessReader, timeout_ns: u64) -> bool needs { std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = std.u64.saturating_add(std.sys.Clock.now(), timeout_ns)
+    if !r.drain(deadline)? { return false }
+    let now = std.sys.Clock.now()
+    r.wait(if now < deadline { deadline - now } else { 0 })?
+}
+
+/// Close the pipes and give up the handle. A child that was never reaped is left running, as upstream abandons it.
+pub fn PosixProcessReader.close(move r: PosixProcessReader) -> (Capture, Capture) needs { std.sys.Process, std.Log } {
+    let PosixProcessReader { child, pid, returncode, stdout, stderr, stdout_open, stderr_open, .. } = r
+    if returncode is .None {
+        match child.detach() {
+            .Ok(_) => {},
+            .Err(failed) => {
+                let std.sys.IoDetachError { child, .. } = failed
+                child.abort()
+            },
+        }
+    } else if stdout_open || stderr_open {
+        // Waiting for the pipes to end could take forever once something outside the group holds them.
+        child.abort()
+    } else {
+        let closed: Result<std.sys.Exit, std.sys.IoError> = try child.close_exit()
+        if closed is .Err(_) { std.Log.warn("Failed to close the pipes of local shell process $pid") }
+    }
+    (stdout, stderr)
+}

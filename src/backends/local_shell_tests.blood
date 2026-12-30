@@ -1,0 +1,303 @@
+/// What upstream checks by patching `subprocess`, `os.killpg` and its pipe reader, checked here with real commands.
+namespace deepagents.backends
+
+fn shell_at(root: str, options: ShellOptions) -> LocalShell needs { std.sys.Env, std.sys.Random } fails { deepagents.py.Raise } {
+    let disk = Disk {
+        root: root.clone(), virtual: true, max_file_size: 10 << 20, max_video_bytes: 1 << 20, ripgrep: .None,
+        grep_timeout: std.time.Duration { ns: 1_000_000_000 }, glob_timeout: std.time.Duration { ns: 1_000_000_000 },
+    }
+    LocalShell.new(move disk, options)?
+}
+
+fn inheriting() -> ShellOptions { ShellOptions { inherit_env: true } }
+
+fn run(command: str) -> ExecuteResponse
+    needs { std.sys.Env, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.Log, ShellCancel }
+    fails { deepagents.py.Raise }
+{
+    shell_at("/tmp", inheriting())?.execute(command)?
+}
+
+/// Descriptors this process holds, by listing them.
+fn open_fds() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.list("/proc/self/fd")?.len() }
+
+/// Children of this process that have exited but were never reaped.
+fn zombies() -> u64 needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let me = std.sys.Process.pid()
+    let found: u64 = 0
+    for entry in std.sys.Fs.list("/proc")? {
+        let stat: Option<str> = try std.sys.Fs.read_text("/proc/${entry.name}/stat")
+        let .Some(text) = stat else { continue }
+        // The command name sits in parentheses and may hold spaces; the fields after it are fixed.
+        let close: Option<u64> = try std.text.rfind(text, ")")
+        let .Some(at) = close else { continue }
+        let fields = std.text.split(deepagents.py.cut(text, at + 2, text.len()), " ")
+        if fields.len() > 1 && fields[0] == "Z" && fields[1] == "$me" { found += 1 }
+    }
+    found
+}
+
+/// Whether a background loop that bumps `path` has stopped.
+fn heartbeat_stopped(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Clock.sleep(std.time.millis(100))
+    let before = std.sys.Fs.read_text(path)?
+    std.sys.Clock.sleep(std.time.millis(200))
+    std.sys.Fs.read_text(path)? == before
+}
+
+fn heartbeat(dir: str, tail: str) -> str {
+    "i=0; while :; do i=$$((i + 1)); printf %s $$i > $dir/beat; sleep 0.02; done & $tail"
+}
+
+const DEFAULT_TIMED_OUT: str = "Error: Command timed out after 1 seconds. For long-running commands, re-run using the timeout parameter."
+
+test "the sandbox protocol runs commands in the disk root" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        std.test.with_temp_dir("shell", |dir| {
+            let b = shell_at(dir, ShellOptions {})?
+            let id = b.id.clone()
+            provide { LocalShellBackend(move b) } {
+                assert SandboxBackendProtocol.id()? == id
+                assert SandboxBackendProtocol.execute("echo ok > result", .Some(5))?.exit_code == .Some(0)
+            }
+            assert std.sys.Fs.read_text("$dir/result")? == "ok\n"
+        })?
+    }
+}
+
+test "stdout, stderr lines and the exit code share one string" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        let plain = run("echo hello")?
+        assert plain.output == "hello\n" && plain.exit_code == .Some(0) && !plain.truncated
+        let mixed = run("echo out; echo err1 >&2; echo err2 >&2; exit 3")?
+        assert mixed.output == "out\n\n[stderr] err1\n[stderr] err2\n\nExit code: 3"
+        assert mixed.exit_code == .Some(3)
+        assert run("true")?.output == "<no output>"
+        assert run("false")?.output == "<no output>\n\nExit code: 1"
+        assert run("printf ' \\n\\t' >&2")?.output == "[stderr] "
+        let killed = run("printf ' \\n\\t' >&2; kill -9 $$$$")?
+        assert killed.output == "[stderr]\n\nExit code: -9" && killed.exit_code == .Some(-9)
+    }
+}
+
+test "newlines are normalized and undecodable bytes replaced, in the pipe's encoding" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        assert run("printf 'a\\r\\nb\\rc'")?.output == "a\nb\nc"
+        assert run("printf '\\377\\376ok\\300'")?.output == "\u{fffd}\u{fffd}ok\u{fffd}"
+        let cp1252 = shell_at("/tmp", ShellOptions { inherit_env: true, encoding: "cp1252" })?
+        assert cp1252.execute("printf '\\351\\201'; printf '\\201' >&2")?.output == "\u{e9}\u{fffd}\n[stderr] \u{fffd}"
+        let unknown = shell_at("/tmp", ShellOptions { inherit_env: true, encoding: "klingon" })?.execute("true")?
+        assert unknown.output == "Error executing command (LookupError): unknown encoding: klingon"
+    }
+}
+
+test "output is cut to a byte budget without splitting a character" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        let b = shell_at("/tmp", ShellOptions { max_output_bytes: 8, inherit_env: true })?
+        let cut = b.execute("printf 'a中😀b'")?
+        assert cut.output == "a中😀\n\n... Output truncated at 8 bytes." && cut.truncated
+        assert b.execute("printf '😀😀😀'")?.output == "😀😀\n\n... Output truncated at 8 bytes."
+        assert !b.execute("printf '中文'")?.truncated
+        let none = shell_at("/tmp", ShellOptions { max_output_bytes: 0, inherit_env: true })?.execute("printf x")?
+        assert none.output == "\n\n... Output truncated at 0 bytes."
+        let from_end = shell_at("/tmp", ShellOptions { max_output_bytes: -3, inherit_env: true })?.execute("printf abcdefg")?
+        assert from_end.output == "abcd\n\n... Output truncated at -3 bytes."
+    }
+}
+
+test "huge output on both pipes is read to the end, kept within budget, and cut" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        let out = run("head -c 50000000 /dev/zero | tr '\\0' a; head -c 50000000 /dev/zero | tr '\\0' b >&2; exit 5")?
+        assert out.truncated && out.exit_code == .Some(5)
+        assert out.output.starts_with("a".repeat(100_000))
+        assert out.output.ends_with("a\n\n... Output truncated at 100000 bytes.\n\nExit code: 5")
+        // Stdout short, stderr past the budget: the start of stderr still shows, cut at the budget.
+        let err = run("echo hi; head -c 50000000 /dev/zero | tr '\\0' e >&2")?
+        assert err.truncated
+        assert err.output.starts_with("hi\n\n[stderr] eee")
+        assert err.output.len() == 100_000 + "\n\n... Output truncated at 100000 bytes.".len()
+    }
+}
+
+test "a pipe keeps only its budget, remembering whether text was dropped" {
+    let c = Capture.new(.Some(4), true)
+    c.add(" \n\t")
+    assert c.any && c.bytes.is_empty()
+    c.add("ab cdef")
+    assert c.bytes.to_str()? == "ab c" && c.clipped && c.clipped_text
+    let blank = Capture.new(.Some(2), false)
+    blank.add("x   \n")
+    assert blank.bytes.to_str()? == "x " && blank.clipped && !blank.clipped_text
+}
+
+test "a blank stderr tail past the budget is stripped like the rest" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        let b = shell_at("/tmp", ShellOptions { max_output_bytes: 30, inherit_env: true })?
+        let r = b.execute("printf 'x' >&2; head -c 5000 /dev/zero | tr '\\0' ' ' >&2")?
+        assert r.output == "[stderr] x" && !r.truncated
+        let leading = b.execute("head -c 5000 /dev/zero | tr '\\0' ' ' >&2; printf 'y' >&2")?
+        assert leading.output == "[stderr] y"
+    }
+}
+
+test "commands see only the variables they are given, in the backend's directory" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        std.test.with_temp_dir("shell", |dir| {
+            let env: Map<str, str> = Map.new()
+            env.insert("ONLY", "this")
+            let bare = shell_at(dir, ShellOptions { env: .Some(move env) })?
+            assert bare.execute("echo \"[$$HOME] $$ONLY\"")?.output == "[] this\n"
+            assert bare.execute("pwd -P")?.output == "${std.path.resolve(dir) ?? dir}\n"
+            let over: Map<str, str> = Map.new()
+            over.insert("HOME", "/elsewhere")
+            let inherited = shell_at(dir, ShellOptions { env: .Some(move over), inherit_env: true })?
+            assert inherited.execute("test -n \"$$PATH\" && echo $$HOME")?.output == "/elsewhere\n"
+            assert inherited.execute("cat")?.output == "<no output>"
+        })?
+    }
+}
+
+test "the backend's own failures come back as text, and bad timeouts are refused" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        assert run("")?.output == "Error: Command must be a non-empty string."
+        assert run("a\0b")?.output == "Error executing command (ValueError): embedded null byte"
+        let env: Map<str, str> = Map.new()
+        env.insert("A=B", "c")
+        let named = shell_at("/tmp", ShellOptions { env: .Some(move env) })?.execute("true")?
+        assert named.output == "Error executing command (ValueError): illegal environment variable name"
+        assert named.exit_code == .Some(1)
+        let lost = shell_at("/nonexistent/dir", ShellOptions {})?.execute("true")?
+        assert lost.output == "Error executing command (FileNotFoundError): [Errno 2] No such file or directory: '/nonexistent/dir'"
+        let file = shell_at("/etc/passwd", ShellOptions {})?.execute("true")?
+        assert file.output == "Error executing command (NotADirectoryError): [Errno 20] Not a directory: '/etc/passwd'"
+        let zero: Result<ExecuteResponse, deepagents.py.Raise> = try shell_at("/tmp", ShellOptions {})?.execute("true", .Some(Seconds { value: 0.0, shown: "0.0" }))
+        assert zero is .Err(e) && e.kind == "ValueError" && e.message == "timeout must be positive, got 0.0"
+        let made: Result<LocalShell, deepagents.py.Raise> = try shell_at("/tmp", ShellOptions { timeout: .Some(Seconds.of(-10)) })
+        assert made is .Err(e) && e.message == "timeout must be positive, got -10"
+    }
+}
+
+test "a timeout kills the whole process group and keeps what was printed" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        std.test.with_temp_dir("shell", |dir| {
+            let b = shell_at(dir, ShellOptions { timeout: .Some(Seconds.of(1)), inherit_env: true })?
+            let started = std.sys.Clock.now()
+            let r = b.execute(heartbeat(dir, "echo progress; echo oops >&2; wait"))?
+            assert std.sys.Clock.now() - started < 3_000_000_000
+            assert r.exit_code == .Some(124)
+            assert r.output == "$DEFAULT_TIMED_OUT\n\nOutput before the timeout:\nprogress\n\n[stderr] oops"
+            assert heartbeat_stopped("$dir/beat")?
+            let custom = b.execute("printf 'progress \\342'; sleep 30", .Some(Seconds { value: 0.5, shown: "0.5" }))?
+            assert custom.output.starts_with("Error: Command timed out after 0.5 seconds (custom timeout).")
+            assert custom.output.ends_with("progress \u{fffd}")
+        })?
+    }
+}
+
+test "a timeout still stops the group after the shell itself has exited" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        std.test.with_temp_dir("shell", |dir| {
+            let b = shell_at(dir, ShellOptions { timeout: .Some(Seconds.of(1)), inherit_env: true })?
+            let r = b.execute(heartbeat(dir, "exit 0"))?
+            assert r.exit_code == .Some(124) && r.output == DEFAULT_TIMED_OUT
+            assert heartbeat_stopped("$dir/beat")?
+        })?
+    }
+}
+
+test "closed pipes still wait for the shell to exit" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        let b = shell_at("/tmp", ShellOptions { timeout: .Some(Seconds.of(1)), inherit_env: true })?
+        let r = b.execute("printf 'out\\r\\nnext\\r'; printf 'err\\r' >&2; exec >&- 2>&-; sleep 30")?
+        assert r.exit_code == .Some(124)
+        assert r.output == "$DEFAULT_TIMED_OUT\n\nOutput before the timeout:\nout\nnext\n\n[stderr] err"
+    }
+}
+
+test "a descendant in its own session that holds the pipes does not hang cleanup" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        std.test.with_temp_dir("shell", |dir| {
+            let b = shell_at(dir, ShellOptions { timeout: .Some(Seconds.of(1)), inherit_env: true })?
+            let started = std.sys.Clock.now()
+            let r = b.execute("setsid sh -c 'echo $$$$ > $dir/pid; exec sleep 30' & sleep 30")?
+            assert r.exit_code == .Some(124)
+            assert std.sys.Clock.now() - started < 4_000_000_000
+            // It left the group, so it lives on, as upstream documents.
+            let pid = std.text.trim(std.sys.Fs.read_text("$dir/pid")?)
+            assert std.sys.Fs.exists("/proc/$pid")?
+            let _ = run("kill -9 $pid")?
+        })?
+    }
+}
+
+test "commands leave no descriptors or zombies behind" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        std.test.with_temp_dir("shell", |dir| {
+            let b = shell_at(dir, ShellOptions { timeout: .Some(Seconds.of(1)), inherit_env: true })?
+            let _ = b.execute("true")?
+            let before = open_fds()?
+            for _ in 0..20 { let _ = b.execute("echo x; echo y >&2; exit 1")? }
+            let _ = b.execute("sleep 30 & sleep 30")?
+            let _ = b.execute(heartbeat(dir, "exit 0"))?
+            let _ = b.execute("")?
+            let _ = shell_at("/nonexistent", ShellOptions {})?.execute("true")?
+            assert open_fds()? == before
+            assert zombies()? == 0
+        })?
+    }
+}
+
+test "cancellation stops the command and its descendants" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null } {
+        std.test.with_temp_dir("shell", |dir| {
+            let b = shell_at(dir, inheriting())?
+            let marker = "$dir/cancel"
+            let r: Result<ExecuteResponse, deepagents.py.Raise> = provide { ShellCancel.Marker(marker.clone()) } {
+                try b.execute(heartbeat(dir, "sleep 0.3; touch $marker; wait"))
+            }
+            assert r is .Err(e) && e.kind == "CancelledError"
+            assert heartbeat_stopped("$dir/beat")?
+            assert zombies()? == 0
+            let early: Result<ExecuteResponse, deepagents.py.Raise> = provide { ShellCancel.Requested } {
+                try b.execute("touch $dir/ran")
+            }
+            assert early is .Err(e) && e.kind == "CancelledError"
+            assert !std.sys.Fs.exists("$dir/ran")?
+        })?
+    }
+}
+
+test "the reader keeps partial characters and newlines across polls" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null } {
+        let shell = std.sys.command("/bin/sh")
+        std.sys.arg(mut shell, "-c")
+        std.sys.arg(mut shell, "printf '\\303'; sleep 0.2; printf '\\251\\r'; sleep 0.2; printf '\\nx'")
+        let child = std.sys.spawn_io(shell, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+        let r = PosixProcessReader.new(move child, Capture.new(.None, false), Capture.new(.None, false))
+        let polls: u64 = 0
+        let done = false
+        while !done && polls < 100 {
+            done = r.communicate(50_000_000) ?? true
+            polls += 1
+        }
+        let finished = r.returncode == .Some(0)
+        let (out, _) = r.close()
+        assert finished && polls >= 3
+        assert deepagents.py.universal_newlines(std.text.from_utf8_lossy(out.bytes.view_of())) == "é\nx"
+    }
+}
+
+test "a command printing far past the budget is read to the end but not kept" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null } {
+        let shell = std.sys.command("/bin/sh")
+        std.sys.arg(mut shell, "-c")
+        std.sys.arg(mut shell, "head -c 50000000 /dev/zero; head -c 50000000 /dev/zero >&2")
+        let child = std.sys.spawn_io(shell, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true })?
+        let r = PosixProcessReader.new(move child, Capture.new(.Some(1000), false), Capture.new(.Some(1000), true))
+        let done = r.communicate(20_000_000_000) ?? false
+        let (out, err) = r.close()
+        assert done
+        assert out.bytes.len() == 1000 && out.clipped && out.clipped_text
+        assert err.bytes.len() == 1000 && err.clipped
+    }
+}
