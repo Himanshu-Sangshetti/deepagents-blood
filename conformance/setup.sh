@@ -2,7 +2,7 @@
 # Fetch upstream at the pinned commit and build the test environment. Safe to re-run.
 #
 #   .upstream/repo    the upstream checkout, used for the inventory and the Python benchmarks
-#   .upstream/suite   its tests alone, so that `import deepagents` can only find conformance/shim
+#   .upstream/suite   its tests and examples alone, so that `import deepagents` can only find conformance/shim
 #   .venv             upstream's locked test dependencies, without deepagents itself
 set -eu
 cd "$(dirname "$0")/.."
@@ -18,8 +18,9 @@ git init -q .upstream/repo
 git -C .upstream/repo fetch -q --depth 1 "$(field repo)" "$commit"
 git -C .upstream/repo checkout -q FETCH_HEAD
 
-mkdir -p .upstream/suite
-cp -R "$sdk/tests" "$sdk/pyproject.toml" .upstream/suite/
+mkdir -p .upstream/suite/libs/deepagents
+cp -R .upstream/repo/examples .upstream/suite/
+cp -R "$sdk/tests" "$sdk/pyproject.toml" .upstream/suite/libs/deepagents/
 
 uv venv -q --python "$(field python)" .venv
 (cd "$sdk" && uv export -q --frozen --all-extras --group test --no-emit-project --no-emit-local --no-hashes) >.upstream/requirements.txt
