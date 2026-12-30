@@ -29,10 +29,10 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 
 | upstream module | lines | status | notes |
 |---|---|---|---|
-| `backends/utils.py` | 1353 | ported | `src/backends`; the tests still failing need the state backend |
-| `backends/protocol.py` | 1080 | partial | result types and the plain backend interface; not the async time limit or support for backends with older signatures |
+| `backends/utils.py` | 1353 | ported | `src/backends` |
+| `backends/protocol.py` | 1080 | ported | `src/backends/protocol*.blood`: result types, read window checks, the `BackendProtocol` and `SandboxBackendProtocol` services with unimplemented defaults, the async grep time limit and cap, support for backends with older signatures, and transfer error codes |
 | `backends/filesystem.py` | 1752 | ported | `src/backends/disk*.blood`; 33 tests out of reach, listed below, and 2 need the middleware |
-| `backends/state.py` | 380 | to do | next |
+| `backends/state.py` | 380 | ported | `src/backends/state*.blood`; the `StateFiles` service stands in for LangGraph's state, which the agent runtime will provide. The 16 `StateBackend` tests in `test_file_format.py` also need `FilesystemState` from the middleware |
 | `backends/store.py` | 744 | to do | |
 | `backends/composite.py` | 1024 | to do | |
 | `backends/local_shell.py`, `_posix_process.py` | 820 | to do | |
