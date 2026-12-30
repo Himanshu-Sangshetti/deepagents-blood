@@ -1,0 +1,150 @@
+/// Which filesystem tool calls wait for approval: upstream's `_fs_interrupt.py`.
+namespace deepagents.middleware
+
+@derive(Copy, Eq)
+enum Reach {
+    /// The call touches exactly the path it names.
+    Exact,
+    /// The call may surface or remove anything below the path.
+    Bulk,
+}
+
+fn Reach.name(reach: Reach) -> str { match reach { .Exact => "exact", .Bulk => "bulk" } }
+
+struct GatedTool {
+    name: str
+    operation: str
+    path_arg: str
+    reach: Reach
+    /// An argument that can move the search away from the path.
+    pattern_arg: Option<str>
+}
+
+fn GatedTool.of(name: str, operation: str, path_arg: str, reach: Reach) -> GatedTool {
+    GatedTool { name: name.clone(), operation: operation.clone(), path_arg: path_arg.clone(), reach: reach, pattern_arg: .None }
+}
+
+/// All four answers stay with the human: an edited call is checked again, and a response skips the tool.
+const APPROVAL_DECISIONS: Vec<str> = ["approve", "edit", "reject", "respond"]
+
+/// The tools an interrupt rule could hold back.
+fn gated_tools(rules: Vec<Rule>) -> Vec<GatedTool> {
+    let glob = GatedTool.of("glob", "read", "path", .Bulk)
+    glob.pattern_arg = .Some("pattern")
+    let all: Vec<GatedTool> = [
+        GatedTool.of("ls", "read", "path", .Bulk),
+        GatedTool.of("read_file", "read", "file_path", .Exact),
+        GatedTool.of("write_file", "write", "file_path", .Exact),
+        GatedTool.of("edit_file", "write", "file_path", .Exact),
+        GatedTool.of("delete", "write", "file_path", .Bulk),
+        glob,
+        GatedTool.of("grep", "read", "path", .Bulk),
+    ]
+    let out: Vec<GatedTool> = []
+    for tool in move all {
+        if has_interrupt(rules, tool.operation) { out.push(move tool) }
+    }
+    out
+}
+
+fn has_interrupt(rules: Vec<Rule>, op: str) -> bool {
+    for rule in rules {
+        if rule.mode == .Interrupt && rule.operations.contains(op) { return true }
+    }
+    false
+}
+
+/// The path and where it leads. Empty when it cannot be resolved: the tool will refuse the call itself.
+fn candidates(path: str) -> Vec<str> needs { PermissionPaths } {
+    match try PermissionPaths.resolve(path) {
+        .Ok(real) => [path.clone(), real],
+        .Err(_) => [],
+    }
+}
+
+/// Whether a call on one path waits for approval. A deny on either name wins, so that nobody approves a call the tool
+/// then refuses. A path that is not text, or not valid, is left for the tool to report.
+fn exact_interrupts(rules: Vec<Rule>, op: str, raw_path: std.json.Value) -> bool needs { PermissionPaths } fails { deepagents.py.Raise } {
+    let .Some(given) = raw_path.as_str() else { return false }
+    let path = match try deepagents.backends.validate_path(given, .None) {
+        .Ok(p) => p,
+        .Err(_) => return false,
+    }
+    let (fires, denied) = (false, false)
+    for candidate in candidates(path) {
+        match decision(rules, op, candidate)? {
+            .Interrupt => { fires = true },
+            .Deny => { denied = true },
+            .Allow => (),
+        }
+    }
+    fires && !denied
+}
+
+/// Whether a call that reaches everything below a path waits for approval.
+fn bulk_interrupts(rules: Vec<Rule>, op: str, raw_path: std.json.Value, raw_pattern: std.json.Value) -> bool needs { PermissionPaths } {
+    let anchors: Vec<str> = []
+    for rule in rules {
+        if rule.mode != .Interrupt || !rule.operations.contains(op) { continue }
+        for pattern in rule.patterns { anchors.push(deepagents.backends.glob_anchor(pattern.text)) }
+    }
+    if anchors.is_empty() { return false }
+    // Without a path the call may touch anything.
+    let .Some(given) = raw_path.as_str() else { return raw_path.is_null() }
+    let path = match try deepagents.backends.validate_path(given, .None) {
+        .Ok(p) => p,
+        .Err(_) => return false,
+    }
+    // `.` and an empty path name the whole tree.
+    if path == "/." { path = "/" }
+    for root in candidates(path) {
+        if overlaps_any(root, anchors) { return true }
+    }
+    let .Some(pattern) = raw_pattern.as_str() else { return false }
+    match pattern_root(pattern) {
+        .Path => false,
+        .Anywhere => true,
+        .At(root) => overlaps_any(root, anchors),
+    }
+}
+
+fn overlaps_any(root: str, anchors: Vec<str>) -> bool {
+    for anchor in anchors {
+        if deepagents.backends.paths_overlap(root, anchor) { return true }
+    }
+    false
+}
+
+enum PatternRoot {
+    /// Below the path of the call.
+    Path,
+    /// An absolute pattern ignores the path of the call.
+    At(str),
+    /// The pattern climbs with `..`, and where it lands is unknown.
+    Anywhere,
+}
+
+fn pattern_root(pattern: str) -> PatternRoot {
+    let posix = deepagents.backends.to_posix_path(pattern)
+    if posix.starts_with("/") { return .At(deepagents.backends.glob_anchor(pattern)) }
+    if deepagents.py.path_parts(posix).contains("..") { .Anywhere } else { .Path }
+}
+
+/// The roots an approved bulk read covers, or `.None` when no rule asks for approval. Results reached through a link
+/// may lie outside them.
+fn bulk_scope(rules: Vec<Rule>, path: str, pattern: Option<str>) -> Option<Vec<str>> needs { PermissionPaths } {
+    if !has_interrupt(rules, "read") { return .None }
+    let scope: Vec<str> = [path.clone()]
+    match try PermissionPaths.resolve(path) {
+        .Ok(real) => scope.push(real),
+        .Err(_) => (),
+    }
+    if pattern is .Some(p) {
+        match pattern_root(p) {
+            .Path => (),
+            .Anywhere => scope.push("/"),
+            .At(root) => scope.push(root),
+        }
+    }
+    .Some(scope)
+}

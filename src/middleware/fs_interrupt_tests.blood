@@ -1,0 +1,43 @@
+namespace deepagents.middleware
+
+fn asks(rules: Vec<Rule>, path: str, pattern: str) -> bool needs { PermissionPaths } {
+    bulk_interrupts(rules, "read", .Str(path.clone()), .Str(pattern.clone()))
+}
+
+test "an exact call asks when either name needs approval, unless one is denied" {
+    provide { Aliases } {
+        let ask: Vec<Rule> = [rule(.Interrupt, "/private/**")]
+        assert exact_interrupts(ask, "read", .Str("/work/alias"))?
+        assert !exact_interrupts(ask, "read", .Str("/work/notes"))?
+        assert !exact_interrupts(ask, "read", .Null)?
+        assert !exact_interrupts(ask, "read", .Str("../private/x"))?
+        let refused: Vec<Rule> = [rule(.Deny, "/private/**"), rule(.Interrupt, "/work/**")]
+        assert !exact_interrupts(refused, "read", .Str("/work/alias"))?
+        // The tool refuses what cannot be resolved, so nobody is asked.
+        assert !exact_interrupts([rule(.Interrupt, "/escape")], "read", .Str("/escape"))?
+    }
+}
+
+test "a bulk call asks when its subtree or its pattern may reach a rule" {
+    provide { Aliases } {
+        let rules: Vec<Rule> = [rule(.Interrupt, "/private/**")]
+        assert bulk_interrupts(rules, "read", .Null, .Null)
+        assert !bulk_interrupts(rules, "read", .Bool(true), .Null)
+        assert asks(rules, "", "*") && asks(rules, "/private/sub", "*") && asks(rules, "/work/alias", "*")
+        assert !asks(rules, "/work", "*") && !asks(rules, "/privat", "*")
+        assert asks(rules, "/work", "/private/*") && asks(rules, "/work", "a\\..\\x")
+        assert !asks(rules, "/work", "/work/*")
+        // An unresolvable path does not hide what the pattern reaches.
+        assert asks(rules, "/escape", "/private/*") && !asks(rules, "/escape", "*")
+        assert !bulk_interrupts([rule(.Deny, "/private/**")], "read", .Null, .Null)
+    }
+}
+
+test "the approved scope holds the path, where it leads and where the pattern goes" {
+    provide { Aliases } {
+        let rules: Vec<Rule> = [rule(.Interrupt, "/private/**")]
+        assert bulk_scope(rules, "/work/alias", .Some("/a/*.txt")) == .Some(["/work/alias", "/private/.env", "/a"])
+        assert bulk_scope(rules, "/escape", .Some("../x")) == .Some(["/escape", "/"])
+        assert bulk_scope([rule(.Deny, "/private/**")], "/work", .None) == .None
+    }
+}

@@ -1,0 +1,37 @@
+/// `middleware.fs_interrupt.*` over RPC.
+namespace deepagents.middleware
+
+fn tools_value(rules: Vec<Rule>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for tool in gated_tools(rules) {
+        let o = std.json.object()
+        o.push("tool", deepagents.py.text(tool.name))
+        o.push("operation", deepagents.py.text(tool.operation))
+        o.push("path_arg", deepagents.py.text(tool.path_arg))
+        o.push("scope", deepagents.py.text(tool.reach.name()))
+        o.push("pattern_arg", deepagents.py.opt_text(tool.pattern_arg))
+        o.push("allowed_decisions", deepagents.py.texts(APPROVAL_DECISIONS))
+        out.push(o.finish())
+    }
+    deepagents.py.list(move out)
+}
+
+pub fn fs_interrupt_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let rules = rules_param(p)?
+    let op = p.text("operation")
+    provide { PermissionPaths.Backend(deepagents.py.Params.of(p.raw("backend"))) } {
+        match name {
+            "tools" => tools_value(rules),
+            "fires" => .Bool(if p.text("scope") == Reach.Exact.name() {
+                exact_interrupts(rules, op, p.raw("path"))?
+            } else {
+                bulk_interrupts(rules, op, p.raw("path"), p.raw("pattern"))
+            }),
+            "bulk_scope" => match bulk_scope(rules, p.text("path"), p.opt_text("pattern")) {
+                .Some(roots) => deepagents.py.texts(roots),
+                .None => .Null,
+            },
+            _ => fail deepagents.py.Raise.not_ported("middleware.fs_interrupt.$name"),
+        }
+    }
+}
