@@ -139,6 +139,12 @@ else:
     raise AssertionError("timeout=None was accepted")
 """
 
+UNDECODABLE = """
+os.environb[b"UNDECODABLE"] = b"\\xffz"
+result = LocalShellBackend(root_dir=".", inherit_env=True).execute("echo hi")
+assert (result.output, result.exit_code) == ("hi\\n", 0), result
+"""
+
 SCENARIOS = {
     "SIGINT to the caller": INTERRUPTED.format(act="os.kill(os.getpid(), signal.SIGINT)"),
     "Ctrl-C to the caller's process group": INTERRUPTED.format(act="os.killpg(0, signal.SIGINT)"),
@@ -147,6 +153,7 @@ SCENARIOS = {
     "repeated cancellation": CANCELLED.format(cancels=3),
     "an event set while the command runs": LATE_EVENT,
     "arguments only Python can hold": ARGUMENTS,
+    "an inherited variable that is not UTF-8": UNDECODABLE,
 }
 
 

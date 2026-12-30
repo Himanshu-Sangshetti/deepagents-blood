@@ -98,7 +98,7 @@ class LocalShellBackend(FilesystemBackend, SandboxBackendProtocol):
             env=_pairs(env, lambda value: value if isinstance(value, str) else host.keep(value)),
             env_object=host.keep(env),
             inherit_env=bool(inherit_env),
-            environ=_pairs(os.environ, str) if inherit_env else None,
+            environ=_pairs(os.environ, _blood._well_formed) if inherit_env else None,
         )
         self.cwd = Path(made["root_dir"])
         self.virtual_mode = made["virtual_mode"]

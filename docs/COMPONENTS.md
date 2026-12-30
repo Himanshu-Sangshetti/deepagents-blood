@@ -101,9 +101,10 @@ checked by a Blood test instead, or named here as unchecked.
 
 ### Shell gaps
 
-- Bytes that are not UTF-8, and lone surrogates, in a command or an environment (`inherit_env` included) reach the
-  command as U+FFFD. Upstream passes the bytes on and answers a lone surrogate with a `UnicodeEncodeError` response. The
-  cause is the RPC encoding all modules share, and `std.sys.spawn_io` takes only text.
+- A command or an `env` holding a lone surrogate, which is how Python spells a byte that is not UTF-8, raises
+  `UnicodeEncodeError`. Upstream passes the byte on, or answers with an error response. An inherited variable with such
+  a byte reaches the command as U+FFFD, so that one bad variable does not stop every command. `std.sys.spawn_io` takes
+  only text.
 - `env` given as a list of pairs with `inherit_env=True` is a `TypeError`; upstream's `dict.update` accepts it.
 - Upstream leaves the command running when a timeout is an integer too large for a float. The port stops it.
 - Output encodings other than UTF-8, ASCII, Latin-1, ISO 8859-15 and code page 1252 are a `LookupError` response.
