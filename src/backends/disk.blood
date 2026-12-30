@@ -22,9 +22,14 @@ fn within(path: str, root: str) -> bool {
     path == root || path.starts_with(if root.ends_with("/") { root.clone() } else { "$root/" })
 }
 
-/// Fails when `path` is itself a link that never ends. Other problems surface when the path is used.
+/// Fails when `path` is itself a link that never ends, or cannot be examined. Other problems surface when it is used.
 fn refuse_loop(path: str) needs { std.sys.Fs } fails { deepagents.py.Raise } {
-    if !deepagents.py.is_symlink(path) { return }
+    let linked: Result<bool, std.sys.IoError> = try deepagents.py.is_symlink(path)
+    match linked {
+        .Ok(true) => (),
+        .Ok(false) => return,
+        .Err(e) => fail deepagents.py.Raise.from_io(e),
+    }
     let got: Result<std.sys.Stat, std.sys.IoError> = try deepagents.py.stat(path)
     if got is .Err(e) && deepagents.py.is_symlink_loop(e) { fail deepagents.py.Raise.from_io(e) }
 }

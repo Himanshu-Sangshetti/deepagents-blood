@@ -117,3 +117,18 @@ test "only a target the backend calls a file escapes the recursive delete check"
     }
     provide { deepagents.backends.BackendProtocol.Bare } { assert may_have_descendants("/w/f")? }
 }
+
+test "a path the system refuses to examine cannot be resolved" {
+    let long = "/${"n".repeat(300)}"
+    for virtual in ["true", "false"] {
+        let backend = std.json.Value.parse("{\"kind\": \"disk\", \"root_dir\": \"/\", \"virtual_mode\": $virtual}")?
+        provide { std.sys.Host } {
+            provide { PermissionPaths.Backend(deepagents.py.Params.of(backend)) } {
+                let rules: Vec<Rule> = [rule(.Deny, "/secrets/**")]
+                assert permission_error(rules, Check.Access("read"), long)? == .Some("Error: cannot resolve $long")
+                assert hidden(rules, "read", long, true, .None)?
+                assert !exact_interrupts([rule(.Interrupt, "/**")], "read", .Str(long.clone()))?
+            }
+        }
+    }
+}
