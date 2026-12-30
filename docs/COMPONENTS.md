@@ -36,7 +36,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | `backends/store.py` | 744 | to do | |
 | `backends/composite.py` | 1024 | to do | |
 | `backends/local_shell.py`, `_posix_process.py` | 820 | partial | `src/backends/local_shell*.blood`, `posix_process.blood`; 76 of 96 tests pass. Native commands run in their own session with bounded capture, and a guard process kills them if the Blood worker dies. The 20 other tests replace Python internals, see below. Gaps: see "Shell gaps". |
-| `backends/sandbox.py` | 2182 | to do | `test_local_sandbox_operations.py` uses its own `LocalSubprocessSandbox` subclass of `BaseSandbox`, not `LocalShellBackend` |
+| `backends/sandbox.py` | 2182 | ported | `src/backends/sandbox*.blood`: the remote scripts are upstream's text, the parsers and the capture wrapper are Blood, and a sandbox supplies `SandboxBackendProtocol` and `SandboxTransfers`; differences and unreached tests are listed below |
 | `backends/langsmith.py` | 352 | to do | hosted; becomes a local equivalent |
 | `backends/context_hub.py` | 729 | to do | hosted; becomes a local equivalent |
 | `backends/_windows_process.py` | 141 | to do | Blood 0.0.28 ships for Windows, but this repo does not test there |
@@ -108,6 +108,24 @@ checked by a Blood test instead, or named here as unchecked.
 - Upstream leaves the command running when a timeout is an integer too large for a float. The port stops it.
 - Output encodings other than UTF-8, ASCII, Latin-1, ISO 8859-15 and code page 1252 are a `LookupError` response.
 - `logging` records of the backend are not passed to Python.
+
+### `backends/sandbox.py`
+
+Seven tests in `backends/test_sandbox_backend.py` pass without reaching Blood, so the scoreboard does not count them:
+they only inspect Python constants or classes. In `test_local_sandbox_operations.py`, 14 tests wait for
+`CompositeBackend` and one for `FilesystemMiddleware`. In
+`backends/test_glob_semantics.py`, 27 tests wait for `StoreBackend`.
+
+Output that upstream's own scripts never write is handled more strictly than in Python, because the results are typed:
+
+- a read whose `content` or window fields have the wrong type is an error result; Python would pass some of them on
+- an edit whose `count` is not a non-negative integer reports no count
+- a line number written `1_0` or below zero is not a match, and a negative `max_count` means 0
+- JSON with `NaN` or `Infinity` does not parse
+- a lone surrogate, which is how Python spells a file name that is not UTF-8, becomes U+FFFD
+
+The timeouts of `agrep` and `aglob` run in the shim's event loop, since the sandbox is a Python object there. Blood sets
+the limit and words the answer. A Blood caller has no such limit until the agent runtime needs one.
 
 ## Phase 2
 

@@ -243,6 +243,13 @@ class ExecuteResponse:
     truncated: bool = False
 
 
+@dataclass
+class ExecuteOffloadResult:
+    offloaded: bool
+    response: ExecuteResponse
+    preview_has_truncation_marker: bool = False
+
+
 class SandboxBackendProtocol(BackendProtocol):
     @property
     def id(self) -> str:
