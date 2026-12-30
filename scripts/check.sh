@@ -11,6 +11,7 @@ blood lint
 blood test
 blood build
 python3 conformance/lint_shim.py
+python3 conformance/scripted/test_e2e.py
 python3 conformance/scripted/run.py
 conformance/setup.sh
 .venv/bin/python conformance/check_rpc.py

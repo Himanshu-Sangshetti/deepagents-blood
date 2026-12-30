@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Scripted end-to-end checks: what the model sees from Blood must equal what it saw from Python.
 
-    run.py            run the Blood binary and compare with golden.json
+    run.py            the gate: the Blood binary against golden.json, then the end-to-end tasks it can do
     run.py --record   re-record golden.json with upstream Python (needs the conformance venv)
 
     run.py --compare [NAME]                      set up both sides, run every end-to-end task on both and write
@@ -104,7 +104,7 @@ def main() -> int:
             print(f"{'ok  ' if ok else 'FAIL'} {name}{' (stream)' if stream else ''}")
             if not ok:
                 print(f"  want {json.dumps(golden[name])}\n  got  {json.dumps(got)}")
-    return int(failed > 0)
+    return int(e2e.gate() or failed > 0)
 
 
 if __name__ == "__main__":

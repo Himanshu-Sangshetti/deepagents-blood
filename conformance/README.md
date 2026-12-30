@@ -47,5 +47,7 @@ They stay `fail` here; `docs/COMPONENTS.md` names the Blood test that covers the
 
 - `check_profiles.py` checks that harness profiles keep the caller's own objects on their way through Blood.
 - `scripted/run.py` replays recorded upstream agent runs and compares requests, files and results.
+- `scripted/run.py` replays recorded upstream agent runs and compares requests, files and results. It also runs the
+  end-to-end tasks, and `--compare` runs them head to head against upstream Python: see [`docs/E2E.md`](../docs/E2E.md).
 - `fuzz_glob.py` compares the glob matcher with `wcmatch` on random patterns.
 - `fake_model/server.py` is the scripted model server behind both the checks and the benchmarks.
