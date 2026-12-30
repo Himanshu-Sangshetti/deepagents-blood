@@ -26,7 +26,7 @@ SCRIPTED_NOTE = (
     "and time is the agent's own: with a real model, waiting for it dominates."
 )
 LIVE_NOTE = "Tokens are what the provider reported. Time includes waiting for the model."
-SCRIPTED_DIVERGENCE = "Every request body is compared as JSON, in order. Only random session ids are ignored."
+SCRIPTED_DIVERGENCE = "Every request body is compared as JSON, in order. Random session ids and times are masked first."
 LIVE_DIVERGENCE = "From the first run on each side. A real model varies, so a difference here is not a defect by itself."
 
 
@@ -48,6 +48,13 @@ def unpack(key: str, blobs: dict) -> sides.Outcome:
     steps = [sides.Step(step["answer"], step["pending"], files(step["files"])) for step in data["steps"]]
     requests = copy.deepcopy(report.unpack(data["requests"], blobs))
     return sides.Outcome(**{**data, "steps": steps, "files": files(data["files"]), "requests": requests})
+
+
+def dump(data: dict) -> str:
+    """The raw results as JSON, with one line per blob."""
+    head = json.dumps({key: value for key, value in data.items() if key != "blobs"}, indent=1, ensure_ascii=False)
+    blobs = ",\n".join(f"{json.dumps(key)}: {json.dumps(value, ensure_ascii=False)}" for key, value in data["blobs"].items())
+    return f'{head.removesuffix("}").rstrip()},\n "blobs": {{\n{blobs}\n}}\n}}\n'
 
 
 def unproven(task: tasks.Task, good: sides.Outcome) -> list[str]:
@@ -188,6 +195,6 @@ def compare(name: str, repeat: int, only: list[str], provider: live.Provider | N
         print("\n".join(["e2e: nothing written:", *problems]), file=sys.stderr)
         return 1
     RESULTS.mkdir(exist_ok=True)
-    target.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+    target.write_text(dump(data))
     target.with_suffix(".md").write_text(text)
     return int(bool(data["stopped"]))

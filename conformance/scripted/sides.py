@@ -32,6 +32,7 @@ BLOOD = SETUP / "blood/deepagents"
 TIME = Path("/usr/bin/time")
 PYTHON_NAME = re.compile(r"^(py|pip|uv|conda)|python")
 SESSION = re.compile(r"session_[0-9a-f]{32}")
+SUMMARY_TIME = re.compile(r"(## Summarized at )[0-9T:.+-]+")
 
 # What the standalone binary can be asked to do, and how a task that needs more is reported. When a capability
 # lands, delete its line and teach `Blood` below to pass the setting.
@@ -68,8 +69,8 @@ class Outcome:
 
 
 def steady(text: str) -> str:
-    """Upstream names a conversation history file after a random session."""
-    return SESSION.sub("session_ID", text)
+    """Upstream puts a random session in the name of a conversation history file, and the time in its text."""
+    return SUMMARY_TIME.sub(r"\1TIME", SESSION.sub("session_ID", text))
 
 
 class Run:
