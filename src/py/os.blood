@@ -59,8 +59,14 @@ fn os_error_class(code: i32) -> str {
     }
 }
 
-/// `[Errno 2] No such file or directory: '/x'`.
+/// Whether Python refuses `path` before any system call, with `ValueError: embedded null byte`.
+pub fn has_nul(path: str) -> bool { path.contains("\0") }
+
+pub fn embedded_null() -> Raise { Raise.value_error("embedded null byte") }
+
+/// `[Errno 2] No such file or directory: '/x'`, or the `ValueError` Python raises for a path with a NUL in it.
 pub fn Raise.from_io(e: std.sys.IoError) -> Raise {
+    if has_nul(e.path) { return embedded_null() }
     let code = errno_of(e.kind)
     Raise.of(os_error_class(code), "[Errno $code] ${strerror(code)}: ${repr(e.path)}")
 }
@@ -87,8 +93,9 @@ pub fn is_symlink(path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// The kind of file at `path` after following links. Like `Path.is_file`, a missing file or a link cycle is `.None`,
-/// and any other failure is an error.
+/// and any other failure is an error. A path with a NUL in it is also `.None`, as Python 3.12 answers `False`.
 pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if has_nul(path) { return .None }
     let got: Result<std.sys.Stat, std.sys.IoError> = try stat(path)
     match got {
         .Ok(s) => .Some(s.kind),
@@ -144,6 +151,7 @@ pub fn realpath(path: str) -> str needs { std.sys.Fs } {
 
 /// `Path(path).resolve()` for an absolute path. Python 3.12 turns a link cycle into a `RuntimeError`.
 pub fn resolve_path(path: str) -> str needs { std.sys.Fs } fails { Raise } {
+    if has_nul(path) { fail embedded_null() }
     let real = realpath(path)
     let got: Result<std.sys.Stat, std.sys.IoError> = try stat(real)
     if got is .Err(e) && is_symlink_loop(e) { fail Raise.of("RuntimeError", "Symlink loop from ${repr(real)}") }

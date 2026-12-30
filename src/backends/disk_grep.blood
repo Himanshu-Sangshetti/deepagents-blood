@@ -110,11 +110,13 @@ fn Disk.shown_match(d: Disk, printed: str, base: str, real_base: str) -> Option<
 }
 
 /// Runs ripgrep. `.None` means it could not do the job and the built-in search should.
-fn Disk.ripgrep_search(d: Disk, rg: str, base: str, s: Search) -> Option<Searched> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+fn Disk.ripgrep_search(d: Disk, rg: str, base: str, s: Search) -> Option<Searched> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { deepagents.py.Raise } {
     let from_dir = is_dir(base)
     let deadline = deadline_after(d.grep_timeout)
     // The child gets longer than the loop below, which is the one that keeps partial results.
     let command = rg_command(rg, base, from_dir, s, std.time.Duration { ns: d.grep_timeout.ns + 5_000_000_000 })
+    // `subprocess` refuses an argument with a NUL in it before starting anything.
+    for a in command.args { if deepagents.py.has_nul(a) { fail deepagents.py.embedded_null() } }
     let spawned: Option<std.sys.IoChild> = try std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, ..std.sys.SpawnOptions.piped() })
     let child = match spawned { .Some(c) => c, .None => return .None }
     let real_base = deepagents.py.realpath(base)
@@ -285,7 +287,7 @@ pub fn Disk.grep(d: Disk, s: Search, path: Option<str>, context: i64) -> GrepRes
         .Ok(.None) => return no_matches(.None),
         .Err(e) => return no_matches(.Some("Error searching path '$given': ${deepagents.py.Raise.from_io(e).message}")),
     }
-    let by_ripgrep: Option<Searched> = match d.ripgrep { .Some(rg) => d.ripgrep_search(rg, base, s), .None => .None }
+    let by_ripgrep: Option<Searched> = match d.ripgrep { .Some(rg) => d.ripgrep_search(rg, base, s)?, .None => .None }
     let universal = by_ripgrep is .None
     let found = match by_ripgrep { .Some(r) => r, .None => d.builtin_search(base, s) }
     let error = found.error

@@ -148,3 +148,37 @@ test "a match keeps its place when its context cannot be read" {
         })?
     }
 }
+
+fn raised(r: Result<ReadResult, deepagents.py.Raise>) -> str {
+    match r { .Ok(_) => "", .Err(e) => "${e.kind}: ${e.message}" }
+}
+
+test "a virtual path starting with a tilde is an ordinary name" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root/~")?
+            create("$dir/root/~/x", "tilde\n", 0o644)?
+            let d = test_disk("$dir/root", .None)
+            assert d.read("~/x", 0, 2000)?.error is .None
+            assert d.write("~/n.txt", "z")? is .Ok(_)
+            assert std.sys.Fs.exists("$dir/root/~/n.txt")?
+        })?
+    }
+}
+
+test "a path with a NUL in it is a ValueError, and a code where upstream gives one" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            let d = test_disk("$dir/root", .None)
+            assert raised(try d.read("/a\0b", 0, 2000)) == "ValueError: embedded null byte"
+            assert d.download("/a\0b")? == .Err("invalid_path")
+            assert d.upload("/a\0b", [])? == .Some("invalid_path")
+            let r = d.grep(find("x"), .Some("/a\0b"), 0)?
+            assert r.error is .None && shown(r).len() == 0
+            let real = Disk { virtual: false, ..test_disk("$dir/root", .None) }
+            assert real.read("$dir/root/a\0b", 0, 2000)?.error == .Some("File '$dir/root/a\0b' not found")
+            assert real.delete("$dir/root/a\0b")? == .Err("Error: '$dir/root/a\0b' not found")
+        })?
+    }
+}

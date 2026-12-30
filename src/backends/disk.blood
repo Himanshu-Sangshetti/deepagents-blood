@@ -37,7 +37,8 @@ pub fn Disk.locate(d: Disk, key: str) -> str needs { std.sys.Fs } fails { deepag
         refuse_loop(full)?
         return full
     }
-    if key.contains("..") || key.starts_with("~") {
+    // Upstream also refuses a leading `~`, but only after it has put `/` in front, so that test never fires.
+    if key.contains("..") {
         fail deepagents.py.Raise.value_error("Path traversal not allowed")
     }
     let full = deepagents.py.resolve_path("${d.root}/$key")?
@@ -274,7 +275,8 @@ pub fn Disk.delete(d: Disk, key: str) -> Result<(), str> needs { std.sys.Fs } fa
         .Err(e) => if is_answer(e) { return .Err("Error deleting '$key': ${e.message}") } else { fail e },
     }
     let done: Result<bool, std.sys.IoError> = try {
-        let there = std.sys.Fs.exists(path)?
+        // Python's `exists` and `is_symlink` answer `False` for a path with a NUL in it.
+        let there = !deepagents.py.has_nul(path) && std.sys.Fs.exists(path)?
         if there { std.sys.Fs.remove_tree(path)? }
         there
     }

@@ -74,7 +74,7 @@ pub fn disk_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { st
         "grep" => d.grep(search_param(p), p.opt_text("path"), p.int("context_lines", 0))?.to_value(),
         "glob" => d.glob(p.text("pattern"), p.opt_text("path"))?.to_value(),
         "ripgrep_search" => match d.ripgrep {
-            .Some(rg) => searched_to_value(d.ripgrep_search(rg, p.text("base"), search_param(p))),
+            .Some(rg) => searched_to_value(d.ripgrep_search(rg, p.text("base"), search_param(p))?),
             .None => .Null,
         },
         "builtin_search" => searched_to_value(.Some(d.builtin_search(p.text("base"), search_param(p)))),
