@@ -17,12 +17,12 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | OpenAI-compatible chat model | partial | `src/agent/wire.blood`; fake key only, no retries, timeouts or errors |
 | Anthropic chat model | to do | |
 | Model replay layer | to do | for tests and benchmarks |
-| State, reducers, message merging | ported | `src/langchain/state.blood`, `reducers.blood`: LangGraph's channels, `add_messages` and the delta reducer; checkpoints are not kept |
+| State, reducers, message merging | ported | `src/langchain/state.blood`, `reducers.blood`: LangGraph's channels, `add_messages` and the delta reducer; checkpoints are not kept. A fractional `recursion_limit` is ignored |
 | Checkpoints and resume | to do | `bsqlite` for the durable one |
 | Interrupts for human approval | to do | |
 | Streaming of steps and tokens | to do | |
-| Middleware hooks | ported | the six hooks, `jump_to`, middleware tools and state; Blood middleware is a `Middleware` layer |
-| Host callbacks over RPC | ported | `src/rpc/host.blood`, `host_layers.blood`: Python models, tools, middleware and reducers answer the runtime's services; `conformance/shim/deepagents/_agent.py` marshals |
+| Middleware hooks | ported | the six hooks, `jump_to`, middleware tools and state; Blood middleware is a `Middleware` layer. A hook may return one `Command` with an update; a list of them, `goto`, `resume` and `graph` raise `NotPortedError`. The `config` hooks and tools get lacks LangGraph's own `metadata` and `configurable` entries |
+| Host callbacks over RPC | ported | `src/rpc/host.blood`, `host_layers.blood`: Python models, tools, middleware and reducers answer the runtime's services. `src/rpc/lanes.blood` gives each concurrent tool call its own lane; `conformance/shim/deepagents/_agent.py` marshals |
 | Python text, time and value semantics | ported | `src/py` |
 
 ## Backends
@@ -45,7 +45,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 
 | upstream module | lines | status | notes |
 |---|---|---|---|
-| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context. `create_deep_agent` refuses `subagents`, `skills`, `memory`, `permissions`, `backend`, `interrupt_on`, `response_format`, `checkpointer` and model names. No `stream`, `get_state` or graph introspection |
+| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` refuses `subagents`, `skills`, `memory`, `permissions`, `backend`, `interrupt_on`, `response_format`, `checkpointer` and model names. No `stream`, `get_state` or graph introspection |
 | `_models.py` | 212 | to do | |
 | `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | partial | the tools run in `src/agent/tools.blood`. The permission rules and approval predicates are ported in `src/middleware`, but no tool or graph uses them yet; gaps below. No eviction |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | to do | |
