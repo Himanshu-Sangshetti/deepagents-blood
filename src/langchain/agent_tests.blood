@@ -12,7 +12,7 @@ shareable service Tape {
 layer Tape.On(reel: std.sync.Shared<std.sync.Mutex<Reel>>): Tape {
     fn note(line: str) { std.sync.Shared.with_mutex(reel) { mut r => r.log.push(line.clone()) } }
     /// The replies in order, and "done" after them.
-    fn reply() -> Message { std.sync.Shared.with_mutex(reel) { mut r => r.replies.try_remove(0) ?? Message.ai("done") } }
+    fn reply() -> Message { std.sync.Shared.with_mutex(reel) { mut r => r.replies.try_remove(0) ?? ai("done") } }
 }
 
 fn tool_names(tools: Vec<ToolSpec>) -> str {
@@ -23,7 +23,7 @@ fn tool_names(tools: Vec<ToolSpec>) -> str {
 
 layer ChatModel.Script: ChatModel needs { Tape } {
     fn invoke(request: ChatRequest, on_chunk: std.json.Value -> bool) -> Message fails { deepagents.py.Raise } {
-        let system = match request.system { .Some(m) => m.text(), .None => "" }
+        let system = match request.system { .Some(m) => text_of(m), .None => "" }
         Tape.note("model($system|${tool_names(request.tools)}|${request.lane}) sees ${request.messages.len()}")
         Tape.reply()
     }
@@ -38,11 +38,11 @@ layer Tools.Script: Tools needs { Tape } {
         match call.name {
             "strict" => fail deepagents.py.Raise.of("ValidationError", "text: bad"),
             "boom" => fail deepagents.py.Raise.of("KeyError", "'boom'"),
-            "set" => .Command(Command { update: Update { messages: [Message.tool("set", call)], values: [("color", .Str(text))] } }),
-            "mute" => .Command(Command { update: Update.value("color", .Str(text)) }),
-            "pair" => .Many([.Message(Message.tool("1", call)), .Message(Message.tool("2", call))]),
+            "set" => .Command(Command { update: Update { messages: [tool_reply("set", call)], values: [("color", .Str(text))] } }),
+            "mute" => .Command(Command { update: value_update("color", .Str(text)) }),
+            "pair" => .Many([.Message(tool_reply("1", call)), .Message(tool_reply("2", call))]),
             "odd" => .Unexpected("dict"),
-            _ => .Message(Message.tool(text, call)),
+            _ => .Message(tool_reply(text, call)),
         }
     }
 }
@@ -92,12 +92,12 @@ layer Middleware.Trace(me: str): Middleware needs { Middleware, Tape } {
 layer Middleware.Odd: Middleware needs { Middleware, Tape } {
     fn before_agent(name: str, state: State) -> Option<Update> fails { deepagents.py.Raise } {
         if name != "gate" { return Middleware.before_agent(name, state)? }
-        .Some(Update { messages: [Message.ai("closed")], values: [("jump_to", .Str("end"))] })
+        .Some(Update { messages: [ai("closed")], values: [("jump_to", .Str("end"))] })
     }
     fn after_model(name: str, state: State) -> Option<Update> fails { deepagents.py.Raise } {
         if name != "again" { return Middleware.after_model(name, state)? }
         if state.messages.len() > 3 { return .None }
-        .Some(Update.value("jump_to", .Str("model")))
+        .Some(value_update("jump_to", .Str("model")))
     }
     fn wrap_model_call(name: str, request: ChatRequest, state: State, next: ChatRequest -> Result<ChatResponse, deepagents.py.Raise>)
         -> ChatResponse fails { deepagents.py.Raise } {
@@ -105,10 +105,10 @@ layer Middleware.Odd: Middleware needs { Middleware, Tape } {
             "tint" => {
                 let response = next(ChatRequest { system: .Some(Message.system("tinted")), ..request.clone() })?
                 let seen = std.json.Value.from_u64(response.messages.len())
-                ChatResponse { messages: response.messages.clone(), commands: [Command { update: Update.value("seen", seen) }] }
+                ChatResponse { messages: response.messages.clone(), commands: [Command { update: value_update("seen", seen) }] }
             },
             "retry" => { let _ = next(request)?; next(request)? },
-            "short" => ChatResponse { messages: [Message.ai("cached")] },
+            "short" => ChatResponse { messages: [ai("cached")] },
             "smuggle" => next(ChatRequest { tools: [tool("ghost")], ..request.clone() })?,
             "leap" => ChatResponse { messages: next(request)?.messages, commands: [Command { goto: .Str("tools") }] },
             _ => Middleware.wrap_model_call(name, request, state, next)?,
@@ -135,7 +135,7 @@ fn call(name: str, id: str, text: str) -> ToolCall {
     ToolCall { id: .Some(id.clone()), name: name.clone(), args: args.finish() }
 }
 
-fn asks(move calls: Vec<ToolCall>) -> Message { Message { tool_calls: move calls, ..Message.ai("") } }
+fn asks(move calls: Vec<ToolCall>) -> Message { Message { tool_calls: move calls, ..ai("") } }
 
 fn tool(name: str) -> ToolSpec { ToolSpec { name: name.clone() } }
 
@@ -152,7 +152,7 @@ fn Seen.said(s: Seen) -> str {
     let parts: Vec<str> = []
     for i in 1..state.messages.len() {
         let m = state.messages[i]
-        parts.push(if m.failed { "${m.name.clone() ?? ""}!${m.text()}" } else { m.text() })
+        parts.push(if m.failed { "${m.name.clone() ?? ""}!${text_of(m)}" } else { text_of(m) })
     }
     std.text.join(parts, " / ")
 }
@@ -166,7 +166,7 @@ fn play(move agent: Agent, replies: Vec<Message>) -> Seen needs { std.sys.Random
         Tape.On(reel), ChatModel.Script, Tools.Script, Middleware.None, Middleware.Odd, Middleware.Trace("A"), Middleware.Trace("B"),
     } {
         match try create_agent(move agent) {
-            .Ok(ready) => try invoke(ready, Update.messages([Message.human("go")]), Run { lane: "lane7" }),
+            .Ok(ready) => try invoke(ready, Update.messages([human("go")]), Run { lane: "lane7" }),
             .Err(e) => .Err(e.clone()),
         }
     }
@@ -208,7 +208,7 @@ test "a wrapper may retry the model or never call it, and only the last attempt'
     provide { std.sys.Random.Live, std.tasks.Tasks.Deterministic } {
         let tint = MiddlewareSpec { name: "tint", hooks: [.WrapModelCall], channels: [Channel { key: "seen", kind: .Fold }] }
         let retry = MiddlewareSpec { name: "retry", hooks: [.WrapModelCall] }
-        let seen = play(agent([move retry, move tint], []), [Message.ai("first"), Message.ai("second")])
+        let seen = play(agent([move retry, move tint], []), [ai("first"), ai("second")])
         assert seen.said() == "second"
         let .Ok(state) = seen.out else { assert false; return }
         assert state.get("seen") is .Some(n) && n.encode() == "1"
@@ -225,7 +225,7 @@ test "jump_to leaves the usual order, but only from a hook that declares it" {
         gate.jumps.clear()
         assert play(agent([move gate], []), []).said() == "closed / done"
         let again = MiddlewareSpec { name: "again", hooks: [.AfterModel], jumps: [.AfterModel] }
-        assert play(agent([move again], []), [Message.ai("a"), Message.ai("b"), Message.ai("c"), Message.ai("d")]).said() == "a / b / c"
+        assert play(agent([move again], []), [ai("a"), ai("b"), ai("c"), ai("d")]).said() == "a / b / c"
     }
 }
 
@@ -243,9 +243,9 @@ test "the model is told about its own mistakes" {
     provide { std.sys.Random.Live, std.tasks.Tasks.Deterministic } {
         let seen = play(agent([], ["echo", "strict"]), [asks([call("nope", "1", ""), call("strict", "2", "x")])])
         assert seen.said() == " / nope!Error: nope is not a valid tool, try one of [echo, strict]. / strict!Error invoking tool 'strict' with kwargs {'text': 'x'} with error:\n text: bad\n Please fix the error and try again. / done"
-        let garbled = Message { invalid_tool_calls: [InvalidToolCall { id: .Some("9"), name: .None, args: .Some("{"), error: .None }], ..Message.ai("hm") }
+        let garbled = Message { invalid_tool_calls: [InvalidToolCall { id: .Some("9"), name: .None, args: .Some("{"), error: .None }], ..ai("hm") }
         let again = MiddlewareSpec { name: "again", hooks: [.AfterModel], jumps: [.AfterModel] }
-        assert play(agent([move again], []), [move garbled, Message.ai("ok")]).said() == "hm / unknown!Tool call unknown with id 9 could not be executed - arguments were malformed or truncated. / ok"
+        assert play(agent([move again], []), [move garbled, ai("ok")]).said() == "hm / unknown!Tool call unknown with id 9 could not be executed - arguments were malformed or truncated. / ok"
     }
 }
 

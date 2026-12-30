@@ -45,14 +45,6 @@ fn plain(kind: MessageKind, content: str) -> Message { Message { kind, content: 
 
 pub fn Message.system(content: str) -> Message { plain(.System, content) }
 
-pub fn Message.human(content: str) -> Message { plain(.Human, content) }
-
-pub fn Message.ai(content: str) -> Message { plain(.Ai, content) }
-
-pub fn Message.tool(content: str, call: ToolCall) -> Message {
-    Message { tool_call_id: call.id.clone(), name: .Some(call.name.clone()), ..plain(.Tool, content) }
-}
-
 /// A tool message that tells the model its call failed.
 pub fn Message.tool_error(content: str, name: str, call_id: Option<str>) -> Message {
     Message { tool_call_id: call_id.clone(), name: .Some(name.clone()), failed: true, ..plain(.Tool, content) }
@@ -63,19 +55,6 @@ pub fn Message.remove(id: str) -> Message { Message { id: .Some(id.clone()), ..p
 pub fn Message.remove_all() -> Message { Message.remove(REMOVE_ALL) }
 
 pub fn Message.is_remove_all(m: Message) -> bool { m.kind == .Remove && m.id == .Some(REMOVE_ALL) }
-
-/// The text of the content: the content itself, or its text blocks joined.
-pub fn Message.text(m: Message) -> str {
-    if m.content is .Str(s) { return s.clone() }
-    let out = ""
-    for i in 0..m.content.len() {
-        let .Some(block) = m.content.at_view(i) else { continue }
-        if block is .Str(s) { out.push(s) } else if deepagents.py.str_or(block, "type", "") == "text" {
-            out.push(deepagents.py.str_or(block, "text", ""))
-        }
-    }
-    out
-}
 
 fn kind_name(kind: MessageKind) -> str {
     match kind {

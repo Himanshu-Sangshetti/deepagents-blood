@@ -40,8 +40,6 @@ pub fn Update.none() -> Update { Update {} }
 
 pub fn Update.messages(move messages: Vec<Message>) -> Update { Update { messages: move messages } }
 
-pub fn Update.value(key: str, move value: std.json.Value) -> Update { Update { values: [(key.clone(), move value)] } }
-
 fn Update.is_empty(u: Update) -> bool { u.messages.len() == 0 && !u.overwrite_messages && u.values.len() == 0 }
 
 /// The value inside any of the three spellings of LangGraph's `Overwrite`.
