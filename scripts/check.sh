@@ -27,12 +27,14 @@ python3 conformance/check_mcp.py
 .venv/bin/python conformance/check_skills.py
 .venv/bin/python conformance/check_rubric.py
 .venv/bin/python conformance/check_store.py
+.venv/bin/python conformance/check_threads.py
 .venv/bin/python conformance/check_composite.py
 .venv/bin/python conformance/check_chat_models.py
 .venv/bin/python conformance/check_summarization.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_summarization.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runtime.py
 .venv/bin/python conformance/check_filesystem.py
-PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runtime.py conformance/test_agent_semantics.py
+PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runtime.py conformance/test_agent_semantics.py \
+    conformance/test_checkpoints.py
 .venv/bin/python conformance/fuzz_glob.py
 python3 conformance/run.py
