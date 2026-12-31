@@ -8,45 +8,6 @@ pub fn model_refusal() -> deepagents.langchain.MiddlewareSpec {
     deepagents.langchain.MiddlewareSpec { name: MODEL_REFUSAL, hooks: [.WrapModelCall] }
 }
 
-fn refusal_block(text: std.json.Value) -> std.json.Value {
-    let block = std.json.object()
-    block.push("type", .Str("refusal"))
-    block.push("refusal", text)
-    block.finish()
-}
-
-fn refusal_of(message: deepagents.langchain.Message) -> Option<std.json.Value> {
-    if message.content is .List(items) {
-        for i in 0..items.len() {
-            let item = items[i]
-            if item is .Object { .. } && deepagents.py.str_or(item, "type", "") == "refusal" {
-                return .Some(item.clone())
-            }
-        }
-    }
-    let metadata = deepagents.py.field(message.rest, "response_metadata")
-    let provider = deepagents.py.str_or(metadata, "model_provider", "")
-    if provider == "anthropic" && deepagents.py.str_or(metadata, "stop_reason", "") == "refusal" {
-        let details = deepagents.py.field(metadata, "stop_details")
-        let block = std.json.object()
-        block.push("type", .Str("refusal"))
-        block.push("refusal", deepagents.py.field(details, "explanation"))
-        let category = deepagents.py.field(details, "category")
-        if deepagents.py.truthy(category) {
-            let extras = std.json.object()
-            extras.push("category", category)
-            block.push("extras", extras.finish())
-        }
-        return .Some(block.finish())
-    }
-    if provider == "openai" {
-        let kwargs = deepagents.py.field(message.rest, "additional_kwargs")
-        let refusal = deepagents.py.field(kwargs, "refusal")
-        if deepagents.py.truthy(refusal) { return .Some(refusal_block(refusal)) }
-    }
-    .None
-}
-
 /// The `ModelRefusalError` message for a refusal block, as `ModelRefusalError.from_refusal` words it.
 pub fn refusal_error(block: std.json.Value) -> str {
     let message = "Model refused to produce the requested output"
@@ -63,8 +24,14 @@ pub fn refusal_error(block: std.json.Value) -> str {
 /// Raise `ModelRefusalError` for the first response message carrying a refusal.
 pub fn check_refusal(messages: Vec<deepagents.langchain.Message>) fails { deepagents.py.Raise } {
     for message in messages {
-        if refusal_of(message) is .Some(block) {
-            fail deepagents.py.Raise.of("ModelRefusalError", refusal_error(block))
+        if refusal_from_message(message) is .Some(block) {
+            let cause = std.json.object()
+            cause.push("raw_message", message.to_value())
+            fail deepagents.py.Raise {
+                kind: "ModelRefusalError",
+                message: refusal_error(block),
+                cause: cause.finish(),
+            }
         }
     }
 }

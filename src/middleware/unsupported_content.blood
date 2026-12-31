@@ -10,50 +10,10 @@ pub fn unsupported_content() -> deepagents.langchain.MiddlewareSpec {
 
 pub const PDF_MIME_TYPE: str = "application/pdf"
 
-fn known_block_type(kind: str) -> bool {
-    match kind {
-        "non_standard" | "audio" | "video" | "tool_call_chunk" | "server_tool_call_chunk" | "tool_call"
-        | "server_tool_result" | "file" | "refusal" | "text-plain" | "server_tool_call" | "text" | "image"
-        | "invalid_tool_call" | "reasoning" => true,
-        _ => false,
-    }
-}
-
-/// The standard content blocks a message's content stands for. Standard v1 blocks pass through unchanged; anything
-/// else is a non-standard block, which no profile field rejects.
+/// The standard content blocks a message's content stands for. Standard v1 blocks pass through unchanged; provider
+/// and v0 input blocks are translated as LangChain's `BaseMessage.content_blocks` translates them.
 pub fn content_blocks(content: std.json.Value) -> Vec<std.json.Value> {
-    let out: Vec<std.json.Value> = []
-    match content {
-        .Str(text) => if !text.is_empty() {
-            let owned = text.clone()
-            let block = std.json.object()
-            block.push("type", .Str("text"))
-            block.push("text", .Str(owned))
-            out.push(block.finish())
-        },
-        .List(items) => for i in 0..items.len() {
-            let item = items[i]
-            if item is .Str(text) {
-                let owned = text.clone()
-                let block = std.json.object()
-                block.push("type", .Str("text"))
-                block.push("text", .Str(owned))
-                out.push(block.finish())
-            } else if item is .Object { .. } {
-                let kind = deepagents.py.str_or(item, "type", "")
-                let wrapped = std.json.object()
-                wrapped.push("type", .Str("non_standard"))
-                wrapped.push("value", item)
-                if !known_block_type(kind) || item.get_view("source_type").is_some() {
-                    out.push(wrapped.finish())
-                } else {
-                    out.push(item.clone())
-                }
-            }
-        },
-        _ => (),
-    }
-    out
+    normalize_content_blocks(content)
 }
 
 fn mime_text(block: std.json.Value) -> str {

@@ -99,3 +99,26 @@ test "the unsupported content hook forwards the filtered request" {
     assert response.messages.len() == 1
     assert uc_first_text(response.messages, 0).contains("audio content (audio/wav)")
 }
+
+test "provider and v0 input blocks normalize before profile checks" {
+    let off = uc_json(r#"{"profile":{"image_inputs":false,"audio_inputs":false,"pdf_inputs":false}}"#)
+    let openai = filter_messages([uc_human(uc_json(r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]"#))], off.clone())
+    assert openai.0 && uc_first_text(openai.1, 0).contains("image content (image/png)")
+    let v0 = filter_messages([uc_human(uc_json(r#"[{"type":"image","source_type":"base64","data":"AAAA","mime_type":"image/png"}]"#))], off.clone())
+    assert v0.0 && uc_first_text(v0.1, 0).contains("image content (image/png)")
+    let document = filter_messages([uc_human(uc_json(r#"[{"type":"document","source":{"type":"base64","media_type":"text/plain","data":"AAAA"}}]"#))], off.clone())
+    assert document.0 && uc_first_text(document.1, 0).contains("file content (text/plain)")
+    let anth = filter_messages([uc_human(uc_json(r#"[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]"#))], off.clone())
+    assert anth.0 && uc_first_text(anth.1, 0).contains("image content (image/png)")
+    let keep = uc_json(r#"{"profile":{"image_inputs":true,"pdf_inputs":false}}"#)
+    let mixed = filter_messages([uc_human(uc_json(r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},{"type":"file","base64":"AAAA","mime_type":"application/pdf"}]"#))], keep)
+    assert mixed.0
+    match mixed.1[0].content {
+        .List(items) => {
+            assert deepagents.py.str_or(items[0], "type", "") == "image"
+            assert deepagents.py.str_or(items[0], "base64", "") == "AAAA"
+            assert deepagents.py.str_or(items[1], "type", "") == "text"
+        },
+        _ => assert false,
+    }
+}

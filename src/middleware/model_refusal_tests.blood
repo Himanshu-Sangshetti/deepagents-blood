@@ -52,3 +52,26 @@ test "a refusal in any response message stops the call and a fallback exception 
     let .Err(e) = try model_refusal_hook(req2, |_r| .Ok(deepagents.langchain.ChatResponse { messages: [ref2.clone()] })) else { assert false; return }
     assert e.kind == "ModelRefusalError"
 }
+
+test "google metadata and openai refusal extras follow content_blocks" {
+    let google = mr_ai(mr_json(r#""""#), mr_json(r#"{"response_metadata": {"model_provider": "google_genai", "finish_reason": "FinishReason.SAFETY", "finish_message": "blocked"}}"#))
+    assert mr_error([google]) == "ModelRefusalError: Model refused to produce the requested output: blocked"
+    let feedback = mr_ai(mr_json(r#""""#), mr_json(r#"{"response_metadata": {"model_provider": "google_genai", "prompt_feedback": {"block_reason": "PROHIBITED_CONTENT"}}}"#))
+    assert mr_error([feedback]) == "ModelRefusalError: Model refused to produce the requested output"
+    let openai = mr_ai(mr_json(r#"[{"type":"refusal","refusal":"Nope","category":"cyber"}]"#), mr_json(r#"{"response_metadata": {"model_provider": "openai"}}"#))
+    assert mr_error([openai]) == "ModelRefusalError: Model refused to produce the requested output (category='cyber'): Nope"
+    let anthropic = mr_ai(mr_json(r#"[{"type":"refusal","refusal":"no","category":"cyber"}]"#), mr_json(r#"{"response_metadata": {"model_provider": "anthropic"}}"#))
+    assert mr_error([anthropic]) == "ModelRefusalError: Model refused to produce the requested output: no"
+}
+
+test "a refusal carries the refusing message for the host" {
+    let refusal = mr_ai(mr_json(r#"[{"type":"refusal","refusal":"no"}]"#), mr_json(r#"{"response_metadata": {"model_provider": "openai"}}"#))
+    match try check_refusal([refusal]) {
+        .Ok(_) => assert false,
+        .Err(e) => {
+            assert e.kind == "ModelRefusalError"
+            assert e.cause is .Object { .. }
+            assert e.cause.get_view("raw_message").is_some()
+        },
+    }
+}
