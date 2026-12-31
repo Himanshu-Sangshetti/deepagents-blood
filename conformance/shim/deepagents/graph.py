@@ -161,6 +161,7 @@ def create_deep_agent(
         "graph.create_deep_agent",
         host=wire.host,
         model=wire.host.keep(model),
+        model_facts=wire.model_facts(model),
         tools=[wire.tool(t) for t in tools or []],
         system_prompt=wire.dump(system_prompt) if isinstance(system_prompt, SystemMessage) else system_prompt,
         middleware=[wire.middleware(m) for m in middleware],

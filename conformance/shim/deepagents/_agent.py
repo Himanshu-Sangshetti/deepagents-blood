@@ -10,6 +10,7 @@ from __future__ import annotations
 import inspect
 import json
 import math
+import sys
 import types
 import typing
 from collections.abc import Callable
@@ -17,6 +18,7 @@ from dataclasses import is_dataclass
 from typing import Annotated, Any
 
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse, OmitFromSchema, PrivateStateAttr, ToolCallRequest
+from langchain_core.exceptions import ModelRefusalError
 from langchain.tools import InjectedState, InjectedStore, ToolRuntime
 from langchain_core.messages import AIMessage, BaseMessage, BaseMessageChunk, message_chunk_to_message, messages_from_dict
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool
@@ -41,6 +43,7 @@ from pydantic import BaseModel, ValidationError
 from deepagents import _blood
 
 _blood.raises(EmptyInputError)
+_blood.raises(ModelRefusalError)
 _blood.raises(GraphRecursionError)
 _blood.raises(InvalidUpdateError)
 
@@ -67,6 +70,20 @@ def _is_utf8(text: str) -> bool:
 def load_message(raw: dict[str, Any]) -> BaseMessage:
     data = {k: v for k, v in raw.items() if not (raw.get("type") == "remove" and k == "content")}
     return messages_from_dict([{"type": raw["type"], "data": data}])[0]
+
+
+def _loaded(module_name: str, attribute: str) -> type | None:
+    """The class a module already loaded, without importing it: a model instance implies its module."""
+    module = sys.modules.get(module_name)
+    found = getattr(module, attribute, None) if module is not None else None
+    return found if isinstance(found, type) else None
+
+
+def _attribute(model: Any, name: str, default: Any = None) -> Any:
+    try:
+        return getattr(model, name, default)
+    except Exception:  # noqa: BLE001  # A model property that fails says nothing.
+        return default
 
 
 class Wire:
@@ -174,6 +191,90 @@ class Wire:
             self.specs[self.host.keep(tool)["__host__"]] = spec
         return self.own_tools[spec["name"]]
 
+    def model_facts(self, model: Any) -> dict[str, Any] | None:
+        """What Blood needs to know about a host model: provider, profile and endpoint facts."""
+        if model is None:
+            return None
+        anthropic = _loaded("langchain_anthropic.chat_models", "ChatAnthropic")
+        bedrock = tuple(
+            cls
+            for cls in (
+                _loaded("langchain_aws.chat_models.bedrock", "ChatBedrock"),
+                _loaded("langchain_aws.chat_models.bedrock_converse", "ChatBedrockConverse"),
+            )
+            if cls is not None
+        )
+        fireworks = _loaded("langchain_fireworks.chat_models", "ChatFireworks")
+        openai_base = _loaded("langchain_openai.chat_models.base", "BaseChatOpenAI")
+        openai_chat = _loaded("langchain_openai.chat_models.base", "ChatOpenAI")
+        openai_azure = _loaded("langchain_openai.chat_models.azure", "AzureChatOpenAI")
+        file_models = tuple(cls for cls in (openai_chat, openai_azure) if cls is not None)
+        kwargs = _attribute(model, "model_kwargs", {})
+        if not isinstance(kwargs, dict):
+            kwargs = {}
+        profile = _attribute(model, "profile", None)
+        if not isinstance(profile, dict):
+            profile = {}
+        extra_body = kwargs.get("extra_body", _attribute(model, "extra_body", None))
+        if not isinstance(extra_body, dict):
+            extra_body = None
+        urls = []
+        for attribute in ("root_client", "root_async_client"):
+            client = _attribute(model, attribute, None)
+            if client is not None:
+                try:
+                    urls.append(str(client.base_url))
+                except Exception:  # noqa: BLE001
+                    pass
+        responses = _attribute(model, "use_responses_api", None)
+        return {
+            "is_anthropic": bool(anthropic is not None and isinstance(model, anthropic)),
+            "is_bedrock": bool(bedrock and isinstance(model, bedrock)),
+            "is_fireworks": bool(fireworks is not None and isinstance(model, fireworks)),
+            "is_openai": bool(openai_base is not None and isinstance(model, openai_base)),
+            "is_chat_openai": bool(openai_chat is not None and isinstance(model, openai_chat)),
+            "openai_file_model": bool(file_models and isinstance(model, file_models)),
+            "use_responses_api": responses if isinstance(responses, bool) else None,
+            "use_responses_bool": bool(responses),
+            "profile": self.encode(profile),
+            "model_name": value if isinstance(value := _attribute(model, "model_name", None), str) else None,
+            "model_kwargs_model": value if isinstance(value := kwargs.get("model"), str) else None,
+            "model_kwargs_has_prompt_cache_key": "prompt_cache_key" in kwargs,
+            "model_kwargs_has_extra_body": "extra_body" in kwargs,
+            "model_kwargs_extra_body": self.encode(kwargs.get("extra_body")) if isinstance(kwargs.get("extra_body"), dict) else None,
+            "extra_body": self.encode(_attribute(model, "extra_body", None)) if isinstance(_attribute(model, "extra_body", None), dict) else None,
+            "root_urls": urls,
+            "base_model_id": value if isinstance(value := _attribute(model, "base_model_id", None), str) else None,
+            "model_id": value if isinstance(value := _attribute(model, "model_id", None), str) else None,
+            "model": value if isinstance(value := _attribute(model, "model", None), str) else None,
+        }
+
+    def request_value(self, request: Any) -> dict[str, Any]:
+        return {
+            "model": self.encode(request.model),
+            "model_facts": self.model_facts(request.model),
+            "system": self.dump(request.system_message) if request.system_message is not None else None,
+            "messages": [self.dump(m) for m in request.messages],
+            "tools": [self.tool(t) for t in request.tools],
+            "tool_choice": self.encode(request.tool_choice),
+            "settings": self.encode(request.model_settings) if request.model_settings else None,
+        }
+
+    def _tool_from_spec(self, raw: dict[str, Any]) -> Any:
+        """The host tool a Blood ToolSpec names, with any extras Blood changed."""
+        if raw.get("tag") is None:
+            return self.load_tool(raw)
+        tool = self.decode(raw["tag"])
+        extras = raw.get("extras")
+        if isinstance(tool, BaseTool) and extras is not None:
+            decoded = self.decode(extras)
+            if decoded != (tool.extras or {}):
+                tool = tool.model_copy(update={"extras": decoded})
+        return tool
+
+    def tools_from_specs(self, raw: list[dict[str, Any]] | None) -> list[Any]:
+        return [self._tool_from_spec(t) for t in raw or []]
+
     def tool(self, tool: Any) -> dict[str, Any]:
         if isinstance(tool, dict):
             return {"name": str(tool.get("name") or tool.get("type") or ""), "hosted": True, "tag": self.host.keep(tool)}
@@ -186,6 +287,7 @@ class Wire:
                 "description": tool.description or "",
                 "return_direct": bool(getattr(tool, "return_direct", False)),
                 "params": _hidden_params(tool),
+                "extras": self.field(getattr(tool, "extras", None)),
                 "tag": tag,
             }
         return self.specs[tag["__host__"]]
@@ -306,6 +408,11 @@ def _hidden_params(tool: BaseTool) -> list[dict[str, Any]]:
     return out
 
 
+def model_facts(model: Any) -> dict[str, Any] | None:
+    """The facts Blood reads about a host model, without importing its provider package."""
+    return Wire(_blood.Host()).model_facts(model)
+
+
 class Session:
     """What the operations Blood calls back into share during one run."""
 
@@ -348,7 +455,7 @@ class Session:
         if params.get("system"):
             messages = [self.wire.load(params["system"]), *messages]
         settings = self.wire.decode(params.get("settings") or {})
-        tools = [self.wire.load_tool(t) for t in params.get("tools") or []]
+        tools = self.wire.tools_from_specs(params.get("tools"))
         if params.get("bind") == "tools":
             model = model.bind_tools(tools, tool_choice=self.wire.decode(params.get("tool_choice")), **settings)
         elif params.get("bind") == "settings":
@@ -454,7 +561,7 @@ class Session:
             model=self.wire.decode(raw["model"]),
             messages=self.wire.messages(raw["messages"]),
             system_message=self.wire.load(raw["system"]) if raw.get("system") else None,
-            tools=[self.wire.load_tool(t) for t in raw.get("tools") or []],
+            tools=self.wire.tools_from_specs(raw.get("tools")),
             tool_choice=self.wire.decode(raw.get("tool_choice")),
             model_settings=self.wire.decode(raw.get("settings") or {}),
             state=state,
@@ -469,14 +576,7 @@ class Session:
         return {"state": {str(k): self.wire.write(k, v) for k, v in state.items()}}
 
     def model_request_value(self, request: ModelRequest) -> dict[str, Any]:
-        return {
-            "model": self.wire.encode(request.model),
-            "system": self.wire.dump(request.system_message) if request.system_message is not None else None,
-            "messages": [self.wire.dump(m) for m in request.messages],
-            "tools": [self.wire.tool(t) for t in request.tools],
-            "tool_choice": self.wire.encode(request.tool_choice),
-            "settings": self.wire.encode(request.model_settings) if request.model_settings else None,
-        }
+        return self.wire.request_value(request)
 
     def model_response(self, raw: dict[str, Any]) -> ModelResponse:
         return ModelResponse(result=self.wire.messages(raw.get("result")))
