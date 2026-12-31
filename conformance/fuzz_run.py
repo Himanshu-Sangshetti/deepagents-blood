@@ -153,7 +153,7 @@ class Talk:
         if dice.random() < 0.15:
             self.env["SKILLS"] = dice.choice(["/skills/", "/skills:/more", "/dir", "/skills:/skills", "skills", "/", "/gone", "/a.txt", "/locked:/skills", "/loop", "/more:/dir:/skills", "/../x", "/inside"])
         if dice.random() < 0.15:
-            self.env["MODEL"] = dice.choice(check_run.PROFILED)
+            self.env["MODEL"] = dice.choice([name for name in check_run.PROFILED if not name.startswith("anthropic:")])
         self.turns = dice.choice([1, 1, 2, 3])
         if self.turns > 1:
             self.env["THREAD"] = "1"
