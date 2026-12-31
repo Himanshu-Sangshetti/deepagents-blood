@@ -1,0 +1,8 @@
+/// `deepagents_code.mcp_providers.github` over RPC.
+namespace deepagents_code.mcp_providers
+
+pub fn github_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_code.mcp_providers.github:$name"),
+    }
+}

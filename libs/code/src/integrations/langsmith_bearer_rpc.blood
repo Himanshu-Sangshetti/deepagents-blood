@@ -1,0 +1,8 @@
+/// `deepagents_code.integrations.langsmith_bearer` over RPC.
+namespace deepagents_code.integrations
+
+pub fn langsmith_bearer_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_code.integrations.langsmith_bearer:$name"),
+    }
+}

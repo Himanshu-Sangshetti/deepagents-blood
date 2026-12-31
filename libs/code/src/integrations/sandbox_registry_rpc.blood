@@ -1,0 +1,8 @@
+/// `deepagents_code.integrations.sandbox_registry` over RPC.
+namespace deepagents_code.integrations
+
+pub fn sandbox_registry_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_code.integrations.sandbox_registry:$name"),
+    }
+}
