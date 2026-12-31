@@ -239,7 +239,7 @@ pub fn Disk.read(d: Disk, key: str, offset: i64, limit: i64) -> ReadResult needs
 
 fn put(path: str, bytes: [u8]) needs { std.sys.Fs } fails { deepagents.py.Raise } {
     let done: Result<(), std.sys.IoError> = try {
-        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        deepagents.py.make_parents(std.path.parent(path) ?? "/")?
         write_nofollow(path, bytes)?
     }
     if done is .Err(e) { fail deepagents.py.Raise.from_io(e) }

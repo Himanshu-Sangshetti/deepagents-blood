@@ -92,6 +92,16 @@ pub fn stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoEr
     }
 }
 
+/// `Path.mkdir(parents=True, exist_ok=True)`. Blood says "File exists" also where a parent is a file, and Python then
+/// says "Not a directory".
+pub fn make_parents(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let made: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(dir)
+    let .Err(e) = made else { return }
+    let seen: Result<std.sys.Stat, std.sys.IoError> = try stat(dir)
+    if seen is .Err(why) && why.kind == .NotDir { fail why }
+    fail e
+}
+
 /// Whether an error means that nothing is there, for the `Path` methods that answer `False` instead of raising.
 fn is_absent(e: std.sys.IoError) -> bool { e.kind == .NotFound || e.kind == .NotDir || is_symlink_loop(e) }
 

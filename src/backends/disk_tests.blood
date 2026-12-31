@@ -115,6 +115,17 @@ test "a link that leaves the root is refused and never followed" {
     }
 }
 
+test "a file cannot be written below another file" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            create("$dir/a", "x", 0o644)?
+            let d = test_disk(dir, .None)
+            assert d.write("/a/b", "y")? is .Err(e) && e == "Error writing file '/a/b': [Errno 17] File exists: '$dir/a'"
+            assert d.write("/a/b/c", "y")? is .Err(e) && e == "Error writing file '/a/b/c': [Errno 20] Not a directory: '$dir/a/b'"
+        })?
+    }
+}
+
 fn context_lines(r: GrepResult) -> Vec<str> {
     let out: Vec<str> = []
     for m in r.matches ?? [] {
