@@ -370,6 +370,8 @@ class _Connection:
             if number in self.lanes:
                 self.lanes[number].inbox.put(reply)
             else:
+                # A request that stays open, such as a Context Hub session, would otherwise keep a lane for every call.
+                self.lanes = {n: lane for n, lane in self.lanes.items() if lane.thread.is_alive()}
                 self.lanes[number] = _Lane(self, number, reply)
                 self.lanes[number].thread.start()
 
