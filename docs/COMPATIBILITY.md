@@ -174,7 +174,7 @@ These modules lack upstream's `__all__`, so `from deepagents.backends.local_shel
 - Values that only Python can hold (an arbitrary object in state that is not JSON-like or a LangChain message) are
   refused where upstream's in-process checkpointer would keep them.
 - `OPENAI_PROXY`, `ANTHROPIC_PROXY` and `HTTP_PROXY` are refused or ignored; there is no proxy support.
-- An MCP server over anything but stdio transport raises `NotPortedError`.
+- An MCP server over `sse` or `websocket` raises `NotPortedError`. `stdio` and streamable HTTP work (see "MCP" in `docs/COMPONENTS.md`).
 - A `system_prompt` template with a conversion or format spec raises `NotPortedError`.
 - `RubricMiddleware` with `model` given as a name raises `NotPortedError`; a model object works.
 - Model names are sent to an OpenAI-compatible server as they are; only the `anthropic:` and `nvidia:` prefixes select
