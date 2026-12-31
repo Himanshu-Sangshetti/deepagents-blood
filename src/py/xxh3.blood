@@ -1,0 +1,129 @@
+/// `xxhash.xxh3_128_hexdigest`, which LangGraph names tasks and interrupts with. Only for data longer than 16 bytes: a
+/// checkpoint namespace always is, and shorter data takes other branches of the algorithm.
+namespace deepagents.py
+
+const P32_1: u64 = 0x9E3779B1
+const P32_2: u64 = 0x85EBCA77
+const P32_3: u64 = 0xC2B2AE3D
+const P64_1: u64 = 0x9E3779B185EBCA87
+const P64_2: u64 = 0xC2B2AE3D27D4EB4F
+const P64_3: u64 = 0x165667B19E3779F9
+const P64_4: u64 = 0x85EBCA77C2B2AE63
+const P64_5: u64 = 0x27D4EB2F165667C5
+
+const SECRET: str = "b8fe6c3923a44bbe7c01812cf721ad1cded46de9839097db7240a4a4b7b3671fcb79e64eccc0e578825ad07dccff7221b8084674f743248ee03590e6813a264c3c2852bb91c300cb88d0658b1b532ea371644897a20df94e3819ef46a9deacd8a8fa763fe39c343ff9dcbbc7c70b4f1d8a51e04bcdb45931c89f7ec9d9787364eac5ac8334d3ebc3c581a0fffa1363eb170ddd51b7f0da49d316552629d4689e2b16be587d47a1fc8ff8b8d17ad031ce45cb3a8f95160428afd7fbcabb4b407e"
+
+/// The low and high halves of the state.
+@derive(Copy)
+struct Pair { low: u64, high: u64 }
+
+fn fold(a: u64, b: u64) -> u64 { a.wrapping_mul(b) ^ std.u64.mul_hi(a, b) }
+
+@overflow(wrap)
+fn stir(h: u64) -> u64 {
+    let x = (h ^ (h >> 37)) * 0x165667919E3779F9
+    x ^ (x >> 32)
+}
+
+fn at(b: [u8], i: u64) -> u64 { std.bytes.load_u64_le(b, i) }
+
+fn mix16(data: [u8], i: u64, secret: [u8], s: u64) -> u64 {
+    fold(at(data, i) ^ at(secret, s), at(data, i + 8) ^ at(secret, s + 8))
+}
+
+@overflow(wrap)
+fn mix32(p: Pair, data: [u8], a: u64, b: u64, secret: [u8], s: u64) -> Pair {
+    Pair {
+        low: (p.low + mix16(data, a, secret, s)) ^ (at(data, b) + at(data, b + 8)),
+        high: (p.high + mix16(data, b, secret, s + 16)) ^ (at(data, a) + at(data, a + 8)),
+    }
+}
+
+@overflow(wrap)
+fn finish_short(p: Pair, n: u64) -> Pair {
+    Pair { low: stir(p.low + p.high), high: 0 - stir(p.low * P64_1 + p.high * P64_4 + n * P64_2) }
+}
+
+@overflow(wrap)
+fn merge_lanes(acc: Vec<u64>, secret: [u8], s: u64, start: u64) -> u64 {
+    let sum = start
+    for i in 0u64..4 { sum = sum + fold(acc[2 * i] ^ at(secret, s + 16 * i), acc[2 * i + 1] ^ at(secret, s + 16 * i + 8)) }
+    stir(sum)
+}
+
+@overflow(wrap)
+fn stripe(mut acc: Vec<u64>, data: [u8], from: u64, secret: [u8], s: u64) {
+    for i in 0u64..8 {
+        let word = at(data, from + 8 * i)
+        let key = word ^ at(secret, s + 8 * i)
+        acc[i ^ 1] = acc[i ^ 1] + word
+        acc[i] = acc[i] + (key & 0xFFFFFFFF) * (key >> 32)
+    }
+}
+
+@overflow(wrap)
+fn long_hash(data: [u8], secret: [u8]) -> Pair {
+    let n = data.len()
+    let acc: Vec<u64> = [P32_3, P64_1, P64_2, P64_3, P64_4, P32_2, P64_5, P32_1]
+    let stripes = (n - 1) / 64
+    for i in 0u64..stripes {
+        stripe(mut acc, data, 64 * i, secret, 8 * (i % 16))
+        if i % 16 == 15 {
+            for k in 0u64..8 { acc[k] = (acc[k] ^ (acc[k] >> 47) ^ at(secret, 128 + 8 * k)) * P32_1 }
+        }
+    }
+    stripe(mut acc, data, n - 64, secret, 121)
+    Pair { low: merge_lanes(acc, secret, 11, n * P64_1), high: merge_lanes(acc, secret, 117, ~(n * P64_2)) }
+}
+
+@overflow(wrap)
+pub fn xxh3_128_hex(text: str) -> str requires text.len() > 16 {
+    let data = std.bytes.of_str(text)
+    let digits = std.bytes.of_str(SECRET)
+    let secret: Vec<u8> = []
+    for i in 0u64..192 { secret.push((std.enc.hex_nibble(digits[2 * i]) ?? 0) * 16 + (std.enc.hex_nibble(digits[2 * i + 1]) ?? 0)) }
+    let n = data.len()
+    let p = Pair { low: n * P64_1, high: 0 }
+    let h = if n > 240 {
+        long_hash(data, secret)
+    } else if n > 128 {
+        for i in 0u64..4 { p = mix32(p, data, 32 * i, 32 * i + 16, secret, 32 * i) }
+        p = Pair { low: stir(p.low), high: stir(p.high) }
+        for i in 5u64..n / 32 + 1 { p = mix32(p, data, 32 * i - 32, 32 * i - 16, secret, 32 * i - 157) }
+        finish_short(mix32(p, data, n - 16, n - 32, secret, 103), n)
+    } else {
+        let i = (n - 1) / 32
+        while i > 0 {
+            p = mix32(p, data, 16 * i, n - 16 * i - 16, secret, 32 * i)
+            i -= 1
+        }
+        finish_short(mix32(p, data, 0, n - 16, secret, 0), n)
+    }
+    let out: Vec<u8> = []
+    for half in [h.high, h.low] { for i in 0u64..8 { out.push(((half >> (56 - 8 * i)) & 0xFF).to_u8()) } }
+    std.enc.hex_str(out)
+}
+
+test "digests are those of Python's xxhash" {
+    let text = std.text.repeat("tools:0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9|", 40)
+    let wanted: Vec<(u64, str)> = [
+        (17, "ebfaee79dd583a15f4057adfb21ba6eb"),
+        (32, "0aca04888734514571ed8621b83a2562"),
+        (33, "0275b01a03d963db10d64ccdf599b5f5"),
+        (42, "a9d5754127ccc86f471fbb323fda1987"),
+        (65, "bfbbd1aedcb057f37e238faa159fa1e1"),
+        (97, "714f1a7af877e19134cb1f294098b208"),
+        (128, "1b79f7671f8e5da125fcb025f49ba76f"),
+        (129, "e6b0ac258755ad87d801929dcfb3d533"),
+        (160, "2159d75aa7be35429b9a3d953fbd56e6"),
+        (161, "6878b1b5f4724690d0ec87f089e861ee"),
+        (192, "6e78bd832551acfc4a1fc92d6e6ea297"),
+        (240, "039045a9b742e6f4e9b3af26d4c9566f"),
+        (241, "8b340bdd311b26866dd9b4957615dbfe"),
+        (256, "65734c2841097549c5421af75af78825"),
+        (1024, "d8b125acf717f032d9ca6de2e6ea675d"),
+        (1025, "50fe97409d96e0bd61d55cc5e082edad"),
+        (1500, "5b621b71cf9ea5912bc404d43765d25d"),
+    ]
+    for (n, digest) in wanted { assert xxh3_128_hex(cut(text, 0, n)) == digest }
+}
