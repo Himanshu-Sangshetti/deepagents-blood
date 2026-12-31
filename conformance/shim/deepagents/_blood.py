@@ -20,10 +20,12 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
+
+_E = TypeVar("_E", bound="type[BaseException]")
 
 BINARY = Path(os.environ.get("DEEPAGENTS_BLOOD", Path(__file__).parents[3] / "deepagents"))
 
@@ -45,7 +47,7 @@ def calls() -> int:
     return _calls
 
 
-def raises[E: type[BaseException]](cls: E) -> E:
+def raises(cls: _E) -> _E:
     """Let Blood raise `cls` by name."""
     _exceptions[cls.__name__] = cls
     return cls
