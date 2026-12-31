@@ -157,3 +157,11 @@ test "the table's patterns search as Python's re does, and unread syntax is refu
     assert regex_search("(a*)*c", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaab") == .Some(false)
     assert regex_search("a(?=b)", "ab") == .None && regex_search("\\w", "a") == .None && regex_search("a*?", "a") == .None
 }
+
+test "a search too costly to finish is refused, and digits are Unicode's" {
+    let name = "aaaaaaaaaaaaaaaaaaaab"
+    assert regex_search("^(((a?){99}){99}){99}c", name) == .None && regex_search("^((a?){999}){99}c", name) == .None
+    assert regex_search("(a|b){99}b", name) == .Some(false)
+    assert regex_search(r#"^x-\d{4}$$"#, "x-\u{662}\u{660}\u{662}\u{666}") == .Some(true)
+    assert regex_search(r#"\d"#, "\u{b2}\u{2160}") == .Some(false)
+}

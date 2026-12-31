@@ -18,6 +18,33 @@ struct RegexSource { chars: Vec<u32>, at: u64 }
 
 const UNBOUNDED: u64 = 1000000
 
+/// Steps one search may take before it is refused. Nested repeats multiply, so without a cap a short pattern can run
+/// for hours.
+const MAX_STEPS: u64 = 1000000
+
+const MAX_PATTERN: u64 = 4096
+
+/// The zero of each run of ten decimal digits (category Nd) in Unicode 15, which Python 3.12's `\d` matches.
+const DECIMAL_ZEROS: [u32; 68] = [
+    48, 1632, 1776, 1984, 2406, 2534, 2662, 2790, 2918, 3046, 3174, 3302,
+    3430, 3558, 3664, 3792, 3872, 4160, 4240, 6112, 6160, 6470, 6608, 6784,
+    6800, 6992, 7088, 7232, 7248, 42528, 43216, 43264, 43472, 43504, 43600, 44016,
+    65296, 66720, 68912, 69734, 69872, 69942, 70096, 70384, 70736, 70864, 71248, 71360,
+    71472, 71904, 72016, 72784, 73040, 73120, 73552, 92768, 92864, 93008, 120782, 120792,
+    120802, 120812, 120822, 123200, 123632, 124144, 125264, 130032,
+]
+
+fn is_decimal(c: u32) -> bool {
+    for i in 0..DECIMAL_ZEROS.len() {
+        if c >= DECIMAL_ZEROS[i] && c - DECIMAL_ZEROS[i] < 10 { return true }
+    }
+    false
+}
+
+struct RegexBudget { left: u64 }
+
+fn spend(mut budget: RegexBudget, cost: u64) { budget.left = if cost >= budget.left { 0 } else { budget.left - cost } }
+
 fn peek(s: RegexSource) -> u32 { if s.at < s.chars.len() { s.chars[s.at] } else { 0 } }
 
 fn take(mut s: RegexSource) -> u32 {
@@ -121,12 +148,13 @@ fn parse_set(mut s: RegexSource) -> Option<RegexAtom> {
 }
 
 /// Where a match of `alternatives` starting at `pos` can end.
-fn ends_of(alternatives: Vec<Vec<RegexPiece>>, text: Vec<u32>, pos: u64) -> Vec<u64> {
+fn ends_of(alternatives: Vec<Vec<RegexPiece>>, text: Vec<u32>, pos: u64, mut budget: RegexBudget) -> Vec<u64> {
     let ends: Vec<u64> = []
+    spend(mut budget, alternatives.len())
     for i in 0..alternatives.len() {
         let current: Vec<u64> = [pos]
         for j in 0..alternatives[i].len() {
-            current = repeat_ends(alternatives[i][j], text, current)
+            current = repeat_ends(alternatives[i][j], text, current, mut budget)
             if current.len() == 0 { break }
         }
         for e in current { if !ends.contains(e) { ends.push(e) } }
@@ -134,16 +162,17 @@ fn ends_of(alternatives: Vec<Vec<RegexPiece>>, text: Vec<u32>, pos: u64) -> Vec<
     ends
 }
 
-fn repeat_ends(piece: RegexPiece, text: Vec<u32>, starts: Vec<u64>) -> Vec<u64> {
+fn repeat_ends(piece: RegexPiece, text: Vec<u32>, starts: Vec<u64>, mut budget: RegexBudget) -> Vec<u64> {
     let out: Vec<u64> = []
     let current = starts.clone()
     let count: u64 = 0
-    while current.len() > 0 {
+    while current.len() > 0 && budget.left > 0 {
+        spend(mut budget, 1 + current.len() * (1 + out.len()))
         if count >= piece.min { for p in current { if !out.contains(p) { out.push(p) } } }
         if count >= piece.max { break }
         let next: Vec<u64> = []
         for p in current {
-            for e in atom_ends(piece.atom, text, p) {
+            for e in atom_ends(piece.atom, text, p, mut budget) {
                 // A repeat that consumed nothing cannot lead anywhere new.
                 if !next.contains(e) && !(count >= piece.min && out.contains(e)) { next.push(e) }
             }
@@ -154,8 +183,10 @@ fn repeat_ends(piece: RegexPiece, text: Vec<u32>, starts: Vec<u64>) -> Vec<u64> 
     out
 }
 
-fn atom_ends(atom: RegexAtom, text: Vec<u32>, pos: u64) -> Vec<u64> {
+fn atom_ends(atom: RegexAtom, text: Vec<u32>, pos: u64, mut budget: RegexBudget) -> Vec<u64> {
     let ends: Vec<u64> = []
+    if budget.left == 0 { return ends }
+    spend(mut budget, 1)
     let more = pos < text.len()
     let c: u32 = if more { text[pos] } else { 0 }
     match atom {
@@ -163,13 +194,14 @@ fn atom_ends(atom: RegexAtom, text: Vec<u32>, pos: u64) -> Vec<u64> {
         .End => if pos == text.len() || (pos + 1 == text.len() && c == 10) { ends.push(pos) },
         .Char(want) => if more && c == want { ends.push(pos + 1) },
         .AnyChar => if more && c != 10 { ends.push(pos + 1) },
-        .Digit => if more && c >= 48 && c <= 57 { ends.push(pos + 1) },
+        .Digit => if more && is_decimal(c) { ends.push(pos + 1) },
         .Set { ranges, negated } => {
             let found = false
+            spend(mut budget, ranges.len())
             for r in ranges { if c >= r.0 && c <= r.1 { found = true } }
             if more && found != negated { ends.push(pos + 1) }
         },
-        .Group(inner) => return ends_of(inner, text, pos),
+        .Group(inner) => return ends_of(inner, text, pos, mut budget),
     }
     ends
 }
@@ -183,14 +215,18 @@ fn code_points(s: str) -> Vec<u32> {
     out
 }
 
-/// Whether `pattern` matches anywhere in `text`, or `None` for a pattern this does not read.
+/// Whether `pattern` matches anywhere in `text`, or `None` for a pattern this does not read or cannot afford.
 pub fn regex_search(pattern: str, text: str) -> Option<bool> {
+    if pattern.len() > MAX_PATTERN { return .None }
     let source = RegexSource { chars: code_points(pattern), at: 0 }
     let alternatives = parse_alternatives(mut source, 0)?
     if source.at < source.chars.len() { return .None }
     let chars = code_points(text)
+    let budget = RegexBudget { left: MAX_STEPS }
     for at in 0..(chars.len() + 1) {
-        if ends_of(alternatives, chars, at).len() > 0 { return .Some(true) }
+        if ends_of(alternatives, chars, at, mut budget).len() > 0 { return .Some(true) }
+        spend(mut budget, 1)
+        if budget.left == 0 { return .None }
     }
     .Some(false)
 }

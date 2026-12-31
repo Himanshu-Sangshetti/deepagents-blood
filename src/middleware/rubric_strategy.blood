@@ -46,6 +46,9 @@ pub fn strategy_from_exception(nodes: std.json.Value) -> Option<str> {
     .None
 }
 
+/// `str.lower()` as far as the table and the `gemini` check can tell: only `İ` lowercases to two characters.
+fn python_lower(s: str) -> str { std.text.lower(s.replace("\u{130}", "i\u{307}")) }
+
 /// From the model, as LangChain picks: its profile, else LangChain's table of models with structured output.
 /// `patterns` is null when the table could not be read.
 pub fn strategy_from_model(facts: std.json.Value, patterns: std.json.Value)
@@ -55,7 +58,7 @@ pub fn strategy_from_model(facts: std.json.Value, patterns: std.json.Value)
     let attrs = deepagents.py.field(facts, "attrs")
     for i in 0..attrs.len() {
         if attrs.at_view(i) is .Some(a) && a.as_str() is .Some(s) && !s.is_empty() {
-            identifier = .Some(std.text.ascii_lower_str(s))
+            identifier = .Some(python_lower(s))
             break
         }
     }

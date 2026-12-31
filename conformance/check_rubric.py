@@ -170,6 +170,13 @@ def diagnostics(r: Any) -> list[Any]:
             for suffix in ["", "-mini", ".1", ":0", "/x", "-20260101", "-2026-01-01", "-20260101-v1:0", "-v2", "x", "\n"]:
                 table._resolved_model = SimpleNamespace(model_name=prefix + base + suffix, profile=None)
                 seen.append(table._grader_trace_metadata()["rubric_grader_effective_strategy"])
+    unicode_names = ["GRO\u212a-4", "gpt-5.2-\u0662\u0660\u0662\u0666-\u0660\u0661-\u0660\u0661", "GEM\u0130N\u0130-2.5-pro", "gem\u0130ni-3"]
+    unicode_names += ["GPT-4\u039f", "claude-haiku-4-5-\uff12\uff10\uff12\uff16\uff10\uff11\uff10\uff11", "gpt-5.2-\u00b2026-01-01"]
+    for name in unicode_names:
+        for profile, tools in [(None, []), ({"structured_output": True}, ["tool"])]:
+            mw = r.RubricMiddleware(model="p:m", tools=tools)
+            mw._resolved_model = SimpleNamespace(model_name=name, profile=profile)
+            seen.append(mw._grader_trace_metadata()["rubric_grader_effective_strategy"])
     wrapped = RuntimeError("outer")
     wrapped.__cause__ = StructuredOutputValidationError("GraderResponse", ValueError("v"), AIMessage("{}"))
     context = RuntimeError("outer")
