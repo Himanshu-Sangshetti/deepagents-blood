@@ -78,6 +78,20 @@ fn schema_title(tool: str, c: FsConfig) -> str {
     }
 }
 
+/// What a tool call would be told about one argument, in words even when there is nothing wrong with it.
+fn argument_checked(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    for a in tool_args(p.text("tool"), p.flag("ignore_case"), p.flag("video")) {
+        if a.name != p.text("argument") { continue }
+        let o = std.json.object()
+        match a.read(p.raw("value")) {
+            .Ok(_) => o.push("error", .Null),
+            .Err(message) => o.push("error", deepagents.py.text(message)),
+        }
+        return o.finish()
+    }
+    fail deepagents.py.Raise.not_ported("a tool argument ${p.text("argument")}")
+}
+
 fn args_value(args: Vec<ToolArg>) -> std.json.Value {
     let out: Vec<std.json.Value> = []
     for a in args {
@@ -195,6 +209,7 @@ fn fs_text_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { std
         "legacy_template" => legacy_template(p.text("name")),
         "deprecated_permissions" => deprecated_permissions(),
         "configure" => configured(p)?,
+        "check_argument" => argument_checked(p)?,
         "schema" => args_value(tool_args(p.text("tool"), p.flag("ignore_case"), p.flag("video"))),
         "supports_execution" => .Bool(BackendTraits.from_value(p.raw("backend")).can_execute()),
         "route_prompt" => deepagents.py.text(route_prompt(BackendTraits.from_value(p.raw("backend")))),

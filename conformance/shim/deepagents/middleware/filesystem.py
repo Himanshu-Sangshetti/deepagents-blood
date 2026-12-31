@@ -26,7 +26,8 @@ from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.channels.delta import DeltaChannel
 from langgraph.channels.untracked_value import UntrackedValue
 from langgraph.types import Command
-from pydantic import BaseModel, Field, create_model
+from pydantic import AfterValidator, BaseModel, Field, create_model
+from pydantic_core import PydanticKnownError
 
 from deepagents import _blood, _stubs
 from deepagents._api.deprecation import warn_deprecated
@@ -189,16 +190,29 @@ class _FilesystemBlobPayloadState(FilesystemState, _BlobPayloadState):
 _KINDS = {"string": str, "integer": int, "boolean": bool, "output_mode": Literal["files_with_matches", "content", "count"]}
 
 
-def _schema(title: str, args: list[dict[str, Any]]) -> type[BaseModel]:
+def _positive(tool: str, name: str) -> AfterValidator:
+    """Blood's check of one argument, raised as pydantic raises its own."""
+
+    def check(value: int) -> int:
+        if _call("check_argument", tool=tool, ignore_case=True, argument=name, value=value)["error"] is not None:
+            raise PydanticKnownError("greater_than", {"gt": 0})
+        return value
+
+    return AfterValidator(check)
+
+
+def _schema(title: str, tool: str, args: list[dict[str, Any]]) -> type[BaseModel]:
     fields: dict[str, Any] = {}
     for arg in args:
-        kind = _KINDS[arg["kind"]] | None if arg["nullable"] else _KINDS[arg["kind"]]
-        limits = {"gt": 0} if arg["positive"] else {}
-        fields[arg["name"]] = (kind, Field(default=arg.get("default", ...), description=arg["help"], **limits))
+        kind = _KINDS[arg["kind"]]
+        if arg["positive"]:
+            kind = Annotated[kind, Field(json_schema_extra={"exclusiveMinimum": 0}), _positive(tool, arg["name"])]
+        kind = kind | None if arg["nullable"] else kind
+        fields[arg["name"]] = (kind, Field(default=arg.get("default", ...), description=arg["help"]))
     return create_model(title, **fields)
 
 
-GrepSchema = _schema("GrepSchema", _call("schema", tool="grep", ignore_case=True))
+GrepSchema = _schema("GrepSchema", "grep", _call("schema", tool="grep", ignore_case=True))
 
 
 def _read_header(fields):
@@ -326,7 +340,7 @@ class FilesystemMiddleware(AgentMiddleware):
             func=run,
             coroutine=arun,
             infer_schema=False,
-            args_schema=_schema(tool["title"], tool["args"]),
+            args_schema=_schema(tool["title"], tool["name"], tool["args"]),
         )
 
     # Around the model
