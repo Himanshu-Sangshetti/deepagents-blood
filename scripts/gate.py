@@ -141,6 +141,7 @@ STEPS = [
     check("check_summarization"),
     check("check_skills"),
     pytest("test_kept_messages", "test_kept_messages"),
+    pytest("test_saved_threads", "test_saved_threads"),
     check("check_rpc"),
     check("check_store"),
     check("check_hosted"),

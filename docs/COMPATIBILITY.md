@@ -45,7 +45,9 @@ of a `StateGraph` works, including interrupts inside it answered through the par
 Threads saved by either package are read by the other: checkpoint ids are UUIDs of version 6 (so they sort by time, as
 LangGraph's do), task ids are LangGraph's xxh3 ids, channel versions are whatever the client's checkpointer counts in
 (integers or text), and what is stored is LangGraph's own checkpoint shape, so `SqliteSaver` and `PostgresSaver` files
-written by either package load in the other.
+written by either package load in the other. A thread main wrote before this is continued too: a task it recorded under
+Blood's older id keeps that id, and its text channel versions are counted in the saver's own numbers where the saver
+refuses text.
 
 ## Known ways a swap can break, worst first
 
@@ -153,6 +155,8 @@ Blood's signatures match upstream's parameter names, order, kinds and defaults, 
 
 - `MemoryMiddleware.before_agent(self, state, runtime, config)` and its async form: Blood gives `runtime` and `config`
   defaults. Calling it with all arguments as upstream does works; code that inspects the signature sees the difference.
+- `GraderResponse.model_json_schema` is pydantic's inherited method in Blood and an override with named parameters in
+  upstream. Calls work the same. It is also on `deepagents.middleware`.
 
 These modules lack upstream's `__all__`, so `from deepagents.backends.local_shell import *` exports more than upstream:
 

@@ -105,6 +105,11 @@
   "detail": "missing, or a stub that raises NotPortedError"
  },
  {
+  "where": "deepagents.middleware.GraderResponse.model_json_schema",
+  "what": "signature",
+  "detail": "upstream (by_alias=..., ref_template=..., schema_generator=..., mode=..., *, union_format=...)\n          Blood    (*args, **kwargs)"
+ },
+ {
   "where": "deepagents.middleware.MemoryMiddleware.abefore_agent",
   "what": "signature",
   "detail": "upstream (self, state, runtime, config)\n          Blood    (self, state, runtime=..., config=...)"
@@ -248,6 +253,11 @@
   "where": "deepagents.middleware.patch_tool_calls.REMOVE_ALL_MESSAGES",
   "what": "name",
   "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.rubric.GraderResponse.model_json_schema",
+  "what": "signature",
+  "detail": "upstream (by_alias=..., ref_template=..., schema_generator=..., mode=..., *, union_format=...)\n          Blood    (*args, **kwargs)"
  },
  {
   "where": "deepagents.middleware.subagents.SUMMARIZATION_EVENT_KEY",

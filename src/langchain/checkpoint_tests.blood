@@ -163,6 +163,21 @@ test "tasks have the ids LangGraph gives them" {
     assert task_id(place, "", "__start__", 0) == "36df2ebb-df17-f651-3a0b-d8f85eb714b2"
 }
 
+test "a task main recorded keeps its old id and its answer" {
+    let place = Place { id: "1f0e6f0a-1b2c-6d3e-8f40-a1b2c3d4e5f6", step: 3, salt: "" }
+    let old = main_task_id(place, "", "tools", 0)
+    assert old != task_id(place, "", "tools", 0)
+    let run = Run { thread: .Some(Thread { id: "t" }) }
+    let tasks = plan("tools", 1, place, run.clone(), [TaskRecord { id: old.clone(), resume: [deepagents.py.text("yes")] }], Answers {}, true)
+    assert tasks[0].id == old
+    assert tasks[0].ns == "tools:$old"
+    assert tasks[0].resume.len() == 1
+    // LangGraph's id is used again wherever no record speaks for the old one.
+    let fresh = plan("tools", 1, place, run.clone(), [TaskRecord { id: task_id(place, "", "tools", 0) }], Answers {}, true)
+    assert fresh[0].id == task_id(place, "", "tools", 0)
+    assert fresh[0].ns == "tools:${task_id(place, "", "tools", 0)}"
+}
+
 test "a store that is damaged says so" {
     provide { std.sys.Host } {
         std.test.with_temp_dir("threads", |dir| {

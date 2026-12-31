@@ -171,6 +171,12 @@ fn task_id(place: Place, ns: str, node: str, index: u64) -> str {
     "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
 }
 
+/// Main's id for the task, before Blood used LangGraph's. A thread it left mid-step has records under it.
+fn main_task_id(place: Place, ns: str, node: str, index: u64) -> str {
+    let h = deepagents.py.xxh3_128_hex("${place.id}|${place.salt}|$ns|${place.step}|$node|$index")
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
 /// The channel that starts a node.
 pub fn channel_of(node: str) -> str {
     match node {
@@ -203,6 +209,13 @@ fn plan(node: str, count: u64, place: Place, run: Run, records: Vec<TaskRecord>,
     let out: Vec<Task> = []
     for i in 0..count {
         let id = task_id(place, ns, node, i)
+        let record = find_record(records, id.clone())
+        // A thread main left paused or failed mid-step recorded its tasks under Blood's old id: keep it for them.
+        if record.is_none() {
+            let old = main_task_id(place, ns, node, i)
+            record = find_record(records, old.clone())
+            if record.is_some() { id = old }
+        }
         let task = Task {
             name: node.clone(),
             call: if node == TOOLS { .Some(i) } else { .None },
@@ -215,7 +228,6 @@ fn plan(node: str, count: u64, place: Place, run: Run, records: Vec<TaskRecord>,
             answers: answers.by_id.clone(),
             resuming,
         }
-        let record = find_record(records, task.id)
         if record is .Some(r) {
             task.resume = r.resume.clone()
             task.asked = r.interrupts.clone()
