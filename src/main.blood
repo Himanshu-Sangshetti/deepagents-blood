@@ -10,7 +10,7 @@ fn env_flag(name: str) -> bool needs { std.sys.Env } {
 fn setting(flag: Option<str>, name: str) -> Option<str> needs { std.sys.Env } {
     match flag {
         .Some(v) => .Some(v.clone()),
-        .None => given(name),
+        .None => std.sys.Env.var(name),
     }
 }
 
@@ -45,20 +45,20 @@ fn own_tools(chosen: Option<str>) -> Option<std.json.Value> needs { std.sys.Env,
 }
 
 /// `INTERRUPT_ON`, a JSON object of tool names. Only a conversation on stdin and stdout can answer the questions.
-fn interrupt_on() -> std.json.Value needs { std.sys.Env } fails { py.Raise } {
+fn interrupt_on(thread: bool) -> std.json.Value needs { std.sys.Env } fails { py.Raise } {
     let given = std.sys.Env.var("INTERRUPT_ON") ?? ""
     if given.is_empty() { return .Null }
     let read: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(given)
     let .Ok(rules) = read else { fail py.Raise.value_error("INTERRUPT_ON is not JSON: $given") }
     if !(rules is .Object { .. }) { fail py.Raise.value_error("INTERRUPT_ON is not a JSON object: $given") }
-    if !env_flag("THREAD") { fail py.Raise.value_error("INTERRUPT_ON needs THREAD=1") }
+    if !thread { fail py.Raise.value_error("INTERRUPT_ON needs THREAD=1") }
     rules
 }
 
-/// The variable `name`, unless it is empty.
-fn given(name: str) -> Option<str> needs { std.sys.Env } {
-    let value = std.sys.Env.var(name) ?? ""
-    if value.is_empty() { .None } else { .Some(value) }
+/// Only these optional settings treat an empty environment value as absent.
+fn optional_setting(flag: Option<str>, name: str) -> Option<str> needs { std.sys.Env } {
+    if flag.is_some() { return flag.clone() }
+    std.sys.Env.var_non_empty(name)
 }
 
 /// Whether a permission rule has a person asked.
@@ -70,9 +70,9 @@ fn permissions_ask(config: run.Config) -> bool {
 }
 
 /// The backend and permission rules in `CONFIG_FILE` or `--config`, or the files under `ROOT` without rules.
-fn configured(chosen: Option<str>) -> run.Config needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
+fn configured(chosen: Option<str>, thread: bool) -> run.Config needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
     let config = match json_file(chosen, "CONFIG_FILE", "--config")? { .Some(v) => run.Config.from_value(v)?, .None => run.Config {} }
-    if permissions_ask(config) && !env_flag("THREAD") { fail py.Raise.value_error("a permission of mode interrupt needs THREAD=1") }
+    if permissions_ask(config) && !thread { fail py.Raise.value_error("a permission of mode interrupt needs THREAD=1") }
     config
 }
 
@@ -144,7 +144,7 @@ fn paths_in(value: str) -> Vec<str> {
 /// `CONTEXT_WINDOW` or `--context-window`, a number of tokens.
 fn context_window(flag: Option<str>) -> Option<i64> needs { std.sys.Env } fails { py.Raise } {
     let label = if flag.is_some() { "--context-window" } else { "CONTEXT_WINDOW" }
-    let .Some(given) = setting(flag, "CONTEXT_WINDOW") else { return .None }
+    let .Some(given) = optional_setting(flag, "CONTEXT_WINDOW") else { return .None }
     let read: Option<i64> = try std.text.parse_i64(given)
     if read is .Some(n) && n > 0 { return .Some(n) }
     fail py.Raise.value_error("${label} is not a number of tokens: $given")
@@ -187,14 +187,15 @@ fn run_command(flags: command.Flags, servers: Vec<mcp.ServerConfig>, agents: Vec
             return 2
         },
     }
-    let rules = match try interrupt_on() {
+    let thread = if task.is_some() { flags.thread ?? false } else { flag_on(flags.thread, "THREAD") }
+    let rules = match try interrupt_on(thread) {
         .Ok(r) => r,
         .Err(e) => {
             std.sys.Stdio.eprintln("deepagents: ${e.message}")
             return 2
         },
     }
-    let config = match try configured(flags.config.clone()) {
+    let config = match try configured(flags.config, thread) {
         .Ok(c) => c,
         .Err(e) => {
             std.sys.Stdio.eprintln("deepagents: ${e.message}")
@@ -221,14 +222,14 @@ fn run_command(flags: command.Flags, servers: Vec<mcp.ServerConfig>, agents: Vec
         video: env_flag("VIDEO"),
         stream: flag_on(flags.stream, "STREAM") || events.contains(.Messages),
         todos: flag_on(flags.todos, "TODOS"),
-        rubric: setting(flags.rubric.clone(), "RUBRIC"),
+        rubric: optional_setting(flags.rubric, "RUBRIC"),
         memory: paths_in(setting(flags.memory.clone(), "MEMORY") ?? ""),
         skills: paths_in(setting(flags.skills.clone(), "SKILLS") ?? ""),
-        system_prompt: setting(flags.system_prompt.clone(), "SYSTEM_PROMPT"),
+        system_prompt: optional_setting(flags.system_prompt, "SYSTEM_PROMPT"),
         window,
         execute: flag_on(flags.execute, "EXECUTE"),
-        checkpoints: setting(flags.checkpoints.clone(), "CHECKPOINTS"),
-        thread_id: setting(flags.thread_id.clone(), "THREAD_ID") ?? "main",
+        checkpoints: optional_setting(flags.checkpoints, "CHECKPOINTS"),
+        thread_id: optional_setting(flags.thread_id, "THREAD_ID") ?? "main",
         interrupt_on: rules.clone(),
         tools: tools,
         config,
@@ -243,7 +244,7 @@ fn run_command(flags: command.Flags, servers: Vec<mcp.ServerConfig>, agents: Vec
         .OpenAI(model.OpenAIConfig { endpoint: move endpoint, model: name.clone() })
     }
     let done: Result<(), py.Raise> = provide { langchain.ChatModel.Provider(provider), langchain.ChatModel.Retry(model.RetryConfig {}) } {
-        try run_with(flags.clone(), servers, settings, events, task.clone())
+        try run_with(thread, flags.prompt, servers, settings, events, task)
     }
     if done is .Err(e) {
         if run.Stops.requested() { return 1 }
@@ -261,19 +262,26 @@ fn run_command(flags: command.Flags, servers: Vec<mcp.ServerConfig>, agents: Vec
 }
 
 /// One line for a failure of a task, naming what to change instead of the error class.
-pub fn friendly(e: py.Raise, url: str) -> str {
+pub fn friendly(e: py.Raise, endpoint: str) -> str {
+    if e.message.starts_with("Invalid model endpoint URL:") {
+        return "invalid model endpoint. Check --url or URL; use --api-key or API_KEY for credentials."
+    }
+    let url = match try http.parse_url(endpoint) {
+        .Ok(u) => http.origin(u),
+        .Err(_) => "the configured endpoint",
+    }
     let kind = e.kind.clone()
     if kind.contains("ConnectionError") {
-        return "cannot reach the model at $url (${e.message}). Check --url or URL, and that a server is listening; conformance/fake_model/server.py runs a local scripted one."
+        return "cannot reach the model at $url. Check --url or URL, and that a server is listening; conformance/fake_model/server.py runs a local scripted one."
     }
     if kind.contains("TimeoutError") {
-        return "the model at $url did not answer in time (${e.message}). Check --url or URL."
+        return "the model at $url did not answer in time. Check --url or URL."
     }
     if kind.contains("AuthenticationError") || kind.contains("PermissionDeniedError") {
-        return "the model at $url refused the API key (${e.message}). Check --api-key or API_KEY."
+        return "the model at $url refused the API key. Check --api-key or API_KEY."
     }
     if kind.contains("RateLimitError") {
-        return "the model at $url is rate limited or out of quota (${e.message}). Try again later, or another --model or --url."
+        return "the model at $url is rate limited or out of quota. Try again later, or another --model or --url."
     }
     "$kind: ${e.message}"
 }
@@ -304,7 +312,7 @@ fn first_of_each(tools: Vec<langchain.ToolSpec>) -> Vec<langchain.ToolSpec> {
 
 /// Runs with the tools of the MCP servers beside the agent's own, named after their server when there are several, as
 /// `MCPAdapter` names them. The servers live as long as the run.
-fn run_with(move flags: command.Flags, servers: Vec<mcp.ServerConfig>, move settings: run.Settings, events: Vec<langchain.StreamMode>, task: Option<str>)
+fn run_with(thread: bool, prompt_flag: Option<str>, servers: Vec<mcp.ServerConfig>, move settings: run.Settings, events: Vec<langchain.StreamMode>, task: Option<str>)
     needs { deepagents.middleware.VideoFrames, http.Client, langchain.ChatModel, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
     fails { py.Raise } {
     let client = mcp.Client.connect(servers.clone(), servers.len() > 1)?
@@ -318,13 +326,9 @@ fn run_with(move flags: command.Flags, servers: Vec<mcp.ServerConfig>, move sett
             provide { langchain.Tools.Mcp(client) } {
                 let hub = run.open_hub(events)
                 let done: Result<(), py.Raise> = provide { run.EventLines.Stdout, langchain.Stream.Lines(hub) } {
-                    let thread = match task {
-                        .Some(_) => flags.thread ?? false,
-                        .None => flag_on(flags.thread, "THREAD"),
-                    }
                     if thread { try run_thread(settings) }
                     else if task is .Some(prompt) { try task_once(settings, prompt) }
-                    else { try run_once(settings, std.sys.Env.var("PROMPT") ?? "do the task") }
+                    else { try run_once(settings, setting(prompt_flag, "PROMPT") ?? "do the task") }
                 }
                 std.sync.Shared.release_mutex(move hub)
                 done

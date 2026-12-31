@@ -144,6 +144,14 @@ def main() -> int:
         r = run(["--url", good, "--dir", root, "--thread"], cwd=root, stdin='{"say": "hello"}\n')
         lines = r.stdout.splitlines()
         check("--thread answers JSON lines", r.returncode == 0 and lines and json.loads(lines[-1]) == {"answer": "finished"}, f"{r.returncode} {r.stdout!r} {r.stderr!r}")
+        r = run(["--thread"], cwd=root, env={"URL": good, "INTERRUPT_ON": "{}"}, stdin='{"say":"hello"}\n')
+        check("--thread satisfies INTERRUPT_ON", r.returncode == 0 and json.loads(r.stdout) == {"answer": "finished"}, r.stderr)
+        policy = Path(root, "permissions.json")
+        policy.write_text(json.dumps({"permissions": [{"operations": ["write"], "paths": ["/**"], "mode": "interrupt"}]}))
+        r = run(["run", "--thread", "--config", str(policy)], cwd=root, env={"URL": good}, stdin='{"say":"hello"}\n')
+        check("--thread allows permission questions", r.returncode == 0 and json.loads(r.stdout).get("interrupts"), r.stderr)
+        r = run(["run", "--no-thread"], cwd=root, env={"URL": good, "THREAD": "1", "INTERRUPT_ON": "{}"})
+        check("--no-thread rejects interrupt settings", r.returncode == 2 and "INTERRUPT_ON" in r.stderr, r.stderr)
 
         r = run(["--url", good, "--dir", root, "--prompt", "asked by flag"], cwd=root)
         check("--prompt gives the task", r.returncode == 0 and r.stdout == "finished\n" and any("asked by flag" in str(m.get("content")) for m in last_request(model)["messages"]), f"{r.returncode} {r.stdout!r}")
@@ -151,6 +159,12 @@ def main() -> int:
         check("-- makes a reserved word a task", r.returncode == 0 and r.stdout == "finished\n" and any(m.get("role") == "user" and str(m.get("content")).strip() == "run" for m in last_request(model)["messages"]), f"{r.returncode} {r.stdout!r} {r.stderr!r}")
 
         bad = f"http://127.0.0.1:{closed_port()}/v1/chat/completions"
+        r = run(["--url", bad + "?token=dummy-placeholder", "go"], cwd=root)
+        check("connection errors omit URL credentials", r.returncode == 1 and "cannot reach" in r.stderr
+              and "dummy-placeholder" not in r.stderr and "?token" not in r.stderr)
+        r = run(["go"], cwd=root, env={"URL": bad.replace("://", "://username:dummy-placeholder@")})
+        check("invalid endpoint errors omit URL userinfo", r.returncode == 1 and "--url" in r.stderr
+              and "dummy-placeholder" not in r.stderr and "username" not in r.stderr)
         r = run(["--url", bad, "--dir", root, "go"], cwd=root)
         check("an unreachable model reads as a sentence",
               r.returncode == 1 and "cannot reach the model at" in r.stderr and "--url or URL" in r.stderr
@@ -172,7 +186,17 @@ def main() -> int:
         r = run(["--url", good, "--dir", root, "--config", str(Path(root) / "absent.json"), "go"], cwd=root)
         check("a missing --config is named", r.returncode == 2 and "cannot read --config" in r.stderr, f"{r.returncode} {r.stderr!r}")
 
+        for name in ("CONFIG_FILE", "TOOLS_FILE", "ASYNC_SUBAGENTS_FILE", "MCP_FILE"):
+            empty_root = tempfile.mkdtemp(dir=root)
+            before = model.received
+            r = run(["run"], cwd=empty_root, env={"URL": good, name: ""})
+            check(f"empty {name} fails before model or tool use", r.returncode == 2 and f"cannot read {name}" in r.stderr
+                  and model.received == before and not Path(empty_root, "notes.txt").exists(), r.stderr)
+
         run_root = tempfile.mkdtemp(dir=root)
+        r = run(["run", "--prompt", "new"], cwd=run_root, env={"URL": good, "PROMPT": "old"})
+        check("run --prompt overrides PROMPT", r.returncode == 0 and
+              [m["content"] for m in last_request(model)["messages"] if m["role"] == "user"] == ["new"], r.stderr)
         r = run(["run"], cwd=root, env={"URL": good, "ROOT": run_root, "PROMPT": "go"})
         check("run keeps its RESULT line", r.returncode == 0 and r.stdout == "RESULT finished\n" and (Path(run_root) / "notes.txt").exists(), f"{r.returncode} {r.stdout!r} {r.stderr!r}")
         r = run(["run", "--url", good, "--dir", run_root, "--todos"], cwd=root, env={"PROMPT": "go"})
