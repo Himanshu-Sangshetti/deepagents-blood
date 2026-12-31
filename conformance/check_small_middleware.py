@@ -74,7 +74,23 @@ def unsupported_cases() -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
         {"type": "function_call", "name": "f", "args": {"q": 1}, "id": "c"},
         {"type": "executable_code", "executable_code": "x=1", "language": "python", "id": "c"},
         {"type": "code_execution_result", "outcome": 1, "code_execution_result": "ok", "tool_call_id": "c"},
+        {"type": "code_execution_result", "outcome": True, "code_execution_result": "ok", "tool_call_id": "c"},
+        {"type": "code_execution_result", "outcome": 1.0, "code_execution_result": "ok", "tool_call_id": "c"},
+        {"type": "code_execution_result", "outcome": "1", "code_execution_result": "no", "tool_call_id": "c"},
         {"type": "code_execution_result", "outcome": None, "code_execution_result": "ok", "tool_call_id": "c"},
+        {"type": "image_url", "image_url": {"url": ""}},
+        {"type": "input_audio", "input_audio": {"data": "", "format": "wav"}},
+        {"type": "audio", "source_type": "base64", "data": "AAAA", "id": "b"},
+        {"type": "audio", "source_type": "base64", "data": "AAAA"},
+        {"type": "file", "source_type": "base64", "data": "AAAA", "id": "b"},
+        {"type": "file", "file": {"file_id": "", "file_data": "data:application/pdf;base64,AAAA"}},
+        {"type": "file", "file": {"file_id": None, "file_data": "data:application/pdf;base64,AAAA"}},
+        {"type": "file", "source_type": "id", "id": "f1", "mime_type": "application/pdf", "x": 1},
+        {"type": "file", "source_type": "id", "id": ""},
+        {"type": "file", "source_type": "url", "url": "", "id": "b"},
+        {"type": "image", "source_type": "base64", "data": "", "id": "b"},
+        {"type": "image", "source_type": "base64", "data": "", "mime_type": "image/png"},
+        {"type": "file", "source_type": "text", "text": "hi", "id": "b", "mime_type": "text/plain", "x": 1},
         {"document": {"format": "pdf", "source": {"bytes": "AAAA"}}},
         {"document": {"format": "txt", "source": {"text": "hi"}}},
         {"image": {"format": "png", "source": {"bytes": "AAAA"}}},
@@ -113,8 +129,11 @@ def unsupported_output(mode: str) -> list[Any]:
 
             return AIMessage("ok")
 
-        UnsupportedContentMiddleware().wrap_model_call(request, handler)
-        outputs.append({"case": name, "content": clean(seen[0].messages[0].content)})
+        try:
+            UnsupportedContentMiddleware().wrap_model_call(request, handler)
+            outputs.append({"case": name, "content": clean(seen[0].messages[0].content)})
+        except Exception as error:  # noqa: BLE001  # Compare upstream's and Blood's validation errors.
+            outputs.append({"case": name, "error": type(error).__name__, "message": str(error)})
     return outputs
 
 
@@ -234,7 +253,16 @@ def tool_disclosure_output(mode: str) -> list[Any]:
     from langchain_core.tools import tool
     from langchain_openai import ChatOpenAI
 
-    @tool
+    @tool(
+        extras={
+            "input_examples": [{"q": "x"}],
+            "allowed_callers": ["direct"],
+            "eager_input_streaming": True,
+            "defer_loading": True,
+            "cache_control": {"type": "ephemeral"},
+            "other": 1,
+        }
+    )
     def lookup(q: str) -> str:
         """Find q."""
         return q
