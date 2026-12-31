@@ -1,0 +1,167 @@
+/// `deepagents/middleware/_skill_tools.py`: which reads of a `SKILL.md` count, and which tools the include names of
+/// the skills read disclose.
+namespace deepagents.middleware
+
+/// A read of a skill's `SKILL.md`: the index of the tool result or pinned skill message, and the skill.
+pub struct SkillRead {
+    pub index: u64
+    pub skill: Skill
+}
+
+/// `read_file`'s own normalizing of a path, when it is one.
+fn normalized(path: std.json.Value) -> Option<str> {
+    let .Some(text) = path.as_str() else { return .None }
+    match try deepagents.backends.validate_path(text, .None) { .Ok(v) => .Some(v), .Err(_) => .None }
+}
+
+/// Every read of a `SKILL.md` that names tools: a successful `read_file` result, or a message pinning the skill.
+pub fn find_skill_reads(messages: Vec<deepagents.langchain.Message>, skills: Vec<Skill>) -> Vec<SkillRead> {
+    let by_path: Map<str, u64> = Map.new()
+    for i in 0..skills.len() {
+        if include_names(skills[i]).len() > 0 && normalized(.Str(skills[i].path.clone())) is .Some(path) { by_path.insert(path.clone(), i) }
+    }
+    let reads: Vec<SkillRead> = []
+    if by_path.len() == 0 { return reads }
+    let read_paths: Map<str, std.json.Value> = Map.new()
+    for m in messages {
+        if m.kind != .Ai { continue }
+        for call in m.tool_calls {
+            if call.name == "read_file" && call.id is .Some(id) && id != "" { read_paths.insert(id.clone(), deepagents.py.field(call.args, "file_path")) }
+        }
+    }
+    for index in 0..messages.len() {
+        let m = messages[index].clone()
+        let path: std.json.Value = .Null
+        if m.kind == .Tool && !m.failed {
+            if m.tool_call_id is .Some(id) && read_paths.lookup(id) is .Some(found) { path = found.clone() }
+        } else if m.kind == .Human && deepagents.py.str_or(deepagents.py.field(m.rest, "additional_kwargs"), "lc_source", "") == "pinned_skill" {
+            path = deepagents.py.field(deepagents.py.field(deepagents.py.field(m.rest, "additional_kwargs"), "skill"), "path")
+        } else {
+            continue
+        }
+        if normalized(path) is .Some(key) && by_path.lookup(key) is .Some(i) { reads.push(SkillRead { index, skill: skills[i].clone() }) }
+    }
+    reads
+}
+
+/// Each distinct include name the read skills list that no request tool claims, in read order.
+pub fn unclaimed_include_names(reads: Vec<SkillRead>, present: Vec<str>) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for read in reads {
+        for name in include_names(read.skill) {
+            if !present.contains(name) && seen.insert(name.clone()) { out.push(name.clone()) }
+        }
+    }
+    out
+}
+
+/// What the plan needs to know of a tool.
+pub struct ToolFacts {
+    pub name: str
+    /// Not a provider's own tool, which crosses as a dict.
+    pub callable: bool = true
+    pub deferred: bool = false
+}
+
+/// One tool a model call discloses: a deferred one of the request, or a skill tool, gated on the read.
+pub struct Disclosed {
+    pub name: str
+    pub anchor: u64
+    pub added: bool
+    /// The include name that produced it.
+    pub include: str
+}
+
+/// Classifies what each read skill's include names produce, anchoring each tool at the earliest read producing it.
+pub fn plan_disclosure(reads: Vec<SkillRead>, request_tools: Vec<ToolFacts>, resolved: Map<str, Vec<str>>, mut logs: Vec<SkillLog>) -> Vec<Disclosed> {
+    let present: Map<str, ToolFacts> = Map.new()
+    for t in request_tools { present.insert(t.name.clone(), ToolFacts { name: t.name.clone(), callable: t.callable, deferred: t.deferred }) }
+    let out: Vec<Disclosed> = []
+    let anchored: Set<str> = Set.new()
+    let unresolved: Set<str> = Set.new()
+    for read in reads {
+        for include in include_names(read.skill) {
+            let produced: Vec<str> = []
+            if present.contains_str(include) {
+                produced.push(include.clone())
+            } else if resolved.lookup(include) is .Some(names) {
+                produced = names.clone()
+            }
+            if produced.len() == 0 && unresolved.insert(include.clone()) {
+                debug(mut logs, "Skill '${read.skill.name}' names tool '$include', which is not available in this request")
+            }
+            for name in produced {
+                if anchored.contains(name) { continue }
+                let added = true
+                if present.lookup(name) is .Some(entry) {
+                    if !entry.callable || !entry.deferred { continue }
+                    added = false
+                }
+                anchored.insert(name.clone())
+                out.push(Disclosed { name: name.clone(), anchor: read.index, added, include: include.clone() })
+            }
+        }
+    }
+    out
+}
+
+/// The include name of each gated tool still disclosed, sorted by tool name, for the tool-time gate.
+pub fn disclosed_record_of(names: Vec<str>, includes: Map<str, str>) -> std.json.Value {
+    let sorted = names.clone()
+    sorted.sort()
+    let o = std.json.object()
+    for name in sorted { if includes.lookup(name) is .Some(include) { o.push(name, deepagents.py.text(include)) } }
+    o.finish()
+}
+
+/// The recorded `{tool name: include name}` map, or `{}` if it is missing or of another shape.
+pub fn disclosed_record(record: std.json.Value) -> std.json.Value {
+    if record is .Object { keys: _, values } {
+        for i in 0..values.len() { if values[i].as_str().is_none() { return std.json.object().finish() } }
+        return record.clone()
+    }
+    std.json.object().finish()
+}
+
+/// Why `tools` cannot be `SkillsMiddleware`'s.
+pub fn not_tools(type_name: str) -> deepagents.py.Raise {
+    deepagents.py.Raise.type_error("tools must be a list of tools or a resolver function, got $type_name; wrap a single tool in a list")
+}
+
+pub fn native_tool_dict() -> deepagents.py.Raise {
+    deepagents.py.Raise.type_error("tools entries must be BaseTool instances or callables; provider-native tool dicts are not supported")
+}
+
+pub fn check_unique_names(names: Vec<str>) fails { deepagents.py.Raise } {
+    let seen: Set<str> = Set.new()
+    let duplicates: Vec<str> = []
+    for name in names { if !seen.insert(name.clone()) && !duplicates.contains(name) { duplicates.push(name.clone()) } }
+    duplicates.sort()
+    if duplicates.len() > 0 { fail deepagents.py.Raise.value_error("tools contains duplicate tool name(s): ${std.text.join(duplicates, ", ")}") }
+}
+
+pub fn awaitable_resolver(name: str) -> deepagents.py.Raise {
+    deepagents.py.Raise.type_error("skill tool resolver returned an awaitable for ${deepagents.py.repr(name)}; an async resolver needs the agent's async entry point (e.g. `ainvoke`)")
+}
+
+/// Validates a resolver's answer for `name`, given the type of each item that is not a tool: the indices to keep, the
+/// first of each tool name.
+pub fn checked_resolution(name: str, sequence: bool, type_name: str, items: Vec<(Option<str>, str)>) -> Vec<u64> fails { deepagents.py.Raise } {
+    if !sequence {
+        fail deepagents.py.Raise.type_error("skill tool resolver must return a sequence of BaseTool for ${deepagents.py.repr(name)}, got $type_name")
+    }
+    let seen: Set<str> = Set.new()
+    let keep: Vec<u64> = []
+    for i in 0..items.len() {
+        let .Some(tool) = items[i].0 else {
+            fail deepagents.py.Raise.type_error("skill tool resolver returned a ${items[i].1} for ${deepagents.py.repr(name)}; expected BaseTool instances")
+        }
+        if seen.insert(tool.clone()) { keep.push(i) }
+    }
+    keep
+}
+
+pub fn missing_skill_tool(name: str, include: str) -> str {
+    "Skill tool '$name' was disclosed via '$include', but the resolver no longer returns it"
+}

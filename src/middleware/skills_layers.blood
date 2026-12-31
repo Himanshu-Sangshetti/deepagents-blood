@@ -1,0 +1,248 @@
+/// `SkillsMiddleware` on Blood's runtime, over a `BackendProtocol` or the files in the state:
+///
+///     provide { ..., deepagents.langchain.Middleware.Skills } { deepagents.langchain.invoke(agent, input, run)? }
+namespace deepagents.middleware
+
+/// One `SkillsMiddleware`.
+pub struct SkillsConfig {
+    pub sources: Vec<SkillSource> = []
+    pub system_prompt: Option<str> = .Some(SKILLS_SYSTEM_PROMPT)
+    /// Skill tools, offered once a skill naming them is read.
+    pub tools: Vec<deepagents.langchain.ToolSpec> = []
+    /// `FilesystemPermission` rules, which pinning follows.
+    pub rules: std.json.Value = .Null
+    /// The backend is the files in the agent's state.
+    pub in_state: bool = true
+    /// The backend can run commands, so skill scripts can be executed.
+    pub executes: bool = false
+}
+
+pub fn SkillsConfig.of_paths(paths: Vec<str>) -> SkillsConfig {
+    let sources: Vec<SkillSource> = []
+    for p in paths { sources.push(SkillSource { path: p.clone(), label: source_label(p) }) }
+    SkillsConfig { sources: move sources }
+}
+
+fn SkillsConfig.to_value(c: SkillsConfig) -> std.json.Value {
+    let sources: Vec<std.json.Value> = []
+    for s in c.sources { sources.push(deepagents.py.texts([s.path.clone(), s.label.clone()])) }
+    let tools: Vec<std.json.Value> = []
+    for t in c.tools { tools.push(t.to_value()) }
+    let o = std.json.object()
+    o.push("sources", deepagents.py.list(move sources))
+    o.push("system_prompt", deepagents.py.opt_text(c.system_prompt))
+    o.push("tools", deepagents.py.list(move tools))
+    o.push("rules", c.rules)
+    o.push("in_state", .Bool(c.in_state))
+    o.push("executes", .Bool(c.executes))
+    o.finish()
+}
+
+fn sources_from_value(v: std.json.Value) -> Vec<SkillSource> {
+    let out: Vec<SkillSource> = []
+    for i in 0..v.len() {
+        let .Some(pair) = v.at_view(i) else { continue }
+        let .Some(path) = pair.at_view(0) else { continue }
+        let .Some(label) = pair.at_view(1) else { continue }
+        out.push(SkillSource { path: deepagents.py.display(path.to_owned()), label: deepagents.py.display(label.to_owned()) })
+    }
+    out
+}
+
+fn SkillsConfig.from_value(v: std.json.Value) -> SkillsConfig {
+    let p = deepagents.py.Params.of(v)
+    let tools: Vec<deepagents.langchain.ToolSpec> = []
+    for t in p.items("tools") { tools.push(deepagents.langchain.ToolSpec.from_value(t)) }
+    SkillsConfig {
+        sources: sources_from_value(p.raw("sources")), system_prompt: p.opt_text("system_prompt"), tools: move tools,
+        rules: p.raw("rules"), in_state: p.flag_or("in_state", true), executes: p.flag("executes"),
+    }
+}
+
+fn state_channel(key: str, kind: deepagents.langchain.ChannelKind, initial: Option<std.json.Value>, input: bool) -> deepagents.langchain.Channel {
+    deepagents.langchain.Channel { key: key.clone(), kind, initial: initial.clone(), input, output: false }
+}
+
+/// The middleware as `create_agent` takes it.
+pub fn skills_middleware(c: SkillsConfig) -> deepagents.langchain.MiddlewareSpec {
+    let errors = state_channel(SKILLS_LOAD_ERRORS, .Last, .None, false)
+    errors.private = true
+    let disclosed = state_channel(SKILL_TOOLS_DISCLOSED, .Last, .None, false)
+    disclosed.private = true
+    deepagents.langchain.MiddlewareSpec {
+        name: SKILLS,
+        hooks: [.BeforeAgent, .BeforeModel, .WrapModelCall, .WrapToolCall],
+        channels: [
+            state_channel(PINNED_SKILLS, .Fold, .Some(deepagents.py.list([])), true),
+            state_channel(SKILLS_METADATA, .Last, .None, true), move errors, move disclosed,
+        ],
+        config: c.to_value(),
+    }
+}
+
+fn config_of(specs: Vec<deepagents.langchain.MiddlewareSpec>) -> SkillsConfig {
+    SkillsConfig.from_value(middleware_config(specs, SKILLS))
+}
+
+/// Upstream logs these under `deepagents.middleware.skills`.
+fn write_logs(logs: Vec<SkillLog>) needs { std.Log } {
+    for line in logs { if line.level == "warning" { std.Log.warn(line.text) } else { std.Log.debug(line.text) } }
+}
+
+/// The state as a wrapper sees it, which an outer one may have replaced.
+fn seen(request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State, key: str) -> std.json.Value {
+    match request.state { .Some(replaced) => deepagents.py.field(replaced, key), .None => state_value(state, key) }
+}
+
+/// `before_agent`: loads every source, unless the state already holds the skills.
+pub fn load_skills(c: SkillsConfig, metadata: std.json.Value, mut logs: Vec<SkillLog>) -> Option<deepagents.langchain.Update>
+    needs { deepagents.backends.BackendProtocol } fails { deepagents.py.Raise } {
+    if !metadata.is_null() { return .None }
+    let loaded: Vec<SourceSkills> = []
+    for s in c.sources { loaded.push(list_skills(s.path, mut logs)?) }
+    let (skills, errors) = merge_sources(loaded, mut logs)
+    .Some(deepagents.langchain.Update { values: [(SKILLS_METADATA.clone(), skills_value(skills)), (SKILLS_LOAD_ERRORS.clone(), deepagents.py.texts(errors))] })
+}
+
+/// `before_model`: pins the skills named in `pinned_skills`.
+fn pin_skills(rules: Vec<Rule>, names: Vec<str>, metadata: std.json.Value, mut logs: Vec<SkillLog>) -> deepagents.langchain.Update
+    needs { deepagents.backends.BackendProtocol, PermissionPaths } fails { deepagents.py.Raise } {
+    let (skills, paths) = readable_skills(rules, skills_to_pin(names, skills_from_value(metadata), mut logs), mut logs)?
+    let responses: Vec<deepagents.backends.FileDownloadResponse> = []
+    if skills.len() > 0 { responses = deepagents.backends.BackendProtocol.download_files(paths)? }
+    let cleared = std.json.object()
+    cleared.push("__overwrite__", deepagents.py.list([]))
+    deepagents.langchain.Update { messages: pin_messages(skills, responses, mut logs)?, values: [(PINNED_SKILLS.clone(), cleared.finish())] }
+}
+
+fn names_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.as_str() ?? "") } }
+    out
+}
+
+/// The request with the skills section on its system prompt.
+pub fn with_skills_prompt(c: SkillsConfig, given: deepagents.langchain.ChatRequest, metadata: std.json.Value, errors: std.json.Value)
+    -> deepagents.langchain.ChatRequest fails { deepagents.py.Raise } {
+    let request = given.clone()
+    let .Some(template) = c.system_prompt else { return request }
+    let section = fill_template(template, [
+        ("skills_locations", skills_locations(c.sources)),
+        ("skills_load_warnings", load_warnings(names_of(errors))),
+        ("skills_list", skills_list(skills_from_value(metadata), c.sources)),
+        ("skill_script_usage", (if c.executes { SKILL_SCRIPTS_RUN } else { SKILL_SCRIPTS_READ }).clone()),
+    ])?
+    request.system = .Some(append_to_system(request.system, section)?)
+    request
+}
+
+fn tool_facts(t: deepagents.langchain.ToolSpec) -> ToolFacts {
+    ToolFacts { name: t.name.clone(), callable: !t.hosted, deferred: deepagents.py.field(t.extras, DEFER_LOADING) == .Bool(true) }
+}
+
+/// Discloses what the skills read so far name: the request to send, and the record of the gated tools in it.
+pub fn disclose_skill_tools(c: SkillsConfig, given: deepagents.langchain.ChatRequest, metadata: std.json.Value, mut logs: Vec<SkillLog>)
+    -> (deepagents.langchain.ChatRequest, std.json.Value) {
+    let reads = find_skill_reads(given.messages, skills_from_value(metadata))
+    let facts: Vec<ToolFacts> = []
+    let present: Vec<str> = []
+    for t in given.tools {
+        facts.push(tool_facts(t))
+        present.push(t.name.clone())
+    }
+    let resolved: Map<str, Vec<str>> = Map.new()
+    for name in unclaimed_include_names(reads, present) {
+        for t in c.tools { if t.name == name { resolved.insert(name.clone(), [name.clone()]) } }
+    }
+    let planned = plan_disclosure(reads, facts, resolved, mut logs)
+    let disclosure = Disclosure {}
+    let includes: Map<str, str> = Map.new()
+    for d in planned {
+        disclosure.anchors.push((d.name.clone(), d.anchor))
+        if d.added {
+            for t in c.tools { if t.name == d.name { disclosure.added.push(t.clone()) } }
+            includes.insert(d.name.clone(), d.include.clone())
+        } else {
+            for t in given.tools { if t.name == d.name { disclosure.deferred.push(t.clone()) } }
+        }
+    }
+    let (request, kept) = disclose(given, disclosure)
+    let gated: Vec<str> = []
+    for t in kept.added { gated.push(t.name.clone()) }
+    (move request, disclosed_record_of(gated, includes))
+}
+
+fn load_for(c: SkillsConfig, state: deepagents.langchain.State, mut logs: Vec<SkillLog>) -> Option<deepagents.langchain.Update>
+    needs { deepagents.backends.BackendProtocol, std.sys.Clock } fails { deepagents.py.Raise } {
+    let metadata = state_value(state, SKILLS_METADATA)
+    if !c.in_state { return load_skills(c, metadata, mut logs)? }
+    let step = step_of(state)
+    defer std.sync.Shared.release_mutex(move step)
+    provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.StateBackend } { load_skills(c, metadata, mut logs)? }
+}
+
+fn pin_for(c: SkillsConfig, state: deepagents.langchain.State, names: Vec<str>, mut logs: Vec<SkillLog>) -> deepagents.langchain.Update
+    needs { deepagents.backends.BackendProtocol, PermissionPaths, std.sys.Clock } fails { deepagents.py.Raise } {
+    let rules = rules_param(deepagents.py.Params.of(c.to_value()))?
+    let metadata = state_value(state, SKILLS_METADATA)
+    if !c.in_state { return pin_skills(rules, names, metadata, mut logs)? }
+    let step = step_of(state)
+    defer std.sync.Shared.release_mutex(move step)
+    provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.StateBackend } { pin_skills(rules, names, metadata, mut logs)? }
+}
+
+pub layer deepagents.langchain.Middleware.Skills(move specs: Vec<deepagents.langchain.MiddlewareSpec>): deepagents.langchain.Middleware
+    needs { deepagents.langchain.Middleware, deepagents.backends.BackendProtocol, PermissionPaths, std.sys.Clock, std.Log } {
+    fn before_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        if name != SKILLS { return deepagents.langchain.Middleware.before_agent(name, state)? }
+        let logs: Vec<SkillLog> = []
+        let update = load_for(config_of(specs), state, mut logs)?
+        write_logs(logs)
+        update
+    }
+    fn before_model(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        if name != SKILLS { return deepagents.langchain.Middleware.before_model(name, state)? }
+        let names = names_of(state_value(state, PINNED_SKILLS))
+        if names.len() == 0 { return .None }
+        let c = config_of(specs)
+        let logs: Vec<SkillLog> = []
+        let update = pin_for(c, state, names, mut logs)?
+        write_logs(logs)
+        .Some(update)
+    }
+    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+        -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+        if name != SKILLS { return deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)? }
+        let c = config_of(specs)
+        let metadata = seen(request, state, SKILLS_METADATA)
+        let prompted = with_skills_prompt(c, request, metadata, seen(request, state, SKILLS_LOAD_ERRORS))?
+        let logs: Vec<SkillLog> = []
+        let (sent, record) = disclose_skill_tools(c, prompted, metadata, mut logs)
+        write_logs(logs)
+        let response = next(sent)?
+        response.commands.push(deepagents.langchain.Command { update: deepagents.langchain.Update { values: [(SKILL_TOOLS_DISCLOSED.clone(), record)] } })
+        response
+    }
+    fn wrap_tool_call(name: str, request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State,
+        next: deepagents.langchain.ToolRequest -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise>)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        if name != SKILLS { return deepagents.langchain.Middleware.wrap_tool_call(name, request, state, next)? }
+        let recorded = match request.state { .Some(replaced) => deepagents.py.field(replaced, SKILL_TOOLS_DISCLOSED), .None => state_value(state, SKILL_TOOLS_DISCLOSED) }
+        let include = deepagents.py.opt_str(disclosed_record(recorded), request.call.name)
+        if request.tool.is_some() || include.is_none() { return next(request)? }
+        let c = config_of(specs)
+        let running = request.clone()
+        for t in c.tools { if t.name == request.call.name { running.tool = .Some(t.clone()) } }
+        if running.tool.is_none() { std.Log.warn(missing_skill_tool(request.call.name, include ?? "")) }
+        next(running)?
+    }
+    fn reduce(channel: str, old: Option<std.json.Value>, write: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        if channel != PINNED_SKILLS { return deepagents.langchain.Middleware.reduce(channel, old, write)? }
+        let names: Vec<std.json.Value> = []
+        if old is .Some(left) { for i in 0..left.len() { if left.at_view(i) is .Some(x) { names.push(x.to_owned()) } } }
+        for i in 0..write.len() { if write.at_view(i) is .Some(x) { names.push(x.to_owned()) } }
+        deepagents.py.list(move names)
+    }
+    ..
+}

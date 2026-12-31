@@ -1,0 +1,257 @@
+/// `middleware.skills.*` over RPC: `SkillsMiddleware` for a client that holds the backend, the resolver and the
+/// message objects.
+namespace deepagents.middleware
+
+fn logs_value(logs: Vec<SkillLog>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for l in logs { out.push(deepagents.py.texts([l.level.clone(), l.text.clone()])) }
+    deepagents.py.list(move out)
+}
+
+/// `{"value": ..., "logs": [...]}`.
+fn logged(value: std.json.Value, logs: Vec<SkillLog>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("value", value)
+    o.push("logs", logs_value(logs))
+    o.finish()
+}
+
+/// A source as the client describes it: text, or the items of a tuple, null where one is not text.
+fn source_param(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    if p.opt_text("text") is .Some(path) { return deepagents.py.texts([path.clone(), source_label(path)]) }
+    let items = p.items("tuple")
+    if items.len() != 2 || items[0].as_str().is_none() || items[1].as_str().is_none() { fail invalid_source(p.text("repr")) }
+    deepagents.py.list(move items)
+}
+
+fn init_param(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    if p.opt_text("prompt_type") is .Some(name) { fail deepagents.py.Raise.type_error("system_prompt must be str or None, got $name") }
+    if p.opt_text("system_prompt") is .Some(template) { check_template(template)? }
+    .Null
+}
+
+/// What the client's `tools` is: a resolver to call, or a list to resolve by exact name.
+fn tools_param(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    if !p.flag("sequence") {
+        if p.flag("tool") || !p.flag("callable") { fail not_tools(p.text("type_name")) }
+        return .Str("resolver")
+    }
+    if p.flag("has_dict") { fail native_tool_dict() }
+    check_unique_names(p.texts("names"))?
+    .Str("list")
+}
+
+/// A JSON value as the Python one it came from.
+fn py_value(v: std.json.Value) -> PyVal {
+    match v {
+        .Null => .None,
+        .Bool(b) => .Bool(b),
+        .Number(n) => if deepagents.py.type_name(v) == "float" { .Float(n.text.clone()) } else { .Int(n.text.clone()) },
+        .Str(s) => .Str(s.clone()),
+        .List(items) => {
+            let out: Vec<PyVal> = []
+            for i in 0..items.len() { out.push(py_value(items[i])) }
+            .List(move out)
+        },
+        .Object { keys, values } => {
+            let out: Vec<(PyVal, PyVal)> = []
+            for i in 0..keys.len() { out.push((.Str(keys[i].clone()), py_value(values[i]))) }
+            .Dict(move out)
+        },
+    }
+}
+
+fn metadata_param(p: deepagents.py.Params) -> std.json.Value {
+    let logs: Vec<SkillLog> = []
+    let out = std.json.object()
+    for pair in string_metadata(py_value(p.raw("raw")), p.text("path"), mut logs) { out.push(pair.0, deepagents.py.text(pair.1)) }
+    logged(out.finish(), logs)
+}
+
+fn opt_skill(skill: Option<Skill>, logs: Vec<SkillLog>) -> std.json.Value {
+    logged(match skill { .Some(s) => s.to_value(), .None => .Null }, logs)
+}
+
+fn download_param(v: std.json.Value) -> deepagents.backends.FileDownloadResponse fails { deepagents.py.Raise } {
+    let found = deepagents.backends.downloads_of(deepagents.py.list([v.clone()]))?
+    found[0].clone()
+}
+
+fn source_value(found: SourceSkills) -> std.json.Value {
+    let o = std.json.object()
+    o.push("skills", skills_value(found.skills))
+    o.push("error", deepagents.py.opt_text(found.error))
+    o.finish()
+}
+
+fn merge_param(p: deepagents.py.Params) -> std.json.Value {
+    let sources: Vec<SourceSkills> = []
+    for v in p.items("sources") {
+        sources.push(SourceSkills { skills: skills_from_value(deepagents.py.field(v, "skills")), error: deepagents.py.opt_str(v, "error") })
+    }
+    let logs: Vec<SkillLog> = []
+    let (skills, errors) = merge_sources(sources, mut logs)
+    let out = std.json.object()
+    out.push(SKILLS_METADATA, skills_value(skills))
+    out.push(SKILLS_LOAD_ERRORS, deepagents.py.texts(errors))
+    logged(out.finish(), logs)
+}
+
+fn pin_plan_param(p: deepagents.py.Params) -> std.json.Value needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    if p.items("names").len() == 0 { return .Null }
+    let logs: Vec<SkillLog> = []
+    let wanted = skills_to_pin(p.texts("names"), skills_from_value(p.raw("skills")), mut logs)
+    let rules = rules_param(p)?
+    let backend = deepagents.py.Params.of(p.raw("backend"))
+    let (skills, paths) = provide { PermissionPaths.Backend(backend) } { readable_skills(rules, wanted, mut logs)? }
+    let out = std.json.object()
+    out.push("skills", skills_value(skills))
+    out.push("paths", deepagents.py.texts(paths))
+    logged(out.finish(), logs)
+}
+
+fn pin_param(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let responses: Vec<deepagents.backends.FileDownloadResponse> = []
+    for v in p.items("responses") { responses.push(download_param(v)?) }
+    let logs: Vec<SkillLog> = []
+    let messages = pin_messages(skills_from_value(p.raw("skills")), responses, mut logs)?
+    logged(deepagents.langchain.messages_value(messages), logs)
+}
+
+fn reads_param(p: deepagents.py.Params) -> Vec<SkillRead> {
+    let out: Vec<SkillRead> = []
+    for v in p.items("reads") {
+        out.push(SkillRead { index: deepagents.py.i64_or(v, "index", 0).to_u64(), skill: Skill.from_value(deepagents.py.field(v, "skill")) })
+    }
+    out
+}
+
+fn find_reads_param(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let messages = deepagents.langchain.coerce_messages(p.raw("messages"))?
+    let out: Vec<std.json.Value> = []
+    for read in find_skill_reads(messages, skills_from_value(p.raw("skills"))) {
+        let o = std.json.object()
+        o.push("index", deepagents.py.uint(read.index))
+        o.push("skill", read.skill.to_value())
+        out.push(o.finish())
+    }
+    deepagents.py.list(move out)
+}
+
+fn plan_param(p: deepagents.py.Params) -> std.json.Value {
+    let tools: Vec<ToolFacts> = []
+    for v in p.items("tools") {
+        tools.push(ToolFacts { name: deepagents.py.str_or(v, "name", ""), callable: deepagents.py.bool_or(v, "callable", true), deferred: deepagents.py.bool_or(v, "deferred", false) })
+    }
+    let resolved: Map<str, Vec<str>> = Map.new()
+    if p.raw("resolved") is .Object { keys, values: _ } {
+        for i in 0..keys.len() { resolved.insert(keys[i].clone(), deepagents.py.str_list(p.raw("resolved"), keys[i])) }
+    }
+    let logs: Vec<SkillLog> = []
+    let out: Vec<std.json.Value> = []
+    for d in plan_disclosure(reads_param(p), tools, resolved, mut logs) {
+        let o = std.json.object()
+        o.push("name", deepagents.py.text(d.name))
+        o.push("anchor", deepagents.py.uint(d.anchor))
+        o.push("added", .Bool(d.added))
+        o.push("include", deepagents.py.text(d.include))
+        out.push(o.finish())
+    }
+    logged(deepagents.py.list(move out), logs)
+}
+
+fn record_param(p: deepagents.py.Params) -> std.json.Value {
+    let includes: Map<str, str> = Map.new()
+    if p.raw("includes") is .Object { keys, values } {
+        for i in 0..keys.len() { includes.insert(keys[i].clone(), values[i].as_str() ?? "") }
+    }
+    disclosed_record_of(p.texts("names"), includes)
+}
+
+fn checked_param(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let items: Vec<(Option<str>, str)> = []
+    for v in p.items("items") { items.push((deepagents.py.opt_str(v, "name"), deepagents.py.str_or(v, "type", ""))) }
+    let out: Vec<std.json.Value> = []
+    for i in checked_resolution(p.text("name"), p.flag("sequence"), p.text("type_name"), items)? { out.push(deepagents.py.uint(i)) }
+    deepagents.py.list(move out)
+}
+
+fn constants() -> std.json.Value {
+    let o = std.json.object()
+    o.push("MAX_SKILL_FILE_SIZE", deepagents.py.uint(MAX_SKILL_FILE_SIZE))
+    o.push("MAX_SKILLS_LOAD_WARNINGS", deepagents.py.uint(MAX_SKILLS_LOAD_WARNINGS))
+    o.push("MAX_SKILL_LOAD_WARNING_LENGTH", deepagents.py.uint(MAX_SKILL_LOAD_WARNING_LENGTH))
+    o.push("MAX_SKILL_NAME_LENGTH", deepagents.py.uint(MAX_SKILL_NAME_LENGTH))
+    o.push("MAX_SKILL_DESCRIPTION_LENGTH", deepagents.py.uint(MAX_SKILL_DESCRIPTION_LENGTH))
+    o.push("MAX_SKILL_COMPATIBILITY_LENGTH", deepagents.py.uint(MAX_SKILL_COMPATIBILITY_LENGTH))
+    o.push("SKILLS_SYSTEM_PROMPT", deepagents.py.text(SKILLS_SYSTEM_PROMPT))
+    o.finish()
+}
+
+fn skills_list_param(p: deepagents.py.Params) -> std.json.Value {
+    let sources: Vec<SkillSource> = []
+    for path in p.texts("sources") { sources.push(SkillSource { path: path.clone(), label: "" }) }
+    deepagents.py.text(skills_list(skills_from_value(p.raw("skills")), sources))
+}
+
+pub fn skills_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { deepagents.rpc.Host, std.sys.Fs } fails { deepagents.py.Raise } {
+    match name {
+        "constants" => constants(),
+        "source" => source_param(p)?,
+        "init" => init_param(p)?,
+        "tools" => tools_param(p)?,
+        "append_names" => {
+            let names = p.texts("left")
+            for n in p.texts("right") { names.push(n.clone()) }
+            deepagents.py.texts(names)
+        },
+        "locations" => {
+            let labels = p.texts("labels")
+            let sources: Vec<SkillSource> = []
+            let paths = p.texts("sources")
+            for i in 0..paths.len() { sources.push(SkillSource { path: paths[i].clone(), label: labels[i].clone() }) }
+            deepagents.py.text(skills_locations(sources))
+        },
+        "listing" => skills_list_param(p),
+        "annotations" => deepagents.py.text(skill_annotations(Skill.from_value(p.raw("skill")))),
+        "warnings" => deepagents.py.text(load_warnings(p.texts("errors"))),
+        "section" => deepagents.py.text(fill_template(p.text("template"), [
+            ("skills_locations", p.text("locations")), ("skills_load_warnings", p.text("warnings")), ("skills_list", p.text("list")),
+            ("skill_script_usage", (if BackendTraits.from_value(p.raw("backend")).can_execute() { SKILL_SCRIPTS_RUN } else { SKILL_SCRIPTS_READ }).clone()),
+        ])?),
+        "validate_name" => {
+            let (valid, why) = validate_skill_name(p.text("name"), p.text("directory"))
+            deepagents.py.list([.Bool(valid), deepagents.py.text(why)])
+        },
+        "validate_metadata" => metadata_param(p),
+        "parse" => {
+            let logs: Vec<SkillLog> = []
+            let skill = parse_skill(p.text("content"), p.text("path"), p.text("directory"), mut logs)?
+            opt_skill(skill, logs)
+        },
+        "from_download" => {
+            let logs: Vec<SkillLog> = []
+            let skill = skill_from_download(download_param(p.raw("response"))?, p.text("directory"), p.text("path"), mut logs)?
+            opt_skill(skill, logs)
+        },
+        "list" => {
+            let logs: Vec<SkillLog> = []
+            let found = provide { deepagents.backends.BackendProtocol.Host } { list_skills(p.text("source"), mut logs)? }
+            logged(source_value(found), logs)
+        },
+        "to_load" => if p.is_null("metadata") { deepagents.py.texts(p.texts("sources")) } else { .Null },
+        "merge" => merge_param(p),
+        "pin_plan" => pin_plan_param(p)?,
+        "pin" => pin_param(p)?,
+        "find_reads" => find_reads_param(p)?,
+        "unclaimed" => deepagents.py.texts(unclaimed_include_names(reads_param(p), p.texts("present"))),
+        "plan" => plan_param(p),
+        "record" => record_param(p),
+        "disclosed_record" => disclosed_record(p.raw("record")),
+        "checked" => checked_param(p)?,
+        "awaitable" => fail awaitable_resolver(p.text("name")),
+        "missing_tool" => deepagents.py.text(missing_skill_tool(p.text("name"), p.text("include"))),
+        _ => fail deepagents.py.Raise.not_ported("middleware.skills.$name"),
+    }
+}
