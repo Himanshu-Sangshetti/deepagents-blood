@@ -47,7 +47,7 @@ layer Mounts.Native(move mounts: CompositeMounts): Mounts needs { BackendProtoco
     fn ls(at: Option<str>, path: str) -> Child fails { deepagents.py.Raise } {
         Child.of(mounted(mounts.at(at), "ls", [("path", deepagents.py.text(path))])?)
     }
-    fn grep(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> Child
+    fn grep(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<i64>, ignore_case: bool) -> Child
         fails { deepagents.py.Raise } {
         Child.of(mounted(mounts.at(at), "grep", [
             ("pattern", deepagents.py.text(pattern)), ("path", deepagents.py.opt_text(path)), ("glob", deepagents.py.opt_text(glob)),
@@ -71,8 +71,10 @@ pub layer BackendProtocol.Composite(move mounts: CompositeMounts): BackendProtoc
         ])?)?
     }
     fn grep(pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
+        // No search finds as many matches as the largest `i64`.
+        let cap: Option<i64> = match max_count { .Some(n) => .Some(std.num.min(n, 9223372036854775807u64).to_i64()), .None => .None }
         GrepResult.from_value(provide { Mounts.Native(mounts.clone()) } {
-            composite_grep(mounts.prefixes(), pattern, path, glob, max_count, ignore_case)?
+            composite_grep(mounts.prefixes(), pattern, path, glob, cap, ignore_case)?
         }.data)
     }
     fn glob(pattern: str, path: Option<str>) -> GlobResult fails { deepagents.py.Raise } {

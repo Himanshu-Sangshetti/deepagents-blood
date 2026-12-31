@@ -121,6 +121,15 @@ def one(args, side, rounds):
         async def agrep(self, pattern, path=None, glob=None):
             return super().grep(pattern, path, glob)
 
+    class Plain(Scripted):
+        """Leaves `agrep` to the base class, which caps the result itself."""
+
+        agrep = BackendProtocol.agrep
+
+        def grep(self, pattern, path=None, glob=None, *, max_count=None, ignore_case=False):
+            self.said("grep", pattern, path, glob, max_count, ignore_case)
+            return GrepResult(error=self.error(), matches=self.rng.choice([None, self.matches(), self.matches()]))
+
     class Shell(Scripted, SandboxBackendProtocol):
         def execute(self, command, *, timeout=None):
             self.said("execute", command, timeout)
@@ -150,7 +159,7 @@ def one(args, side, rounds):
             "ls": lambda: ((path(),), {}),
             "read": lambda: ((path(), rng.choice([0, 5]), rng.choice([1, 2000])), {}),
             "grep": lambda: (("needle", rng.choice([None, path()]), rng.choice([None, "*.py"])),
-                             {"max_count": rng.choice([None, None, 1, 2, 3, 7]), "ignore_case": rng.random() < 0.3}),
+                             {"max_count": rng.choice([None, None, -3, -1, 0, 1, 2, 3, 7]), "ignore_case": rng.random() < 0.3}),
             "glob": lambda: ((rng.choice(PATTERNS), rng.choice([None, "/", path()])), {}),
             "write": lambda: ((path(), "body"), {}),
             "edit": lambda: ((path(), "a", "b", rng.random() < 0.5), {}),
@@ -163,7 +172,7 @@ def one(args, side, rounds):
 
     for seed in range(args, args + rounds):
         rng, log = random.Random(seed), []
-        kinds = [Scripted, Scripted, Scripted, Old]
+        kinds = [Scripted, Scripted, Scripted, Old, Plain]
         default = rng.choice([*kinds, Shell, OldShell])("default", random.Random(rng.random()), log)
         routes = {}
         for i, prefix in enumerate(rng.sample(PREFIXES, rng.randint(0, 4))):

@@ -199,6 +199,21 @@ pub fn apply_grep_max_count(r: GrepResult, max_count: Option<u64>) -> GrepResult
     r.clone()
 }
 
+/// How many of `len` matches Python's `matches[:max_count]` keeps, or `.None` when `len` is within the cap. A negative cap
+/// counts from the end.
+pub fn kept_matches(len: u64, max_count: i64) -> Option<u64> {
+    if max_count < 0 { return .Some(std.num.max(len.to_i64() + max_count, 0).to_u64()) }
+    if len > max_count.to_u64() { .Some(max_count.to_u64()) } else { .None }
+}
+
+/// `apply_grep_max_count` for a cap as a client states it, which may be negative.
+pub fn slice_grep(r: GrepResult, max_count: i64) -> GrepResult {
+    if r.matches is .Some(ms) && kept_matches(ms.len(), max_count) is .Some(keep) {
+        return GrepResult { error: r.error.clone(), matches: .Some(ms.slice(0, keep)), truncated: true }
+    }
+    r.clone()
+}
+
 /// `seconds` as the caller spells it, since a test may set a fraction.
 pub fn grep_timed_out(seconds: str) -> GrepResult {
     GrepResult.failed("Error: grep timed out after ${seconds}s. Try a more specific pattern or a narrower path.")

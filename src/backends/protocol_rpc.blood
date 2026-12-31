@@ -101,11 +101,14 @@ pub fn protocol_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails 
             deepagents.py.opt_text(map_exception_to_standard_error(exception_of(deepagents.py.Params.of(p.raw("exception"))), chained))
         },
         "grep_timed_out" => grep_timed_out(p.text("seconds")).to_value(),
-        "apply_grep_max_count" => apply_grep_max_count(GrepResult {
-            error: p.opt_text("error"),
-            matches: if p.is_null("matches") { .None } else { .Some(matches_param(p)) },
-            truncated: p.flag("truncated"),
-        }, p.opt_uint("max_count")).to_value(),
+        "apply_grep_max_count" => {
+            let found = GrepResult {
+                error: p.opt_text("error"),
+                matches: if p.is_null("matches") { .None } else { .Some(matches_param(p)) },
+                truncated: p.flag("truncated"),
+            }
+            match opt_int_param(p, "max_count") { .Some(cap) => slice_grep(found, cap), .None => found }.to_value()
+        },
         "grep_call_kwargs" => {
             let o = std.json.object()
             if p.flag("accepts_max_count") { o.push("max_count", p.raw("max_count")) }

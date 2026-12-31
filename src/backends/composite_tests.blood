@@ -28,6 +28,33 @@ test "an anchored pattern skips a route it does not name" {
     assert route_glob_pattern("/*.py", "/") == .None
 }
 
+/// Two matches from every backend, whatever the cap, like a backend that cannot cap its search.
+layer Mounts.TwoMatches: Mounts {
+    fn ls(at: Option<str>, path: str) -> Child { Child.of(.Null) }
+    fn glob(at: Option<str>, pattern: str, path: Option<str>) -> Child { Child.of(.Null) }
+    fn grep(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<i64>, ignore_case: bool) -> Child
+        fails { deepagents.py.Raise } {
+        Child.of(dict([("error", .Null), ("truncated", .Bool(false)), ("matches", deepagents.py.list([
+            dict([("path", deepagents.py.text("/f")), ("line", deepagents.py.int(1))]),
+            dict([("path", deepagents.py.text("/f")), ("line", deepagents.py.int(2))]),
+        ]))]))
+    }
+}
+
+test "a negative cap slices from the end, as Python does" {
+    provide { Mounts.TwoMatches } {
+        let routes = Routes.of(["/m/"])
+        let routed = composite_grep(routes, "hit", .Some("/m/f"), .None, .Some(-1), false)?
+        assert deepagents.py.field(routed.data, "matches").len() == 1 && cut_short(routed)
+        let plain = composite_grep(routes, "hit", .Some("/f"), .None, .Some(-1), false)?
+        assert deepagents.py.field(plain.data, "matches").len() == 1
+        // Merged results are sliced a second time, and no route is searched.
+        let merged = composite_grep(routes, "hit", .None, .None, .Some(-1), false)?
+        assert deepagents.py.field(merged.data, "matches").len() == 0 && cut_short(merged)
+    }
+    assert kept_matches(0, -1) == .Some(0) && kept_matches(2, -5) == .Some(0) && kept_matches(2, 2) == .None
+}
+
 test "routes sharing a backend are called once" {
     let same = Map.new<str, Option<str>>()
     same.insert("/b/", .Some("/a/"))

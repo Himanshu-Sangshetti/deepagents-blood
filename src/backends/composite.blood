@@ -16,7 +16,7 @@ pub fn Child.of(data: std.json.Value) -> Child { Child { shape: "result", data: 
 /// The backends behind a composite one. `at` is a route's prefix, or `.None` for the default backend.
 pub shareable service Mounts {
     fn ls(at: Option<str>, path: str) -> Child fails { deepagents.py.Raise }
-    fn grep(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> Child
+    fn grep(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<i64>, ignore_case: bool) -> Child
         fails { deepagents.py.Raise }
     fn glob(at: Option<str>, pattern: str, path: Option<str>) -> Child fails { deepagents.py.Raise }
 }
@@ -83,7 +83,7 @@ fn push_routed(mut into: Vec<std.json.Value>, items: std.json.Value, prefix: str
     }
 }
 
-fn opt_count(n: Option<u64>) -> std.json.Value { match n { .Some(x) => deepagents.py.uint(x), .None => .Null } }
+fn opt_count(n: Option<i64>) -> std.json.Value { match n { .Some(x) => deepagents.py.int(x), .None => .Null } }
 
 fn path_of(item: std.json.Value) -> str { deepagents.py.str_or(item, "path", "") }
 
@@ -123,7 +123,7 @@ pub fn composite_ls(routes: Routes, path: str) -> Child needs { Mounts } fails {
 }
 
 /// One backend's grep as a result, trimmed to `max_count` if the backend did not do that itself.
-fn grep_child(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> Child
+fn grep_child(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<i64>, ignore_case: bool) -> Child
     needs { Mounts } fails { deepagents.py.Raise } {
     let got = Mounts.grep(at, pattern, path, glob, max_count, ignore_case)?
     let result = match got.shape {
@@ -133,9 +133,11 @@ fn grep_child(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str
     }
     let matches = deepagents.py.field(result.data, "matches")
     let .Some(cap) = max_count else { return result }
-    if !matches.is_array() || matches.len() <= cap { return result }
+    if !matches.is_array() { return result }
+    let .Some(keep) = kept_matches(matches.len(), cap) else { return result }
     let kept: Vec<std.json.Value> = []
-    for i in 0..cap { if matches.at_view(i) is .Some(x) { kept.push(x.to_owned()) } }
+    push_items(mut kept, matches)
+    kept.truncate(keep)
     Child.of(dict([("error", deepagents.py.field(result.data, "error")), ("matches", deepagents.py.list(move kept)), ("truncated", .Bool(true))]))
 }
 
@@ -146,7 +148,7 @@ fn grep_reply(move matches: Vec<std.json.Value>, truncated: bool) -> Child {
 }
 
 /// A route's path searches that backend; no path or `/` searches all of them, with `max_count` shared between them.
-pub fn composite_grep(routes: Routes, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> Child
+pub fn composite_grep(routes: Routes, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<i64>, ignore_case: bool) -> Child
     needs { Mounts } fails { deepagents.py.Raise } {
     if path is .Some(p) {
         let to = route(routes.sorted, p)
@@ -165,8 +167,8 @@ pub fn composite_grep(routes: Routes, pattern: str, path: Option<str>, glob: Opt
     push_items(mut matches, deepagents.py.field(first.data, "matches"))
     let truncated = cut_short(first)
     for prefix in routes.inserted {
-        let remaining: Option<u64> = match max_count {
-            .Some(cap) => .Some(if cap > matches.len() { cap - matches.len() } else { 0 }),
+        let remaining: Option<i64> = match max_count {
+            .Some(cap) => .Some(if cap > matches.len().to_i64() { cap - matches.len().to_i64() } else { 0 }),
             .None => .None,
         }
         if remaining == .Some(0) {
@@ -177,6 +179,11 @@ pub fn composite_grep(routes: Routes, pattern: str, path: Option<str>, glob: Opt
         if failed(got) { return got }
         push_routed(mut matches, deepagents.py.field(got.data, "matches"), prefix)?
         truncated = truncated || cut_short(got)
+    }
+    // Only a negative cap gets here with too many: upstream then slices the merged matches once more.
+    if max_count is .Some(cap) && kept_matches(matches.len(), cap) is .Some(keep) {
+        matches.truncate(keep)
+        truncated = true
     }
     grep_reply(move matches, truncated)
 }

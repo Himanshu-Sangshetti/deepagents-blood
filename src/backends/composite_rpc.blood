@@ -14,7 +14,7 @@ layer Mounts.Host: Mounts needs { deepagents.rpc.Host } {
     fn ls(at: Option<str>, path: str) -> Child fails { deepagents.py.Raise } {
         child_of(client("ls", [("at", deepagents.py.opt_text(at)), ("path", deepagents.py.text(path))])?)
     }
-    fn grep(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> Child
+    fn grep(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<i64>, ignore_case: bool) -> Child
         fails { deepagents.py.Raise } {
         child_of(client("grep", [("at", deepagents.py.opt_text(at)), ("path", deepagents.py.opt_text(path)), ("max_count", opt_count(max_count))])?)
     }
@@ -100,8 +100,8 @@ pub fn composite_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs
         },
         "ls" => provide { Mounts.Host } { answer(composite_ls(routes, p.text("path"))?) },
         "grep" => {
-            p.whole("max_count")?
-            provide { Mounts.Host } { answer(composite_grep(routes, "", p.opt_text("path"), .None, p.opt_uint("max_count"), false)?) }
+            let max_count = p.whole("max_count")?
+            provide { Mounts.Host } { answer(composite_grep(routes, "", p.opt_text("path"), .None, max_count, false)?) }
         },
         "glob" => provide { Mounts.Host } { answer(composite_glob(routes, p.text("pattern"), p.opt_text("path"))?) },
         "read" | "write" | "edit" | "delete" => on_file(name, p)?,
