@@ -92,12 +92,24 @@ def standalone(data: dict) -> str:
 
 def replay(data: dict, at: float) -> str:
     case = "200 tool turns"
-    body = panel(
-        "200 tool turns, live", "replay of the median run",
-        median(data, case, "Python", "wall_ms"), median(data, case, "Blood", "wall_ms"),
-        seconds, "scripted model, real time", at,
-    )
-    return f'{HEAD}<div class="cols">{body}</div>'
+    python, blood = (median(data, case, side, "wall_ms") for side in ("Python", "Blood"))
+    rows = ""
+    for name, kind, end in (("Blood", "blood", blood), ("Python", "python", python)):
+        state = "done" if at >= end else "running"
+        rows += (
+            f'<div class="lane {kind}"><div class="who">{name}<small>{state}</small></div>'
+            f'<div class="bar"><div class="fill" style="width:{min(at / end, 1) * 100:.2f}%"></div></div>'
+            f'<div class="clock">{min(at, end) / 1000:.2f} s</div></div>'
+        )
+    return f'''{HEAD}<style>
+body{{padding:48px 60px 40px}}
+h2{{margin-bottom:8px}}
+.lane{{display:flex;align-items:center;gap:36px;margin-top:44px}}
+.who{{width:200px;font-size:52px;font-weight:600;color:#fff6f4}}
+.who small{{display:block;font:24px 'Space Mono',monospace;color:var(--c)}}
+.lane .bar{{flex:1;height:76px}}
+.clock{{width:300px;text-align:right;font:64px 'Space Mono',monospace;color:var(--c)}}
+</style><h2>The same 200 tool turns</h2><div class="sub mono" style="margin-bottom:0">real time, from the median runs, scripted model</div>{rows}'''
 
 
 def main() -> None:
@@ -118,12 +130,15 @@ def main() -> None:
 
         page.set_viewport_size({"width": 1600, "height": 100})
         end, step = median(data, "200 tool turns", "Python", "wall_ms"), 100
-        times = [*range(0, int(end), step), end]
+        times = [0, *range(step, int(end), step), end]
         frames = []
         for at in times:
             image = Image.open(io.BytesIO(shot(replay(data, at)))).convert("RGB")
-            frames.append(image.resize((image.width // 2, image.height // 2), Image.LANCZOS))
-        durations = [step] * (len(frames) - 1) + [2500]
+            frames.append(image.resize((image.width * 5 // 8, image.height * 5 // 8), Image.LANCZOS))
+        # One palette for every frame, taken from a frame with both colours in it, or the red washes out.
+        palette = frames[len(frames) // 2].quantize(colors=48, method=Image.Quantize.MAXCOVERAGE)
+        frames = [frame.quantize(palette=palette, dither=Image.Dither.NONE) for frame in frames]
+        durations = [step] * (len(frames) - 1) + [3000]
         frames[0].save(ASSETS / "race.gif", save_all=True, append_images=frames[1:], duration=durations, loop=0, optimize=True)
         browser.close()
 
