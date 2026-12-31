@@ -56,6 +56,13 @@ do not overwrite sibling checkpoints on integer-version savers. This assumes one
 
 ## Known ways a swap can break, worst first
 
+### 0. A tool-call wrapper sees a `Command` where upstream gives a `ToolMessage`
+
+With the files in the state (the default `StateBackend`), `write_file`, `edit_file` and `delete` hand
+`wrap_tool_call`/`awrap_tool_call` a `Command(update={"messages": ..., "files": ...})` in Blood and a `ToolMessage`
+upstream. Middleware that checks `isinstance(result, ToolMessage)`, to log, shorten or annotate a result, silently skips
+these calls. Found by `check_fuzz_sdk.py`; not fixed yet.
+
 ### 1. A graph edited or driven through a LangGraph `Command`
 
 Blood's agent is not a `CompiledStateGraph` (`isinstance(agent, CompiledStateGraph)` and `isinstance(agent, Pregel)` are
