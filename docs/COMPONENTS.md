@@ -19,7 +19,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | Model retries | ported | `src/model/retry.blood`: the SDKs' rules for what to retry and how long to wait |
 | Model replay layer | ported | `src/model/replay.blood`: a JSON lines cassette, one queue per lane; it does not record |
 | State, reducers, message merging | ported | `src/langchain/state.blood`, `reducers.blood`: LangGraph's channels, `add_messages` and the delta reducer; `invoke_after` takes another turn on a finished state, in memory. A fractional `recursion_limit` is ignored |
-| Checkpoints and resume | partial | `src/langchain/checkpoint*.blood`: the `Checkpoints` service, with layers in memory, in an SQLite file and in the client's own checkpointer. `resume.blood` and `snapshot.blood`: going on after a crash or an answer, `get_state`, `update_state`. Gaps under "Threads" |
+| Checkpoints and resume | partial | `src/langchain/checkpoint*.blood`: the `Checkpoints` service, with layers in memory, in an SQLite file and in the client's own checkpointer. `resume.blood` and `snapshot.blood`: going on after a crash, an answer or from an older checkpoint, `get_state`, `get_state_history`, `update_state`. Gaps under "Threads" |
 | Interrupts for human approval | partial | `src/langchain/human_in_the_loop.blood`: approve, edit, reject and respond, one question per turn; `per_call` mode is not ported |
 | MCP client | partial | `src/mcp`: tools over stdio and streamable HTTP as `langchain-mcp-adapters` 0.3.2 offers them, as a `Tools.Mcp` layer; `deepagents run` does not wire it yet. See "MCP" |
 | Streaming of steps and tokens | to do | |
@@ -248,7 +248,11 @@ lands). The memory slot itself is covered by `memory_tests.blood`.
 
 `conformance/test_checkpoints.py` runs the same checks on upstream and on Blood. `conformance/check_threads.py` kills
 workers at random moments and goes on with their SQLite thread in another process. A tool call that finished is not run
-again; one that was cut off is.
+again; one that was cut off is. A model's reply that was recorded is not asked for again. Every row of the file has a
+checksum, and a row that was changed from outside is refused.
+
+Only one process runs a thread of an SQLite file at a time. Another waits up to 5 s for its turn, and its answer is
+refused if the thread moved on by then. Runs on a client's own checkpointer have no such guard, as upstream.
 
 Gaps:
 
@@ -258,6 +262,8 @@ Gaps:
   hold.
 - `Checkpoints.Memory` has no caller but its tests until `deepagents run` is wired to it; Python callers bring their own
   `InMemorySaver`.
+- A client's checkpointer gets the whole conversation with each change of it. Upstream's `DeltaChannel` stores only what
+  was added: 129 KB against 1.6 MB after 40 tool turns. `test_files_not_in_channel_values` fails for this.
 - The shim's agent has no `stream`, `astream`, `with_config`, `config` or `nodes`.
 
 Gaps in subagents:
