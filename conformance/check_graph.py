@@ -27,6 +27,7 @@ SEEN: list[Any] = []
 BOUND: list[str] = []
 TOOLS: list[Any] = []
 CASES: dict[str, Any] = {}
+SKILL = "---\nname: s-one\ndescription: Does one.\n---\nbody\n"
 
 warnings.filterwarnings("ignore")
 
@@ -43,6 +44,8 @@ if len(sys.argv) > 1:
     import deepagents.graph as graph
     from deepagents import GeneralPurposeSubagentProfile, HarnessProfile, create_deep_agent, register_harness_profile
     from deepagents.backends.filesystem import FilesystemBackend
+    from deepagents.backends.state import StateBackend
+    from deepagents.middleware.skills import SkillsMiddleware
     from deepagents.profiles.harness.harness_profiles import _HARNESS_PROFILES
 
     try:
@@ -115,8 +118,8 @@ if len(sys.argv) > 1:
     def sub(**extra):
         return {"name": "researcher", "description": "d", "system_prompt": "You research.", **extra}
 
-    def case(name, profile=None, **kwargs):
-        CASES[name] = (profile, kwargs)
+    def case(name, profile=None, *, replies=(), files=None, rebound=None, **kwargs):
+        CASES[name] = (profile, kwargs, {"replies": replies, "files": files, "rebound": rebound})
 
     case("plain")
     case("tool", tools=[look])
@@ -163,6 +166,17 @@ if len(sys.argv) > 1:
                                              tool_description_overrides={"ls": "OWN"}),
          subagents=[sub(model="prov:m")])
     case("state_schema", state_schema=Extra, subagents=[sub()])
+    skill_root = tempfile.mkdtemp()
+    Path(skill_root, "skills/s-one").mkdir(parents=True)
+    Path(skill_root, "skills/s-one/SKILL.md").write_text(SKILL)
+    on_disk = FilesystemBackend(root_dir=skill_root, virtual_mode=True)
+    task = AIMessage("", tool_calls=[{"name": "task", "args": {"description": "x", "subagent_type": "general-purpose"}, "id": "1"}])
+    delegated = [task, AIMessage("sub")]
+    case("skills_passed_disk", replies=delegated, middleware=[SkillsMiddleware(backend=on_disk, sources=["/skills/"])])
+    case("skills_passed_state", replies=delegated, files={"/skills/s-one/SKILL.md": {"content": SKILL, "encoding": "utf-8"}},
+         middleware=[SkillsMiddleware(backend=StateBackend(), sources=["/skills/"])])
+    case("limit_default", rebound={"recursion_limit": 25})
+    case("limit_own", rebound={"recursion_limit": 7, "metadata": {"ls_integration": "mine"}})
     case("bind_default", middleware=[Bound()], subagents=[sub(middleware=[Bound()])])
     case("bind_disk", middleware=[Bound()], backend=FilesystemBackend(root_dir=tempfile.gettempdir(), virtual_mode=True))
     case("bind_fork", middleware=[Bound()], subagents=[sub(mode="fork", middleware=[Bound("Own")])])
@@ -170,12 +184,12 @@ if len(sys.argv) > 1:
 
 def main(path):
     out = {}
-    for name, (profile, kwargs) in CASES.items():
+    for name, (profile, kwargs, run) in CASES.items():
         SEEN.clear()
         BOUND.clear()
         TOOLS.clear()
         original = dict(_HARNESS_PROFILES)
-        model = Model(messages=iter([AIMessage("ok")]))
+        model = Model(messages=iter([*run["replies"], AIMessage("ok")]))
         model.seen = []
         try:
             if profile is None:
@@ -185,13 +199,17 @@ def main(path):
                 params = lambda self, **_: {"ls_provider": "prov", "ls_model_name": "m"}  # noqa: E731
                 with patch("deepagents.graph.resolve_model", return_value=model), patch.object(Model, "_get_ls_params", params):
                     agent = create_deep_agent(model="prov:m", name="main", **kwargs)
+            if run["rebound"]:
+                agent = agent.with_config(run["rebound"])
             record = {"stacks": sorted(SEEN, key=json.dumps), "bound": sorted(BOUND)}
             config = agent.config
             record["config"] = [config["recursion_limit"], dict(config["metadata"])]
             record["channels"] = sorted(k for k in ("files", "messages", "note") if k in agent.stream_channels)
             record["tools"] = sorted(agent.nodes["tools"].bound._tools_by_name)
-            agent.invoke({"messages": ["hi"]})
-            record["system"] = model.seen[:1]
+            files = {"files": run["files"]} if run["files"] else {}
+            agent.invoke({"messages": ["hi"], **files})
+            # Every request: the agent's and its subagent's.
+            record["system"] = model.seen
             record["offered"] = TOOLS[:1]
         except Exception as error:  # noqa: BLE001  # The failure is what is compared.
             record = {"error": f"{type(error).__name__}: {str(error)[:300]}"}

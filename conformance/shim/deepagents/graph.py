@@ -206,6 +206,12 @@ def _listed(middleware: list[Any], skills: Any, permissions: Any, memory: Any = 
     return [*added, *middleware]
 
 
+def _passed_skills_sources(middleware: Sequence[Any]) -> list[str] | None:
+    """The sources of the caller's `SkillsMiddleware` that Blood says stands in for `skills`."""
+    at = _blood.call("graph.passed_skills", names=[m.name for m in middleware], kinds=[_kind(m) or "" for m in middleware])
+    return None if at is None else middleware[at].sources
+
+
 def _bind_backend(middleware: Sequence[Any], backend: Any) -> None:
     """Give `backend` to each middleware that asks for the agent's backend."""
     for m in middleware:
@@ -339,6 +345,8 @@ def create_deep_agent(
     state_keys = state_schema if state_schema is not None else DeepAgentState
     bound_backend = backend if backend is not None else StateBackend()
     _bind_backend(middleware or (), bound_backend)
+    if skills is None:
+        skills = _passed_skills_sources(middleware or ())
     if isinstance(backend, StateBackend):
         backend = None
     model_spec = model if isinstance(model, str) else None

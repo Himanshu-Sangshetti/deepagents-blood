@@ -767,7 +767,7 @@
     "_build_default_model": "src/graph_deprecated.blood:DEFAULT_MODEL, src/graph_deprecated.blood:deprecation",
     "get_default_model": "src/graph_deprecated.blood:DEFAULT_MODEL, src/graph_deprecated.blood:deprecation",
     "_merge_fs_interrupt_on": "src/graph.blood:apply_custom",
-    "_passed_skills_sources": "src/rpc/graph_rpc.blood:skill_paths",
+    "_passed_skills_sources": "src/graph.blood:passed_skills",
     "_passed_tool_search": "src/graph.blood:tool_search_slot",
     "_reject_fork_async_middleware": "src/rpc/subagents_rpc.blood:plan_subagents",
     "_bind_backend": "n/a: binds the client's backend object into the client's middleware; checked by conformance/check_graph.py",

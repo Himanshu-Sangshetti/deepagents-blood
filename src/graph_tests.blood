@@ -92,3 +92,10 @@ test "a run's defaults name the integration, the version and the agent" {
     assert run_config(.Some("a"), "1.0").encode()
         == "{\"recursion_limit\":9999,\"metadata\":{\"ls_integration\":\"deepagents\",\"lc_versions\":{\"deepagents\":\"1.0\"},\"lc_agent_name\":\"a\"}}"
 }
+
+test "a caller's own skills middleware stands in for the skills option" {
+    let skills = "SkillsMiddleware"
+    assert passed_skills(["A", skills.clone()], ["", skills.clone()]) == .Some(1)
+    assert passed_skills([skills.clone()], [""]).is_none()
+    assert passed_skills(["Renamed"], [skills]).is_none()
+}

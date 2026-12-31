@@ -465,6 +465,15 @@ pub fn text_prompt(text: str) -> Option<deepagents.langchain.Message> {
     if text.is_empty() { .None } else { .Some(deepagents.langchain.Message.system(text)) }
 }
 
+/// `_passed_skills_sources`: which of the caller's middleware, by index, names the skill sources when `skills` does not.
+/// The one that takes the skills slot by name and is a `SkillsMiddleware`; `kinds` has each one's class.
+pub fn passed_skills(names: Vec<str>, kinds: Vec<str>) -> Option<u64> {
+    for i in 0..std.num.min(names.len(), kinds.len()) {
+        if names[i] == deepagents.middleware.SKILLS && kinds[i] == deepagents.middleware.SKILLS { return .Some(i) }
+    }
+    .None
+}
+
 /// The config `create_deep_agent` binds to the agent: every run's defaults, under what the caller passes.
 pub fn run_config(name: Option<str>, version: str) -> std.json.Value {
     let versions = std.json.object()

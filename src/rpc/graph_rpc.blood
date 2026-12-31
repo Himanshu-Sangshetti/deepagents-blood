@@ -345,6 +345,10 @@ pub fn graph_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { E
         "default_model" => deepagents.py.text(deepagents.graph.DEFAULT_MODEL),
         "deprecation" => deepagents.graph.deprecation(p.text("name")) ?? std.json.Value.Null,
         "apply_custom_middleware" => apply_custom_middleware(p)?,
+        "passed_skills" => match deepagents.graph.passed_skills(p.texts("names"), p.texts("kinds")) {
+            .Some(at) => deepagents.py.uint(at),
+            .None => .Null,
+        },
         "run_config" => deepagents.graph.run_config(p.opt_text("name"), p.text("version")),
         _ => fail deepagents.py.Raise.not_ported("graph.$name"),
     }
