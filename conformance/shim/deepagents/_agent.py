@@ -286,8 +286,7 @@ class Wire:
         if tag["__host__"] not in self.specs:
             try:
                 converted = convert_to_openai_tool(tool)
-                function = converted.get("function", converted) if isinstance(converted, dict) else None
-                definition = json.dumps(function, ensure_ascii=False, separators=(",", ":")) if isinstance(function, dict) else ""
+                definition = json.dumps(converted, ensure_ascii=False, separators=(",", ":")) if isinstance(converted, dict) else ""
             except Exception:  # noqa: BLE001  # A tool no converter accepts keeps the empty schema Blood falls back to.
                 definition = ""
             self.specs[tag["__host__"]] = {
