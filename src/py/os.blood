@@ -119,7 +119,7 @@ pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails
 struct Walked { path: str, complete: bool }
 
 /// `posixpath._joinrealpath` without `strict`: a link cycle leaves the rest of the path as written.
-fn join_real(base: str, rest: str, mut seen: std.Map<str, Option<str>>) -> Walked needs { std.sys.Fs } {
+fn join_real(base: str, rest: str, mut seen: std.Map<str, Option<str>>, mut blind: bool) -> Walked needs { std.sys.Fs } {
     let path = if rest.starts_with("/") { "/" } else { base.clone() }
     let names = std.text.split(rest, "/")
     for i in 0..names.len() {
@@ -133,6 +133,8 @@ fn join_real(base: str, rest: str, mut seen: std.Map<str, Option<str>>) -> Walke
         // Without `strict`, a name that cannot be examined counts as an ordinary one.
         let linked: Result<bool, std.sys.IoError> = try is_symlink(next)
         let target: Option<str> = if linked is .Ok(true) { try std.sys.Fs.read_link(next) } else { .None }
+        // A link whose target cannot be read (not UTF-8), or a name too long to examine, may lead anywhere.
+        if linked is .Err(_) || (linked is .Ok(true) && target is .None) { blind = true }
         let link = match target {
             .Some(t) => t,
             .None => {
@@ -150,7 +152,7 @@ fn join_real(base: str, rest: str, mut seen: std.Map<str, Option<str>>) -> Walke
             return Walked { path: "$next/${std.text.join(left, "/")}", complete: false }
         }
         seen.insert(next.clone(), .None)
-        let inner = join_real(path, link, mut seen)
+        let inner = join_real(path, link, mut seen, mut blind)
         path = inner.path
         if !inner.complete { return Walked { path: "$path/${std.text.join(left, "/")}", complete: false } }
         seen.insert(next, .Some(path.clone()))
@@ -161,7 +163,17 @@ fn join_real(base: str, rest: str, mut seen: std.Map<str, Option<str>>) -> Walke
 /// `os.path.realpath(path)` for an absolute path.
 pub fn realpath(path: str) -> str needs { std.sys.Fs } {
     let seen: std.Map<str, Option<str>> = std.Map.new()
-    normpath(join_real("/", path, mut seen).path)
+    let blind = false
+    normpath(join_real("/", path, mut seen, mut blind).path)
+}
+
+/// Whether every part of `path` could be followed. When not, `realpath`'s answer says nothing about where the kernel
+/// would really go, so a containment check must refuse.
+pub fn fully_resolvable(path: str) -> bool needs { std.sys.Fs } {
+    let seen: std.Map<str, Option<str>> = std.Map.new()
+    let blind = false
+    let _walked = join_real("/", path, mut seen, mut blind)
+    !blind
 }
 
 /// `Path(path).resolve()` for an absolute path. Python 3.12 turns a link cycle into a `RuntimeError`.

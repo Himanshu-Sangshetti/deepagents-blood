@@ -47,7 +47,7 @@ pub fn Disk.locate(d: Disk, key: str) -> str needs { std.sys.Fs } fails { deepag
         fail deepagents.py.Raise.value_error("Path traversal not allowed")
     }
     let full = deepagents.py.resolve_path("${d.root}/$key")?
-    if !within(full, d.root) {
+    if !within(full, d.root) || !deepagents.py.fully_resolvable("${d.root}/$key") {
         fail deepagents.py.Raise.value_error("Path:$full outside root directory: ${d.root}")
     }
     refuse_loop(full)?
