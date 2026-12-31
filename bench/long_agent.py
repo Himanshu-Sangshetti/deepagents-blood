@@ -1,7 +1,8 @@
-"""long_agent.py TURNS [saver]: one agent run of TURNS tool turns through the SDK, with a scripted model in this process.
+"""long_agent.py TURNS [saver] [values]: one agent run of TURNS tool turns through the SDK, with a scripted model in this process.
 
-With `saver` the run keeps its thread in LangGraph's `InMemorySaver`. PYTHONPATH picks the SDK: upstream's package, or the Blood shim. Prints the wall time and this process's CPU time of
-`invoke`, and the peak RSS. Linux only.
+With `saver` the run keeps its thread in LangGraph's `InMemorySaver`, and with `values` it is read as
+`stream(stream_mode="values")` in place of `invoke`. PYTHONPATH picks the SDK: upstream's package, or the Blood shim. Prints the wall time and this process's CPU time of
+`invoke` or of the whole stream, and the peak RSS. Linux only.
 """
 
 import json
@@ -55,7 +56,8 @@ def peak_mb() -> float:
 
 options = {}
 config = None
-if len(sys.argv) > 2:
+streamed = "values" in sys.argv[2:]
+if "saver" in sys.argv[2:]:
     from langgraph.checkpoint.memory import InMemorySaver
 
     options["checkpointer"] = InMemorySaver()
@@ -63,7 +65,13 @@ if len(sys.argv) > 2:
 agent = create_deep_agent(model=Scripted(), tools=[lookup], **options)
 cpu = time.process_time()
 started = time.perf_counter()
-messages = agent.invoke({"messages": [{"role": "user", "content": "do the task"}]}, config)["messages"]
+given = {"messages": [{"role": "user", "content": "do the task"}]}
+if streamed:
+    for state in agent.stream(given, config, stream_mode="values"):
+        pass
+    messages = state["messages"]
+else:
+    messages = agent.invoke(given, config)["messages"]
 wall = time.perf_counter() - started
 if len(messages) != 2 * TURNS + 2:
     sys.exit(f"{len(messages)} messages after {TURNS} turns")

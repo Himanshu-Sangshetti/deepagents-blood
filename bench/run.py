@@ -48,6 +48,8 @@ SDK_CASES = {
     "SDK, 200 tool turns": (["200"], 5),
     "SDK, 800 tool turns": (["800"], 3),
     "SDK, 200 tool turns in a thread": (["200", "saver"], 5),
+    "SDK, 1000 tool turns": (["1000"], 3),
+    "SDK, 600 tool turns, values stream": (["600", "values"], 5),
 }
 UPSTREAM = REPO / ".upstream/repo/libs/deepagents"
 GNU_TIME = "/usr/bin/time" if sys.platform == "linux" else "gtime"
