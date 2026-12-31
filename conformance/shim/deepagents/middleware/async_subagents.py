@@ -384,13 +384,16 @@ class AsyncSubAgentMiddleware(AgentMiddleware):
     async def aafter_model(self, state: AsyncSubAgentState, runtime: Any) -> dict[str, Any] | None:
         return await self._ahook("aafter_model", state)
 
+    @_blood.leaves_conversation
     def _with_prompt(self, request: ModelRequest) -> ModelRequest:
         if self.system_prompt is None:
             return request
         return request.override(system_message=append_to_system_message(request.system_message, self.system_prompt))
 
+    @_blood.leaves_conversation
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         return handler(self._with_prompt(request))
 
+    @_blood.leaves_conversation
     async def awrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]) -> ModelResponse:
         return await handler(self._with_prompt(request))

@@ -32,9 +32,11 @@ class _ParentNotifierMiddleware(AgentMiddleware):
         await self._areport(runtime.context, messages=list(state.get("messages") or [])[-1:])
         return None
 
+    @_blood.leaves_conversation
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         return handler(request)
 
+    @_blood.leaves_conversation
     async def awrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]) -> ModelResponse:
         try:
             return await handler(request)

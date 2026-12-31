@@ -51,6 +51,20 @@ def raises[E: type[BaseException]](cls: E) -> E:
     return cls
 
 
+_leaving_conversation: set[Callable[..., Any]] = set()
+
+
+def leaves_conversation[F: Callable[..., Any]](method: F) -> F:
+    """A model wrapper's method that reads neither the request's messages nor the state, and passes them on."""
+    _leaving_conversation.add(method)
+    return method
+
+
+def leaves_conversation_alone(owner: object, *names: str) -> bool:
+    """Whether every method of `owner` in `names` is still one marked so: a test or a subclass may have replaced it."""
+    return all(getattr(getattr(owner, name, None), "__func__", None) in _leaving_conversation for name in names)
+
+
 def text_encoding() -> str:
     """The encoding text-mode `subprocess` pipes decode with, which tests patch. Blood decodes command output with it."""
     return subprocess._text_encoding()  # noqa: SLF001

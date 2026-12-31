@@ -1382,12 +1382,21 @@ class Session:
 
     def wrap_model_call(self, params: dict[str, Any], next_: Callable[..., Any], copies: _Copies, request_copies: _Copies) -> Any:
         middleware = self.wire.decode(params["middleware"])
-        state = self.wire.state(params["state"], copies)
-        request = self.model_request(params["request"], state, request_copies)
+        # The shim's own wrappers only touch the system message. Reading the conversation for them costs as much as it
+        # is long, at every model call, so theirs goes back to Blood as it came.
+        hook = "awrap_model_call" if self.is_async else "wrap_model_call"
+        helpers = ("_with_prompt",) if hasattr(middleware, "_with_prompt") else ()
+        unread = _blood.leaves_conversation_alone(middleware, hook, *helpers)
+        state = {} if unread else self.wire.state(params["state"], copies)
+        raw = {**params["request"], "messages": []} if unread else params["request"]
+        request = self.model_request(raw, state, request_copies)
         before = dict(state)
 
         def passed(req: ModelRequest) -> dict[str, Any]:
-            return self.model_request_value(req, request_copies) | self.replaced_state(req, state, before)
+            value = self.model_request_value(req, request_copies) | self.replaced_state(req, state, before)
+            if unread:
+                value["messages"] = params["request"]["messages"]
+            return value
 
         access = _StateAccess(lambda: state)
 

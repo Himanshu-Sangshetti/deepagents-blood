@@ -437,6 +437,7 @@ class SubAgentMiddleware(AgentMiddleware):
             _build_task_tool(self._subagents, self._task_description, private_state_keys=value, state_schema=self._state_schema)
         ]
 
+    @_blood.leaves_conversation
     def _with_prompt(self, request: ModelRequest) -> ModelRequest:
         if self.system_prompt is None:
             return request
@@ -448,8 +449,10 @@ class SubAgentMiddleware(AgentMiddleware):
         )
         return request.override(system_message=SystemMessage(content_blocks=blocks))
 
+    @_blood.leaves_conversation
     def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
         return handler(self._with_prompt(request))
 
+    @_blood.leaves_conversation
     async def awrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[ModelResponse]]) -> ModelResponse:
         return await handler(self._with_prompt(request))

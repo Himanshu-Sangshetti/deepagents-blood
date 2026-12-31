@@ -11,6 +11,7 @@ from langchain_core.tools import tool
 
 from deepagents import _blood
 from deepagents.graph import create_deep_agent
+from deepagents.middleware.subagents import SubAgentMiddleware
 
 USAGE = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
 
@@ -217,3 +218,17 @@ def test_concurrent_tools_and_runs_keep_their_own_messages():
     assert alone[0].count("5.0 after 30") == 1
     with ThreadPoolExecutor(4) as pool:
         assert all(found == alone for found in pool.map(one, range(8)))
+
+
+def test_a_wrapper_that_replaced_a_shim_wrapper_reads_the_conversation(monkeypatch):
+    seen = []
+    original = SubAgentMiddleware.wrap_model_call
+
+    def replaced(self, request, handler):
+        seen.append(texts(request.messages))
+        return original(self, request, handler)
+
+    monkeypatch.setattr(SubAgentMiddleware, "wrap_model_call", replaced)
+    model = Model(2)
+    run(model)
+    assert seen == [texts(sent) for sent in model.sent]
