@@ -366,7 +366,7 @@ def observe(side: "callable", seed: int) -> dict:
                 if (root / name).exists():
                     (root / name).chmod(0o700)
 
-    check_run.serve = lambda _: answering(talk)
+    check_run.serve = lambda *_: answering(talk)
     seen = check_run.observe(prepared, {}, [])
     seen["files"] = {name: body.replace(talk.root, b"<root>") for name, body in seen["files"].items()}
     error = getattr(talk, "error", "").replace(str(Path(os.fsdecode(talk.root)).parent), "<tmp>")
