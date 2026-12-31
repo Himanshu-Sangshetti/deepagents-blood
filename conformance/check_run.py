@@ -212,6 +212,18 @@ CASES |= {
     "a small window from the start": ({"CONTEXT_WINDOW": "50"}, [{"content": "a summary"}]),
 }
 
+PROFILED = ("gpt-5.1-codex", "gpt-5.2-codex", "gpt-5.3-codex", "gpt-6.1-sol", "anthropic:claude-opus-4-7", "anthropic:claude-sonnet-4-6", "anthropic:claude-haiku-4-5", "fireworks:accounts/fireworks/models/kimi-k3p1-pro")
+PLAN = calls(call("write_todos", {"todos": [TODO]}))
+CASES |= {f"the profile of {name}": ({"MODEL": name}, [DELEGATE, {"content": "seen"}]) for name in PROFILED}
+CASES |= {
+    "a model near a profile": ({"MODEL": "gpt-5.1-codex-mini"}, [DELEGATE]),
+    "a bare name of another provider's model": ({"MODEL": "claude-opus-4-7"}, [DELEGATE]),
+    "a profile that plans": ({"MODEL": "gpt-5.3-codex"}, [PLAN, DELEGATE, PLAN, {"content": "seen"}]),
+    "a profile that plans, asked to plan": ({"MODEL": "gpt-5.3-codex", "TODOS": "1"}, [PLAN, DELEGATE, PLAN]),
+    "a profile with memory, skills and commands": ({"MODEL": "gpt-5.1-codex", "MEMORY": "/notes.md", "SKILLS": "/skills/", "EXECUTE": "1", "THREAD": "1"}, [PLAN, DELEGATE, run("echo hi")]),
+    "a profile and a full window": ({"MODEL": "gpt-6.1-sol", **SMALL}, [*READS, {"content": "a summary"}]),
+}
+
 
 def serve(replies: list) -> server.Model:
     model = server.start()
@@ -234,7 +246,11 @@ def serve(replies: list) -> server.Model:
 
 
 def python(root: Path, url: str, env: dict) -> list[str | None]:
-    model = ChatOpenAI(model="gpt-4.1-mini", base_url=url, api_key="fake", streaming=env.get("STREAM") == "1")
+    """The agent `deepagents run` stands for. LangChain sends some models to the Responses API unless told not to, and the
+    program has only a Chat Completions URL."""
+    name = env.get("MODEL", "gpt-4.1-mini")
+    responses = {"use_responses_api": False} if "codex" in name or name.startswith("gpt-6") else {}
+    model = ChatOpenAI(model=name, base_url=url, api_key="fake", streaming=env.get("STREAM") == "1", **responses)
     if window := env.get("CONTEXT_WINDOW"):
         model.profile = {**model.profile, "max_input_tokens": int(window)}
     skills = env["SKILLS"].split(":") if "SKILLS" in env else None

@@ -23,6 +23,8 @@ pub struct Options {
     pub skills: Option<Vec<str>> = .None
     /// What the model's harness profile does to the stacks.
     pub harness: Harness = Harness {}
+    /// A profile's description of the `task` tool, when Blood builds it.
+    pub task_description: Option<str> = .None
     /// The class of each entry of `middleware`; a missing one is the middleware's name.
     pub middleware_classes: Vec<str> = []
     /// Neither the general-purpose subagent nor any other, so there is no `task` tool.
@@ -445,7 +447,7 @@ pub fn create_deep_agent_with(move options: Options, subagents: Vec<SubAgent>)
     let all = with_general_purpose(subagents)
     let specs: Vec<deepagents.middleware.SubagentSpec> = []
     for s in all { specs.push(s.spec()) }
-    let task = deepagents.middleware.subagent_middleware(specs, .None)?
+    let task = deepagents.middleware.subagent_middleware(specs, options.task_description)?
     let list: Vec<deepagents.middleware.Subagent> = []
     for s in all { list.push(build_subagent(s, options, task.tools[0])?) }
     check_required(options.harness.excluded)?

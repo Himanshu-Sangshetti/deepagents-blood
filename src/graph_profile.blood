@@ -134,3 +134,35 @@ fn text_block(text: str) -> std.json.Value {
     o.push("text", deepagents.py.text(text))
     o.finish()
 }
+
+/// The general-purpose subagent's prompt under a profile: its own with the profile's suffix, or the default one composed.
+pub fn general_prompt(profile: std.json.Value, own: Option<str>) -> str {
+    let .Some(prompt) = own else { return deepagents.profiles.apply_prompt(profile, deepagents.middleware.DEFAULT_SUBAGENT_PROMPT) }
+    match deepagents.py.opt_str(profile, "system_prompt_suffix") {
+        .Some(suffix) => "$prompt\n\n$suffix",
+        .None => prompt.clone(),
+    }
+}
+
+/// `options` for a model with the built-in `profile`, and the general-purpose subagent it describes. The built-in
+/// profiles exclude nothing.
+pub fn with_builtin(move options: Options, profile: std.json.Value) -> (Options, SubAgent) fails { deepagents.py.Raise } {
+    let out = move options
+    match deepagents.py.opt_str(profile, "extra_middleware") {
+        .None => {},
+        .Some("todo") => out.harness.extra.push(deepagents.middleware.todo_list()),
+        .Some(name) => fail deepagents.py.Raise.not_ported("the $name profile's middleware without a Python client"),
+    }
+    let overrides = deepagents.py.field(profile, "tool_description_overrides")
+    if overrides is .Object { keys, values } {
+        for i in 0..keys.len() { out.harness.descriptions.push((keys[i].clone(), values[i].as_str() ?? "")) }
+    }
+    out.task_description = deepagents.py.opt_str(overrides, "task")
+    let base = deepagents.profiles.apply_prompt(profile, "")
+    if !base.is_empty() { out.system_prompt = compose_prompt(out.system_prompt, base) }
+    let general = general_purpose()
+    let changes = deepagents.py.field(profile, "general_purpose_subagent")
+    if deepagents.py.opt_str(changes, "description") is .Some(text) { general.description = text }
+    general.system_prompt = general_prompt(profile, deepagents.py.opt_str(changes, "system_prompt"))
+    (move out, move general)
+}

@@ -178,6 +178,8 @@ Gaps in the small middleware:
 - Fireworks prompt caching is intentionally a no-op. Upstream sets a prompt-cache affinity from the run's thread id; Blood's runtime does not carry a thread id yet. Anthropic, Bedrock and OpenAI caching are applied by `src/middleware/prompt_caching.blood`; the Fireworks slot stays in the stack so a caller can replace it by name.
 - `ModelRefusalMiddleware` is ported in `src/middleware/model_refusal.blood` and in the default stack. It catches Anthropic refusal blocks and `stop_details`, OpenAI refusal blocks and `additional_kwargs.refusal`, and Google GenAI finish/block metadata, with the exact upstream error text and the refusing message attached as `ModelRefusalError.raw_message`. Structured-output refusal handling is unchecked while `create_agent` structured output is unported.
 - Tool disclosure schema conversion uses the host's provider converters in the shim; Blood decides placement, binding, rejected root combinators and inline block shape. 
+- `deepagents run` applies the built-in harness profile of `MODEL` (`graph.with_builtin`). It refuses Nemotron 3 Ultra's, whose
+  middleware has no Blood layer yet, and it has no Responses API, which LangChain picks for Codex and GPT-6 models.
 - `create_deep_agent` resolves model names through provider profiles and applies the harness profile: base prompt, suffix, tool descriptions, excluded tools and middleware, extra middleware and the general-purpose subagent. Upstream tests that patch `deepagents.graph.create_agent` or the middleware classes cannot pass, because Blood runs the agent loop itself.
 
 ### `backends/composite.py`

@@ -39,7 +39,7 @@ fn openai_facts(url: str, model: str, window: Option<i64>) -> std.json.Value {
 }
 
 /// Streams every call when asked to, a subagent's too, and sends a caller's tool definitions in place of the agent's
-/// own. A subagent is not offered `task`.
+/// own. A subagent is not offered `task`, and `write_todos` is only for an agent that plans.
 layer deepagents.langchain.ChatModel.OwnTools(tools: Option<std.json.Value>, todos: bool, stream: bool): deepagents.langchain.ChatModel
     needs { deepagents.langchain.ChatModel } {
     fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
@@ -48,11 +48,12 @@ layer deepagents.langchain.ChatModel.OwnTools(tools: Option<std.json.Value>, tod
         // A summary of its own is asked for without tools.
         if r.summary && r.tools.len() == 0 { return deepagents.langchain.ChatModel.invoke(r, on_chunk)? }
         let .Some(own) = tools else { return deepagents.langchain.ChatModel.invoke(r, on_chunk)? }
+        let plans = todos || r.tools.any({ t => t.name == "write_todos" })
         r.tools = []
         for i in 0..own.len() {
             let .Some(t) = own.at_view(i) else { continue }
             let name = deepagents.py.str_or(deepagents.py.field(t, "function"), "name", "")
-            if (name == "task" && request.lane != "") || (name == "write_todos" && !todos) { continue }
+            if (name == "task" && request.lane != "") || (name == "write_todos" && !plans) { continue }
             r.tools.push(deepagents.langchain.ToolSpec { name, definition: t.encode() })
         }
         deepagents.langchain.ChatModel.invoke(r, on_chunk)?
@@ -77,7 +78,7 @@ fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents
         disk_root: .Some(disk.root.clone()), executes: s.execute, local_shell: s.execute,
     } }
     let middleware: Vec<deepagents.langchain.MiddlewareSpec> = if s.todos { [deepagents.middleware.todo_list()] } else { [] }
-    let (agent, subagents) = deepagents.graph.create_deep_agent_with(deepagents.graph.Options {
+    let options = deepagents.graph.Options {
         model: deepagents.py.text(s.model),
         model_facts: openai_facts(s.url, s.model, s.window),
         middleware,
@@ -85,7 +86,9 @@ fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents
         files: files.clone(),
         skills: if s.skills.len() > 0 { .Some(s.skills.clone()) } else { .None },
         memory: if s.memory.len() > 0 { .Some(s.memory.clone()) } else { .None },
-    }, [])?
+    }
+    let (profiled, general) = deepagents.graph.with_builtin(move options, deepagents.profiles.builtin_for("openai", s.model)?)?
+    let (agent, subagents) = deepagents.graph.create_deep_agent_with(move profiled, [general])?
     Deep { agent, subagents, files }
 }
 

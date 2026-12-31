@@ -153,3 +153,25 @@ test "a step is an object with a text to say" {
     for line in ["", "hi", "[]", "{}", "{\"say\":1}", "{\"continue\":true}"] { assert (try read_step(line)).is_err() }
     assert answer_line("a\n\"b\"") == "{\"answer\":\"a\\n\\\"b\\\"\"}"
 }
+
+fn answered_by(root: str, model: str) -> Ran
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } {
+    let s = settings_at(root)
+    s.model = model.clone()
+    talking(s, ["go"], [deepagents.middleware.turn("ok", [])])
+}
+
+test "a model's built-in profile shapes the agent, and one Blood cannot follow is refused" {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.Tasks.Deterministic, std.Log.Null } {
+        std.test.with_temp_dir("run-profile", |dir| {
+            let codex = answered_by(dir, "gpt-5.1-codex")
+            assert codex.answer is .Ok(_) && codex.seen[0].tools.any({ t => t.name == "write_todos" })
+            for name in ["gpt-5.1-codex-mini", "claude-opus-4-7", ":gpt-5.1-codex", ""] {
+                assert !answered_by(dir, name).seen[0].tools.any({ t => t.name == "write_todos" })
+            }
+            let nemotron = answered_by(dir, "nvidia:nvidia/nemotron-3-ultra-550b-a55b")
+            assert nemotron.answer is .Err(e) && e.message.contains("nemotron")
+            assert nemotron.seen.is_empty()
+        })?
+    }
+}

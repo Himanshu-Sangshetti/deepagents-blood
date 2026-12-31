@@ -39,7 +39,7 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | `ROOT` | `.` | the directory the file tools see as `/` |
 | `URL` | `http://127.0.0.1:8765/v1/chat/completions` | the chat completions endpoint; a failed request is retried twice, as `ChatOpenAI` does. An `https://` address turns TLS on |
 | `API_KEY` | `fake` | the key to send. `OPENAI_API_KEY` is not read, so a run never spends money by accident. It is only sent over `https://` or to this machine; any other address is refused |
-| `MODEL` | `gpt-4.1-mini` | the model's name |
+| `MODEL` | `gpt-4.1-mini` | the model's name. The built-in harness profile of that model applies, as in Python; Nemotron 3 Ultra's is refused |
 | `PROMPT` | `do the task` | what to ask |
 | `STREAM=1` | off | ask the model for streamed replies |
 | `MEMORY` | none | files whose text goes into the system prompt, as `/AGENTS.md:/notes.md` |

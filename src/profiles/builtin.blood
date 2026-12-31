@@ -67,6 +67,40 @@ fn builtin(name: str) -> std.json.Value fails { deepagents.py.Raise } {
     }
 }
 
+const BUILTINS: Vec<str> = [
+    "_anthropic_opus_4_7", "_anthropic_sonnet_4_6", "_anthropic_haiku_4_5", "_nvidia_nemotron_3_ultra", "_openai_codex", "_openai_gpt_6_1_sol",
+    "_fireworks_kimi_k3p1_pro",
+]
+
+/// The profile registered under `key`, with the name of the middleware it adds as `extra_middleware`.
+fn builtin_at(key: str) -> Option<std.json.Value> fails { deepagents.py.Raise } {
+    for name in BUILTINS {
+        let entry = builtin(name)?
+        if !deepagents.py.str_list(entry, "keys").contains(key) { continue }
+        let out = std.json.object()
+        if deepagents.py.field(entry, "profile") is .Object { keys, values } {
+            for i in 0..keys.len() { out.push(keys[i], values[i].clone()) }
+        }
+        out.push("extra_middleware", deepagents.py.field(entry, "extra_middleware"))
+        return .Some(out.finish())
+    }
+    .None
+}
+
+/// The built-in profiles and nothing else, for a program with no Python to register more.
+layer HarnessRegistry.Builtins: HarnessRegistry {
+    fn read(key: str) -> Option<std.json.Value> {
+        match try builtin_at(key) { .Ok(found) => found.clone(), .Err(_) => .None }
+    }
+    fn write(key: str, profile: std.json.Value) {}
+    fn keys() -> Vec<str> { [] }
+}
+
+/// The built-in profile of a model that is already built; an empty one when it has none.
+pub fn builtin_for(provider: str, identifier: str) -> std.json.Value fails { deepagents.py.Raise } {
+    provide { HarnessRegistry.Builtins } { for_built_model(.Some(provider.clone()), .Some(identifier.clone()), "")?.profile.clone() }
+}
+
 /// The text logged and warned about a profile plugin that could not be loaded.
 fn plugin_message(p: deepagents.py.Params) -> str {
     let group = p.text("group")
