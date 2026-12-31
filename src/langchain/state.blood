@@ -166,8 +166,8 @@ pub fn State.with_messages(s: State, messages: std.json.Value) -> std.json.Value
     o.finish()
 }
 
-/// The values a checkpoint keeps: every one that is set, but for untracked channels and `jump_to`, which the next node
-/// was already chosen by.
+/// The values a checkpoint keeps: every one that is set, but for untracked channels. `jump_to` is kept for the step that
+/// follows the one that set it, as `get_state` shows it upstream.
 pub fn State.kept(s: State) -> std.json.Value {
     let o = std.json.object()
     s.push_declared(mut o)
@@ -184,7 +184,7 @@ pub fn State.declared(s: State) -> std.json.Value {
 
 fn State.push_declared(s: State, mut o: std.json.ObjectBuilder) {
     for c in s.channels {
-        if c.kind == .Untracked || c.key == "jump_to" { continue }
+        if c.kind == .Untracked { continue }
         if c.key == "messages" && c.holds_messages() {
             o.push(c.key, messages_value(s.messages))
         } else if s.values.get_view(c.key) is .Some(v) {
