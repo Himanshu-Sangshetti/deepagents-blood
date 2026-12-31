@@ -414,6 +414,7 @@ Tests of the local shell and its pipe reader whose behaviour is covered are `na`
 | `*_cancellation_after_output_stops_descendant` | a real difference: once the shell is reaped, Blood does not signal its process group again, so a cancellation that arrives after the output leaves a background process running. Upstream kills it |
 | `*_cleanup_errors_preserve_interrupt`, `*_timeout_reports_incomplete_cleanup*` | a kill or a reap that fails is not checked: Blood has nothing that makes them fail in a test |
 | `*_cleanup_shares_one_deadline[0.3-OSError]` | a drain that fails with an I/O error is not checked |
+| the other `*_cleanup_shares_one_deadline*`, and `test_cleanup_drain_and_reap_share_deadline_with_open_writer` in `test_posix_process.py` | no test checks that cleanup, drain and reap share one deadline |
 | `*_repeated_cancellation_still_tracks_the_worker` | the warnings upstream logs when cleanup outlasts the grace period are not ported |
 | `*_timeout_after_complete_cleanup[True]` | the Windows branch is not ported |
 

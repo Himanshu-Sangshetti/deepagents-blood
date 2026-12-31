@@ -866,9 +866,9 @@
    "test_local_shell_backend_cancellation_after_output_stops_descendant": "fail",
    "test_local_shell_backend_cancelling_one_command_leaves_a_sibling_running": "pass",
    "test_local_shell_backend_cleanup_errors_preserve_interrupt": "fail",
-   "test_local_shell_backend_cleanup_shares_one_deadline[0.3-None]": "na",
+   "test_local_shell_backend_cleanup_shares_one_deadline[0.3-None]": "fail",
    "test_local_shell_backend_cleanup_shares_one_deadline[0.3-OSError]": "fail",
-   "test_local_shell_backend_cleanup_shares_one_deadline[0.8-TimeoutExpired]": "na",
+   "test_local_shell_backend_cleanup_shares_one_deadline[0.8-TimeoutExpired]": "fail",
    "test_local_shell_backend_empty_env_by_default": "pass",
    "test_local_shell_backend_environment_variables": "pass",
    "test_local_shell_backend_execute_empty_command": "pass",
@@ -933,7 +933,7 @@
    "test_local_shell_backend_virtual_mode_restrictions": "pass"
   },
   "backends/test_posix_process.py": {
-   "test_cleanup_drain_and_reap_share_deadline_with_open_writer": "na",
+   "test_cleanup_drain_and_reap_share_deadline_with_open_writer": "fail",
    "test_closed_pipes_still_wait_for_process_exit": "na",
    "test_retries_preserve_multibyte_output_and_newlines": "na",
    "test_verbose_command_does_not_copy_output_into_polling_timeouts": "na"

@@ -17,20 +17,6 @@
   ],
   "replaces": "`_communicate` and `subprocess.Popen`"
  },
- "backends/test_local_shell_backend.py::test_local_shell_backend_cleanup_shares_one_deadline[0.3-None]": {
-  "covered_by": [
-   "src/backends/local_shell_tests.blood: a descendant in its own session that holds the pipes does not hang cleanup",
-   "src/backends/local_shell_tests.blood: output printed while a timed out command is being stopped is kept"
-  ],
-  "replaces": "`time.monotonic`, `_terminate_process` and a mock process"
- },
- "backends/test_local_shell_backend.py::test_local_shell_backend_cleanup_shares_one_deadline[0.8-TimeoutExpired]": {
-  "covered_by": [
-   "src/backends/local_shell_tests.blood: a descendant in its own session that holds the pipes does not hang cleanup",
-   "src/backends/local_shell_tests.blood: output printed while a timed out command is being stopped is kept"
-  ],
-  "replaces": "`time.monotonic`, `_terminate_process` and a mock process"
- },
  "backends/test_local_shell_backend.py::test_local_shell_backend_interrupt_cleans_up_posix_process_group": {
   "covered_by": [
    "conformance/check_shell.py: SIGINT to the caller",
@@ -55,13 +41,6 @@
    "src/backends/local_shell_tests.blood: a failure to run a command is logged without the command"
   ],
   "replaces": "`subprocess.Popen`, and reads Python's log records"
- },
- "backends/test_posix_process.py::test_cleanup_drain_and_reap_share_deadline_with_open_writer": {
-  "covered_by": [
-   "src/backends/local_shell_tests.blood: a descendant in its own session that holds the pipes does not hang cleanup",
-   "src/backends/local_shell_tests.blood: output printed while a timed out command is being stopped is kept"
-  ],
-  "replaces": "`time.monotonic`, `selectors` and `_terminate_process`"
  },
  "backends/test_posix_process.py::test_closed_pipes_still_wait_for_process_exit": {
   "covered_by": [
