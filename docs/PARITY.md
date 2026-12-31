@@ -6,9 +6,9 @@ What upstream has that the port does not, at upstream a0d4e8c and main 8f5c0b9. 
 
 Each was reproduced by running the same Python on upstream and on the shim, unless it says otherwise.
 
-1. **`create_deep_agent` refuses options upstream takes.** `response_format`, `memory` with a `backend` and async
-   subagents raise `NotPortedError`. The agent has no `stream` or `get_graph`, so both raise
-   `AttributeError`. All are loud, and recorded in [`COMPONENTS.md`](COMPONENTS.md).
+1. **`create_deep_agent` refuses options upstream takes.** `response_format` and `memory` with a `backend` raise
+   `NotPortedError`. The agent has no `stream` or `get_graph`, so both raise `AttributeError`. Async subagents work
+   under the shim; Blood's own `create_deep_agent` takes none. All are recorded in [`COMPONENTS.md`](COMPONENTS.md).
 2. **`from deepagents.backends import BackendProtocol` is a stub**, though `deepagents.backends.protocol` has the real
    class. Upstream's `BackendProtocol().delete(...)` raises `NotImplementedError`; Blood's raises `NotPortedError`. None
    of the four package roots has `__all__`, so `from deepagents import *` differs.
@@ -106,7 +106,7 @@ Upstream's whole unit suite (4,350 passed, 4 skipped, 3 xfailed) run on upstream
 | `backends/_posix_process.py` | partial | 14 of 16 |
 | `backends/local_shell.py` | partial | 62 of 64 |
 | `middleware/_fs_interrupt.py` | ported | 24 of 26 |
-| `middleware/_parent_notifier.py` | partial | 4 of 6 |
+| `middleware/_parent_notifier.py` | ported | 4 of 6 |
 | `middleware/_tool_exclusion.py` | partial | 6 of 8 |
 | `middleware/patch_tool_calls.py` | ported | 12 of 14 |
 | `_api/deprecation.py` | ported | 5 of 6 |
