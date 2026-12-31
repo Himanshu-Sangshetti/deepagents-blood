@@ -517,10 +517,11 @@ def blood_thread(root: Path, url: str, env: dict) -> list:
     return out
 
 
-def check_thread_cases() -> int:
+def check_thread_cases(names: list[str]) -> int:
     sides.ensure_python()
     bad = 0
-    for name, (env, processes, replies) in THREAD_CASES.items():
+    for name in names:
+        env, processes, replies = THREAD_CASES[name]
         seen = []
         for side in (python_thread, blood_thread):
             with tempfile.TemporaryDirectory() as tmp:
@@ -534,7 +535,7 @@ def check_thread_cases() -> int:
         if where:
             bad += 1
             print(f"FAIL {name}: {where}")
-    print(f"run with threads: {len(THREAD_CASES) - bad} of {len(THREAD_CASES)} conversations are the same")
+    print(f"run with threads: {len(names) - bad} of {len(names)} conversations are the same")
     return bad
 
 
@@ -589,10 +590,11 @@ def check_thread_settings() -> None:
     model.server_close()
 
 
-def check_mcp_cases() -> int:
+def check_mcp_cases(names: list[str]) -> int:
     sides.ensure_python()
     bad = 0
-    for name, (env, servers, replies) in MCP_CASES.items():
+    for name in names:
+        env, servers, replies = MCP_CASES[name]
         named = servers if isinstance(servers, dict) else {f"s{i}": renamed for i, renamed in enumerate(servers)}
         sides_seen = []
         for side in (python_with_mcp, blood):
@@ -611,7 +613,7 @@ def check_mcp_cases() -> int:
         if where:
             bad += 1
             print(f"FAIL {name}: {where}")
-    print(f"run with mcp: {len(MCP_CASES) - bad} of {len(MCP_CASES)} conversations are the same")
+    print(f"run with mcp: {len(names) - bad} of {len(names)} conversations are the same")
     return bad
 
 
@@ -874,30 +876,31 @@ def observe(side, env: dict, replies: list) -> dict:
 
 
 def main() -> int:
-    check_interrupt()
-    check_steps()
-    check_key_and_tls()
-    check_windows()
-    check_mcp_servers()
-    check_mcp_signals()
-    check_thread_settings()
-    check_checkpoint_files()
-    check_command_signals()
-    check_ignored_signals()
-    check_late_answer()
-    bad = check_mcp_cases() + check_thread_cases()
+    """`--shard I/N` runs every Nth check and conversation, starting at the Ith, so that N processes cover them all."""
+    index, shards = map(int, sys.argv[sys.argv.index("--shard") + 1].split("/")) if "--shard" in sys.argv else (1, 1)
+    units = [
+        *(("check", check) for check in (check_interrupt, check_steps, check_key_and_tls, check_windows, check_mcp_servers, check_mcp_signals,
+                                          check_thread_settings, check_checkpoint_files, check_command_signals, check_ignored_signals, check_late_answer)),
+        *(("mcp", name) for name in MCP_CASES),
+        *(("thread", name) for name in THREAD_CASES),
+        *(("case", (name, stream)) for name in CASES for stream in ({}, {"STREAM": "1"})),
+    ]
+    mine = {kind: [unit for of, unit in units[index - 1::shards] if of == kind] for kind in ("check", "mcp", "thread", "case")}
+    for check in mine["check"]:
+        check()
+    bad = check_mcp_cases(mine["mcp"]) + check_thread_cases(mine["thread"])
     different = bad
-    for name, (env, replies) in CASES.items():
-        for stream in ({}, {"STREAM": "1"}):
-            want, got = (observe(side, {**env, **stream}, replies) for side in (python, blood))
-            where = report.divergence(want["requests"], got["requests"])
-            for key in ("answer", "files"):
-                if want[key] != got[key]:
-                    where = where or f"{key}: Python {want[key]!r}, Blood {got[key]!r}"
-            if where:
-                bad += 1
-                print(f"FAIL {name}{' (stream)' if stream else ''}: {where}")
-    print(f"run: {2 * len(CASES) - bad + different} of {2 * len(CASES)} conversations are the same")
+    for name, stream in mine["case"]:
+        env, replies = CASES[name]
+        want, got = (observe(side, {**env, **stream}, replies) for side in (python, blood))
+        where = report.divergence(want["requests"], got["requests"])
+        for key in ("answer", "files"):
+            if want[key] != got[key]:
+                where = where or f"{key}: Python {want[key]!r}, Blood {got[key]!r}"
+        if where:
+            bad += 1
+            print(f"FAIL {name}{' (stream)' if stream else ''}: {where}")
+    print(f"run: {len(mine['case']) - bad + different} of {len(mine['case'])} conversations are the same")
     return int(bad > 0)
 
 

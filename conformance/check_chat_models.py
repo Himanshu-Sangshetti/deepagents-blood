@@ -100,9 +100,11 @@ def sse(events: list[dict], done: bool = False) -> dict:
 
 class Probe:
     def __init__(self, work: Path) -> None:
-        self.binary = work / "chat-probe"
-        subprocess.run(["blood", "build", "deepagents.chat_probe.main", "-o", str(self.binary)], cwd=REPO, check=True,
-                       stdout=subprocess.DEVNULL)
+        built = os.environ.get("DEEPAGENTS_CHAT_PROBE")
+        self.binary = Path(built) if built else work / "chat-probe"
+        if not built:
+            subprocess.run(["blood", "build", "deepagents.chat_probe.main", "-o", str(self.binary)], cwd=REPO, check=True,
+                           stdout=subprocess.DEVNULL)
         self.cases = work / "cases.json"
         self.output = ""
 

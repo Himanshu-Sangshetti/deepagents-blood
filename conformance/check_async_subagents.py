@@ -212,9 +212,11 @@ class Blood:
     def __init__(self, scratch: Path, env: dict[str, str]) -> None:
         self.scratch = scratch
         self.env = env
-        self.binary = scratch / "async-probe"
-        subprocess.run(["blood", "build", "deepagents.async_probe.main", "-o", str(self.binary)], cwd=REPO, check=True,
-                       stdout=subprocess.DEVNULL)
+        built = os.environ.get("DEEPAGENTS_ASYNC_PROBE")
+        self.binary = Path(built) if built else scratch / "async-probe"
+        if not built:
+            subprocess.run(["blood", "build", "deepagents.async_probe.main", "-o", str(self.binary)], cwd=REPO, check=True,
+                           stdout=subprocess.DEVNULL)
 
     def raw(self, call: dict, url: str, **env: str) -> dict:
         calls = self.scratch / "calls.json"

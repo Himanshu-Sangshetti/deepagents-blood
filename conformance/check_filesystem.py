@@ -13,10 +13,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = Path("/tmp/deepagents-check-filesystem")
+# Both sides use the same folder, and every run of this check its own.
+FILES = Path(os.environ.get("CHECK_FILES", ""))
 SIDES = {"upstream": ROOT / ".upstream/repo/libs/deepagents", "blood": ROOT / "conformance/shim"}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 WORDS = ["needle", "NEEDLE", "é", "日本", "a.*b", "", " ", "\t", "x" * 40, "y" * 2500, "\u2028", "\x0c", "{file_path}", "@@"]
@@ -288,10 +290,11 @@ def child(rounds):
 def main():
     rounds = sys.argv[1] if len(sys.argv) > 1 else "25"
     answers = {}
-    for side, path in SIDES.items():
-        env = {**os.environ, "PYTHONPATH": str(path), "SIDE": side, "PYTHONHASHSEED": "0"}
-        done = subprocess.run([sys.executable, __file__, "--child", rounds], env=env, check=True, stdout=subprocess.PIPE, text=True)
-        answers[side] = json.loads(UUID.sub("<uuid>", done.stdout.splitlines()[-1]))
+    with tempfile.TemporaryDirectory(prefix="deepagents-check-filesystem-") as folder:
+        for side, path in SIDES.items():
+            env = {**os.environ, "PYTHONPATH": str(path), "SIDE": side, "PYTHONHASHSEED": "0", "CHECK_FILES": f"{folder}/files"}
+            done = subprocess.run([sys.executable, __file__, "--child", rounds], env=env, check=True, stdout=subprocess.PIPE, text=True)
+            answers[side] = json.loads(UUID.sub("<uuid>", done.stdout.splitlines()[-1]))
     different = 0
     for (label, theirs), (_, ours) in zip(answers["upstream"], answers["blood"], strict=True):
         if theirs != ours:
@@ -301,7 +304,6 @@ def main():
                 at = max(0, len(os.path.commonprefix(pair)) - 80)
                 print(f"{label[:300]}\n  upstream ...{pair[0][at:at + 240]}\n  blood    ...{pair[1][at:at + 240]}")
     print(f"filesystem: {len(answers['blood'])} answers, {different} different")
-    clear()
     return int(bool(different))
 
 

@@ -145,9 +145,11 @@ def python_side(model: Model, servers: dict, calls: list, prefix: bool) -> dict:
 class Blood:
     def __init__(self, scratch: Path) -> None:
         self.scratch = scratch
-        self.binary = scratch / "mcp-probe"
-        subprocess.run(["blood", "build", "deepagents.mcp_probe.main", "-o", str(self.binary)], cwd=REPO, check=True,
-                       stdout=subprocess.DEVNULL)
+        built = os.environ.get("DEEPAGENTS_MCP_PROBE")
+        self.binary = Path(built) if built else scratch / "mcp-probe"
+        if not built:
+            subprocess.run(["blood", "build", "deepagents.mcp_probe.main", "-o", str(self.binary)], cwd=REPO, check=True,
+                           stdout=subprocess.DEVNULL)
 
     def run(self, model: Model, servers: dict, calls: list, prefix: bool = False, env: dict | None = None,
             delegate: bool = False) -> dict:
