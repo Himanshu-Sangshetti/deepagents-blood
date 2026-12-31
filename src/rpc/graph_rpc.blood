@@ -53,6 +53,7 @@ fn create_sub_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagent
     deepagents.graph.create_sub_agent(deepagents.graph.SubAgentOptions {
         name: move name,
         model: move model,
+        model_facts: p.raw("model_facts"),
         tools: move tools,
         system_prompt: system_prompt(p.raw("system_prompt"))?,
         middleware: middleware_specs(p)?,

@@ -229,6 +229,8 @@ pub struct SubAgent {
     pub mode: std.json.Value = .Null
     pub system_prompt: str = ""
     pub model: Option<std.json.Value> = .None
+    /// What the client says about `model`, when it has one of its own.
+    pub model_facts: std.json.Value = .Null
     pub tools: Option<Vec<deepagents.langchain.ToolSpec>> = .None
     pub middleware: Vec<deepagents.langchain.MiddlewareSpec> = []
     pub agent: Option<deepagents.langchain.Agent> = .None
@@ -285,7 +287,7 @@ fn build_subagent(s: SubAgent, options: Options, task: deepagents.langchain.Tool
     if forked {
         system = ""
     }
-    let facts: std.json.Value = if s.model.is_none() { options.model_facts.clone() } else { .Null }
+    let facts: std.json.Value = if s.model.is_none() { options.model_facts.clone() } else { s.model_facts.clone() }
     let agent = create_sub_agent(SubAgentOptions {
         name: s.name.clone(),
         model: .Some(s.model.clone() ?? options.model.clone()),

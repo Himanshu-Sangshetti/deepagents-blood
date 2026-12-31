@@ -147,6 +147,7 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
         name=spec["name"],
         has_model="model" in spec,
         model=wire.host.keep(spec.get("model")),
+        model_facts=wire.model_facts(spec.get("model")),
         has_tools="tools" in spec,
         tools=[wire.tool(t) for t in spec.get("tools") or []],
         system_prompt=wire.dump(prompt) if isinstance(prompt := spec.get("system_prompt"), SystemMessage) else prompt,

@@ -137,6 +137,30 @@ def test_a_tool_keeps_what_it_wrote_beside_what_it_returns(returns: str) -> None
     assert set(result["files"]) == expected
 
 
+@pytest.mark.parametrize("own_model", [True, False])
+def test_a_subagent_summarizes_by_its_model_s_window(own_model: bool) -> None:  # noqa: FBT001
+    @tool
+    def big() -> str:
+        """Answer at length."""
+        return "word " * 5000
+
+    profile = {"max_input_tokens": 30_000}
+    calls = [_call("big", f"b{i}") for i in range(7)]
+    spec: dict[str, Any] = {"name": "w", "description": "d", "system_prompt": "p", "tools": [big]}
+    task = _call("task", "t", description="go", subagent_type="w")
+    if own_model:
+        sub = Scripted(responses=["x"], script=calls, seen=[], profile=profile)
+        spec["model"] = sub
+        main = Scripted(responses=["x"], script=[task], seen=[], profile={"max_input_tokens": 1_000_000})
+    else:
+        main = sub = Scripted(responses=["x"], script=[task, *calls], seen=[], profile=profile)
+
+    create_deep_agent(model=main, subagents=[spec]).invoke({"messages": ["hi"]})
+
+    assert [1 for _, _, metadata in sub.seen if metadata.get("lc_source") == "summarization"]
+    assert max(sent for sent, _, _ in sub.seen) <= 11
+
+
 class Scripted(Model):
     """Answers its turns from `script`, then plainly."""
 

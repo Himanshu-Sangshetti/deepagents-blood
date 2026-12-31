@@ -62,3 +62,11 @@ test "a subagent on the parent's model knows what the parent knows of it" {
     let (_, subagents) = create_deep_agent_with(Options { model_facts: facts.clone() }, [])?
     assert subagents.list[0].agent.model_facts.encode() == facts.encode()
 }
+
+test "a subagent with a model of its own knows what was said of that model" {
+    let parent = std.json.Value.parse("{\"profile\":{\"max_input_tokens\":1000}}") ?? .Null
+    let own = std.json.Value.parse("{\"profile\":{\"max_input_tokens\":30}}") ?? .Null
+    let spec = SubAgent { name: "w", description: "d", model: .Some(.Str("m")), model_facts: own.clone() }
+    let (_, subagents) = create_deep_agent_with(Options { model_facts: parent }, [move spec])?
+    assert subagents.list[1].agent.model_facts.encode() == own.encode()
+}
