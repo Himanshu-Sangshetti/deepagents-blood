@@ -9,16 +9,36 @@ struct HttpSession {
     version: Option<str> = .None
 }
 
-fn status_error(status: u16, url: str) -> deepagents.py.Raise {
-    let class = if status >= 500 { "Server error" } else if status >= 400 { "Client error" } else { "Redirect response" }
-    deepagents.py.Raise.of("HTTPStatusError", "$class '$status' for url '$url'")
+/// `url` as it may be shown: a query and the part before `@` can hold a token.
+fn shown_url(url: str) -> str {
+    let (scheme, rest) = deepagents.py.partition(url, "://") ?? return "the MCP server's address"
+    let end = rest.len()
+    for mark in ["/", "?", "#"] { end = std.num.min(end, std.text.find(rest, mark) ?? rest.len()) }
+    let host = rest[0..end].clone()
+    while deepagents.py.partition(host, "@") is .Some((_, after)) { host = after.clone() }
+    let path = rest[end..rest.len()].clone()
+    for mark in ["?", "#"] { path = path[0..std.text.find(path, mark) ?? path.len()].clone() }
+    "$scheme://$host$path"
 }
 
-fn transport_error(e: http.ClientError, config: ServerConfig) -> deepagents.py.Raise {
+/// What a failed request says, with `url` as it may be shown. An error that may still have some of the hidden part,
+/// spelled another way, is not told.
+fn transport_text(e: http.ClientError, url: str) -> str {
+    let text = std.text.replace("$e", url, shown_url(url))
+    if text.contains("?") || text.contains("@") { return "The request to the MCP server failed" }
+    text
+}
+
+fn status_error(status: u16, url: str) -> deepagents.py.Raise {
+    let class = if status >= 500 { "Server error" } else if status >= 400 { "Client error" } else { "Redirect response" }
+    deepagents.py.Raise.of("HTTPStatusError", "$class '$status' for url '${shown_url(url)}'")
+}
+
+fn transport_error(e: http.ClientError, config: ServerConfig, url: str) -> deepagents.py.Raise {
     match e {
         .Request { kind: .Timeout { .. }, .. } => timed_out(config.timeout_ms),
         .Response { kind: .BodyTooLarge { max, .. }, .. } => mcp_error("The MCP server sent a message larger than $max bytes"),
-        _ => deepagents.py.Raise.of("ConnectError", "$e"),
+        _ => deepagents.py.Raise.of("ConnectError", transport_text(e, url)),
     }
 }
 
@@ -70,7 +90,7 @@ fn post(config: ServerConfig, url: str, headers: Vec<(str, str)>, session: HttpS
         let request = build("POST", target, config, session, headers, body)?
         let opened = match try http.Client.open(request) {
             .Ok(r) => r,
-            .Err(e) => fail transport_error(e, config),
+            .Err(e) => fail transport_error(e, config, target),
         }
         let (status, reply_headers, handle) = opened.into_parts()
         if (status == 307 || status == 308) && reply_headers.get("location") is .Some(location) && redirected(target, location) is .Some(next) {
@@ -107,7 +127,7 @@ fn read_reply(config: ServerConfig, url: str, headers: Vec<(str, str)>, session:
     while true {
         let chunk = match try http.Client.read_body(mut handle, 65_536) {
             .Ok(c) => c,
-            .Err(e) => fail transport_error(e, config),
+            .Err(e) => fail transport_error(e, config, url),
         }
         seen += chunk.data.len()
         if seen > config.max_message_bytes { fail too_large(config) }
@@ -147,6 +167,6 @@ fn end_session(config: ServerConfig, url: str, headers: Vec<(str, str)>, session
     let .Ok(request) = request else { return }
     match try http.Client.execute(request.clone()) {
         .Ok(_) => {},
-        .Err(e) => std.Log.warn("Failed to end the MCP session: $e"),
+        .Err(e) => std.Log.warn("Failed to end the MCP session: ${transport_text(e, url)}"),
     }
 }

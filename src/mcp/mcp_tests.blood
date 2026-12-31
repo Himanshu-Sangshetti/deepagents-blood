@@ -131,3 +131,12 @@ test "results of the wrong shape end the run instead of reaching the model" {
         assert message_of(r##"{"content": [], "isError": true}"##, true) == "true 1"
     }
 }
+
+test "an address is shown without its query, fragment and credentials" {
+    for (url, shown) in [
+        ("http://127.0.0.1:9/mcp?token=S", "http://127.0.0.1:9/mcp"), ("https://me:S@host/mcp", "https://host/mcp"),
+        ("https://S@S@host:1/a@b/mcp#S", "https://host:1/a@b/mcp"), ("http://host?a=/S@S", "http://host"), ("http://host#S", "http://host"),
+        ("http://host/", "http://host/"), ("S", "the MCP server's address"), ("", "the MCP server's address"),
+    ] { assert shown_url(url) == shown }
+    assert !status_error(401, "http://me:S@host/mcp?S").message.contains("S@") && !status_error(401, "http://host/mcp?key=S").message.contains("key")
+}
