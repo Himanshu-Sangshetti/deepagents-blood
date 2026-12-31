@@ -1,0 +1,53 @@
+/// The entry of the Agent Protocol probe: the async subagent tools and hooks over HTTP, as a program would wire them. It
+/// reads a JSON list of `{"name", "params"}` calls and prints one line of JSON per call: the answer, or the failure.
+namespace deepagents.async_probe
+
+fn say(line: std.json.Value) needs { std.sys.Stdio } {
+    let _: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out("${line.encode()}\n")
+}
+
+fn answer(call: std.json.Value) -> std.json.Value
+    needs { deepagents.middleware.AgentProtocol, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } {
+    let params = deepagents.py.field(call, "params")
+    let fork: std.json.Value = deepagents.py.field(params, "messages")
+    let done: Result<std.json.Value, deepagents.py.Raise> = try deepagents.rpc.async_call(
+        deepagents.py.str_or(call, "name", ""), deepagents.py.Params.of(params), { _ =>
+            let out: Vec<std.json.Value> = []
+            for i in 0..fork.len() { if fork.at_view(i) is .Some(m) { out.push(m.to_owned()) } }
+            .Ok(out)
+        })
+    let o = std.json.object()
+    match done {
+        .Ok(v) => o.push("result", v.clone()),
+        .Err(e) => {
+            o.push("type", deepagents.py.text(e.kind))
+            o.push("error", deepagents.py.text(e.message))
+        },
+    }
+    o.finish()
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let .Some(path) = std.sys.Env.arg(0) else {
+        std.sys.Stdio.eprintln("usage: async-probe CALLS.json")
+        return 2
+    }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(text) = text else {
+        std.sys.Stdio.eprintln("async-probe: cannot read $path")
+        return 2
+    }
+    let .Ok(calls) = try std.json.Value.parse(text) else {
+        std.sys.Stdio.eprintln("async-probe: the calls are not JSON")
+        return 2
+    }
+    let key = deepagents.middleware.agent_protocol_key()
+    let deployment = std.sys.Env.var("LOCAL_URL")
+    let client = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+    provide { http.DnsLookup, tls.Disabled, http.Client.Reactor(client), std.tasks.PoolTasks, std.Log.Null } {
+        provide { deepagents.middleware.AgentProtocol.Http(move key, move deployment) } {
+            for i in 0..calls.len() { if calls.at_view(i) is .Some(call) { say(answer(call.to_owned())) } }
+        }
+    }
+    0
+}

@@ -33,6 +33,7 @@ python3 scripts/parity.py
 .venv/bin/python conformance/check_composite.py
 .venv/bin/python conformance/check_chat_models.py
 .venv/bin/python conformance/check_summarization.py
+.venv/bin/python conformance/check_async_subagents.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_summarization.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runtime.py
 .venv/bin/python conformance/check_filesystem.py
