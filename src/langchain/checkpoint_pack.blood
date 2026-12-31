@@ -1,0 +1,104 @@
+/// How a checkpoint is stored. A conversation and the files of a state change little from one step to the next, so each
+/// message, file or other long value is an item of its own, named by its hash and stored once per thread. A checkpoint
+/// is then a short list of names, and a long thread does not store its whole history once per step.
+namespace deepagents.langchain
+
+/// A value whose JSON is shorter stays in the checkpoint.
+const ITEM_BYTES: u64 = 64
+
+struct Item { hash: str, json: str }
+
+/// A long value becomes its hash; a short one stays, in a list of one to tell the two apart.
+fn pack_value(v: std.json.Value, mut items: Vec<Item>) -> std.json.Value {
+    let json = v.encode()
+    if json.len() <= ITEM_BYTES { return deepagents.py.list([v.clone()]) }
+    let digest = std.hash.blake3(std.bytes.of_str(json))
+    let hash = std.enc.hex_str(digest[0..16])
+    items.push(Item { hash: hash.clone(), json: move json })
+    .Str(move hash)
+}
+
+/// Lists and objects are taken apart one level deep: messages and files.
+fn pack(c: Checkpoint) -> (str, Vec<Item>) {
+    let items: Vec<Item> = []
+    let packed = std.json.object()
+    if c.values is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let o = std.json.object()
+            match values[i] {
+                .List(xs) => {
+                    let out: Vec<std.json.Value> = []
+                    for k in 0..xs.len() { out.push(pack_value(xs[k], mut items)) }
+                    o.push("list", deepagents.py.list(move out))
+                },
+                .Object { keys: names, values: entries } => {
+                    let inner = std.json.object()
+                    for k in 0..names.len() { inner.push(names[k], pack_value(entries[k], mut items)) }
+                    o.push("object", inner.finish())
+                },
+                _ => o.push("value", pack_value(values[i], mut items)),
+            }
+            packed.push(keys[i], o.finish())
+        }
+    }
+    (with_field(c.head(), "values", packed.finish()).encode(), move items)
+}
+
+fn damaged(what: str) -> deepagents.py.Raise { deepagents.py.Raise.of("RuntimeError", "the checkpoint store is damaged: $what") }
+
+fn stored_json(text: str) -> std.json.Value fails { deepagents.py.Raise } {
+    match try std.json.Value.parse(text) {
+        .Ok(v) => v,
+        .Err(e) => fail damaged("$e"),
+    }
+}
+
+fn unpack_value(v: std.json.Value, find: str -> Result<Option<str>, deepagents.py.Raise>) -> std.json.Value fails { deepagents.py.Raise } {
+    let .Some(hash) = v.as_str() else {
+        let .Some(inline) = v.at_view(0) else { fail damaged("a value is missing") }
+        return inline.to_owned()
+    }
+    let .Some(json) = find(hash)? else { fail damaged("item $hash is missing") }
+    stored_json(json)?
+}
+
+/// The names of the items a stored checkpoint uses.
+fn item_names(body: std.json.Value) -> Set<str> {
+    let out: Set<str> = Set.new()
+    if deepagents.py.field(body, "values") is .Object { values, .. } {
+        for n in 0..values.len() {
+            let v = values[n]
+            if v.get_view("value") is .Some(x) && x.as_str() is .Some(h) { let _ = out.insert(h.clone()) }
+            if v.get_view("list") is .Some(xs) {
+                for i in 0..xs.len() { if xs.at_view(i) is .Some(x) && x.as_str() is .Some(h) { let _ = out.insert(h.clone()) } }
+            }
+            if deepagents.py.field(v, "object") is .Object { values: entries, .. } {
+                for k in 0..entries.len() { if entries[k].as_str() is .Some(h) { let _ = out.insert(h.clone()) } }
+            }
+        }
+    }
+    out
+}
+
+fn unpack(body: str, find: str -> Result<Option<str>, deepagents.py.Raise>) -> Checkpoint fails { deepagents.py.Raise } {
+    let v = stored_json(body)?
+    let c = Checkpoint.from_value(v)
+    let out = std.json.object()
+    if c.values is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if values[i].get_view("list") is .Some(xs) {
+                let list: Vec<std.json.Value> = []
+                for k in 0..xs.len() { if xs.at_view(k) is .Some(x) { list.push(unpack_value(x, find)?) } }
+                out.push(keys[i], deepagents.py.list(move list))
+            } else if deepagents.py.field(values[i], "object") is .Object { keys: names, values: entries } {
+                let inner = std.json.object()
+                for k in 0..names.len() { inner.push(names[k], unpack_value(entries[k], find)?) }
+                out.push(keys[i], inner.finish())
+            } else {
+                out.push(keys[i], unpack_value(deepagents.py.field(values[i], "value"), find)?)
+            }
+        }
+    }
+    c.values = out.finish()
+    c
+}

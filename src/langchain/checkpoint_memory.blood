@@ -1,0 +1,67 @@
+/// `InMemorySaver`: threads that last as long as the process.
+namespace deepagents.langchain
+
+struct MemoryRow { ns: str, id: str, body: str, tasks: Vec<TaskRecord> }
+
+struct MemoryThread {
+    items: Map<str, str> = Map.new()
+    /// Oldest first.
+    rows: Vec<MemoryRow> = []
+}
+
+pub struct MemoryThreads { threads: Map<str, MemoryThread> = Map.new() }
+
+priv fn MemoryThread.find(t: MemoryThread, thread: Thread) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..t.rows.len() {
+        let row = t.rows[i]
+        if row.ns != thread.ns { continue }
+        if thread.at is .Some(id) { if row.id == id { found = .Some(i) } } else { found = .Some(i) }
+    }
+    found
+}
+
+priv fn memory_load(m: MemoryThreads, thread: Thread) -> Option<Saved> fails { deepagents.py.Raise } {
+    let .Some(t) = m.threads.get_view(thread.id) else { return .None }
+    let .Some(i) = t.find(thread) else { return .None }
+    let checkpoint = unpack(t.rows[i].body, |hash| .Ok(t.items.get_cloned(hash)))?
+    .Some(Saved { checkpoint: move checkpoint, tasks: t.rows[i].tasks.clone() })
+}
+
+priv fn memory_save(mut m: MemoryThreads, thread: Thread, checkpoint: Checkpoint) {
+    let (body, items) = pack(checkpoint)
+    let t = m.threads.remove(thread.id) ?? MemoryThread {}
+    for item in move items { t.items.insert(item.hash.clone(), item.json.clone()) }
+    t.rows.push(MemoryRow { ns: thread.ns.clone(), id: checkpoint.id.clone(), body: move body, tasks: [] })
+    m.threads.insert(thread.id.clone(), move t)
+}
+
+priv fn put_record(mut tasks: Vec<TaskRecord>, task: TaskRecord) {
+    for i in 0..tasks.len() {
+        if tasks[i].id == task.id {
+            tasks[i] = task.clone()
+            return
+        }
+    }
+    tasks.push(task.clone())
+}
+
+priv fn memory_record(mut m: MemoryThreads, thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise } {
+    let at = Thread { id: thread.id.clone(), ns: thread.ns.clone(), at: .Some(checkpoint_id.clone()) }
+    let .Some(t) = m.threads.remove(thread.id) else { fail damaged("thread ${thread.id} is missing") }
+    if t.find(at) is .Some(i) { put_record(mut t.rows[i].tasks, task) }
+    m.threads.insert(thread.id.clone(), move t)
+}
+
+pub layer Checkpoints.Memory(threads: std.sync.Shared<std.sync.Mutex<MemoryThreads>>): Checkpoints needs { std.sys.Clock, std.sys.Random } {
+    fn load(thread: Thread) -> Option<Saved> fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(threads) { mut m => memory_load(m, thread)? }
+    }
+    fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(threads) { mut m => memory_save(mut m, thread, checkpoint) }
+    }
+    fn record(thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(threads) { mut m => memory_record(mut m, thread, checkpoint_id, task)? }
+    }
+    fn stamp(parent: Option<str>) -> (str, str) fails { deepagents.py.Raise } { new_stamp(parent)? }
+}

@@ -1,0 +1,138 @@
+/// `SqliteSaver`: threads in an SQLite file, so that they outlive the process.
+///
+/// Every save is one transaction, on disk before the next step starts. Several processes may share the file. The tables
+/// are this port's own: upstream's saver writes pickled Python objects, which nothing else can read.
+namespace deepagents.langchain
+
+const SCHEMA: Vec<str> = [
+    "PRAGMA journal_mode=WAL",
+    "CREATE TABLE IF NOT EXISTS checkpoints (thread_id TEXT NOT NULL, ns TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (thread_id, ns, id))",
+    "CREATE TABLE IF NOT EXISTS items (thread_id TEXT NOT NULL, hash TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (thread_id, hash))",
+    "CREATE TABLE IF NOT EXISTS tasks (thread_id TEXT NOT NULL, ns TEXT NOT NULL, checkpoint_id TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (thread_id, ns, checkpoint_id, id))",
+]
+
+pub struct SqliteThreads { db: std.sync.Shared<std.sync.Mutex<bsqlite.Database>> }
+
+fn sqlite_error(e: bsqlite.Error) -> deepagents.py.Raise {
+    deepagents.py.Raise.of("OperationalError", "checkpoint database: ${bsqlite.error_text(e)}")
+}
+
+fn cells(values: Vec<str>) -> Vec<bsqlite.OwnedVal> {
+    let out: Vec<bsqlite.OwnedVal> = []
+    for v in values { out.push(.Text(std.bytes.of_str(v).clone())) }
+    out
+}
+
+fn run_sql(mut db: bsqlite.Database, sql: str, values: Vec<str>) needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let params = cells(values)
+    match try db.exec_params(sql, params) {
+        .Ok(_) => (),
+        .Err(e) => fail sqlite_error(e),
+    }
+}
+
+/// The text of the first column of each row.
+fn column(mut db: bsqlite.Database, sql: str, values: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let params = cells(values)
+    let rows = match try db.query_params(sql, params) {
+        .Ok(r) => r,
+        .Err(e) => fail sqlite_error(e),
+    }
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        let .Some(.Text(bytes)) = rows.cell(i, 0) else { fail damaged("a row holds no text") }
+        match try bytes.to_str() {
+            .Ok(s) => out.push(s),
+            .Err(_) => fail damaged("a row is not UTF-8"),
+        }
+    }
+    out
+}
+
+/// Open the file, and create it and its folder when they are missing. Close it with `close`.
+pub fn SqliteThreads.open(path: str) -> SqliteThreads needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let db = match try bsqlite.Database.open_rw_trusted(path) {
+        .Ok(d) => d,
+        .Err(e) => fail sqlite_error(e),
+    }
+    db.set_busy_timeout(std.time.seconds(5))
+    let failure: Option<deepagents.py.Raise> = .None
+    for sql in SCHEMA {
+        if failure.is_some() { break }
+        match try db.exec(sql) {
+            .Ok(_) => (),
+            .Err(e) => failure = .Some(sqlite_error(e)),
+        }
+    }
+    if move failure is .Some(e) {
+        db.close()
+        fail e
+    }
+    SqliteThreads { db: std.sync.Shared.new_mutex(move db) }
+}
+
+pub fn SqliteThreads.close(move s: SqliteThreads) needs { std.sys.Fs } {
+    std.sync.Shared.release_mutex_with(move s.db, |move db| db.close())
+}
+
+fn sqlite_load(mut db: bsqlite.Database, thread: Thread) -> Option<Saved> needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let bodies = match thread.at {
+        .Some(id) => column(mut db, "SELECT body FROM checkpoints WHERE thread_id = ?1 AND ns = ?2 AND id = ?3", [thread.id.clone(), thread.ns.clone(), id.clone()])?,
+        .None => column(mut db, "SELECT body FROM checkpoints WHERE thread_id = ?1 AND ns = ?2 ORDER BY id DESC LIMIT 1", [thread.id.clone(), thread.ns.clone()])?,
+    }
+    if bodies.len() == 0 { return .None }
+    let items: Map<str, str> = Map.new()
+    let names = item_names(stored_json(bodies[0])?).items()
+    for hash in names {
+        for json in column(mut db, "SELECT json FROM items WHERE thread_id = ?1 AND hash = ?2", [thread.id.clone(), hash.clone()])? {
+            items.insert(hash.clone(), json.clone())
+        }
+    }
+    let checkpoint = unpack(bodies[0], |hash| .Ok(items.get_cloned(hash)))?
+    let tasks: Vec<TaskRecord> = []
+    let sql = "SELECT body FROM tasks WHERE thread_id = ?1 AND ns = ?2 AND checkpoint_id = ?3"
+    for body in column(mut db, sql, [thread.id.clone(), thread.ns.clone(), checkpoint.id.clone()])? {
+        tasks.push(TaskRecord.from_value(stored_json(body)?)?)
+    }
+    .Some(Saved { checkpoint: move checkpoint, tasks: move tasks })
+}
+
+/// The items the parent uses are stored already, so a step writes only what it added.
+fn write_checkpoint(mut db: bsqlite.Database, thread: Thread, checkpoint: Checkpoint) needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let (body, items) = pack(checkpoint)
+    let known: Set<str> = Set.new()
+    if checkpoint.parent is .Some(p) {
+        let parents = column(mut db, "SELECT body FROM checkpoints WHERE thread_id = ?1 AND ns = ?2 AND id = ?3", [thread.id.clone(), thread.ns.clone(), p.clone()])?
+        for parent in parents { known = item_names(stored_json(parent)?) }
+    }
+    for item in items {
+        if known.contains(item.hash) { continue }
+        run_sql(mut db, "INSERT OR IGNORE INTO items VALUES (?1, ?2, ?3)", [thread.id.clone(), item.hash.clone(), item.json.clone()])?
+    }
+    run_sql(mut db, "INSERT INTO checkpoints VALUES (?1, ?2, ?3, ?4)", [thread.id.clone(), thread.ns.clone(), checkpoint.id.clone(), move body])?
+}
+
+fn sqlite_save(mut db: bsqlite.Database, thread: Thread, checkpoint: Checkpoint) needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    try {
+        db.transaction_immediate(|mut d| write_checkpoint(mut d, thread, checkpoint)?)?
+    } catch {
+        deepagents.py.Raise { kind, message, cause } => fail deepagents.py.Raise { kind: kind, message: message, cause: cause },
+        e => fail sqlite_error(e),
+    }
+}
+
+pub layer Checkpoints.Sqlite(threads: std.sync.Shared<std.sync.Mutex<bsqlite.Database>>): Checkpoints needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    fn load(thread: Thread) -> Option<Saved> fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(threads) { mut db => sqlite_load(mut db, thread)? }
+    }
+    fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(threads) { mut db => sqlite_save(mut db, thread, checkpoint)? }
+    }
+    fn record(thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise } {
+        let values: Vec<str> = [thread.id.clone(), thread.ns.clone(), checkpoint_id.clone(), task.id.clone(), task.to_value().encode()]
+        std.sync.Shared.with_mutex(threads) { mut db =>
+            run_sql(mut db, "INSERT OR REPLACE INTO tasks VALUES (?1, ?2, ?3, ?4, ?5)", values)?
+        }
+    }
+    fn stamp(parent: Option<str>) -> (str, str) fails { deepagents.py.Raise } { new_stamp(parent)? }
+}

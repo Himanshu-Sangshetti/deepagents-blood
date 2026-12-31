@@ -1,0 +1,172 @@
+/// LangGraph's checkpoints: what a thread keeps between runs, and what is known of a step that did not finish.
+///
+/// The runtime saves one checkpoint after the input and one after every step. A step of several tool calls also gets a
+/// record per call as it ends, so that a run stopped halfway does not repeat the calls that were done.
+namespace deepagents.langchain
+
+/// LangGraph's `thread_id`, `checkpoint_ns` and `checkpoint_id`.
+pub struct Thread {
+    pub id: str
+    /// Empty for the main agent. A subagent's is the task that started it.
+    pub ns: str = ""
+    /// The checkpoint to start from; the newest without one.
+    pub at: Option<str> = .None
+}
+
+pub struct Checkpoint {
+    /// Sorts by time.
+    pub id: str
+    pub parent: Option<str> = .None
+    pub created_at: str = ""
+    pub step: i64 = 0
+    /// What made it: `loop`, `update` or `fork`.
+    pub source: str = "loop"
+    /// The node that runs next. `.None` when the run is over.
+    pub next: Option<str> = .None
+    /// The node that ran last. `.None` right after the input.
+    pub last: Option<str> = .None
+    /// Every value a checkpoint keeps, by channel, conversation included.
+    pub values: std.json.Value = .Null
+}
+
+/// `langgraph.types.Interrupt`: a question for the caller.
+pub struct Interrupt {
+    pub id: str
+    pub value: std.json.Value
+}
+
+/// What is known of one task of the step after a checkpoint.
+pub struct TaskRecord {
+    pub id: str
+    /// The questions it stopped at.
+    pub interrupts: Vec<Interrupt> = []
+    /// The answers it has had, in the order it asked.
+    pub resume: Vec<std.json.Value> = []
+    /// What it wrote, once it is done.
+    pub writes: Option<Vec<Update>> = .None
+}
+
+pub struct Saved {
+    pub checkpoint: Checkpoint
+    pub tasks: Vec<TaskRecord> = []
+}
+
+/// Where threads are kept. A run without a `Thread` never asks.
+pub shareable service Checkpoints default Checkpoints.None {
+    fn load(thread: Thread) -> Option<Saved> fails { deepagents.py.Raise }
+    fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise }
+    /// Keep the newest record of a task of the step after `checkpoint_id`.
+    fn record(thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise }
+    /// An id for a new checkpoint that sorts after `parent`, and the time.
+    fn stamp(parent: Option<str>) -> (str, str) fails { deepagents.py.Raise }
+}
+
+fn no_checkpointer() -> deepagents.py.Raise { deepagents.py.Raise.value_error("No checkpointer set") }
+
+pub layer Checkpoints.None: Checkpoints {
+    fn load(thread: Thread) -> Option<Saved> fails { deepagents.py.Raise } { fail no_checkpointer() }
+    fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise } { fail no_checkpointer() }
+    fn record(thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise } { fail no_checkpointer() }
+    fn stamp(parent: Option<str>) -> (str, str) fails { deepagents.py.Raise } { fail no_checkpointer() }
+}
+
+/// The clock may stand still or go back between two checkpoints, but the newer one still has to sort last.
+pub fn new_stamp(parent: Option<str>) -> (str, str) needs { std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
+    let id = match try std.Uuid.v7() {
+        .Ok(u) => u,
+        .Err(e) => fail deepagents.py.Raise.of("OSError", "no random bytes for a checkpoint id: $e"),
+    }
+    let text = id.text()
+    if parent is .Some(p) && text <= p {
+        let old: Option<std.Uuid> = try std.Uuid.parse(p)
+        let .Some(u) = old else { fail deepagents.py.Raise.value_error("checkpoint id ${deepagents.py.repr(p)} is no UUID") }
+        text = u.after().text()
+    }
+    (move text, std.time.format_rfc3339(std.sys.Clock.wall()))
+}
+
+fn interrupts_value(interrupts: Vec<Interrupt>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for i in interrupts {
+        let o = std.json.object()
+        o.push("value", i.value)
+        o.push("id", deepagents.py.text(i.id))
+        out.push(o.finish())
+    }
+    deepagents.py.list(move out)
+}
+
+fn interrupts_of(v: std.json.Value) -> Vec<Interrupt> {
+    let out: Vec<Interrupt> = []
+    for i in 0..v.len() {
+        if v.at_view(i) is .Some(x) { out.push(Interrupt { id: deepagents.py.str_or(x, "id", ""), value: deepagents.py.field(x, "value") }) }
+    }
+    out
+}
+
+fn values_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+pub fn TaskRecord.to_value(t: TaskRecord) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", deepagents.py.text(t.id))
+    o.push("interrupts", interrupts_value(t.interrupts))
+    o.push("resume", deepagents.py.list(t.resume.clone()))
+    if t.writes is .Some(updates) {
+        let out: Vec<std.json.Value> = []
+        for u in updates { out.push(u.to_value()) }
+        o.push("writes", deepagents.py.list(move out))
+    }
+    o.finish()
+}
+
+pub fn TaskRecord.from_value(v: std.json.Value) -> TaskRecord fails { deepagents.py.Raise } {
+    let writes: Option<Vec<Update>> = .None
+    if v.get_view("writes") is .Some(raw) {
+        let out: Vec<Update> = []
+        for i in 0..raw.len() { if raw.at_view(i) is .Some(u) { out.push(Update.from_value(u)?) } }
+        writes = .Some(move out)
+    }
+    TaskRecord {
+        id: deepagents.py.str_or(v, "id", ""),
+        interrupts: interrupts_of(deepagents.py.field(v, "interrupts")),
+        resume: values_of(deepagents.py.field(v, "resume")),
+        writes: move writes,
+    }
+}
+
+/// `values` are left out when they are kept elsewhere.
+fn Checkpoint.head(c: Checkpoint) -> std.json.Value {
+    let o = std.json.object()
+    o.push("id", deepagents.py.text(c.id))
+    o.push("parent", deepagents.py.opt_text(c.parent))
+    o.push("created_at", deepagents.py.text(c.created_at))
+    o.push("step", deepagents.py.int(c.step))
+    o.push("source", deepagents.py.text(c.source))
+    o.push("next", deepagents.py.opt_text(c.next))
+    o.push("last", deepagents.py.opt_text(c.last))
+    o.finish()
+}
+
+fn with_field(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    if v is .Object { keys, values } { for i in 0..keys.len() { o.push(keys[i], values[i]) } }
+    o.push(key, value)
+    o.finish()
+}
+
+pub fn Checkpoint.from_value(v: std.json.Value) -> Checkpoint {
+    Checkpoint {
+        id: deepagents.py.str_or(v, "id", ""),
+        parent: deepagents.py.opt_str(v, "parent"),
+        created_at: deepagents.py.str_or(v, "created_at", ""),
+        step: deepagents.py.i64_or(v, "step", 0),
+        source: deepagents.py.str_or(v, "source", "loop"),
+        next: deepagents.py.opt_str(v, "next"),
+        last: deepagents.py.opt_str(v, "last"),
+        values: deepagents.py.field(v, "values"),
+    }
+}
