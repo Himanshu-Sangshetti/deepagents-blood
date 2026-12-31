@@ -33,6 +33,8 @@ fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Host,
     if permissions is .Some(name) { return deepagents.middleware.permissions_rpc(name, p)? }
     let interrupt: Option<str> = try std.text.strip_prefix(method, "middleware.fs_interrupt.")
     if interrupt is .Some(name) { return deepagents.middleware.fs_interrupt_rpc(name, p)? }
+    let composite: Option<str> = try std.text.strip_prefix(method, "backends.composite.")
+    if composite is .Some(name) { return deepagents.backends.composite_rpc(name, p)? }
     let store: Option<str> = try std.text.strip_prefix(method, "backends.store.")
     if store is .Some(name) { return deepagents.backends.store_rpc(name, p)? }
     let filesystem: Option<str> = try std.text.strip_prefix(method, "middleware.filesystem.")

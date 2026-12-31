@@ -1,0 +1,288 @@
+/// Routes file operations to different backends by path prefix, the longest prefix first. The routing and merging work
+/// on the dicts of results, so that what a backend adds to them, or leaves out, comes through as it was.
+namespace deepagents.backends
+
+/// What one backend answered.
+pub struct Child {
+    /// How the client names the object it answered with, to get that very one back; null when Blood made the data.
+    pub ref: std.json.Value = .Null
+    /// `result`, or what a backend with an older signature returns: a `list` of items or the error `str`.
+    pub shape: str
+    pub data: std.json.Value
+}
+
+pub fn Child.of(data: std.json.Value) -> Child { Child { shape: "result", data: data.clone() } }
+
+/// The backends behind a composite one. `at` is a route's prefix, or `.None` for the default backend.
+pub shareable service Mounts {
+    fn ls(at: Option<str>, path: str) -> Child fails { deepagents.py.Raise }
+    fn grep(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> Child
+        fails { deepagents.py.Raise }
+    fn glob(at: Option<str>, pattern: str, path: Option<str>) -> Child fails { deepagents.py.Raise }
+}
+
+/// The route prefixes, longest first and otherwise as given, and as given.
+pub struct Routes {
+    pub sorted: Vec<str>
+    pub inserted: Vec<str>
+}
+
+pub fn Routes.of(inserted: Vec<str>) -> Routes {
+    let sorted = inserted.clone()
+    sorted.sort_by(|a, b| deepagents.py.char_len(b).cmp(deepagents.py.char_len(a)))
+    Routes { sorted: sorted, inserted: inserted.clone() }
+}
+
+/// The backend for a path, and the path as that backend sees it.
+pub struct Routed {
+    pub at: Option<str>
+    pub path: str
+}
+
+pub fn route(sorted: Vec<str>, path: str) -> Routed {
+    for prefix in sorted {
+        let bare = deepagents.py.rstrip(prefix, '/')
+        if path == bare { return Routed { at: .Some(prefix.clone()), path: "/" } }
+        let folder = if prefix.ends_with("/") { prefix.clone() } else { "$prefix/" }
+        if path.starts_with(folder) {
+            return Routed { at: .Some(prefix.clone()), path: "/${deepagents.py.cut(path, folder.len(), path.len())}" }
+        }
+    }
+    Routed { at: .None, path: path.clone() }
+}
+
+fn failed(c: Child) -> bool { c.shape == "result" && deepagents.py.truthy(deepagents.py.field(c.data, "error")) }
+
+/// The list under `key`, or the whole answer of a backend that returns a bare list.
+fn items_of(c: Child, key: str) -> std.json.Value {
+    if c.shape == "list" { c.data.clone() } else { deepagents.py.field(c.data, key) }
+}
+
+fn push_items(mut into: Vec<std.json.Value>, items: std.json.Value) {
+    if !items.is_array() { return }
+    for i in 0..items.len() {
+        if items.at_view(i) is .Some(x) { into.push(x.to_owned()) }
+    }
+}
+
+/// The items with the route's prefix put back in front of their paths.
+fn push_routed(mut into: Vec<std.json.Value>, items: std.json.Value, prefix: str) fails { deepagents.py.Raise } {
+    let found: Vec<std.json.Value> = []
+    push_items(mut found, items)
+    let bare = deepagents.py.rstrip(prefix, '/')
+    for item in found {
+        let .Some(path) = item.get_view("path") else { fail deepagents.py.Raise.of("KeyError", "'path'") }
+        let full = "$bare${deepagents.py.display(path.to_owned())}"
+        let o = std.json.object()
+        if item is .Object { keys, values } {
+            for i in 0..keys.len() {
+                o.push(keys[i], if keys[i] == "path" { deepagents.py.text(full) } else { values[i].clone() })
+            }
+        }
+        into.push(o.finish())
+    }
+}
+
+fn opt_count(n: Option<u64>) -> std.json.Value { match n { .Some(x) => deepagents.py.uint(x), .None => .Null } }
+
+fn path_of(item: std.json.Value) -> str { deepagents.py.str_or(item, "path", "") }
+
+fn dict(fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for f in fields { o.push(f.0, f.1) }
+    o.finish()
+}
+
+fn ls_result(c: Child) -> Child {
+    if c.shape != "list" { return c.clone() }
+    Child.of(dict([("error", .Null), ("entries", c.data.clone())]))
+}
+
+/// A listing of `/` shows the default backend's entries and a directory for each route.
+pub fn composite_ls(routes: Routes, path: str) -> Child needs { Mounts } fails { deepagents.py.Raise } {
+    let to = route(routes.sorted, path)
+    if to.at is .Some(prefix) {
+        let got = ls_result(Mounts.ls(to.at, to.path)?)
+        if failed(got) { return got }
+        let entries: Vec<std.json.Value> = []
+        push_routed(mut entries, deepagents.py.field(got.data, "entries"), prefix)?
+        return Child.of(dict([("error", .Null), ("entries", deepagents.py.list(move entries))]))
+    }
+    let got = ls_result(Mounts.ls(.None, path)?)
+    if path != "/" || failed(got) { return got }
+    let entries: Vec<std.json.Value> = []
+    push_items(mut entries, deepagents.py.field(got.data, "entries"))
+    for prefix in routes.sorted {
+        entries.push(dict([
+            ("path", deepagents.py.text(prefix)), ("is_dir", .Bool(true)), ("size", deepagents.py.int(0)),
+            ("modified_at", deepagents.py.text("")),
+        ]))
+    }
+    entries.sort_by(|a, b| std.text.cmp(path_of(a), path_of(b)))
+    Child.of(dict([("error", .Null), ("entries", deepagents.py.list(move entries))]))
+}
+
+/// One backend's grep as a result, trimmed to `max_count` if the backend did not do that itself.
+fn grep_child(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> Child
+    needs { Mounts } fails { deepagents.py.Raise } {
+    let got = Mounts.grep(at, pattern, path, glob, max_count, ignore_case)?
+    let result = match got.shape {
+        "str" => Child.of(dict([("error", got.data.clone()), ("matches", .Null), ("truncated", .Bool(false))])),
+        "list" => Child.of(dict([("error", .Null), ("matches", got.data.clone()), ("truncated", .Bool(false))])),
+        _ => got.clone(),
+    }
+    let matches = deepagents.py.field(result.data, "matches")
+    let .Some(cap) = max_count else { return result }
+    if !matches.is_array() || matches.len() <= cap { return result }
+    let kept: Vec<std.json.Value> = []
+    for i in 0..cap { if matches.at_view(i) is .Some(x) { kept.push(x.to_owned()) } }
+    Child.of(dict([("error", deepagents.py.field(result.data, "error")), ("matches", deepagents.py.list(move kept)), ("truncated", .Bool(true))]))
+}
+
+fn cut_short(c: Child) -> bool { deepagents.py.truthy(deepagents.py.field(c.data, "truncated")) }
+
+fn grep_reply(move matches: Vec<std.json.Value>, truncated: bool) -> Child {
+    Child.of(dict([("error", .Null), ("matches", deepagents.py.list(move matches)), ("truncated", .Bool(truncated))]))
+}
+
+/// A route's path searches that backend; no path or `/` searches all of them, with `max_count` shared between them.
+pub fn composite_grep(routes: Routes, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> Child
+    needs { Mounts } fails { deepagents.py.Raise } {
+    if path is .Some(p) {
+        let to = route(routes.sorted, p)
+        if to.at is .Some(prefix) {
+            let got = grep_child(to.at, pattern, .Some(to.path.clone()), glob, max_count, ignore_case)?
+            if failed(got) { return got }
+            let matches: Vec<std.json.Value> = []
+            push_routed(mut matches, deepagents.py.field(got.data, "matches"), prefix)?
+            return grep_reply(move matches, cut_short(got))
+        }
+        if p != "/" { return grep_child(.None, pattern, path, glob, max_count, ignore_case)? }
+    }
+    let first = grep_child(.None, pattern, path, glob, max_count, ignore_case)?
+    if failed(first) { return first }
+    let matches: Vec<std.json.Value> = []
+    push_items(mut matches, deepagents.py.field(first.data, "matches"))
+    let truncated = cut_short(first)
+    for prefix in routes.inserted {
+        let remaining: Option<u64> = match max_count {
+            .Some(cap) => .Some(if cap > matches.len() { cap - matches.len() } else { 0 }),
+            .None => .None,
+        }
+        if remaining == .Some(0) {
+            truncated = true
+            break
+        }
+        let got = grep_child(.Some(prefix.clone()), pattern, .Some("/"), glob, remaining, ignore_case)?
+        if failed(got) { return got }
+        push_routed(mut matches, deepagents.py.field(got.data, "matches"), prefix)?
+        truncated = truncated || cut_short(got)
+    }
+    grep_reply(move matches, truncated)
+}
+
+/// The pattern for a routed backend: one that names the route loses that part and stays anchored. `.None` when the
+/// route cannot match, as every file in it lies deeper than an anchored pattern that names no route allows.
+pub fn route_glob_pattern(pattern: str, prefix: str) -> Option<str> {
+    let bare = deepagents.py.lstrip(pattern, '/')
+    let named = "${deepagents.py.rstrip(deepagents.py.lstrip(prefix, '/'), '/')}/"
+    let rewritten = if bare.starts_with(named) { "/${deepagents.py.cut(bare, named.len(), bare.len())}" } else { pattern.clone() }
+    if rewritten == pattern && pattern.starts_with("/") { .None } else { .Some(rewritten) }
+}
+
+struct Globbed {
+    matches: Vec<std.json.Value> = []
+    truncated: bool = false
+    reason: std.json.Value = .Null
+}
+
+/// `unreadable` wins: it is the one cause that narrowing the search cannot fix.
+fn Globbed.take(mut g: Globbed, c: Child) {
+    if c.shape == "list" { return }
+    g.truncated = g.truncated || cut_short(c)
+    let reason = deepagents.py.field(c.data, "truncation_reason")
+    if reason.as_str() == .Some("unreadable") || !deepagents.py.truthy(g.reason) { g.reason = reason }
+}
+
+fn Globbed.reply(move g: Globbed) -> Child {
+    Child.of(dict([
+        ("error", .Null), ("matches", deepagents.py.list(move g.matches)), ("truncated", .Bool(g.truncated)),
+        ("truncation_reason", g.reason),
+    ]))
+}
+
+/// As `composite_grep` picks backends. The first error is the result.
+pub fn composite_glob(routes: Routes, pattern: str, path: Option<str>) -> Child needs { Mounts } fails { deepagents.py.Raise } {
+    if path is .Some(p) {
+        let to = route(routes.sorted, p)
+        if to.at is .Some(prefix) {
+            let got = Mounts.glob(to.at, pattern, .Some(to.path.clone()))?
+            if failed(got) { return got }
+            let all = Globbed {}
+            push_routed(mut all.matches, items_of(got, "matches"), prefix)?
+            all.take(got)
+            return all.reply()
+        }
+        if p != "/" { return Mounts.glob(.None, pattern, path)? }
+    }
+    let first = Mounts.glob(.None, pattern, path)?
+    if failed(first) { return first }
+    let all = Globbed {}
+    push_items(mut all.matches, items_of(first, "matches"))
+    all.take(first)
+    for prefix in routes.inserted {
+        let .Some(routed) = route_glob_pattern(pattern, prefix) else { continue }
+        let got = Mounts.glob(.Some(prefix.clone()), routed, .Some("/"))?
+        if failed(got) { return got }
+        push_routed(mut all.matches, items_of(got, "matches"), prefix)?
+        all.take(got)
+    }
+    all.matches.sort_by(|a, b| std.text.cmp(path_of(a), path_of(b)))
+    all.reply()
+}
+
+/// The path a write reports: the caller's own, when the backend reports one for a routed file.
+pub fn written_path(reported: Option<str>, to: Routed, file_path: str) -> Option<str> {
+    if reported.is_some() && to.path != file_path { .Some(file_path.clone()) } else { reported.clone() }
+}
+
+/// The path an edit or delete reports.
+pub fn changed_path(reported: Option<str>, file_path: str) -> Option<str> {
+    if reported.is_some() { .Some(file_path.clone()) } else { .None }
+}
+
+pub fn delete_unsupported(file_path: str) -> str { "Error: deletion is not supported for '$file_path'." }
+
+pub fn no_execution() -> deepagents.py.Raise {
+    deepagents.py.Raise.of(
+        "NotImplementedError",
+        "Default backend doesn't support command execution (SandboxBackendProtocol). To enable execution, provide a default backend that implements SandboxBackendProtocol.",
+    )
+}
+
+/// The files of one backend in a transfer: their places in the request, and their paths as that backend sees them.
+pub struct Batch {
+    pub at: Option<str>
+    pub indices: Vec<u64>
+    pub paths: Vec<str>
+}
+
+/// Groups `paths` by backend, in the order each backend is first named. `same` maps a route to an earlier one, or to
+/// the default backend, that is the same object, so it is called once.
+pub fn batches(routes: Routes, same: Map<str, Option<str>>, paths: Vec<str>) -> Vec<Batch> {
+    let out: Vec<Batch> = []
+    for i in 0..paths.len() {
+        let to = route(routes.sorted, paths[i])
+        let at: Option<str> = match to.at {
+            .Some(prefix) => same.lookup(prefix) ?? .Some(prefix.clone()),
+            .None => .None,
+        }
+        if out.find_index({ b => b.at == at }) is .Some(j) {
+            out[j].indices.push(i)
+            out[j].paths.push(to.path.clone())
+        } else {
+            out.push(Batch { at: at, indices: [i], paths: [to.path.clone()] })
+        }
+    }
+    out
+}

@@ -1,0 +1,112 @@
+/// `backends.composite.*` over RPC, for a composite backend whose parts are objects of the client. Blood routes and
+/// merges; the client calls the backend Blood names and keeps what it answered.
+namespace deepagents.backends
+
+fn client(op: str, fields: Vec<(str, std.json.Value)>) -> std.json.Value needs { deepagents.rpc.Host } fails { deepagents.py.Raise } {
+    deepagents.rpc.Host.call("child.$op", dict(fields))?.clone()
+}
+
+fn child_of(v: std.json.Value) -> Child {
+    Child { ref: deepagents.py.field(v, "ref"), shape: deepagents.py.str_or(v, "shape", "result"), data: deepagents.py.field(v, "data") }
+}
+
+layer Mounts.Host: Mounts needs { deepagents.rpc.Host } {
+    fn ls(at: Option<str>, path: str) -> Child fails { deepagents.py.Raise } {
+        child_of(client("ls", [("at", deepagents.py.opt_text(at)), ("path", deepagents.py.text(path))])?)
+    }
+    fn grep(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> Child
+        fails { deepagents.py.Raise } {
+        child_of(client("grep", [("at", deepagents.py.opt_text(at)), ("path", deepagents.py.opt_text(path)), ("max_count", opt_count(max_count))])?)
+    }
+    fn glob(at: Option<str>, pattern: str, path: Option<str>) -> Child fails { deepagents.py.Raise } {
+        child_of(client("glob", [("at", deepagents.py.opt_text(at)), ("pattern", deepagents.py.text(pattern)), ("path", deepagents.py.opt_text(path))])?)
+    }
+}
+
+/// The client's own object when Blood did not change it, and otherwise what to make one from.
+fn answer(c: Child) -> std.json.Value {
+    if c.ref.is_null() { dict([("data", c.data.clone())]) } else { dict([("same", c.ref.clone())]) }
+}
+
+/// Calls one backend for a single file and hands its result back, with the path the caller should see.
+fn on_file(op: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.rpc.Host } fails { deepagents.py.Raise } {
+    let file_path = p.text("file_path")
+    let to = route(p.texts("sorted"), file_path)
+    let got = client(op, [("at", deepagents.py.opt_text(to.at)), ("path", deepagents.py.text(to.path))])?
+    if got.get_view("unsupported").is_some() {
+        return dict([("data", dict([("error", deepagents.py.text(delete_unsupported(file_path))), ("path", .Null)]))])
+    }
+    let reply: Vec<(str, std.json.Value)> = [("same", deepagents.py.field(got, "ref"))]
+    let reported = deepagents.py.opt_str(deepagents.py.field(got, "data"), "path")
+    let shown: Option<str> = match op {
+        "write" => written_path(reported, to, file_path),
+        "read" => .None,
+        _ => changed_path(reported, file_path),
+    }
+    if shown is .Some(path) { reply.push(("path", deepagents.py.text(path))) }
+    dict(reply)
+}
+
+fn same_backends(p: deepagents.py.Params) -> Map<str, Option<str>> {
+    let same = Map.new<str, Option<str>>()
+    for pair in p.items("same") {
+        let .Some(prefix) = pair.at_view(0) else { continue }
+        let first: Option<str> = match pair.at_view(1) {
+            .Some(v) if v.is_str() => .Some(v.as_str() ?? ""),
+            _ => .None,
+        }
+        same.insert(prefix.as_str() ?? "", first)
+    }
+    same
+}
+
+/// Calls each backend once with its files and puts the responses in the order of the request, under the caller's paths.
+fn transfer(op: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.rpc.Host } fails { deepagents.py.Raise } {
+    let paths = p.texts("paths")
+    let out: Vec<std.json.Value> = []
+    for path in paths { out.push(dict([("path", deepagents.py.text(path)), ("error", .Null), ("content", .Null)])) }
+    for batch in batches(Routes { sorted: p.texts("sorted"), inserted: [] }, same_backends(p), paths) {
+        let indices: Vec<std.json.Value> = []
+        for i in batch.indices { indices.push(deepagents.py.uint(i)) }
+        let replies = client(op, [
+            ("at", deepagents.py.opt_text(batch.at)), ("indices", deepagents.py.list(move indices)), ("paths", deepagents.py.texts(batch.paths)),
+        ])?
+        for i in 0..batch.indices.len() {
+            if i >= replies.len() { break }
+            let .Some(reply) = replies.at_view(i) else { continue }
+            out[batch.indices[i]] = dict([
+                ("path", deepagents.py.text(paths[batch.indices[i]])), ("error", deepagents.py.field(reply.to_owned(), "error")),
+                ("content", deepagents.py.field(reply.to_owned(), "content")),
+            ])
+        }
+    }
+    deepagents.py.list(move out)
+}
+
+/// Runs a command on the default backend, the only one that commands can reach.
+fn run_command(p: deepagents.py.Params) -> std.json.Value needs { deepagents.rpc.Host } fails { deepagents.py.Raise } {
+    if !p.flag("executes") { fail no_execution() }
+    let forward = p.flag("has_timeout") && deepagents.py.truthy(client("accepts_timeout", [])?)
+    dict([("same", deepagents.py.field(client("execute", [("forward_timeout", .Bool(forward))])?, "ref"))])
+}
+
+pub fn composite_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.rpc.Host } fails { deepagents.py.Raise } {
+    let routes = Routes { sorted: p.texts("sorted"), inserted: p.texts("inserted") }
+    match name {
+        "order" => deepagents.py.texts(Routes.of(p.texts("inserted")).sorted),
+        "route" => {
+            let to = route(routes.sorted, p.text("path"))
+            dict([("at", deepagents.py.opt_text(to.at)), ("path", deepagents.py.text(to.path))])
+        },
+        "ls" => provide { Mounts.Host } { answer(composite_ls(routes, p.text("path"))?) },
+        "grep" => {
+            p.whole("max_count")?
+            provide { Mounts.Host } { answer(composite_grep(routes, "", p.opt_text("path"), .None, p.opt_uint("max_count"), false)?) }
+        },
+        "glob" => provide { Mounts.Host } { answer(composite_glob(routes, p.text("pattern"), p.opt_text("path"))?) },
+        "read" | "write" | "edit" | "delete" => on_file(name, p)?,
+        "upload_files" | "download_files" => transfer(name, p)?,
+        "execute" => run_command(p)?,
+        _ => fail deepagents.py.Raise.not_ported("backends.composite.$name"),
+    }
+}

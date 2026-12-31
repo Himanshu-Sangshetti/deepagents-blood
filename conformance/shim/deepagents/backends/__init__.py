@@ -1,4 +1,5 @@
 from deepagents import _stubs
+from deepagents.backends.composite import CompositeBackend  # noqa: F401
 from deepagents.backends.filesystem import FilesystemBackend  # noqa: F401
 from deepagents.backends.state import StateBackend  # noqa: F401
 from deepagents.backends.local_shell import DEFAULT_EXECUTE_TIMEOUT, LocalShellBackend  # noqa: F401
