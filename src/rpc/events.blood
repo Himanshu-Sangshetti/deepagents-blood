@@ -13,7 +13,7 @@
 ///     client  {"event": {"on": "graph", "ns": "tools:<id>", "mode": "updates", "data": ...}}
 namespace deepagents.rpc
 
-shareable service Events default Events.None {
+pub shareable service Events default Events.None {
     fn open(hub: deepagents.langchain.Hub) {}
     fn close() {}
     fn wants(mode: deepagents.langchain.StreamMode) -> bool { false }
@@ -24,7 +24,7 @@ shareable service Events default Events.None {
     fn hear(event: std.json.Value) fails { deepagents.py.Raise } {}
 }
 
-layer Events.None: Events {}
+pub layer Events.None: Events {}
 
 fn open_events() -> std.sync.Shared<std.sync.Mutex<deepagents.langchain.Hub>> { std.sync.Shared.new_mutex(deepagents.langchain.Hub {}) }
 
@@ -52,7 +52,7 @@ fn deliver_all(hub: std.sync.Shared<std.sync.Mutex<deepagents.langchain.Hub>>, p
     for d in out { send_delivery(d)? }
 }
 
-layer Events.Told(hub: std.sync.Shared<std.sync.Mutex<deepagents.langchain.Hub>>): Events needs { Lanes, std.sys.Clock } {
+pub layer Events.Told(hub: std.sync.Shared<std.sync.Mutex<deepagents.langchain.Hub>>): Events needs { Lanes, std.sys.Clock } {
     fn open(given: deepagents.langchain.Hub) { std.sync.Shared.with_mutex(hub) { mut h => h = given.clone() } }
     fn close() { std.sync.Shared.with_mutex(hub) { mut h => h = deepagents.langchain.Hub {} } }
     fn wants(mode: deepagents.langchain.StreamMode) -> bool { std.sync.Shared.with_mutex(hub) { mut h => h.wants(mode) } }

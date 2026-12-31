@@ -25,7 +25,7 @@ fn next_line(mut r: std.io.StdinLineReader) -> Option<str> needs { std.sys.Stdio
 fn broken(message: str) -> deepagents.py.Raise { deepagents.py.Raise.of("ProtocolError", message) }
 
 /// `turn` keeps the lines of jobs that write at the same time whole.
-layer Pipe.Stdio(input: std.sync.Shared<std.sync.Mutex<std.io.StdinLineReader>>, turn: std.sync.Shared<std.sync.Mutex<u64>>): Pipe needs { std.sys.Stdio } {
+pub layer Pipe.Stdio(input: std.sync.Shared<std.sync.Mutex<std.io.StdinLineReader>>, turn: std.sync.Shared<std.sync.Mutex<u64>>): Pipe needs { std.sys.Stdio } {
     fn read() -> Option<str> fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(input) { mut r => next_line(mut r)? }
     }

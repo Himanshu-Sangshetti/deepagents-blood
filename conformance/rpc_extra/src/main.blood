@@ -1,0 +1,79 @@
+/// A package over the SDK that serves methods of its own with `deepagents.rpc.serve_extra`, as a port of another of
+/// upstream's packages does. Its test is what keeps everything such a package names public.
+namespace rpc_extra
+
+layer deepagents.rpc.Extra.Probe: deepagents.rpc.Extra needs { deepagents.rpc.Extra, deepagents.rpc.Host } {
+    fn call(method: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        match method {
+            "probe.ask" => deepagents.rpc.Host.call("probe.client", params)?,
+            "probe.wrap" => deepagents.rpc.Host.wrap("probe.hook", params, |request| .Ok(deepagents.py.object("handled", request.clone())))?,
+            _ => deepagents.rpc.Extra.call(method, params)?,
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let link = deepagents.rpc.Link.open()
+    let served: Result<(), deepagents.py.Raise> = provide { std.sys.ProcSys, std.Log.Null, std.tasks.PoolTasks } {
+        provide {
+            deepagents.rpc.Pipe.Stdio(link.input, link.turn), deepagents.rpc.Lanes.Switched(link.board),
+            deepagents.rpc.Events.Told(link.events), deepagents.rpc.Host.Client, deepagents.rpc.Extra.None,
+            deepagents.rpc.Extra.Probe,
+        } { try deepagents.rpc.serve_extra() }
+    }
+    link.close()
+    match served {
+        .Ok(_) => 0,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("rpc_extra: ${e.message}")
+            1
+        },
+    }
+}
+
+/// The client's lines, all sent ahead, and what it was told.
+layer deepagents.rpc.Pipe.Lines(script: std.sync.Shared<std.sync.Mutex<Vec<str>>>, heard: std.sync.Shared<std.sync.Mutex<Vec<str>>>): deepagents.rpc.Pipe {
+    fn read() -> Option<str> fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(script) { mut lines =>
+            let first: Result<str, std.NotFound> = try lines.remove(0)
+            match first { .Ok(line) => .Some(line), .Err(_) => .None }
+        }
+    }
+    fn write(line: str) fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(heard) { mut out => out.push(line.clone()) }
+    }
+}
+
+test "a package's methods call back into the client, and others are still not ported" {
+    let lines: Vec<str> = [
+        r#"{"method": "probe.ask", "params": {"n": 1}}"#,
+        r#"{"result": 2}"#,
+        r#"{"method": "probe.wrap", "params": {}}"#,
+        r#"{"next": 3}"#,
+        r#"{"result": 4}"#,
+        r#"{"method": "probe.missing", "params": {}}"#,
+    ]
+    let script = std.sync.Shared.new_mutex(move lines)
+    let none: Vec<str> = []
+    let heard = std.sync.Shared.new_mutex(move none)
+    let link = deepagents.rpc.Link.open()
+    let served: Result<(), deepagents.py.Raise> = provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, std.tasks.PoolTasks } {
+        provide {
+            deepagents.rpc.Pipe.Lines(script, heard), deepagents.rpc.Lanes.Switched(link.board), deepagents.rpc.Events.None,
+            deepagents.rpc.Host.Client, deepagents.rpc.Extra.None, deepagents.rpc.Extra.Probe,
+        } { try deepagents.rpc.serve_extra() }
+    }
+    link.close()
+    let sent = std.sync.Shared.with_mutex(heard) { mut out => std.text.join(out.clone(), "\n") }
+    std.sync.Shared.release_mutex(move heard)
+    std.sync.Shared.release_mutex(move script)
+    assert served is .Ok(_)
+    assert sent == std.text.join([
+        r#"{"callback":"probe.client","params":{"n":1}}"#,
+        r#"{"result":2}"#,
+        r#"{"callback":"probe.hook","params":{}}"#,
+        r#"{"result":{"handled":3}}"#,
+        r#"{"result":4}"#,
+        r#"{"error":{"type":"NotPortedError","message":"probe.missing is not ported to Blood"}}"#,
+    ], "\n")
+}

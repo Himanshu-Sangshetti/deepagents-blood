@@ -7,7 +7,53 @@
 /// works on a request it may call back into the client; see `host.blood`.
 namespace deepagents.rpc
 
-fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Events, Host, Lanes, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+/// The methods a package over the SDK serves besides the SDK's own. A method this SDK does not have comes here, so a
+/// package's names must not start like the SDK's (`graph.`, `middleware.`, `backends.` and so on). A layer fails with
+/// `Raise.not_ported(method)` for a method it does not know, or wraps another `Extra` and passes it on.
+///
+/// A package serves them with its own `main`:
+///
+///     let link = deepagents.rpc.Link.open()
+///     let served = provide {
+///         deepagents.rpc.Pipe.Stdio(link.input, link.turn), deepagents.rpc.Lanes.Switched(link.board),
+///         deepagents.rpc.Events.Told(link.events), deepagents.rpc.Host.Client, deepagents.rpc.Extra.Mine,
+///     } { try deepagents.rpc.serve_extra() }
+///     link.close()
+///     served?
+///
+/// Such a layer calls back into the client with `Host.call` and `Host.wrap`, and sends events with `Events`.
+pub shareable service Extra {
+    fn call(method: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise }
+}
+
+/// The SDK alone has no other methods.
+pub layer Extra.None: Extra {
+    fn call(method: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.not_ported(method)
+    }
+}
+
+/// What a served connection keeps: stdin, the turn to write, the lanes and the events.
+pub linear struct Link {
+    pub input: std.sync.Shared<std.sync.Mutex<std.io.StdinLineReader>>
+    pub turn: std.sync.Shared<std.sync.Mutex<u64>>
+    pub board: std.sync.Shared<std.sync.Mutex<Switch>>
+    pub events: std.sync.Shared<std.sync.Mutex<deepagents.langchain.Hub>>
+}
+
+pub fn Link.open() -> Link {
+    Link { input: open_stdin(), turn: std.sync.Shared.new_mutex(0u64), board: open_board(), events: open_events() }
+}
+
+pub fn Link.close(move link: Link) {
+    let Link { input, turn, board, events } = move link
+    close_board(move board)
+    std.sync.Shared.release_mutex(move events)
+    std.sync.Shared.release_mutex(move input)
+    std.sync.Shared.release_mutex(move turn)
+}
+
+fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Events, Extra, Host, Lanes, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let p = deepagents.py.Params.of(params)
     let harness: Option<str> = try std.text.strip_prefix(method, "profiles.harness.")
     if harness is .Some(name) { return deepagents.profiles.harness_rpc(name, p)? }
@@ -61,10 +107,10 @@ fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Event
     if middleware is .Some(name) { return middleware_rpc(name, p)? }
     let graph: Option<str> = try std.text.strip_prefix(method, "graph.")
     if graph is .Some(name) { return graph_rpc(name, p)? }
-    fail deepagents.py.Raise.not_ported(method)
+    Extra.call(method, params)?
 }
 
-fn answer(got: Frame) -> std.json.Value needs { Events, Host, Lanes, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } {
+fn answer(got: Frame) -> std.json.Value needs { Events, Extra, Host, Lanes, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } {
     let request = match got {
         .Good { value } => value,
         .Bad { reason } => return outcome_frame(.Err(broken("bad request: $reason"))),
@@ -72,27 +118,27 @@ fn answer(got: Frame) -> std.json.Value needs { Events, Host, Lanes, std.sys.Clo
     outcome_frame(try dispatch(deepagents.py.str_or(request, "method", ""), deepagents.py.field(request, "params")))
 }
 
-fn serve_lines() needs { Events, Host, Lanes, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+fn serve_lines() needs { Events, Extra, Host, Lanes, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     while Lanes.receive()? is .Some(got) { Lanes.send(answer(got))? }
 }
 
-/// Serve until stdin closes.
-pub fn serve() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.sys.Stdio, std.tasks.Tasks } fails { deepagents.py.Raise } {
-    let input = open_stdin()
-    let turn = std.sync.Shared.new_mutex(0u64)
-    let board = open_board()
-    let events = open_events()
-    let served = provide { Pipe.Stdio(input, turn), Lanes.Switched(board), Events.Told(events), Host.Client } {
-        scope {
-            let reader = fork { sort_frames() }
-            let served = try serve_lines()
-            reader.join_ok()
-            served
-        }
+/// Serve until stdin closes, with the methods of the `Extra` provided around it. See `Extra` for the layers.
+pub fn serve_extra() needs { Events, Extra, Host, Lanes, Pipe, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let served = scope {
+        let reader = fork { sort_frames() }
+        let served = try serve_lines()
+        reader.join_ok()
+        served
     }
-    close_board(move board)
-    std.sync.Shared.release_mutex(move events)
-    std.sync.Shared.release_mutex(move input)
-    std.sync.Shared.release_mutex(move turn)
+    served?
+}
+
+/// Serve the SDK's methods until stdin closes.
+pub fn serve() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.sys.Stdio, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let link = Link.open()
+    let served = provide { Pipe.Stdio(link.input, link.turn), Lanes.Switched(link.board), Events.Told(link.events), Host.Client, Extra.None } {
+        try serve_extra()
+    }
+    link.close()
     served?
 }

@@ -1,0 +1,15 @@
+Package {
+    name: "rpc_extra"
+    version: "0.1.0"
+    src: "src"
+    entry: "rpc_extra.main"
+    // What the SDK's shell needs from C, which its RPC server can reach.
+    ffi: Ffi { symbols: ["kill"] }
+    deps: [
+        Dep { name: "deepagents", source: .Path { path: "../.." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+}

@@ -85,7 +85,7 @@ fn converse(op: str, params: std.json.Value, next: std.json.Value -> Result<std.
     out?
 }
 
-layer Host.Client: Host needs { Events, Lanes } {
+pub layer Host.Client: Host needs { Events, Lanes } {
     fn call(op: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
         converse(op, params, |_| .Err(broken("$op has no handler")))?
     }

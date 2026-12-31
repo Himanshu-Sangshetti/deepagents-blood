@@ -14,14 +14,14 @@
 namespace deepagents.rpc
 
 /// A frame as it came in. A line that is not JSON names no lane, so every lane gets it.
-enum Frame { Good { value: std.json.Value }, Bad { reason: str } }
+pub enum Frame { Good { value: std.json.Value }, Bad { reason: str } }
 
 linear struct Lane { id: u64, job: u64, inbox: std.sync.Shared<std.sync.Channel<Frame>>, given_up: bool }
 
 /// `started` has the jobs whose tool call is under way, and `starts` a permit for each that nobody has waited for.
-linear struct Switch { opened: u64, closed: bool, lanes: Vec<Lane>, started: Set<u64>, starts: std.sync.Shared<std.sync.Semaphore> }
+pub linear struct Switch { opened: u64, closed: bool, lanes: Vec<Lane>, started: Set<u64>, starts: std.sync.Shared<std.sync.Semaphore> }
 
-shareable service Lanes {
+pub shareable service Lanes {
     /// Opens a lane for the calling job unless it has one. True when it did, and then the caller must `leave`.
     fn enter() -> bool
     fn leave()
@@ -111,7 +111,7 @@ fn start(board: std.sync.Shared<std.sync.Mutex<Switch>>) {
     }
 }
 
-layer Lanes.Switched(board: std.sync.Shared<std.sync.Mutex<Switch>>): Lanes needs { Pipe } {
+pub layer Lanes.Switched(board: std.sync.Shared<std.sync.Mutex<Switch>>): Lanes needs { Pipe } {
     fn enter() -> bool {
         std.sync.Shared.with_mutex(board) { mut s =>
             if s.at().is_some() { return false }
