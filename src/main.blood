@@ -18,6 +18,38 @@ fn own_tools() -> Option<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails
     }
 }
 
+/// The key for the model at `url`. A real one is never sent in the clear to another machine.
+fn key_for(url: str, given: Option<str>) -> str fails { py.Raise } {
+    let .Some(key) = given else { return "fake" }
+    let read: Result<http.Url, http.BadUrl> = try http.parse_url(url)
+    let safe = match read {
+        .Ok(u) => u.scheme == .Https || is_loopback(u.host),
+        .Err(_) => false,
+    }
+    if !safe { fail py.Raise.value_error("API_KEY is only sent over https, or to this machine") }
+    key.clone()
+}
+
+fn is_loopback(host: str) -> bool {
+    let bare = std.text.strip_suffix(std.text.strip_prefix(host, "[") ?? host, "]") ?? host
+    match http.parse_ip(bare) {
+        .Some(.V4 { addr }) => addr >> 24 == 127,
+        .Some(.V6 { hi, lo }) => hi == 0 && lo == 1,
+        .None => host.lower() == "localhost",
+    }
+}
+
+test "a real key goes over https or to this machine only" {
+    for url in ["https://api.example/v1", "http://127.0.0.1:80/v1", "http://127.9.9.9/v1", "http://LOCALHOST:1/v1", "http://[::1]:8/v1"] {
+        assert (try key_for(url, .Some("sk"))) is .Ok(key) && key == "sk"
+    }
+    for url in ["http://api.example/v1", "http://10.0.0.1/v1", "http://localhost.example/v1", "http://localhost@api.example/v1",
+        "http://127.0.0.1.example/v1", "http://0.0.0.0/v1", "http://[::2]/v1", "api.example/v1", ""] {
+        assert (try key_for(url, .Some("sk"))) is .Err(e) && !e.message.contains("sk")
+        assert (try key_for(url, .None)) is .Ok(key) && key == "fake"
+    }
+}
+
 /// The paths in `MEMORY`, one after another with `:` between them.
 fn memory_paths() -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
@@ -51,6 +83,13 @@ fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.
     }
     let url = std.sys.Env.var("URL") ?? "http://127.0.0.1:8765/v1/chat/completions"
     let base = std.text.strip_suffix(url, "/chat/completions") ?? url
+    let key = match try key_for(url, std.sys.Env.var("API_KEY")) {
+        .Ok(k) => k,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("deepagents: ${e.message}")
+            return 2
+        },
+    }
     let settings = run.Settings {
         root: std.sys.Env.var("ROOT") ?? ".",
         url: base.clone(),
@@ -63,7 +102,7 @@ fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.
         tools: tools,
     }
     let openai = model.OpenAIConfig {
-        endpoint: model.Endpoint { base_url: base.clone(), api_key: std.sys.Env.var("API_KEY") ?? "fake" },
+        endpoint: model.Endpoint { base_url: base.clone(), api_key: key.clone() },
         model: settings.model.clone(),
     }
     let done: Result<(), py.Raise> = provide { langchain.ChatModel.OpenAI(openai), langchain.ChatModel.Retry(model.RetryConfig {}) } {

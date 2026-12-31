@@ -38,14 +38,14 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 |---|---|---|
 | `ROOT` | `.` | the directory the file tools see as `/` |
 | `URL` | `http://127.0.0.1:8765/v1/chat/completions` | the chat completions endpoint; a failed request is retried twice, as `ChatOpenAI` does. An `https://` address turns TLS on |
-| `API_KEY` | `fake` | the key to send. `OPENAI_API_KEY` is not read, so a run never spends money by accident |
+| `API_KEY` | `fake` | the key to send. `OPENAI_API_KEY` is not read, so a run never spends money by accident. It is only sent over `https://` or to this machine; any other address is refused |
 | `MODEL` | `gpt-4.1-mini` | the model's name |
 | `PROMPT` | `do the task` | what to ask |
 | `STREAM=1` | off | ask the model for streamed replies |
 | `MEMORY` | none | files whose text goes into the system prompt, as `/AGENTS.md:/notes.md` |
 | `CONTEXT_WINDOW` | what `langchain-openai` knows of the model | the tokens the model reads; near the limit older messages are summarized and kept in `/conversation_history` |
 | `TODOS=1` | off | add the `write_todos` tool |
-| `EXECUTE=1` | off | add the `execute` tool. **There is no sandbox:** commands run with your permissions and environment |
+| `EXECUTE=1` | off | add the `execute` tool. **There is no sandbox:** commands run with your permissions and environment, so they can read `API_KEY` |
 | `THREAD=1` | off | one conversation: each stdin line `{"say": TEXT}` is answered by a line `{"answer": TEXT}`; `PROMPT` is not used |
 | `TOOLS_FILE` | none | a JSON list of tool definitions to send instead of the built-in ones |
 

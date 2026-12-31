@@ -327,6 +327,11 @@ def check_key_and_tls() -> None:
             host.server_close()
             assert seen == want and done.returncode == 1 and "sk-" not in done.stdout + done.stderr, (scheme, seen, done)
 
+        for host in ("192.0.2.1", "localhost@192.0.2.1", "localhost.invalid"):
+            env = {**base, "API_KEY": "sk-given", "ROOT": root, "URL": f"http://{host}/v1/chat/completions"}
+            done = subprocess.run([str(REPO / "deepagents"), "run"], env=env, capture_output=True, text=True, timeout=5)
+            assert done.returncode == 2 and "https" in done.stderr and "sk-" not in done.stderr, (host, done)
+
 
 def check_windows() -> None:
     """The windows Blood knows are those of the installed langchain-openai's chat models."""
