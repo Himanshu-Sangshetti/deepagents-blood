@@ -1,0 +1,834 @@
+/// `ChatAnthropic` over the Messages API: the request it builds, the message it makes of the reply, and its errors.
+namespace deepagents.model
+
+pub struct AnthropicConfig {
+    pub endpoint: Endpoint
+    pub model: str
+    /// Required by the API. `.None` takes the model's limit, as `ChatAnthropic` does.
+    pub max_tokens: Option<u64> = .None
+    pub temperature: Option<f64> = .None
+}
+
+pub const ANTHROPIC_URL: str = "https://api.anthropic.com"
+const ANTHROPIC_VERSION: str = "2023-06-01"
+
+/// The key and address as `ChatAnthropic` finds them: `ANTHROPIC_API_KEY`, and `ANTHROPIC_API_URL` or
+/// `ANTHROPIC_BASE_URL`.
+pub fn AnthropicConfig.from_env(model: str) -> AnthropicConfig needs { std.sys.Env } fails { deepagents.py.Raise } {
+    let key = std.sys.Env.var("ANTHROPIC_API_KEY") ?? ""
+    if key.is_empty() {
+        fail deepagents.py.Raise.type_error(
+            "\"Could not resolve authentication method. Expected one of api_key, auth_token, or credentials to be set. Or for one of the `X-Api-Key` or `Authorization` headers to be explicitly omitted\"")
+    }
+    let base = std.sys.Env.var("ANTHROPIC_API_URL") ?? std.sys.Env.var("ANTHROPIC_BASE_URL") ?? ""
+    AnthropicConfig {
+        endpoint: Endpoint { base_url: if base.is_empty() { ANTHROPIC_URL.clone() } else { base.clone() }, api_key: key.clone() },
+        model: model.clone(),
+    }
+}
+
+/// `max_output_tokens` of langchain-anthropic's model profiles.
+fn default_max_tokens(model: str) -> u64 {
+    match model {
+        "claude-haiku-4-5" | "claude-haiku-4-5-20251001" | "claude-opus-4-5" | "claude-opus-4-5-20251101" => 64_000,
+        "claude-fable-5" | "claude-fable-5-1" | "claude-fable-5-2" | "claude-haiku-5-5" | "claude-mythos-5-2"
+        | "claude-opus-4-6" | "claude-opus-4-7" | "claude-opus-4-8" | "claude-opus-5" | "claude-opus-5-5"
+        | "claude-opus-5-6" | "claude-sonnet-4-6" | "claude-sonnet-5" | "claude-sonnet-5-5" | "claude-sonnet-5-6" => 128_000,
+        _ => 4096,
+    }
+}
+
+fn valid_id(id: str) -> bool {
+    if id.is_empty() { return false }
+    for c in id.chars() {
+        let u: u32 = c
+        let plain = (u >= 48 && u <= 57) || (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || u == 95 || u == 45
+        if !plain { return false }
+    }
+    true
+}
+
+/// An id the API would refuse, such as another provider's, is replaced by a hash of it.
+fn tool_use_id(id: Option<str>) -> std.json.Value {
+    let .Some(text) = id else { return .Null }
+    if text.is_empty() || valid_id(text) { return deepagents.py.text(text) }
+    let digest = std.crypto.sha256(std.bytes.of_str(text))
+    let hex = std.text.Builder.with_capacity(64)
+    for i in 0..12 { hex.push_str(std.text.fmt_hex_u64(digest[i].to_u64(), 2)) }
+    .Str("toolu_${hex.finish()}")
+}
+
+fn text_block(move text: std.json.Value) -> std.json.Value { obj([("type", .Str("text")), ("text", move text)]) }
+
+fn format_text_block(block: std.json.Value) -> std.json.Value {
+    let kept = only(block, ["type", "text", "cache_control", "citations"])
+    let citations = deepagents.py.field(kept, "citations")
+    if !deepagents.py.truthy(citations) { return kept }
+    let cleaned: Vec<std.json.Value> = []
+    for citation in list_items(citations) {
+        cleaned.push(if deepagents.py.field(citation, "file_id").is_null() {
+            deepagents.middleware.without_field(citation, "file_id")
+        } else {
+            citation.clone()
+        })
+    }
+    update(kept, obj([("citations", deepagents.py.list(move cleaned))]))
+}
+
+/// `data:image/...;base64,...` or an `http(s)` address, as an image source.
+fn image_source(url: str) -> std.json.Value fails { deepagents.py.Raise } {
+    if url.starts_with("data:image/") && deepagents.py.partition(url, ";base64,") is .Some((head, data)) && !data.is_empty() {
+        let media = head[5..head.len()].clone()
+        return obj([("type", .Str("base64")), ("media_type", .Str(move media)), ("data", deepagents.py.text(data))])
+    }
+    if url.starts_with("http://") || url.starts_with("https://") {
+        return obj([("type", .Str("url")), ("url", deepagents.py.text(url))])
+    }
+    fail deepagents.py.Raise.value_error(
+        "Malformed url parameter. Must be either an image URL (https://example.com/image.jpg) or base64 encoded string (data:image/png;base64,'/9j/4AAQSk'...)")
+}
+
+fn source(kind: str, pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", .Str(kind.clone()))
+    for (k, v) in pairs { o.push(k, v) }
+    o.finish()
+}
+
+/// `_format_data_content_block`.
+fn anthropic_data_block(block: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    let kind = str_of(block, "type")
+    let encoded = has(block, "base64") || str_of(block, "source_type") == "base64"
+    let data = if has(block, "base64") { deepagents.py.field(block, "base64") } else { deepagents.py.field(block, "data") }
+    let media = deepagents.py.field(block, "mime_type")
+    let formatted = if kind == "image" {
+        let from = if has(block, "url") {
+            let url = str_of(block, "url")
+            if url.starts_with("data:") { image_source(url)? } else { source("url", [("url", deepagents.py.text(url))]) }
+        } else if encoded {
+            source("base64", [("media_type", move media), ("data", move data)])
+        } else if has(block, "file_id") {
+            source("file", [("file_id", deepagents.py.field(block, "file_id"))])
+        } else if str_of(block, "source_type") == "id" {
+            source("file", [("file_id", deepagents.py.field(block, "id"))])
+        } else {
+            fail deepagents.py.Raise.value_error("Anthropic only supports 'url', 'base64', or 'id' keys for image content blocks.")
+        }
+        obj([("type", .Str("image")), ("source", move from)])
+    } else if kind == "file" || kind == "text-plain" {
+        let plain = if media.is_null() { std.json.Value.Str("text/plain") } else { media.clone() }
+        let from = if kind == "text-plain" {
+            source("text", [("media_type", move plain), ("data", deepagents.py.field(block, "text"))])
+        } else if has(block, "url") {
+            source("url", [("url", deepagents.py.field(block, "url"))])
+        } else if encoded {
+            let typed = if deepagents.py.truthy(media) { media.clone() } else { std.json.Value.Str("application/pdf") }
+            source("base64", [("media_type", move typed), ("data", move data)])
+        } else if str_of(block, "source_type") == "text" {
+            source("text", [("media_type", move plain), ("data", deepagents.py.field(block, "text"))])
+        } else if has(block, "file_id") {
+            source("file", [("file_id", deepagents.py.field(block, "file_id"))])
+        } else if str_of(block, "source_type") == "id" {
+            source("file", [("file_id", deepagents.py.field(block, "id"))])
+        } else {
+            fail deepagents.py.Raise.value_error("Anthropic only supports 'url', 'base64', or 'id' keys for file content blocks.")
+        }
+        obj([("type", .Str("document")), ("source", move from)])
+    } else {
+        fail deepagents.py.Raise.value_error("Block of type $kind is not supported.")
+    }
+    let extra = std.json.object()
+    let keys: Vec<str> = ["cache_control", "citations", "title", "context"]
+    for key in keys {
+        let places: Vec<std.json.Value> = [block.clone(), deepagents.py.field(block, "extras"), deepagents.py.field(block, "metadata")]
+        for place in places {
+            if place.get_view(key) is .Some(v) {
+                extra.push(key, v.to_owned())
+                break
+            }
+        }
+    }
+    update(formatted, extra.finish())
+}
+
+fn tool_use_block(call: deepagents.langchain.ToolCall) -> std.json.Value {
+    obj([("type", .Str("tool_use")), ("name", deepagents.py.text(call.name)), ("input", call.args.clone()), ("id", tool_use_id(call.id))])
+}
+
+/// The arguments a streamed block holds as text; nothing when they are cut off.
+fn partial_input(block: std.json.Value) -> std.json.Value {
+    let written = str_of(block, "partial_json")
+    if written.is_empty() { return obj([]) }
+    match deepagents.py.json_loads(written) {
+        .Ok(v) => v,
+        .Err(_) => obj([]),
+    }
+}
+
+fn normalized_tool_use_id(block: std.json.Value) -> std.json.Value {
+    if !has(block, "tool_use_id") { return block.clone() }
+    update(block, obj([("tool_use_id", tool_use_id(deepagents.py.opt_str(block, "tool_use_id")))]))
+}
+
+fn without_direct_caller(block: std.json.Value) -> std.json.Value {
+    let caller = deepagents.py.field(block, "caller")
+    if deepagents.py.truthy(caller) && str_of(caller, "type") != "direct" { return block.clone() }
+    deepagents.middleware.without_field(block, "caller")
+}
+
+/// One block of a message's content, or nothing when the API is not to see it.
+fn anthropic_block(block: std.json.Value, message: deepagents.langchain.Message) -> Option<std.json.Value>
+    fails { deepagents.py.Raise } {
+    if block is .Str(text) { return .Some(text_block(deepagents.py.text(text))) }
+    if !(block is .Object { .. }) {
+        fail deepagents.py.Raise.value_error("Content blocks must be str or dict, instead was: <class '${deepagents.py.type_name(block)}'>")
+    }
+    if !has(block, "type") { fail deepagents.py.Raise.value_error("Dict content block must have a type key") }
+    let kind = str_of(block, "type")
+    let ai = message.kind == .Ai
+    if kind == "reasoning" || kind == "function_call" {
+        let provider = str_of(deepagents.py.field(message.rest, "response_metadata"), "model_provider")
+        if !ai || provider != "anthropic" { return .None }
+    }
+    if kind == "refusal" { return .None }
+    if kind == "image_url" {
+        let url = str_of(deepagents.py.field(block, "image_url"), "url")
+        return .Some(obj([("type", .Str("image")), ("source", image_source(url)?)]))
+    }
+    if is_data_block(block) { return .Some(anthropic_data_block(block)?) }
+    if kind == "tool_use" {
+        let id = str_of(block, "id")
+        if ai && !deepagents.py.truthy(deepagents.py.field(block, "caller")) {
+            for c in message.tool_calls {
+                if c.id == .Some(id.clone()) {
+                    let used = tool_use_block(c)
+                    if deepagents.py.truthy(deepagents.py.field(block, "toolset_name")) {
+                        used = update(used, obj([("toolset_name", deepagents.py.field(block, "toolset_name"))]))
+                    }
+                    return .Some(move used)
+                }
+            }
+        }
+        let input = deepagents.py.field(block, "input")
+        if !deepagents.py.truthy(input) { input = partial_input(block) }
+        let o = std.json.object()
+        o.push("type", .Str("tool_use"))
+        o.push("name", deepagents.py.field(block, "name"))
+        o.push("input", input)
+        o.push("id", tool_use_id(deepagents.py.opt_str(block, "id")))
+        for key in ["caller", "toolset_name"] {
+            if deepagents.py.truthy(deepagents.py.field(block, key)) { o.push(key, deepagents.py.field(block, key)) }
+        }
+        return .Some(o.finish())
+    }
+    if kind == "server_tool_use" || kind == "mcp_tool_use" {
+        let out = without_direct_caller(only(block, ["type", "id", "input", "name", "server_name", "cache_control", "caller"]))
+        let input = deepagents.py.field(block, "input")
+        if input is .Object { .. } && input.len() == 0 && has(block, "partial_json") {
+            let parsed = partial_input(block)
+            if deepagents.py.truthy(parsed) { out = update(out, obj([("input", move parsed)])) }
+        }
+        return .Some(move out)
+    }
+    if kind == "text" {
+        if deepagents.py.strip_space(str_of(block, "text")).is_empty() { return .None }
+        return .Some(format_text_block(block))
+    }
+    if kind == "thinking" {
+        let out = only(block, ["type", "thinking", "cache_control", "signature"])
+        if has(out, "signature") && !has(out, "thinking") { out = update(out, obj([("thinking", .Str(""))])) }
+        return .Some(move out)
+    }
+    if kind == "redacted_thinking" { return .Some(only(block, ["type", "cache_control", "data"])) }
+    let content = deepagents.py.field(block, "content")
+    if kind == "tool_result" && content is .List(_) && list_items(content).any({ item => str_of(item, "type") == "tool_reference" }) {
+        return .Some(normalized_tool_use_id(only(block, ["type", "content", "tool_use_id", "cache_control"])))
+    }
+    if kind == "tool_search_tool_result" {
+        return .Some(normalized_tool_use_id(without_direct_caller(only(block, ["type", "content", "tool_use_id", "cache_control", "caller"]))))
+    }
+    if kind == "tool_result" {
+        let inner = deepagents.langchain.Message { kind: .Human, content: content.clone() }
+        return .Some(normalized_tool_use_id(update(block, obj([("content", anthropic_content(inner)?)]))))
+    }
+    let results: Vec<str> = ["code_execution_tool_result", "bash_code_execution_tool_result", "text_editor_code_execution_tool_result",
+        "mcp_tool_result", "web_search_tool_result", "web_fetch_tool_result"]
+    if results.contains(kind) {
+        let kept = only(block, ["type", "content", "tool_use_id", "is_error", "cache_control", "retrieved_at", "caller"])
+        return .Some(normalized_tool_use_id(without_direct_caller(kept)))
+    }
+    if kind == "advisor_tool_result" || kind == "compaction" {
+        return .Some(deepagents.middleware.without_field(block, "index"))
+    }
+    .Some(block.clone())
+}
+
+fn anthropic_content(message: deepagents.langchain.Message) -> std.json.Value fails { deepagents.py.Raise } {
+    let content = message.content
+    if content is .Str(_) { return content.clone() }
+    if !(content is .List(_)) { fail deepagents.py.Raise.value_error("Anthropic message content must be str or list of dicts") }
+    let out: Vec<std.json.Value> = []
+    for block in list_items(content) {
+        if anthropic_block(block, message)? is .Some(formatted) { out.push(formatted) }
+    }
+    deepagents.py.list(move out)
+}
+
+fn blocks_of(content: std.json.Value) -> Vec<std.json.Value> {
+    if content is .Str(text) { return [text_block(deepagents.py.text(text))] }
+    list_items(content)
+}
+
+/// `_merge_messages`: a tool result is a user message, and neighbours from one side are one message.
+fn merged_messages(messages: Vec<deepagents.langchain.Message>) -> Vec<deepagents.langchain.Message> {
+    let out: Vec<deepagents.langchain.Message> = []
+    for m in messages {
+        let current = m.clone()
+        if m.kind == .Tool {
+            let blocks = list_items(m.content)
+            if blocks.len() > 0 && blocks.all({ b => str_of(b, "type") == "tool_result" }) {
+                current = deepagents.langchain.Message { kind: .Human, content: m.content.clone() }
+            } else {
+                let content = m.content.clone()
+                let cache = std.json.Value.Null
+                if content is .List(_) {
+                    let cleaned: Vec<std.json.Value> = []
+                    for block in blocks {
+                        if has(block, "cache_control") {
+                            cache = deepagents.py.field(block, "cache_control")
+                            cleaned.push(deepagents.middleware.without_field(block, "cache_control"))
+                        } else {
+                            cleaned.push(block.clone())
+                        }
+                    }
+                    content = deepagents.py.list(move cleaned)
+                }
+                let result = std.json.object()
+                result.push("type", .Str("tool_result"))
+                result.push("content", content)
+                result.push("tool_use_id", tool_use_id(m.tool_call_id))
+                result.push("is_error", .Bool(m.failed))
+                if deepagents.py.truthy(cache) { result.push("cache_control", cache) }
+                current = deepagents.langchain.Message { kind: .Human, content: deepagents.py.list([result.finish()]) }
+            }
+        }
+        let n = out.len()
+        if n > 0 && out[n - 1].kind == current.kind && (current.kind == .Human || current.kind == .System) {
+            let blocks = blocks_of(out[n - 1].content)
+            for block in blocks_of(current.content) { blocks.push(block.clone()) }
+            out[n - 1].content = deepagents.py.list(move blocks)
+        } else {
+            out.push(move current)
+        }
+    }
+    out
+}
+
+fn system_content(content: std.json.Value) -> std.json.Value {
+    if !(content is .List(_)) { return content.clone() }
+    let out: Vec<std.json.Value> = []
+    for block in list_items(content) {
+        if block is .Str(text) {
+            out.push(text_block(deepagents.py.text(text)))
+            continue
+        }
+        let kind = str_of(block, "type")
+        if kind == "text" {
+            out.push(format_text_block(block))
+        } else if kind == "tool_addition" || kind == "tool_removal" {
+            out.push(block.clone())
+        }
+    }
+    deepagents.py.list(move out)
+}
+
+fn strip_end(content: std.json.Value) -> std.json.Value {
+    if content is .Str(text) { return .Str(std.text.trim_end(text)) }
+    let blocks = list_items(content)
+    let n = blocks.len()
+    if n == 0 || str_of(blocks[n - 1], "type") != "text" { return content.clone() }
+    blocks[n - 1] = update(blocks[n - 1], obj([("text", .Str(std.text.trim_end(str_of(blocks[n - 1], "text"))))]))
+    deepagents.py.list(move blocks)
+}
+
+/// The calls of an assistant message that its content does not already hold, garbled ones included.
+fn with_tool_calls(content: std.json.Value, message: deepagents.langchain.Message) -> std.json.Value {
+    let blocks = list_items(content)
+    if content is .Str(text) && !text.is_empty() { blocks.push(text_block(deepagents.py.text(message.content.as_str() ?? ""))) }
+    let used: Vec<std.json.Value> = []
+    for b in blocks { if str_of(b, "type") == "tool_use" { used.push(deepagents.py.field(b, "id")) } }
+    for c in message.tool_calls {
+        let id = tool_use_id(c.id)
+        if !used.any({ u => u.as_str() == id.as_str() }) { blocks.push(tool_use_block(c)) }
+    }
+    for c in message.tool_calls { used.push(tool_use_id(c.id)) }
+    for c in message.invalid_tool_calls {
+        let id = c.id.clone() ?? ""
+        let name = c.name.clone() ?? ""
+        if id.is_empty() || name.is_empty() { continue }
+        let normalized = tool_use_id(.Some(move id))
+        if used.any({ u => u.as_str() == normalized.as_str() }) { continue }
+        let written = c.args.clone() ?? ""
+        let args = match deepagents.py.json_loads(if written.is_empty() { "{}" } else { written }) {
+            .Ok(v) => if v is .Object { .. } { v } else { obj([]) },
+            .Err(_) => obj([]),
+        }
+        blocks.push(obj([("type", .Str("tool_use")), ("name", .Str(move name)), ("input", move args), ("id", normalized.clone())]))
+        used.push(move normalized)
+    }
+    deepagents.py.list(move blocks)
+}
+
+struct Formatted {
+    system: std.json.Value = .Null
+    messages: Vec<std.json.Value> = []
+}
+
+/// `_format_messages`.
+fn anthropic_messages(messages: Vec<deepagents.langchain.Message>) -> Formatted fails { deepagents.py.Raise } {
+    let merged = merged_messages(messages)
+    let last = 0u64
+    for i in 0..merged.len() { if merged[i].kind != .System { last = i } }
+    let any_turn = merged.any({ m => m.kind != .System })
+    let out = Formatted {}
+    let has_system = false
+    for i in 0..merged.len() {
+        let message = merged[i].clone()
+        if message.kind == .System {
+            if i != 0 && has_system { fail deepagents.py.Raise.value_error("Received multiple non-consecutive system messages.") }
+            out.system = system_content(message.content)
+            has_system = true
+            continue
+        }
+        let role = match message.kind {
+            .Human => "user",
+            .Ai => "assistant",
+            .Tool => "user",
+            .Function | .Remove | .System => fail deepagents.py.Raise.of("KeyError", deepagents.py.repr(
+                if message.kind == .Function { "function" } else { "remove" })),
+        }
+        let content = anthropic_content(message)?
+        if message.kind == .Ai && (message.tool_calls.len() > 0 || message.invalid_tool_calls.len() > 0) {
+            content = with_tool_calls(content, message)
+        }
+        let assistant = message.kind == .Ai
+        if assistant && any_turn && i == last { content = strip_end(content) }
+        if assistant && i < last && !deepagents.py.truthy(content) { continue }
+        out.messages.push(obj([("role", .Str(move role)), ("content", move content)]))
+    }
+    out
+}
+
+const BUILTIN_TOOL_PREFIXES: Vec<str> = ["text_editor_", "computer_", "bash_", "web_search_", "web_fetch_",
+    "code_execution_", "mcp_toolset", "memory_", "tool_search_", "advisor_"]
+
+/// `convert_to_anthropic_tool`.
+fn anthropic_tool(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
+    let extras = tool.extras
+    if extras.get_view("provider_tool_definition") is .Some(definition) { return definition.to_owned() }
+    let parsed = match try std.json.Value.parse(tool.definition) {
+        .Ok(v) => v,
+        .Err(_) => std.json.Value.Null,
+    }
+    let kind = str_of(parsed, "type")
+    if !kind.is_empty() && BUILTIN_TOOL_PREFIXES.any({ p => kind.starts_with(p) }) { return parsed }
+    if has(parsed, "name") && has(parsed, "description") && has(parsed, "input_schema") { return parsed }
+    let function = deepagents.middleware.function_definition(tool)
+    let o = std.json.object()
+    o.push("name", deepagents.py.field(function, "name"))
+    o.push("input_schema", deepagents.py.field(function, "parameters"))
+    if has(function, "description") { o.push("description", deepagents.py.field(function, "description")) }
+    let fields: Vec<str> = ["allowed_callers", "cache_control", "defer_loading", "eager_input_streaming", "input_examples"]
+    update(o.finish(), only(extras, fields))
+}
+
+fn anthropic_tool_choice(choice: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    if !deepagents.py.truthy(choice) { return .Null }
+    match choice {
+        .Object { .. } => choice.clone(),
+        .Str(name) => if name == "any" || name == "auto" {
+            obj([("type", deepagents.py.text(name))])
+        } else {
+            obj([("type", .Str("tool")), ("name", deepagents.py.text(name))])
+        },
+        _ => fail deepagents.py.Raise.value_error(
+            "Unrecognized 'tool_choice' type tool_choice=${deepagents.py.repr_value(choice)}. Expected dict, str, or None."),
+    }
+}
+
+/// What the Anthropic SDK is given. `request.settings` are the arguments bound to the model, and win.
+fn anthropic_payload(config: AnthropicConfig, request: deepagents.langchain.ChatRequest) -> std.json.Value
+    fails { deepagents.py.Raise } {
+    let model = model_name(request, "anthropic:", config.model)
+    let formatted = anthropic_messages(conversation(request))?
+    let o = std.json.object()
+    o.push("model", deepagents.py.text(model))
+    o.push("max_tokens", deepagents.py.uint(config.max_tokens ?? default_max_tokens(model)))
+    o.push("messages", deepagents.py.list(formatted.messages.clone()))
+    if config.temperature is .Some(t) { o.push("temperature", std.json.Value.from_f64(t)) }
+    let system = formatted.system.clone()
+    if !system.is_null() && !(system is .List(_) && system.len() == 0) { o.push("system", system) }
+    if request.tools.len() > 0 {
+        let tools: Vec<std.json.Value> = []
+        for t in request.tools { tools.push(anthropic_tool(t)) }
+        o.push("tools", deepagents.py.list(move tools))
+        let choice = anthropic_tool_choice(request.tool_choice)?
+        if !choice.is_null() { o.push("tool_choice", choice) }
+    }
+    if request.stream { o.push("stream", .Bool(true)) }
+    let payload = o.finish()
+    if request.settings is .Object { .. } { payload = update(payload, request.settings) }
+    payload
+}
+
+/// `anthropic-beta` for the `betas` a request names, which the SDK sends as a header.
+fn anthropic_headers(config: AnthropicConfig, betas: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("x-api-key", config.endpoint.api_key.clone()), ("anthropic-version", ANTHROPIC_VERSION.clone())]
+    let names: Vec<str> = []
+    for b in list_items(betas) { if b.as_str() is .Some(name) { names.push(name) } }
+    if names.len() > 0 { out.push(("anthropic-beta", std.text.join(names, ","))) }
+    out
+}
+
+/// `_finish_reason_fields`.
+fn stop_fields(reason: std.json.Value) -> std.json.Value {
+    let text = reason.as_str() ?? ""
+    if text.is_empty() { return obj([]) }
+    let normalized = match text {
+        "end_turn" | "stop_sequence" => "stop",
+        "max_tokens" => "length",
+        "model_context_window_exceeded" => "context_exceeded",
+        "tool_use" => "tool_call",
+        "refusal" => "refusal",
+        _ => "other",
+    }
+    obj([("finish_reason", deepagents.py.text(text)), ("normalized_finish_reason", .Str(move normalized)),
+        ("finish_state", .Str(if text == "pause_turn" { "suspended" } else { "complete" }))])
+}
+
+/// `_create_usage_metadata`.
+fn anthropic_usage(usage: std.json.Value) -> std.json.Value {
+    let details = std.json.object()
+    push_counted(mut details, "cache_read", deepagents.py.field(usage, "cache_read_input_tokens"))
+    let cache = deepagents.py.field(usage, "cache_creation")
+    let specific = 0i64
+    let by_age: Vec<str> = ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"]
+    if cache is .Object { .. } { for key in by_age { specific += deepagents.py.i64_or(cache, key, 0) } }
+    let created = if specific > 0 { deepagents.py.int(0) } else { deepagents.py.field(usage, "cache_creation_input_tokens") }
+    push_counted(mut details, "cache_creation", created)
+    if cache is .Object { .. } { for key in by_age { push_counted(mut details, key, deepagents.py.field(cache, key)) } }
+    let writes = if specific > 0 { specific } else { deepagents.py.i64_or(usage, "cache_creation_input_tokens", 0) }
+    let input = deepagents.py.i64_or(usage, "input_tokens", 0) + deepagents.py.i64_or(usage, "cache_read_input_tokens", 0) + writes
+    let output = deepagents.py.i64_or(usage, "output_tokens", 0)
+    let o = std.json.object()
+    o.push("input_tokens", deepagents.py.int(input))
+    o.push("output_tokens", deepagents.py.int(output))
+    o.push("total_tokens", deepagents.py.int(input + output))
+    o.push("input_token_details", details.finish())
+    let thinking = deepagents.py.field(deepagents.py.field(usage, "output_tokens_details"), "thinking_tokens")
+    if !thinking.is_null() { o.push("output_token_details", obj([("reasoning", move thinking)])) }
+    o.finish()
+}
+
+/// The fields pydantic drops from a block when the API sends them as null.
+fn cleaned_block(block: std.json.Value) -> std.json.Value {
+    let out = block.clone()
+    let fields: Vec<str> = ["citations", "caller", "encrypted_content"]
+    for key in fields {
+        if has(out, key) && deepagents.py.field(out, key).is_null() { out = deepagents.middleware.without_field(out, key) }
+    }
+    if str_of(out, "type") == "thinking" && has(out, "text") && deepagents.py.field(out, "text").is_null() {
+        out = deepagents.middleware.without_field(out, "text")
+    }
+    out
+}
+
+fn anthropic_reply_message(content: Vec<std.json.Value>) -> deepagents.langchain.Message {
+    if content.len() == 1 && str_of(content[0], "type") == "text" && !deepagents.py.truthy(deepagents.py.field(content[0], "citations")) {
+        return deepagents.langchain.Message { kind: .Ai, content: deepagents.py.field(content[0], "text") }
+    }
+    let message = deepagents.langchain.Message { kind: .Ai, content: deepagents.py.list(content.clone()) }
+    for block in content {
+        if str_of(block, "type") != "tool_use" { continue }
+        message.tool_calls.push(deepagents.langchain.ToolCall {
+            id: deepagents.py.opt_str(block, "id"), name: str_of(block, "name"), args: deepagents.py.field(block, "input"),
+        })
+    }
+    message
+}
+
+/// `_format_output` and the metadata `invoke` attaches.
+fn anthropic_reply(text: str) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+    let data = match deepagents.py.json_loads(text) {
+        .Ok(v) => v,
+        .Err(f) => fail bad_json(text, f),
+    }
+    let content = deepagents.py.field(data, "content")
+    if !(content is .List(_)) { fail deepagents.py.Raise.type_error("The model's reply has no content list.") }
+    let blocks: Vec<std.json.Value> = []
+    for block in list_items(content) { blocks.push(cleaned_block(block)) }
+    let metadata = std.json.object()
+    if data is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys[i]
+            if key != "content" && key != "role" && key != "type" { metadata.push(key, values[i]) }
+        }
+    }
+    let reason = deepagents.py.field(data, "stop_reason")
+    let added = stop_fields(reason)
+    if has(data, "model") && !has(data, "model_name") { added = update(added, obj([("model_name", deepagents.py.field(data, "model"))])) }
+    let message = anthropic_reply_message(blocks)
+    let all = update(update(metadata.finish(), obj([("model_provider", .Str("anthropic"))])), added)
+    let rest = std.json.object()
+    rest.push("response_metadata", all)
+    if deepagents.py.field(data, "usage") is .Object { .. } {
+        rest.push("usage_metadata", anthropic_usage(deepagents.py.field(data, "usage")))
+    }
+    message.rest = rest.finish()
+    message
+}
+
+/// A streamed reply, adding up as `AIMessageChunk`s do.
+struct AnthropicStream {
+    /// Whether the content is text alone: no tools, documents or thinking were asked for.
+    plain: bool
+    text: Vec<str> = []
+    blocks: Vec<PartialBlock> = []
+    calls: Vec<PartialCall> = []
+    metadata: std.json.Value = .Null
+    usage: std.json.Value = .Null
+    block_type: str = ""
+    chunks: u64 = 0
+    failure: Option<deepagents.py.Raise> = .None
+}
+
+/// One block of a streamed reply. Its text fields grow; every other field keeps its first value.
+struct PartialBlock {
+    index: i64
+    keys: Vec<str> = []
+    values: Vec<std.json.Value> = []
+    /// The pieces of each field that is text, in the order of `keys`.
+    texts: Vec<Pieces> = []
+}
+
+fn PartialBlock.merge(mut b: PartialBlock, more: std.json.Value) {
+    let .Object { keys, values } = more else { return }
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        let value = values[i].clone()
+        let at = 0u64
+        while at < b.keys.len() && b.keys[at] != key { at += 1 }
+        if at == b.keys.len() {
+            let pieces = Pieces {}
+            if key != "type" && key != "id" { pieces.add(value) }
+            b.keys.push(move key)
+            b.values.push(move value)
+            b.texts.push(move pieces)
+        } else if b.texts[at].heard {
+            b.texts[at].add(value)
+        } else if key == "citations" && b.values[at] is .List(_) && value is .List(_) {
+            let all = list_items(b.values[at])
+            for c in list_items(value) { all.push(c.clone()) }
+            b.values[at] = deepagents.py.list(move all)
+        }
+    }
+}
+
+fn PartialBlock.value(b: PartialBlock) -> std.json.Value {
+    let o = std.json.object()
+    for i in 0..b.keys.len() {
+        if b.texts[i].heard { o.push(b.keys[i], .Str(b.texts[i].whole() ?? "")) } else { o.push(b.keys[i], b.values[i]) }
+    }
+    o.finish()
+}
+
+fn add_block(mut reply: AnthropicStream, block: std.json.Value) {
+    let index = deepagents.py.i64_or(block, "index", -1)
+    let at = 0u64
+    while at < reply.blocks.len() && reply.blocks[at].index != index { at += 1 }
+    if at == reply.blocks.len() { reply.blocks.push(PartialBlock { index }) }
+    reply.blocks[at].merge(block)
+}
+
+fn add_call(mut reply: AnthropicStream, index: i64, id: std.json.Value, name: std.json.Value, args: std.json.Value) {
+    let at = 0u64
+    while at < reply.calls.len() && reply.calls[at].index != index { at += 1 }
+    if at == reply.calls.len() { reply.calls.push(PartialCall { index }) }
+    if reply.calls[at].id is .None { reply.calls[at].id = id.as_str() }
+    reply.calls[at].name.add(name)
+    reply.calls[at].args.add(args)
+}
+
+fn anthropic_chunk(mut reply: AnthropicStream, move content: std.json.Value, move calls: Vec<std.json.Value>, metadata: std.json.Value,
+    move usage: std.json.Value) -> Option<std.json.Value> {
+    let tagged = update(metadata, obj([("model_provider", .Str("anthropic"))]))
+    reply.metadata = if reply.metadata.is_null() { tagged.clone() } else { update(reply.metadata, tagged) }
+    reply.chunks += 1
+    .Some(chunk(move content, move calls, move tagged, move usage))
+}
+
+fn empty_content(plain: bool) -> std.json.Value {
+    if plain { .Str("") } else { deepagents.py.list([]) }
+}
+
+/// `_make_message_chunk_from_anthropic_event`, adding what it makes to the reply.
+fn anthropic_add(mut reply: AnthropicStream, event: std.json.Value) -> Option<std.json.Value> {
+    let kind = str_of(event, "type")
+    let plain = reply.plain
+    if kind == "message_start" {
+        let message = deepagents.py.field(event, "message")
+        let metadata = if has(message, "model") { obj([("model_name", deepagents.py.field(message, "model"))]) } else { obj([]) }
+        return anthropic_chunk(mut reply, empty_content(plain), [], metadata, .Null)
+    }
+    let index = deepagents.py.i64_or(event, "index", 0)
+    let at = obj([("index", deepagents.py.int(index))])
+    if kind == "content_block_start" {
+        let block = deepagents.py.field(event, "content_block")
+        let type = str_of(block, "type")
+        reply.block_type = type.clone()
+        if type.contains("tool_result") || type.contains("tool_use") || type.contains("document") || type.contains("redacted_thinking") {
+            let content = update(cleaned_block(block), at)
+            let pieces: Vec<std.json.Value> = []
+            if type == "tool_use" {
+                let input = deepagents.py.field(block, "input")
+                let args = if input is .Object { .. } && input.len() > 0 { deepagents.py.dumps(input) } else { "" }
+                pieces.push(call_chunk(index, deepagents.py.field(block, "id"), deepagents.py.field(block, "name"), deepagents.py.text(args)))
+                add_call(mut reply, index, deepagents.py.field(block, "id"), deepagents.py.field(block, "name"), .Str(move args))
+            }
+            add_block(mut reply, content)
+            return anthropic_chunk(mut reply, deepagents.py.list([move content]), move pieces, obj([]), .Null)
+        }
+        if type == "text" {
+            let text = str_of(block, "text")
+            if text.is_empty() { return .None }
+            if plain {
+                reply.text.push(text.clone())
+                return anthropic_chunk(mut reply, .Str(move text), [], obj([]), .Null)
+            }
+            let content = update(cleaned_block(block), at)
+            add_block(mut reply, content)
+            return anthropic_chunk(mut reply, deepagents.py.list([move content]), [], obj([]), .Null)
+        }
+        if type == "thinking" {
+            let content = update(cleaned_block(block), at)
+            if !deepagents.py.truthy(deepagents.py.field(content, "signature")) { content = deepagents.middleware.without_field(content, "signature") }
+            add_block(mut reply, content)
+            return anthropic_chunk(mut reply, deepagents.py.list([move content]), [], obj([]), .Null)
+        }
+        return .None
+    }
+    if kind == "content_block_delta" {
+        let delta = deepagents.py.field(event, "delta")
+        let type = str_of(delta, "type")
+        let content = update(delta, at)
+        let pieces: Vec<std.json.Value> = []
+        if type == "text_delta" || type == "citations_delta" {
+            if plain && has(delta, "text") {
+                let text = str_of(delta, "text")
+                reply.text.push(text.clone())
+                return anthropic_chunk(mut reply, .Str(move text), [], obj([]), .Null)
+            }
+            content = update(content, obj([("type", .Str("text"))]))
+            if has(content, "citation") {
+                content = update(deepagents.middleware.without_field(content, "citation"),
+                    obj([("citations", deepagents.py.list([deepagents.py.field(content, "citation")]))]))
+            }
+        } else if type == "thinking_delta" || type == "signature_delta" {
+            content = update(content, obj([("type", .Str("thinking"))]))
+            if type == "signature_delta" && !has(content, "thinking") { content = update(content, obj([("thinking", .Str(""))])) }
+        } else if type == "input_json_delta" {
+            if reply.block_type == "tool_use" {
+                let args = deepagents.py.field(delta, "partial_json")
+                pieces.push(call_chunk(index, .Null, .Null, args.clone()))
+                add_call(mut reply, index, .Null, .Null, args)
+            }
+        } else if type == "compaction_delta" {
+            content = update(content, obj([("type", .Str("compaction"))]))
+            if has(content, "encrypted_content") && deepagents.py.field(content, "encrypted_content").is_null() {
+                content = deepagents.middleware.without_field(content, "encrypted_content")
+            }
+        } else {
+            return .None
+        }
+        add_block(mut reply, content)
+        return anthropic_chunk(mut reply, deepagents.py.list([move content]), move pieces, obj([]), .Null)
+    }
+    if kind == "message_delta" {
+        let delta = deepagents.py.field(event, "delta")
+        let usage = anthropic_usage(deepagents.py.field(event, "usage"))
+        reply.usage = usage.clone()
+        let reason = deepagents.py.field(delta, "stop_reason")
+        let metadata = update(obj([("stop_reason", reason.clone()), ("stop_sequence", deepagents.py.field(delta, "stop_sequence"))]),
+            stop_fields(reason))
+        for key in ["stop_details", "container"] {
+            if deepagents.py.truthy(deepagents.py.field(delta, key)) { metadata = update(metadata, obj([(key.clone(), deepagents.py.field(delta, key))])) }
+        }
+        if deepagents.py.truthy(deepagents.py.field(event, "context_management")) {
+            metadata = update(metadata, obj([("context_management", deepagents.py.field(event, "context_management"))]))
+        }
+        return anthropic_chunk(mut reply, empty_content(plain), [], metadata, move usage)
+    }
+    .None
+}
+
+fn anthropic_streamed(reply: AnthropicStream) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+    if reply.chunks == 0 { fail deepagents.py.Raise.value_error("No generation chunks were returned") }
+    let blocks: Vec<std.json.Value> = []
+    for b in reply.blocks { blocks.push(b.value()) }
+    let content = if reply.plain { std.json.Value.Str(std.text.join(reply.text, "")) } else { deepagents.py.list(move blocks) }
+    let message = deepagents.langchain.Message { kind: .Ai, content: move content }
+    for c in reply.calls { finish_call(mut message, c.id, c.name.whole(), c.args.whole()) }
+    let rest = std.json.object()
+    rest.push("response_metadata", reply.metadata)
+    if !reply.usage.is_null() { rest.push("usage_metadata", reply.usage) }
+    message.rest = rest.finish()
+    message
+}
+
+/// One server-sent event of a reply. False ends the reading.
+fn anthropic_event(config: AnthropicConfig, mut reply: AnthropicStream, name: str, data: str, on_chunk: std.json.Value -> bool) -> bool {
+    if name == "ping" { return true }
+    let parsed = deepagents.py.json_loads(data)
+    if name == "error" {
+        let message = match parsed {
+            .Ok(body) => deepagents.py.display(body),
+            .Err(_) => data.clone(),
+        }
+        reply.failure = .Some(raised("APIStatusError", ["APIError"], scrub(config.endpoint, message), Verdict {}))
+        return false
+    }
+    let event = match parsed {
+        .Ok(v) => v,
+        .Err(f) => {
+            reply.failure = .Some(bad_json(data, f))
+            return false
+        },
+    }
+    if anthropic_add(mut reply, event) is .Some(c) && !on_chunk(c) { return false }
+    str_of(event, "type") != "message_stop"
+}
+
+fn anthropic_invoke(config: AnthropicConfig, request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+    -> deepagents.langchain.Message needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
+    let endpoint = config.endpoint
+    let payload = anthropic_payload(config, request)?
+    let betas = deepagents.py.field(payload, "betas")
+    let body = deepagents.middleware.without_field(payload, "betas").encode()
+    let http_request = model_request(endpoint, .Anthropic, "/v1/messages", anthropic_headers(config, betas), body)?
+    if !request.stream { return anthropic_reply(send(endpoint, .Anthropic, http_request)?)? }
+    let plain = !deepagents.py.truthy(deepagents.py.field(payload, "tools")) && !deepagents.py.truthy(deepagents.py.field(payload, "thinking"))
+        && !body.contains("\"type\":\"document\"")
+    let reply = AnthropicStream { plain }
+    stream_events(endpoint, .Anthropic, http_request, |event| anthropic_event(config, mut reply, event.event, event.data, on_chunk))?
+    if reply.failure is .Some(e) { fail e.clone() }
+    anthropic_streamed(reply)?
+}
+
+/// A model behind the Anthropic Messages API. Provide it with an `http.Client` that has TLS.
+pub layer deepagents.langchain.ChatModel.Anthropic(config: AnthropicConfig): deepagents.langchain.ChatModel
+    needs { http.Client, std.sys.Clock } {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+        -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        anthropic_invoke(config, request, on_chunk)?
+    }
+}
