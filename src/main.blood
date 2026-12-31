@@ -111,6 +111,13 @@ fn run_command(servers: Vec<mcp.ServerConfig>) -> u8 needs { http.Client, run.St
             return 2
         },
     }
+    let events = match try run.event_modes(std.sys.Env.var("EVENTS") ?? "") {
+        .Ok(modes) => modes,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("deepagents: ${e.message}")
+            return 2
+        },
+    }
     let rules = match try interrupt_on() {
         .Ok(r) => r,
         .Err(e) => {
@@ -131,7 +138,7 @@ fn run_command(servers: Vec<mcp.ServerConfig>) -> u8 needs { http.Client, run.St
         root: std.sys.Env.var("ROOT") ?? ".",
         url: base.clone(),
         model: std.sys.Env.var("MODEL") ?? "gpt-4.1-mini",
-        stream: env_flag("STREAM"),
+        stream: env_flag("STREAM") || events.contains(.Messages),
         todos: env_flag("TODOS"),
         memory: paths_in("MEMORY"),
         skills: paths_in("SKILLS"),
@@ -147,7 +154,7 @@ fn run_command(servers: Vec<mcp.ServerConfig>) -> u8 needs { http.Client, run.St
         model: settings.model.clone(),
     }
     let done: Result<(), py.Raise> = provide { langchain.ChatModel.OpenAI(openai), langchain.ChatModel.Retry(model.RetryConfig {}) } {
-        try run_with(servers, settings)
+        try run_with(servers, settings, events)
     }
     if done is .Err(e) {
         if run.Stops.requested() { return 1 }
@@ -183,7 +190,7 @@ fn first_of_each(tools: Vec<langchain.ToolSpec>) -> Vec<langchain.ToolSpec> {
 
 /// Runs with the tools of the MCP servers beside the agent's own, named after their server when there are several, as
 /// `MCPAdapter` names them. The servers live as long as the run.
-fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings)
+fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings, events: Vec<langchain.StreamMode>)
     needs { http.Client, langchain.ChatModel, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
     fails { py.Raise } {
     let client = mcp.Client.connect(servers.clone(), servers.len() > 1)?
@@ -191,7 +198,12 @@ fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings)
     if servers.len() > 1 { settings.given = first_of_each(settings.given) }
     let done: Result<(), py.Raise> = provide { langchain.Tools.Unhandled } {
         provide { langchain.Tools.Mcp(client) } {
-            if env_flag("THREAD") { try run_thread(settings) } else { try run_once(settings, std.sys.Env.var("PROMPT") ?? "do the task") }
+            let hub = run.open_hub(events)
+            let done: Result<(), py.Raise> = provide { run.EventLines.Stdout, langchain.Stream.Lines(hub) } {
+                if env_flag("THREAD") { try run_thread(settings) } else { try run_once(settings, std.sys.Env.var("PROMPT") ?? "do the task") }
+            }
+            std.sync.Shared.release_mutex(move hub)
+            done
         }
     }
     mcp.Client.close(move client)
@@ -199,7 +211,7 @@ fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings)
 }
 
 fn run_once(settings: run.Settings, prompt: str)
-    needs { langchain.ChatModel, langchain.Tools, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    needs { langchain.ChatModel, langchain.Stream, langchain.Tools, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
     fails { py.Raise } {
     let asked = false
     run.converse(settings, || {
@@ -214,7 +226,7 @@ fn run_once(settings: run.Settings, prompt: str)
 
 /// One conversation over stdin and stdout, a JSON line for each step and each answer.
 fn run_thread(settings: run.Settings)
-    needs { langchain.ChatModel, langchain.Tools, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    needs { langchain.ChatModel, langchain.Stream, langchain.Tools, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
     fails { py.Raise } {
     let steps = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: rpc.MAX_LINE })
     run.converse(settings, || {

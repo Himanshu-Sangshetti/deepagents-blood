@@ -42,6 +42,7 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | `MODEL` | `gpt-4.1-mini` | the model's name. The built-in harness profile of that model applies, as in Python; Nemotron 3 Ultra's is refused |
 | `PROMPT` | `do the task` | what to ask |
 | `STREAM=1` | off | ask the model for streamed replies |
+| `EVENTS` | none | print the run's events as they happen, before the answer: any of `messages` (tokens; turns `STREAM` on), `updates`, `values`, `tasks`, `custom`, `checkpoints` and `debug`, with commas between them. Each is a line `{"event": "messages", "ns": [...], "data": {...}}`; `ns` names the subagent it comes from |
 | `MEMORY` | none | files whose text goes into the system prompt, as `/AGENTS.md:/notes.md` |
 | `SKILLS` | none | directories of skills, as `/skills/:/more-skills/` |
 | `CONTEXT_WINDOW` | what `langchain-openai` knows of the model | the tokens the model reads; near the limit older messages are summarized and kept in `/conversation_history` |

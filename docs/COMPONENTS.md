@@ -77,7 +77,7 @@ Gaps:
 - `durability` is ignored: every step is saved before the next one starts.
 - A tool Blood runs itself makes no `on_tool_start` or `on_tool_end` callback.
 - `get_input_jsonschema` types the keys of middleware that Blood adds as anything.
-- `deepagents run` keeps no checkpoints, so `EVENTS=checkpoints` prints nothing.
+- `EVENTS=checkpoints` of `deepagents run` prints nothing without `CHECKPOINTS` or `INTERRUPT_ON`: such a run keeps none.
 
 ### MCP
 

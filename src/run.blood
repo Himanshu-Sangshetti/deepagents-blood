@@ -114,7 +114,7 @@ pub enum Reply {
 
 /// Take turns until `next` has no step, and hand each reply to `said`. The turns are one conversation.
 pub fn converse(s: Settings, next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
-    needs { Stops, deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { Stops, deepagents.langchain.ChatModel, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let threads: Option<deepagents.langchain.SqliteThreads> = match s.checkpoints {
         .Some(path) => .Some(deepagents.langchain.SqliteThreads.open(path)?),
@@ -136,7 +136,7 @@ pub fn converse(s: Settings, next: () -> Result<Option<Step>, deepagents.py.Rais
 
 fn on_disk(s: Settings, threads: Option<deepagents.langchain.SqliteThreads>, next: () -> Result<Option<Step>, deepagents.py.Raise>,
     said: Reply -> Result<(), deepagents.py.Raise>)
-    needs { Stops, deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { Stops, deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let disk = deepagents.backends.Disk.at(s.root, std.sys.which("rg", .BinaryOnly))?
     let deep = build(s, disk)?
@@ -150,7 +150,7 @@ fn on_disk(s: Settings, threads: Option<deepagents.langchain.SqliteThreads>, nex
 
 fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, threads: Option<deepagents.langchain.SqliteThreads>,
     next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
-    needs { deepagents.backends.SandboxBackendProtocol, deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { deepagents.backends.SandboxBackendProtocol, deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     provide {
         deepagents.middleware.VideoFrames.None,
@@ -159,7 +159,7 @@ fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, threads: 
         deepagents.backends.SandboxLog.Logged, deepagents.middleware.FsRunner.Native(false),
         deepagents.langchain.Tools.Todos, deepagents.langchain.Tools.Filesystem(deep.files.clone()),
         deepagents.langchain.ReviewRules.None,
-        deepagents.langchain.Pace.Free, deepagents.langchain.Stream.None, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.Todos,
+        deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.Todos,
         deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Skills(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),
         deepagents.langchain.Middleware.HumanInTheLoop(deep.agent.clone()),
         deepagents.langchain.Tools.Task(deep.subagents.clone()),

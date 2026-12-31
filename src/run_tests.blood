@@ -11,7 +11,7 @@ fn talking(settings: Settings, prompts: Vec<str>, replies: Vec<deepagents.langch
     defer std.sync.Shared.release_mutex(move script)
     let answers: Vec<str> = []
     let taken: u64 = 0
-    let ended: Result<(), deepagents.py.Raise> = provide { deepagents.langchain.ChatModel.Turns(script.share()), deepagents.langchain.Tools.Unhandled, Stops.None } {
+    let ended: Result<(), deepagents.py.Raise> = provide { deepagents.langchain.ChatModel.Turns(script.share()), deepagents.langchain.Tools.Unhandled, deepagents.langchain.Stream.None, Stops.None } {
         try converse(settings, || {
             taken += 1
             .Ok(if taken > prompts.len() { .None } else { .Some(.Say { prompt: prompts[taken - 1].clone() }) })
@@ -174,6 +174,50 @@ test "a model's built-in profile shapes the agent, and one Blood cannot follow i
             let nemotron = answered_by(dir, "nvidia:nvidia/nemotron-3-ultra-550b-a55b")
             assert nemotron.answer is .Err(e) && e.message.contains("nemotron")
             assert nemotron.seen.is_empty()
+        })?
+    }
+}
+
+/// Keeps the lines.
+layer EventLines.Kept(lines: std.sync.Shared<std.sync.Mutex<Vec<str>>>): EventLines {
+    fn write(line: str) fails { deepagents.py.Raise } { std.sync.Shared.with_mutex(lines) { mut l => l.push(line.clone()) } }
+}
+
+test "events of a subagent carry its namespace and its name" {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.Tasks.Deterministic, std.Log.Null } {
+        std.test.with_temp_dir("run-events", |dir| {
+            let task = deepagents.middleware.calls_for("1", "task", "{\"description\":\"look\",\"subagent_type\":\"general-purpose\"}")?
+            let modes = event_modes("messages, updates")?
+            let script = std.sync.Shared.new_mutex(deepagents.middleware.Script { turns: [deepagents.middleware.turn("", [task]), deepagents.middleware.turn("found", [])], seen: [] })
+            let kept: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+            let hub = open_hub(modes)
+            let asked = false
+            let ended: Result<(), deepagents.py.Raise> = provide {
+                deepagents.langchain.ChatModel.Turns(script.share()), deepagents.langchain.Tools.Unhandled, Stops.None, EventLines.Kept(kept), deepagents.langchain.Stream.Lines(hub),
+            } {
+                try converse(settings_at(dir), || {
+                    if asked { return .Ok(.None) }
+                    asked = true
+                    .Ok(.Some(.Say { prompt: "go" }))
+                }, |_| .Ok(()))
+            }
+            let inner: Vec<str> = []
+            let lines = std.sync.Shared.with_mutex(kept) { mut l => l.clone() }
+            std.sync.Shared.release_mutex(move script)
+            std.sync.Shared.release_mutex(move kept)
+            std.sync.Shared.release_mutex(move hub)
+            for line in lines {
+                let event = std.json.Value.parse(line)?
+                let ns = deepagents.py.str_list(event, "ns")
+                if ns.len() == 0 { continue }
+                assert ns.len() == 1 && ns[0].starts_with("tools:")
+                let data = deepagents.py.field(event, "data")
+                if deepagents.py.str_or(event, "event", "") == "messages" {
+                    inner.push(deepagents.py.str_or(deepagents.py.field(data, "metadata"), "lc_agent_name", ""))
+                }
+            }
+            assert ended is .Ok(_) && inner == ["general-purpose"]
+            assert (try event_modes("values,odd")) is .Err(e) && e.message == "EVENTS has no kind of event named 'odd'"
         })?
     }
 }

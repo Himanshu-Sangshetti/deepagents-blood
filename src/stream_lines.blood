@@ -1,0 +1,66 @@
+/// `EVENTS` of `deepagents run`: the run's events as JSON lines, before the answer they lead to.
+///
+///     {"event": "messages", "ns": ["tools:<id>"], "data": {"id": "...", "message": {...}, "metadata": {...}}}
+namespace deepagents.run
+
+/// The modes `EVENTS` names, with commas between them.
+pub fn event_modes(given: str) -> Vec<deepagents.langchain.StreamMode> fails { deepagents.py.Raise } {
+    let out: Vec<deepagents.langchain.StreamMode> = []
+    for part in given.split(",") {
+        let name = part.trim()
+        if name.is_empty() { continue }
+        let .Some(mode) = deepagents.langchain.StreamMode.named(name) else {
+            fail deepagents.py.Raise.value_error("EVENTS has no kind of event named '$name'")
+        }
+        if !out.contains(mode) { out.push(mode) }
+    }
+    out
+}
+
+/// A hub for a reader who also sees the subagents.
+pub fn open_hub(modes: Vec<deepagents.langchain.StreamMode>) -> std.sync.Shared<std.sync.Mutex<deepagents.langchain.Hub>> {
+    std.sync.Shared.new_mutex(deepagents.langchain.Hub { modes: modes.clone(), subgraphs: true })
+}
+
+fn event_line(d: deepagents.langchain.Delivery) -> str {
+    let o = std.json.object()
+    o.push("event", deepagents.py.text(d.mode.name()))
+    o.push("ns", deepagents.py.texts(d.ns))
+    o.push("data", d.data)
+    o.finish().encode()
+}
+
+/// Where the lines go.
+pub shareable service EventLines { fn write(line: str) fails { deepagents.py.Raise } }
+
+pub layer EventLines.Stdout: EventLines needs { std.sys.Stdio } {
+    fn write(line: str) fails { deepagents.py.Raise } {
+        match try std.sys.Stdio.write_out("$line\n") { .Ok(_) => (), .Err(e) => fail deepagents.py.Raise.from_io(e) }
+    }
+}
+
+/// Writes under the hub's lock, so that the lines of two subagents at once stay whole.
+pub layer deepagents.langchain.Stream.Lines(hub: std.sync.Shared<std.sync.Mutex<deepagents.langchain.Hub>>): deepagents.langchain.Stream
+    needs { EventLines, std.sys.Clock } {
+    fn wants(mode: deepagents.langchain.StreamMode) -> bool { std.sync.Shared.with_mutex(hub) { mut h => h.wants(mode) } }
+    fn know(messages: Vec<deepagents.langchain.Message>) {
+        let ids: Vec<str> = []
+        for m in messages { if m.id is .Some(id) { ids.push(id.clone()) } }
+        std.sync.Shared.with_mutex(hub) { mut h => h.know(ids) }
+    }
+    fn message(piece: deepagents.langchain.StreamedMessage) fails { deepagents.py.Raise } {
+        let wrote: Result<(), deepagents.py.Raise> = std.sync.Shared.with_mutex(hub) { mut h =>
+            match h.show(piece) { .Some(d) => try EventLines.write(event_line(d)), .None => .Ok(()) }
+        }
+        if wrote is .Err(e) { fail e.clone() }
+    }
+    fn emit(part: deepagents.langchain.StreamPart) fails { deepagents.py.Raise } {
+        let now = std.time.format_rfc3339(std.sys.Clock.wall())
+        let wrote: Result<(), deepagents.py.Raise> = std.sync.Shared.with_mutex(hub) { mut h =>
+            let done: Result<(), deepagents.py.Raise> = .Ok(())
+            for d in h.deliver(part, now) { if done is .Ok(_) { done = try EventLines.write(event_line(d)) } }
+            done
+        }
+        if wrote is .Err(e) { fail e.clone() }
+    }
+}
