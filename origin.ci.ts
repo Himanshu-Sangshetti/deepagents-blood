@@ -23,6 +23,7 @@ export default origin((ctx) => ({
       env: { BEFORE: ctx.beforeCommit ?? "" },
       steps: [
         "scripts/setup.sh",
+        "conformance/setup.sh",
         [
           'range=$(scripts/ci_range.sh)',
           'git worktree add -q --detach /tmp/before "${range%%..*}"',

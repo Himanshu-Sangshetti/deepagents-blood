@@ -4,7 +4,10 @@
 It picks the next reply from the number of tool results since the last user message, so every
 client that runs the same scenario gets the same conversation.
 
-    server.py [--port N] [--scenario files|tools|parallel] [--tasks N] [--delay SECONDS]
+    server.py [--port N] [--scenario files|tools|parallel|long] [--tasks N] [--delay SECONDS]
+
+`long` reads one file `--tasks` times, a turn each. It neither parses nor logs the conversation, so that a benchmark of
+a long run measures the client.
 
 `GET /log` returns one entry per request (timings, messages); `POST /reset` clears it.
 
@@ -38,6 +41,7 @@ SCENARIOS = {
     ],
 }
 
+LONG_STEP = ("read_file", {"file_path": "/notes.txt"})
 
 SUMMARY_MARK = "<messages>"
 SUMMARY = "The user asked for a task. The work so far is in the conversation history."
@@ -111,7 +115,9 @@ class Model(ThreadingHTTPServer):
     def completion(self, request: dict) -> dict:
         messages = request.get("messages", [])
         prefix = ""
-        if self.script is None:
+        if self.scenario == "long":
+            step = [LONG_STEP] if request["turns"] < self.tasks else "finished"
+        elif self.script is None:
             step = self.next_calls(messages)
         else:
             prefix, step = script_step(self.script, messages)
@@ -179,7 +185,8 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.lock:
                 self.server.log.clear()
             return self.reply(b"{}")
-        request = json.loads(body)
+        # Every tool result carries this key, and nothing else in a `long` run does.
+        request = {"turns": body.count(b'"tool_call_id"')} if self.server.scenario == "long" else json.loads(body)
         with self.server.lock:
             self.server.received += 1
             hold = self.server.received == self.server.hold_at
@@ -229,7 +236,7 @@ def start(scenario: str = "files", *, port: int = 0, tasks: int = 4, delay: floa
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--scenario", choices=[*SCENARIOS, "parallel"], default="files")
+    parser.add_argument("--scenario", choices=[*SCENARIOS, "parallel", "long"], default="files")
     parser.add_argument("--tasks", type=int, default=4)
     parser.add_argument("--delay", type=float, default=0.0)
     args = parser.parse_args()

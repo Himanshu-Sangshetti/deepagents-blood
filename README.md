@@ -62,19 +62,30 @@ Both sides run the same scripted conversation against the same local server. Med
 
 | case | Python: wall / CPU / peak RSS | Blood: wall / CPU / peak RSS |
 |---|---|---|
-| 1 agent, 5 model calls | 1.75 s / 1.91 s / 115 MB | 5.7 ms / 2.5 ms / 3.0 MB |
-| 10 processes | 4.54 s / 17.7 s / 1.1 GB | 29 ms / 24 ms / 30 MB |
-| 50 processes | 26.4 s / 104 s / 5.7 GB | 133 ms / 112 ms / 147 MB |
-| 50 subagents in 1 process | 2.66 s / 2.95 s / 120 MB | 64 ms / 32 ms / 11 MB |
-| 1 agent, each model call takes 500 ms | 4.34 s / 2.01 s / 115 MB | 2.51 s / 3.3 ms / 3.0 MB |
-| 50 processes, each model call takes 500 ms | 28.3 s / 105 s / 5.7 GB | 2.54 s / 124 ms / 148 MB |
+| 1 agent, 5 model calls | 1.35 s / 1.57 s / 114.0 MB | 13.2 ms / 12.1 ms / 11.2 MB |
+| 10 processes | 3.87 s / 15.26 s / 1140.2 MB | 33.4 ms / 82.6 ms / 113.0 MB |
+| 50 processes | 21.42 s / 85.00 s / 5700.8 MB | 131 ms / 326 ms / 565.5 MB |
+| 50 subagents in 1 process | 2.71 s / 2.98 s / 118.5 MB | 68.0 ms / 131 ms / 25.7 MB |
+| 1 agent, 50 tool turns | 1.91 s / 2.11 s / 114.8 MB | 94.9 ms / 79.0 ms / 12.1 MB |
+| 1 agent, 200 tool turns | 7.56 s / 7.67 s / 116.9 MB | 396 ms / 333 ms / 14.7 MB |
+| 1 agent, 800 tool turns | 85.32 s / 85.09 s / 121.0 MB | 3.40 s / 3.10 s / 26.2 MB |
+| 1 agent, each model call takes 500 ms | 4.02 s / 1.74 s / 114.1 MB | 2.52 s / 16.4 ms / 11.6 MB |
+| 50 processes, each model call takes 500 ms | 22.40 s / 85.28 s / 5700.8 MB | 2.56 s / 595 ms / 565.8 MB |
+| Python SDK over Blood, 50 tool turns | 191 ms / 193 ms / 92.9 MB | 201 ms / 145 ms / 101.5 MB |
+| Python SDK over Blood, 200 tool turns | 903 ms / 909 ms / 93.8 MB | 1.05 s / 720 ms / 107.2 MB |
+| Python SDK over Blood, 800 tool turns | 6.29 s / 6.32 s / 96.5 MB | 10.92 s / 7.26 s / 129.2 MB |
+| Python SDK over Blood, 200 tool turns with a checkpointer | 1.24 s / 1.26 s / 96.6 MB | 2.27 s / 1.59 s / 135.2 MB |
 
 How to read this:
 
 - **It compares two implementations, not two languages.** Most of Python's time is importing LangChain and LangGraph.
   The Blood port also does less today, because most of the SDK is missing.
-- **With a real model the gap in wall time shrinks.** At 500 ms per call, one agent goes from 4.3 s to 2.5 s, and 2.5 s
+- **With a real model the gap in wall time shrinks.** At 500 ms per call, one agent goes from 4.0 s to 2.5 s, and 2.5 s
   of that is the model. Longer calls shrink it further. What stays is startup, memory and running many agents at once.
+- **The last four rows are not the binary alone.** There the Python SDK in `conformance/shim` drives Blood over a pipe,
+  with a model in the same process, and only `invoke` is timed. Long runs are slower than upstream that way.
+- Most of Blood's peak RSS is code: pages of the binary and of glibc, which processes share. With 50 processes, one costs
+  about 1.3 MB of its own.
 - Peak RSS for several processes is the sum of each process's peak, so shared pages count more than once.
 
 Run them with `conformance/setup.sh && bench/run.py`. Raw samples are in [bench/results](bench/results).

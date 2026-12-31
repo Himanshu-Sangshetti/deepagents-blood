@@ -29,18 +29,34 @@ sys.path.insert(0, str(REPO / "conformance"))
 
 from fake_model import server  # noqa: E402
 
-# name: (scenario, processes, subagents, model delay in seconds, samples)
+# name: (scenario, processes, subagents or turns, model delay in seconds, samples)
 CASES = {
     "1 agent": ("files", 1, 0, 0.0, 15),
     "10 processes": ("files", 10, 0, 0.0, 7),
     "50 processes": ("files", 50, 0, 0.0, 5),
     "50 subagents in 1 process": ("parallel", 1, 50, 0.0, 7),
+    "50 tool turns": ("long", 1, 50, 0.0, 3),
+    "200 tool turns": ("long", 1, 200, 0.0, 3),
+    "800 tool turns": ("long", 1, 800, 0.0, 3),
     "1 agent, 500 ms model": ("files", 1, 0, 0.5, 3),
     "50 processes, 500 ms model": ("files", 50, 0, 0.5, 3),
 }
+# Long runs through the SDK with a model in the same process: upstream's package against the shim and its Blood process.
+# name: (arguments of long_agent.py, samples). Their wall time is that of `invoke` alone.
+SDK_CASES = {
+    "SDK, 50 tool turns": (["50"], 5),
+    "SDK, 200 tool turns": (["200"], 5),
+    "SDK, 800 tool turns": (["800"], 3),
+    "SDK, 200 tool turns in a thread": (["200", "saver"], 5),
+}
+UPSTREAM = REPO / ".upstream/repo/libs/deepagents"
 GNU_TIME = "/usr/bin/time" if sys.platform == "linux" else "gtime"
 
 Sample = dict[str, float]
+
+
+class Failed(Exception):
+    """One side could not do a case."""
 
 
 def blood(binary: Path):
@@ -52,8 +68,7 @@ def blood(binary: Path):
 
 
 def python(root: str, url: str) -> tuple[list[str], dict[str, str]]:
-    package = str(REPO / ".upstream/repo/libs/deepagents")
-    return [str(REPO / ".venv/bin/python"), str(HERE / "python_agent.py")], {"ROOT": root, "BASE_URL": url, "PYTHONPATH": package}
+    return [str(REPO / ".venv/bin/python"), str(HERE / "python_agent.py")], {"ROOT": root, "BASE_URL": url, "PYTHONPATH": str(UPSTREAM)}
 
 
 def children_cpu() -> float:
@@ -83,15 +98,27 @@ def sample(side, case: str) -> Sample:
         used = children_cpu() - cpu
         model.shutdown()
         model.server_close()
-        want = 5 if scenario == "files" else 2 + 2 * tasks
+        want = {"files": 5, "parallel": 2 + 2 * tasks, "long": tasks + 1}[scenario]
         if any(codes) or len(model.log) != want * processes:
-            sys.exit(f"bench: {case}: exit codes {set(codes)}, {len(model.log)} model requests, wanted {want * processes}")
+            raise Failed(f"{case}: exit codes {set(codes)}, {len(model.log)} model requests, wanted {want * processes}")
         rss = sum(int(Path(tmp, str(i)).read_text()) for i in range(processes))
     return {
         "wall_ms": wall * 1000,
         "cpu_ms": used * 1000,
         "rss_mb": rss / 1024,
     }
+
+
+def shim(checkout: Path) -> dict[str, str]:
+    return {"PYTHONPATH": str(checkout / "conformance/shim"), "DEEPAGENTS_BLOOD": str(checkout / "deepagents")}
+
+
+def sdk_sample(side: dict[str, str], case: str) -> Sample:
+    command = [str(REPO / ".venv/bin/python"), str(HERE / "long_agent.py"), *SDK_CASES[case][0]]
+    done = subprocess.run(command, env={**os.environ, **side}, capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise Failed(f"{case}: {done.stderr[-300:]}")
+    return json.loads(done.stdout)
 
 
 def median(samples: list[Sample]) -> Sample:
@@ -101,12 +128,19 @@ def median(samples: list[Sample]) -> Sample:
 def measure(sides: dict, cases: list[str]) -> dict[str, dict[str, list[Sample]]]:
     results = {}
     for case in cases:
-        for side in sides.values():
-            sample(side, case)  # warm the page cache and Python's bytecode
+        take, samples = (sdk_sample, SDK_CASES[case][-1]) if case in SDK_CASES else (sample, CASES[case][-1])
+        try:
+            for name, side in sides.items():
+                take(side, case)  # warm the page cache and Python's bytecode
+        except Failed as error:
+            if name != "before":
+                raise
+            print(f"bench: skipped, the build before cannot do it: {error}", file=sys.stderr)
+            continue
         rows = {name: [] for name in sides}
-        for i in range(CASES[case][-1]):
+        for i in range(samples):
             for name in list(sides)[:: 1 if i % 2 == 0 else -1]:
-                rows[name].append(sample(sides[name], case))
+                rows[name].append(take(sides[name], case))
         results[case] = rows
         print(f"bench: {case} done", file=sys.stderr)
     return results
@@ -136,6 +170,11 @@ def main() -> int:
 
     if args.against:
         results = measure({"before": blood(args.against.resolve()), "after": here}, [c for c in CASES if "500 ms" not in c])
+        checkout = args.against.resolve().parent
+        if (checkout / "conformance/shim").is_dir() and UPSTREAM.is_dir():
+            results |= measure({"before": shim(checkout), "after": shim(REPO)}, [case for case in SDK_CASES if "200" in case])
+        else:
+            print("bench: skipped the SDK case, which needs a whole checkout and conformance/setup.sh", file=sys.stderr)
         print(table(results))
         worse = []
         for case, rows in results.items():
@@ -150,6 +189,7 @@ def main() -> int:
         return int(bool(worse))
 
     results = measure({"Python": python, "Blood": here}, list(CASES))
+    results |= measure({"Python": {"PYTHONPATH": str(UPSTREAM)}, "Blood": shim(REPO)}, list(SDK_CASES))
     print(table(results))
     if args.save:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
