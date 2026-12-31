@@ -116,11 +116,11 @@ class Side:
         if not line:
             raise RuntimeError(f"{turn} ended the process with {self.process.wait()}")
         # Calls that run side by side reach the model in any order.
-        asked = sorted((json.dumps(e["request"], sort_keys=True) for e in self.model.log), key=lambda r: (len(r), r))
         folder = Path(turn["folder"])
+        asked = sorted((json.dumps(e["request"], sort_keys=True).replace(str(folder), "FOLDER") for e in self.model.log), key=lambda r: (len(r), r))
         files = {str(p.relative_to(folder)): p.read_text() for p in sorted(folder.rglob("*")) if p.is_file()}
         answer = json.loads(line.replace(json.dumps(turn["thread"]), '"THREAD"'))
-        return {**answer, "asked": [json.loads(r.replace(str(folder), "FOLDER")) for r in asked], "files": files}
+        return {**answer, "asked": [json.loads(r) for r in asked], "files": files}
 
     def close(self) -> None:
         self.process.stdin.close()

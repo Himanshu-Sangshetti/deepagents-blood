@@ -157,6 +157,7 @@ STEPS = [
     Step("check_long_run", ["python3", "conformance/check_long_run.py"]),
     Step("lint_shim", ["python3", "conformance/lint_shim.py"], needs=()),
     check("check_swap"),
+    check("check_fuzz_sdk", weight=2),
     Step("test_e2e", ["python3", "conformance/scripted/test_e2e.py"], alone=True),
 ]
 

@@ -8,6 +8,7 @@ thread can move between them.
 
 import asyncio
 import contextlib
+import functools
 import itertools
 import json
 import os
@@ -24,6 +25,7 @@ warnings.simplefilter("ignore")
 os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "false")
 
 import apps
+import fuzz_apps
 from langchain_core.messages import BaseMessage
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
@@ -97,8 +99,8 @@ class Program:
             url = turn["url"]
             if url not in self.models:
                 self.models[url] = ChatOpenAI(model="gpt-4.1-mini", base_url=url, api_key="not-a-key", max_retries=0, use_responses_api=False)
-            model = self.models[url]
-            built = apps.APPS[turn["app"]](model, saver or self.saver(turn["saver"]), Path(turn["folder"]))
+            build = functools.partial(fuzz_apps.build, turn["spec"]) if "spec" in turn else apps.APPS[turn["app"]]
+            built = build(self.models[url], saver or self.saver(turn["saver"]), Path(turn["folder"]))
             if saver is not None:
                 return built
             self.agents[key] = built
@@ -123,7 +125,7 @@ class Program:
 
     def take(self, turn: dict[str, Any]) -> Any:
         """`do` is a method of the agent. `say`, `resume` or neither is its input; `with` holds its other arguments."""
-        config = {"configurable": {"thread_id": turn["thread"]}}
+        config = {"configurable": {"thread_id": turn["thread"]}, **turn.get("config", {})}
         agent = self.agent(turn)
         if "back" in turn:
             config = list(agent.get_state_history(config))[turn["back"]].config
@@ -145,12 +147,32 @@ class Program:
         elif "answers" in turn:
             open_ones = sorted(agent.get_state(config).interrupts, key=lambda i: str(i.value))
             given = Command(resume={i.id: a for i, a in zip(open_ones, turn["answers"], strict=True)})
+        elif "decide" in turn:
+            given = self.decide(agent.get_state(config).interrupts, turn["decide"])
         if do == "invoke":
             return agent.invoke(given, config, **options)
         if do == "stream":
             with contextlib.closing(agent.stream(given, config, **options)) as parts:
                 return list(itertools.islice(parts, turn.get("leave")))
         return self.loop.run(self.atake(turn, given, config, options))
+
+    @staticmethod
+    def decide(interrupts: Any, kinds: list[str]) -> Any:
+        """A resume that answers whatever is open: each action of an approval, or a plain question."""
+        answers = {}
+        for one in sorted(interrupts, key=lambda i: str(i.value)):
+            if not (isinstance(one.value, dict) and "action_requests" in one.value):
+                answers[one.id] = f"answer {kinds[0]}"
+                continue
+            decisions = []
+            for n, action in enumerate(one.value["action_requests"]):
+                kind = kinds[n % len(kinds)]
+                more = {"edit": {"edited_action": {"name": action["name"], "args": action["args"]}}, "reject": {"message": "no"}, "respond": {"message": "instead"}}
+                decisions.append({"type": kind, **more.get(kind, {})})
+            answers[one.id] = {"decisions": decisions}
+        if len(answers) == 1:
+            return Command(resume=next(iter(answers.values())))
+        return Command(resume=answers or "nothing open")
 
     async def atake(self, turn: dict[str, Any], given: Any, config: dict[str, Any], options: dict[str, Any]) -> Any:
         async with self.async_agent(turn) as agent:
