@@ -89,6 +89,10 @@ CASES: dict[str, tuple[dict, list]] = {
     "searching past a link": ({}, [calls(call("grep", {"pattern": "marker"}), call("glob", {"pattern": "**/*"}), call("ls", {"path": "/"}), call("grep", {"pattern": "marker", "path": "/out"}), call("glob", {"pattern": "*", "path": "/out"}))]),
 }
 
+CASES |= {
+    "sound and film": ({}, [calls(*(call("write_file", {"file_path": f"/x.{end}", "content": "é"}) for end in ("mp3", "wav", "mp4"))), calls(*(call("read_file", {"file_path": f"/x.{end}"}) for end in ("mp3", "wav", "mp4")))]),
+}
+
 TURNS = ("go", "and é\n\"then\"", "stop")
 CASES |= {
     "three turns": ({"THREAD": "1"}, [{"content": "one"}, calls(call("ls", {"path": "/"})), {"content": "two"}, {"content": ""}]),

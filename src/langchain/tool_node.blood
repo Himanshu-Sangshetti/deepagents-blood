@@ -130,9 +130,22 @@ fn checked_command(command: Command, call: ToolCall, must_answer: bool) -> Comma
     c
 }
 
+/// `msg_content_output`: a list with anything but blocks a tool message may hold, such as audio, is sent as its JSON.
+fn sendable(m: Message) -> Message {
+    let kinds: Vec<str> = ["text", "image_url", "image", "json", "search_result", "custom_tool_call_output", "document", "file"]
+    let .List(items) = m.content else { return m.clone() }
+    for i in 0..items.len() {
+        if kinds.contains(deepagents.py.str_or(items[i], "type", "")) { continue }
+        let out = m.clone()
+        out.content = .Str(deepagents.py.dumps_unicode(m.content))
+        return out
+    }
+    m.clone()
+}
+
 fn checked(reply: ToolReply, call: ToolCall) -> ToolReply fails { deepagents.py.Raise } {
     match reply {
-        .Message { message } => .Message(message.clone()),
+        .Message { message } => .Message(sendable(message)),
         .Command { command } => .Command(checked_command(command, call, true)?),
         .Unexpected { type_name } =>
             fail deepagents.py.Raise.type_error("Tool ${call.name} returned unexpected type: $type_name"),
@@ -152,7 +165,11 @@ fn checked(reply: ToolReply, call: ToolCall) -> ToolReply fails { deepagents.py.
             }
             let out: Vec<ToolReply> = []
             for r in replies {
-                out.push(match r { .Command { command } => .Command(checked_command(command, call, false)?), _ => r.clone() })
+                out.push(match r {
+                    .Command { command } => .Command(checked_command(command, call, false)?),
+                    .Message { message } => .Message(sendable(message)),
+                    _ => r.clone(),
+                })
             }
             .Many(out)
         },
