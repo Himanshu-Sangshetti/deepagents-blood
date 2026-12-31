@@ -46,40 +46,50 @@ layer SandboxClient(move deadline: std.json.Value): SandboxBackendProtocol needs
     }
 }
 
+fn files_value(files: Vec<(str, Vec<u8>)>) -> std.json.Value {
+    let items: Vec<std.json.Value> = []
+    for f in files {
+        let item = std.json.object()
+        item.push("path", deepagents.py.text(f.0))
+        item.push("content", deepagents.py.text(std.enc.base64_str(f.1, .Standard)))
+        items.push(item.finish())
+    }
+    deepagents.py.list(move items)
+}
+
+fn uploads_of(result: std.json.Value) -> Vec<FileUploadResponse> {
+    let out: Vec<FileUploadResponse> = []
+    for i in 0..result.len() {
+        if result.at_view(i) is .Some(v) {
+            out.push(FileUploadResponse { path: deepagents.py.str_or(v, "path", ""), error: reported_error(v) })
+        }
+    }
+    out
+}
+
+fn downloads_of(result: std.json.Value) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } {
+    let out: Vec<FileDownloadResponse> = []
+    for i in 0..result.len() {
+        if result.at_view(i) is .Some(v) {
+            let bytes: Option<Vec<u8>> = .None
+            if deepagents.py.opt_str(v, "content") is .Some(text) {
+                bytes = match try std.enc.base64_decode_vec(text, .Standard) {
+                    .Ok(data) => .Some(data),
+                    .Err(e) => fail deepagents.py.Raise.value_error("download content is not base64: $e"),
+                }
+            }
+            out.push(FileDownloadResponse { path: deepagents.py.str_or(v, "path", ""), content: bytes, error: deepagents.py.opt_str(v, "error") })
+        }
+    }
+    out
+}
+
 layer ClientTransfers: SandboxTransfers needs { deepagents.rpc.Host } {
     fn upload(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } {
-        let items: Vec<std.json.Value> = []
-        for f in files {
-            let item = std.json.object()
-            item.push("path", deepagents.py.text(f.0))
-            item.push("content", deepagents.py.text(std.enc.base64_str(f.1, .Standard)))
-            items.push(item.finish())
-        }
-        let result = deepagents.rpc.Host.call("upload", deepagents.py.list(move items))?
-        let out: Vec<FileUploadResponse> = []
-        for i in 0..result.len() {
-            if result.at_view(i) is .Some(v) {
-                out.push(FileUploadResponse { path: deepagents.py.str_or(v, "path", ""), error: reported_error(v) })
-            }
-        }
-        out
+        uploads_of(deepagents.rpc.Host.call("upload", files_value(files))?)
     }
     fn download(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } {
-        let result = deepagents.rpc.Host.call("download", deepagents.py.texts(paths))?
-        let out: Vec<FileDownloadResponse> = []
-        for i in 0..result.len() {
-            if result.at_view(i) is .Some(v) {
-                let bytes: Option<Vec<u8>> = .None
-                if deepagents.py.opt_str(v, "content") is .Some(text) {
-                    bytes = match try std.enc.base64_decode_vec(text, .Standard) {
-                        .Ok(data) => .Some(data),
-                        .Err(e) => fail deepagents.py.Raise.value_error("download content is not base64: $e"),
-                    }
-                }
-                out.push(FileDownloadResponse { path: deepagents.py.str_or(v, "path", ""), content: bytes, error: deepagents.py.opt_str(v, "error") })
-            }
-        }
-        out
+        downloads_of(deepagents.rpc.Host.call("download", deepagents.py.texts(paths))?)?
     }
 }
 
@@ -117,6 +127,14 @@ fn sandbox_constants() -> std.json.Value {
 }
 
 /// A null `response` stands for the one the sandbox returned, which the caller still has with any fields of its own.
+/// What a sandbox's own `execute_with_offload` returned.
+fn offload_result(v: std.json.Value) -> ExecuteOffloadResult fails { deepagents.py.Raise } {
+    ExecuteOffloadResult {
+        offloaded: deepagents.py.truthy(deepagents.py.field(v, "offloaded")), response: execute_result(deepagents.py.field(v, "response"))?,
+        preview_has_truncation_marker: deepagents.py.truthy(deepagents.py.field(v, "preview_has_truncation_marker")), untouched: false,
+    }
+}
+
 fn offload_value(r: ExecuteOffloadResult) -> std.json.Value {
     let o = std.json.object()
     o.push("offloaded", .Bool(r.offloaded))

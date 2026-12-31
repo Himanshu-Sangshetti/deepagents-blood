@@ -26,19 +26,6 @@ pub fn disk_param(p: deepagents.py.Params) -> Disk needs { std.sys.Fs } fails { 
     }
 }
 
-/// `{"error": ..., "path": key}` plus `extra`, the shape of upstream's write, edit and delete results.
-fn outcome(key: str, error: Option<str>, occurrences: Option<u64>) -> std.json.Value {
-    let o = std.json.object()
-    o.push("error", deepagents.py.opt_text(error))
-    if error is .None { o.push("path", deepagents.py.text(key)) }
-    if occurrences is .Some(n) { o.push("occurrences", deepagents.py.uint(n)) }
-    o.finish()
-}
-
-fn done(key: str, r: Result<(), str>) -> std.json.Value {
-    match r { .Ok(_) => outcome(key, .None, .None), .Err(e) => outcome(key, .Some(e.clone()), .None) }
-}
-
 fn search_param(p: deepagents.py.Params) -> Search {
     Search {
         pattern: p.text("pattern"), glob: p.opt_text("glob"),
@@ -66,12 +53,7 @@ pub fn disk_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { st
         "display_path" => deepagents.py.text(d.display_path(key)),
         "ls" => d.ls(p.text("path"))?.to_value(),
         "read" => d.read(key, p.int("offset", 0), p.int("limit", 2000))?.to_value(),
-        "write" => done(key, d.write(key, p.text("content"))?),
-        "edit" => match d.edit(key, p.text("old_string"), p.text("new_string"), p.flag("replace_all"))? {
-            .Ok(n) => outcome(key, .None, .Some(n)),
-            .Err(e) => outcome(key, .Some(e), .None),
-        },
-        "delete" => done(key, d.delete(key)?),
+        "write" | "edit" | "delete" => provide { DiskBackend(d.clone()) } { backend_rpc(name, p)? },
         "grep" => d.grep(search_param(p), p.opt_text("path"), p.int("context_lines", 0))?.to_value(),
         "glob" => d.glob(p.text("pattern"), p.opt_text("path"))?.to_value(),
         "ripgrep_search" => match d.ripgrep {

@@ -1,0 +1,54 @@
+/// A backend that lives in the RPC client: each operation is a callback, answered with the dict of its result.
+namespace deepagents.backends
+
+fn backend_call(op: str, fields: Vec<(str, std.json.Value)>) -> std.json.Value needs { deepagents.rpc.Host } fails { deepagents.py.Raise } {
+    let o = std.json.object()
+    for f in fields { o.push(f.0, f.1) }
+    answered(deepagents.rpc.Host.call("backend.$op", o.finish())?)?
+}
+
+/// The client says which of the kinds Blood tells apart an exception is: its own class may be a subclass.
+fn answered(v: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    if v.get_view("raised") is .Some(e) { fail deepagents.rpc.error_of(e.to_owned()) }
+    v.clone()
+}
+
+fn opt_number(n: Option<u64>) -> std.json.Value { match n { .Some(x) => deepagents.py.uint(x), .None => .Null } }
+
+pub layer BackendProtocol.Host: BackendProtocol needs { deepagents.rpc.Host } {
+    fn ls(path: str) -> LsResult fails { deepagents.py.Raise } {
+        LsResult.from_value(backend_call("ls", [("path", deepagents.py.text(path))])?)
+    }
+    fn read(file_path: str, offset: i64, limit: i64) -> ReadResult fails { deepagents.py.Raise } {
+        ReadResult.from_value(backend_call("read", [
+            ("file_path", deepagents.py.text(file_path)), ("offset", deepagents.py.int(offset)), ("limit", deepagents.py.int(limit)),
+        ])?)?
+    }
+    fn grep(pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
+        GrepResult.from_value(backend_call("grep", [
+            ("pattern", deepagents.py.text(pattern)), ("path", deepagents.py.opt_text(path)), ("glob", deepagents.py.opt_text(glob)),
+            ("max_count", opt_number(max_count)), ("ignore_case", .Bool(ignore_case)),
+        ])?)
+    }
+    fn glob(pattern: str, path: Option<str>) -> GlobResult fails { deepagents.py.Raise } {
+        GlobResult.from_value(backend_call("glob", [("pattern", deepagents.py.text(pattern)), ("path", deepagents.py.opt_text(path))])?)
+    }
+    fn write(file_path: str, content: str) -> WriteResult fails { deepagents.py.Raise } {
+        WriteResult.from_value(backend_call("write", [("file_path", deepagents.py.text(file_path)), ("content", deepagents.py.text(content))])?)
+    }
+    fn edit(file_path: str, old_string: str, new_string: str, replace_all: bool) -> EditResult fails { deepagents.py.Raise } {
+        EditResult.from_value(backend_call("edit", [
+            ("file_path", deepagents.py.text(file_path)), ("old_string", deepagents.py.text(old_string)),
+            ("new_string", deepagents.py.text(new_string)), ("replace_all", .Bool(replace_all)),
+        ])?)
+    }
+    fn delete(file_path: str) -> DeleteResult fails { deepagents.py.Raise } {
+        DeleteResult.from_value(backend_call("delete", [("file_path", deepagents.py.text(file_path))])?)
+    }
+    fn upload_files(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } {
+        uploads_of(backend_call("upload_files", [("files", files_value(files))])?)
+    }
+    fn download_files(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } {
+        downloads_of(backend_call("download_files", [("paths", deepagents.py.texts(paths))])?)?
+    }
+}

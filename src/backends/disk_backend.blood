@@ -1,0 +1,45 @@
+/// `FilesystemBackend` for Blood's own programs: a `Disk` as a `BackendProtocol` layer.
+namespace deepagents.backends
+
+fn error_of(r: Result<(), str>) -> Option<str> { match r { .Ok(_) => .None, .Err(e) => .Some(e.clone()) } }
+
+fn path_if_done(error: Option<str>, path: str) -> Option<str> { if error.is_some() { .None } else { .Some(path.clone()) } }
+
+pub layer DiskBackend(move disk: Disk): BackendProtocol needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    fn ls(path: str) -> LsResult fails { deepagents.py.Raise } { disk.ls(path)? }
+    fn read(file_path: str, offset: i64, limit: i64) -> ReadResult fails { deepagents.py.Raise } { disk.read(file_path, offset, limit)? }
+    fn grep(pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
+        disk.grep(Search { pattern: pattern.clone(), glob: glob.clone(), max_count: max_count, ignore_case: ignore_case }, path, 0)?
+    }
+    fn glob(pattern: str, path: Option<str>) -> GlobResult fails { deepagents.py.Raise } { disk.glob(pattern, path)? }
+    fn write(file_path: str, content: str) -> WriteResult fails { deepagents.py.Raise } {
+        let error = error_of(disk.write(file_path, content)?)
+        WriteResult { path: path_if_done(error, file_path), error: error }
+    }
+    fn edit(file_path: str, old_string: str, new_string: str, replace_all: bool) -> EditResult fails { deepagents.py.Raise } {
+        match disk.edit(file_path, old_string, new_string, replace_all)? {
+            .Ok(n) => EditResult { error: .None, path: .Some(file_path.clone()), occurrences: .Some(n) },
+            .Err(e) => EditResult.failed(e),
+        }
+    }
+    fn delete(file_path: str) -> DeleteResult fails { deepagents.py.Raise } {
+        let error = error_of(disk.delete(file_path)?)
+        DeleteResult { path: path_if_done(error, file_path), error: error }
+    }
+    fn upload_files(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } {
+        let out: Vec<FileUploadResponse> = []
+        for f in files { out.push(FileUploadResponse { path: f.0.clone(), error: disk.upload(f.0, f.1)? }) }
+        out
+    }
+    fn download_files(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } {
+        let out: Vec<FileDownloadResponse> = []
+        for path in paths {
+            out.push(match disk.download(path)? {
+                .Ok(bytes) => FileDownloadResponse { path: path.clone(), content: .Some(bytes.clone()), error: .None },
+                .Err(code) => FileDownloadResponse { path: path.clone(), content: .None, error: .Some(code.clone()) },
+            })
+        }
+        out
+    }
+    fn supports_delete() -> bool { true }
+}

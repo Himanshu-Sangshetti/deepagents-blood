@@ -13,7 +13,7 @@ const TRUNCATION_MARKER_TEMPLATE: str = "... [{omitted_lines} lines truncated] .
 
 const CAPTURE_LINES: i64 = 5
 const CAPTURE_BYTES: i64 = 2000
-const MAX_CAPTURE: i64 = 10 * 1024 * 1024
+pub const MAX_CAPTURE: i64 = 10 * 1024 * 1024
 
 fn capture_cmd(command: str, path: str, budget: i64, cap: i64) -> str needs { std.sys.Random } fails { deepagents.py.Raise } {
     let delim = "__DEEPAGENTS_CMD_${sandbox_id()?}__"

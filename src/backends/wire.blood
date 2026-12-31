@@ -166,13 +166,7 @@ fn FileInfo.from_value(v: std.json.Value) -> FileInfo {
 }
 
 pub fn LsResult.from_value(v: std.json.Value) -> LsResult {
-    let entries: Option<Vec<FileInfo>> = .None
-    if v.get_view("entries") is .Some(xs) && xs.is_array() {
-        let found: Vec<FileInfo> = []
-        for i in 0..xs.len() { if xs.at_view(i) is .Some(x) { found.push(FileInfo.from_value(x.to_owned())) } }
-        entries = .Some(move found)
-    }
-    LsResult { error: deepagents.py.opt_str(v, "error"), entries: move entries }
+    LsResult { error: deepagents.py.opt_str(v, "error"), entries: FileInfo.list_from(v, "entries") }
 }
 
 pub fn LsResult.to_value(r: LsResult) -> std.json.Value {
@@ -228,4 +222,59 @@ pub fn ExecuteResponse.to_value(r: ExecuteResponse) -> std.json.Value {
     o.push("exit_code", match r.exit_code { .Some(n) => deepagents.py.int(n), .None => .Null })
     o.push("truncated", .Bool(r.truncated))
     o.finish()
+}
+
+fn FileInfo.list_from(v: std.json.Value, key: str) -> Option<Vec<FileInfo>> {
+    let .Some(xs) = v.get_view(key) else { return .None }
+    if !xs.is_array() { return .None }
+    let found: Vec<FileInfo> = []
+    for i in 0..xs.len() { if xs.at_view(i) is .Some(x) { found.push(FileInfo.from_value(x.to_owned())) } }
+    .Some(found)
+}
+
+fn opt_uint(v: std.json.Value, key: str) -> Option<u64> {
+    match deepagents.py.opt_i64(v, key) { .Some(n) if n >= 0 => .Some(n.to_u64()), _ => .None }
+}
+
+pub fn ReadResult.from_value(v: std.json.Value) -> ReadResult fails { deepagents.py.Raise } {
+    let page: Option<Page> = .None
+    if opt_uint(v, "start_line") is .Some(start) && opt_uint(v, "end_line") is .Some(end) {
+        page = .Some(Page { total_lines: opt_uint(v, "total_lines"), start_line: start, end_line: end, next_offset: opt_uint(v, "next_offset") })
+    }
+    let file = deepagents.py.field(v, "file_data")
+    ReadResult {
+        error: deepagents.py.opt_str(v, "error"), file: if file.is_null() { .None } else { .Some(FileData.from_value(file)?) },
+        no_lines_requested: deepagents.py.bool_or(v, "no_lines_requested", false), page: page,
+    }
+}
+
+pub fn GrepResult.from_value(v: std.json.Value) -> GrepResult {
+    let matches: Option<Vec<GrepMatch>> = .None
+    if v.get_view("matches") is .Some(xs) && xs.is_array() {
+        let found: Vec<GrepMatch> = []
+        for i in 0..xs.len() { if xs.at_view(i) is .Some(x) { found.push(GrepMatch.from_value(x)) } }
+        matches = .Some(found)
+    }
+    GrepResult { error: deepagents.py.opt_str(v, "error"), matches: matches, truncated: deepagents.py.bool_or(v, "truncated", false) }
+}
+
+/// A result that says it is cut without saying why is taken for one that ran out of budget.
+pub fn GlobResult.from_value(v: std.json.Value) -> GlobResult {
+    let cut = deepagents.py.bool_or(v, "truncated", false)
+    GlobResult {
+        error: deepagents.py.opt_str(v, "error"), matches: FileInfo.list_from(v, "matches"),
+        truncation: if cut { .Some(deepagents.py.str_or(v, "truncation_reason", "budget")) } else { .None },
+    }
+}
+
+pub fn WriteResult.from_value(v: std.json.Value) -> WriteResult {
+    WriteResult { error: deepagents.py.opt_str(v, "error"), path: deepagents.py.opt_str(v, "path") }
+}
+
+pub fn EditResult.from_value(v: std.json.Value) -> EditResult {
+    EditResult { error: deepagents.py.opt_str(v, "error"), path: deepagents.py.opt_str(v, "path"), occurrences: opt_uint(v, "occurrences") }
+}
+
+pub fn DeleteResult.from_value(v: std.json.Value) -> DeleteResult {
+    DeleteResult { error: deepagents.py.opt_str(v, "error"), path: deepagents.py.opt_str(v, "path") }
 }
