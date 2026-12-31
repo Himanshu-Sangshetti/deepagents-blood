@@ -4,6 +4,8 @@ namespace deepagents.backends
 /// Version control data, never worth searching.
 const SKIPPED_DIRS: [str; 4] = [".git", ".hg", ".svn", ".jj"]
 const MAX_STDERR: u64 = 500
+/// The built-in search reads this much of a file whose stat claims less, as some in /proc do, however low the size limit.
+const READ_FLOOR: u64 = 10 << 20
 /// Python decodes files in chunks of this size, which decides how much of a file is searched before a bad byte.
 const DECODE_CHUNK: u64 = 8192
 
@@ -184,6 +186,18 @@ fn decode_lines(bytes: Vec<u8>, universal: bool) -> Decoded {
     Decoded { lines: lines, bad: match bad { .Some(e) => .Some(BadText { reason: e.reason }), .None => .None } }
 }
 
+/// The bytes of `path`, or `.None` when there are more than `limit`.
+fn read_at_most(path: str, limit: u64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let out = std.bytes.Bytes.new()
+    let done: Result<(), std.sys.IoError> = try {
+        while out.len() <= limit && std.sys.Fs.read_some(fd, mut out)? > 0 {}
+    }
+    std.sys.Fs.close(move fd)?
+    if done is .Err(e) { fail e.with_path(path) }
+    if out.len() > limit { .None } else { .Some(out.into_vec()) }
+}
+
 /// Searches files one by one. Skips files that are too big or not text, and says which ones it could not finish.
 fn Disk.builtin_search(d: Disk, base: str, s: Search) -> Searched needs { std.sys.Clock, std.sys.Fs } {
     let deadline = deadline_after(d.grep_timeout)
@@ -202,27 +216,27 @@ fn Disk.builtin_search(d: Disk, base: str, s: Search) -> Searched needs { std.sy
         if e.is_dir || (filter is .Some(g) && !g.matches(e.rel)) { continue }
         let status: Option<std.sys.Stat> = try deepagents.py.stat(e.path)
         if !(status is .Some(st) && st.kind == .File && st.len <= d.max_file_size) { continue }
-        let raw: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(e.path)
+        // A link may lead outside the root, to a file that claims no size and never ends, as some in /proc do.
+        let .Some(shown) = d.shown(e.path) else { continue }
+        let raw: Result<Option<Vec<u8>>, std.sys.IoError> = try read_at_most(e.path, std.num.max(d.max_file_size, READ_FLOOR))
         let bytes = match raw {
-            .Ok(b) => b,
+            .Ok(.Some(b)) => b,
+            .Ok(.None) => continue,
             .Err(err) => {
-                if d.shown(e.path) is .Some(name) { errors.push("- $name: ${deepagents.py.io_detail(err)}") }
+                errors.push("- $shown: ${deepagents.py.io_detail(err)}")
                 continue
             },
         }
         let text = decode_lines(bytes, true)
-        let name: Option<str> = .None
         for i in 0..text.lines.len() {
             if (i + 1) % 2048 == 0 && std.sys.Clock.now() > deadline { return Searched { hits: hits, truncated: true, error: .None } }
             let line = if s.ignore_case { deepagents.py.casefold(text.lines[i]) } else { text.lines[i].clone() }
             if !line.contains(needle) && !(spans_newline && "$line\n".contains(needle)) { continue }
-            if name is .None { name = d.shown(e.path) }
-            let shown = match name { .Some(n) => n, .None => break }
             if hits.full(s.max_count) { return Searched { hits: hits, truncated: true, error: unfinished(errors) } }
             hits.add(shown, i + 1, text.lines[i])
         }
         // A file that is bad from the start is simply not text. One that goes bad later may hide matches.
-        if text.bad is .Some(bad) && text.lines.len() > 0 && d.shown(e.path) is .Some(shown) {
+        if text.bad is .Some(bad) && text.lines.len() > 0 {
             errors.push("- $shown: UnicodeDecodeError: ${bad.reason}")
         }
     }

@@ -246,3 +246,43 @@ test "a glob or a built-in search that runs out of time says its answer is cut s
         })?
     }
 }
+
+test "the built-in search opens nothing a link leads to outside the root" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            create("$dir/root/a.txt", "needle\n", 0o644)?
+            // Regular files of no size that never end, or that hold this process's secrets.
+            std.sys.Fs.symlink("/proc/self/pagemap", "$dir/root/pages")?
+            std.sys.Fs.symlink("/proc/self/environ", "$dir/root/env")?
+            let r = test_disk("$dir/root", .None).grep(find("needle"), .None, 0)?
+            assert shown(r) == ["/a.txt:1:needle"]
+            assert r.error is .None
+        })?
+    }
+}
+
+test "the built-in search leaves out a file that never ends" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            std.sys.Fs.symlink("/proc/self/pagemap", "$dir/root/pages")?
+            let d = test_disk("$dir/root", .None)
+            d.virtual = false
+            assert shown(d.grep(find("needle"), .Some("$dir/root"), 0)?).len() == 0
+        })?
+    }
+}
+
+test "the built-in search reads a file whose size says less than it holds" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            std.sys.Fs.symlink("/proc/version", "$dir/root/version")?
+            let d = test_disk("$dir/root", .None)
+            d.virtual = false
+            d.max_file_size = 0
+            assert shown(d.grep(find("Linux"), .Some("$dir/root"), 0)?).len() == 1
+        })?
+    }
+}
