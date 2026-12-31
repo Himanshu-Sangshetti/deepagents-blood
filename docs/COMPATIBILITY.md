@@ -177,7 +177,8 @@ These modules lack upstream's `__all__`, so `from deepagents.backends.local_shel
 
 ### 10. What the wheel and the binary are
 
-- Linux with glibc 2.34 or newer only (x86_64 and aarch64). No macOS, Windows or musl wheel.
+- Linux (glibc 2.34 or newer, x86_64 and aarch64) and macOS (built on the Mac that will use it; tried on Apple Silicon).
+  No Windows or musl wheel.
 - The distribution version is `0.7.58+blood`. It satisfies every specifier on `0.7.58`, and PyPI refuses such a version,
   so it must come from a private index or a file. A lock file that pins the hash of PyPI's `0.7.58` will refuse it.
 - Every call starts or reuses a Blood process (`deepagents/_bin/deepagents`), about 44 MB on disk and 17 MB in the

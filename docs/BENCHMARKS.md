@@ -22,8 +22,8 @@ Upstream Python deepagents 0.7.58 against this port, at `af0ccb1`. It compares t
 | 50 processes, 500 ms model | 10.86 s / 142.06 s / 5707 MB | 2.56 s / 650 ms / 797 MB | 4.2x faster | 7.2x less |
 
 With a model that takes 500 ms per call, the wall-time gap closes to what the agent adds on top of waiting. In the long
-standalone runs, much of Python's time is probably its HTTP model client: with the model inside the process, the same
-800 turns take Python about 11 s (table below).
+standalone runs, most of Python's time is the OpenAI client library preparing the whole history for every call (most of
+a profile of the 200-turn run). With the model inside the process, the same 800 turns take Python about 11 s (table below).
 
 ## Python package (preview)
 
