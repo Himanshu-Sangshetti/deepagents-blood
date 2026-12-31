@@ -1,0 +1,783 @@
+/// `ChatOpenAI` over the Responses API: when it is chosen, the request it builds, and the message it makes of a reply
+/// or of a stream.
+namespace deepagents.model
+
+/// Models `ChatOpenAI` only reaches through the Responses API.
+const RESPONSES_ONLY: Vec<str> = ["gpt-5-pro", "gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro", "gpt-5.6-sol"]
+
+/// The output items kept as content blocks, as the API sent them.
+const KEPT_ITEMS: Vec<str> = ["reasoning", "compaction", "web_search_call", "file_search_call", "computer_call",
+    "code_interpreter_call", "mcp_call", "mcp_list_tools", "mcp_approval_request", "image_generation_call", "tool_search_call",
+    "tool_search_output", "apply_patch_call", "apply_patch_call_output", "reasoning_deadline", "current_time_reminder",
+    "clock_call", "clock_call_output"]
+
+/// `_use_responses_api`. `payload` is the request before it is shaped for either API.
+fn wants_responses(config: OpenAIConfig, model: str, payload: std.json.Value) -> bool {
+    if config.use_responses_api is .Some(chosen) { return chosen }
+    let asked: Vec<str> = ["context_management", "include", "reasoning", "truncation"]
+    if asked.any({ key => !deepagents.py.field(payload, key).is_null() }) { return true }
+    if RESPONSES_ONLY.any({ p => model.starts_with(p) }) || model.contains("codex") { return true }
+    let tools = list_items(deepagents.py.field(payload, "tools"))
+    if model.lower().starts_with("gpt-6") && tools.len() > 0 { return true }
+    tools.any({ t => has(t, "type") && str_of(t, "type") != "function" })
+        || has(payload, "previous_response_id") || has(payload, "text")
+}
+
+/// `_convert_chat_completions_blocks_to_responses`.
+fn responses_block(block: std.json.Value) -> std.json.Value {
+    let kind = str_of(block, "type")
+    let out = if kind == "text" {
+        obj([("type", .Str("input_text")), ("text", deepagents.py.field(block, "text"))])
+    } else if kind == "image_url" {
+        let image = deepagents.py.field(block, "image_url")
+        let made = obj([("type", .Str("input_image")), ("image_url", deepagents.py.field(image, "url"))])
+        let detail = deepagents.py.field(image, "detail")
+        if deepagents.py.truthy(detail) { made = update(made, obj([("detail", move detail)])) }
+        made
+    } else if kind == "file" {
+        update(obj([("type", .Str("input_file"))]), deepagents.py.field(block, "file"))
+    } else {
+        return block.clone()
+    }
+    if block.get_view("prompt_cache_breakpoint") is .Some(point) {
+        out = update(out, obj([("prompt_cache_breakpoint", point.to_owned())]))
+    }
+    out
+}
+
+/// `convert_to_openai_data_block(api="responses")`.
+fn responses_data_block(block: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    let encoded = has(block, "base64") || str_of(block, "source_type") == "base64"
+    if str_of(block, "type") == "file" && !encoded && str_of(block, "source_type") != "id" && !has(block, "file_id") && has(block, "url") {
+        return obj([("type", .Str("input_file")), ("file_url", deepagents.py.field(block, "url"))])
+    }
+    let made = openai_data_block(block)?
+    if str_of(made, "type") == "input_audio" { return made }
+    responses_block(made)
+}
+
+/// `_format_message_content(api="responses")`.
+fn responses_content(content: std.json.Value, assistant: bool) -> std.json.Value fails { deepagents.py.Raise } {
+    if !(content is .List(_)) || content.len() == 0 { return content.clone() }
+    let out: Vec<std.json.Value> = []
+    for block in list_items(content) {
+        let kind = str_of(block, "type")
+        if kind == "tool_use" || kind == "thinking" || kind == "reasoning_content" { continue }
+        let source = deepagents.py.field(block, "source")
+        if is_data_block(block) && !assistant {
+            out.push(with_breakpoint(block, responses_data_block(block)?))
+        } else if kind == "text" && has(deepagents.py.field(block, "extras"), "prompt_cache_breakpoint") {
+            out.push(obj([
+                ("type", .Str("text")), ("text", deepagents.py.field(block, "text")),
+                ("prompt_cache_breakpoint", deepagents.py.field(deepagents.py.field(block, "extras"), "prompt_cache_breakpoint")),
+            ]))
+        } else if kind == "image" && source is .Object { .. } && source.len() > 0 {
+            let media = str_of(source, "media_type")
+            let data = str_of(source, "data")
+            let url = str_of(source, "url")
+            if str_of(source, "type") == "base64" && !media.is_empty() && !data.is_empty() {
+                out.push(obj([("type", .Str("image_url")), ("image_url", obj([("url", .Str("data:$media;base64,$data"))]))]))
+            } else if str_of(source, "type") == "url" && !url.is_empty() {
+                out.push(obj([("type", .Str("image_url")), ("image_url", obj([("url", .Str(move url))]))]))
+            }
+        } else {
+            out.push(block.clone())
+        }
+    }
+    deepagents.py.list(move out)
+}
+
+/// A block without the `index` a stream adds it up by.
+fn without_index(block: std.json.Value) -> std.json.Value {
+    let out = deepagents.middleware.without_field(block, "index")
+    let summary = deepagents.py.field(out, "summary")
+    if summary is .List(_) {
+        let parts: Vec<std.json.Value> = []
+        for part in list_items(summary) { parts.push(deepagents.middleware.without_field(part, "index")) }
+        out = update(out, obj([("summary", deepagents.py.list(move parts))]))
+    }
+    out
+}
+
+/// The item of an assistant's text or refusal. Blocks of one message id share an item.
+fn add_message_part(mut input: Vec<std.json.Value>, block: std.json.Value, part: std.json.Value, stored: bool) {
+    let id = str_of(block, "id")
+    let phase = deepagents.py.field(block, "phase")
+    let extra = if phase.is_null() { obj([]) } else { obj([("phase", phase.clone())]) }
+    for i in 0..input.len() {
+        if id.is_empty() || str_of(input[i], "id") != id { continue }
+        let parts = list_items(deepagents.py.field(input[i], "content"))
+        parts.push(part.clone())
+        input[i] = update(update(input[i], obj([("content", deepagents.py.list(move parts))])), extra)
+        return
+    }
+    let item = obj([("type", .Str("message")), ("content", deepagents.py.list([part.clone()])), ("role", .Str("assistant"))])
+    if stored && !id.is_empty() && !id.starts_with("lc_") { item = update(item, obj([("id", .Str(move id))])) }
+    input.push(update(item, extra))
+}
+
+/// The items of one assistant message.
+fn add_assistant(mut input: Vec<std.json.Value>, m: deepagents.langchain.Message, stored: bool) fails { deepagents.py.Raise } {
+    let content = responses_content(m.content, true)?
+    let extra = kwargs(m)
+    let calling = m.tool_calls.len() > 0 || m.invalid_tool_calls.len() > 0 || has(extra, "tool_calls") || has(extra, "function_call")
+    if content is .Str(text) && !(calling && text.is_empty()) {
+        let part = obj([("type", .Str("output_text")), ("text", deepagents.py.text(text)), ("annotations", deepagents.py.list([]))])
+        input.push(obj([("type", .Str("message")), ("role", .Str("assistant")), ("content", deepagents.py.list([move part]))]))
+    }
+    for block in list_items(content) {
+        let kind = str_of(block, "type")
+        if kind == "text" || kind == "output_text" {
+            let text = deepagents.py.field(block, "text")
+            if text.is_null() { continue }
+            let notes: Vec<std.json.Value> = []
+            for note in list_items(deepagents.py.field(block, "annotations")) {
+                if str_of(note, "type") == "file_citation" && has(note, "file_index") {
+                    notes.push(update(deepagents.middleware.without_field(note, "file_index"), obj([("index", deepagents.py.field(note, "file_index"))])))
+                } else {
+                    notes.push(note.clone())
+                }
+            }
+            add_message_part(mut input, block,
+                obj([("type", .Str("output_text")), ("text", move text), ("annotations", deepagents.py.list(move notes))]), stored)
+        } else if kind == "refusal" {
+            let refusal = deepagents.py.field(block, "refusal")
+            if !deepagents.py.truthy(refusal) { continue }
+            add_message_part(mut input, block, obj([("type", .Str("refusal")), ("refusal", move refusal)]), stored)
+        } else if kind == "reasoning" {
+            let item = if has(block, "summary") { block.clone() } else { update(block, obj([("summary", deepagents.py.list([]))])) }
+            if stored || deepagents.py.truthy(deepagents.py.field(item, "encrypted_content")) { input.push(without_index(item)) }
+        } else if kind == "image_generation_call" {
+            if stored {
+                input.push(obj([("type", .Str("image_generation_call")), ("id", required(block, "id")?)]))
+            } else {
+                let item = without_index(block)
+                if has(item, "result") { input.push(move item) }
+            }
+        } else if kind == "function_call" || kind == "custom_tool_call" || KEPT_ITEMS.contains(kind) {
+            input.push(without_index(block))
+        }
+    }
+    let calls: Vec<std.json.Value> = []
+    for c in m.tool_calls { calls.push(function_call(c.id, deepagents.py.text(c.name), .Str(deepagents.py.dumps_unicode(c.args)))) }
+    for c in m.invalid_tool_calls { calls.push(function_call(c.id, deepagents.py.opt_text(c.name), deepagents.py.opt_text(c.args))) }
+    if calls.len() == 0 { calls = list_items(deepagents.py.field(extra, "tool_calls")) }
+    let written: Vec<std.json.Value> = []
+    for item in input {
+        let kind = str_of(item, "type")
+        if (kind == "function_call" || kind == "custom_tool_call") && has(item, "call_id") { written.push(deepagents.py.field(item, "call_id")) }
+    }
+    for c in calls {
+        let id = deepagents.py.field(c, "id")
+        if written.any({ w => w == id }) { continue }
+        let function = deepagents.py.field(c, "function")
+        input.push(obj([("type", .Str("function_call")), ("name", deepagents.py.field(function, "name")),
+            ("arguments", deepagents.py.field(function, "arguments")), ("call_id", move id)]))
+    }
+}
+
+/// The block of a tool's list that the API takes as the output of a custom tool.
+fn custom_output(m: deepagents.langchain.Message) -> Option<std.json.Value> {
+    for block in list_items(m.content) {
+        if str_of(block, "type") == "custom_tool_call_output" {
+            let output = deepagents.py.field(block, "output")
+            return .Some(obj([("type", .Str("custom_tool_call_output")), ("call_id", deepagents.py.opt_text(m.tool_call_id)),
+                ("output", if deepagents.py.truthy(output) { output } else { std.json.Value.Str("") })]))
+        }
+        let value = deepagents.py.field(block, "value")
+        if str_of(block, "type") == "non_standard" && str_of(value, "type") == "custom_tool_call_output" { return .Some(move value) }
+    }
+    .None
+}
+
+fn add_tool_result(mut input: Vec<std.json.Value>, m: deepagents.langchain.Message) fails { deepagents.py.Raise } {
+    if custom_output(m) is .Some(item) {
+        input.push(item)
+        return
+    }
+    let content = responses_content(m.content, false)?
+    let taken: Vec<str> = ["input_text", "input_image", "input_file", "text", "image_url", "file"]
+    let output = if content is .Str(_) {
+        content.clone()
+    } else if content is .List(_) && list_items(content).all({ b => taken.contains(str_of(b, "type")) }) {
+        let blocks: Vec<std.json.Value> = []
+        for block in list_items(content) {
+            let kept = if str_of(block, "type") == "text" && has(block, "text") { only(block, ["type", "text", "prompt_cache_breakpoint"]) } else { block.clone() }
+            blocks.push(responses_block(kept))
+        }
+        deepagents.py.list(move blocks)
+    } else {
+        std.json.Value.Str(deepagents.py.dumps_unicode(content))
+    }
+    input.push(obj([("type", .Str("function_call_output")), ("output", move output), ("call_id", deepagents.py.opt_text(m.tool_call_id))]))
+}
+
+/// A system, developer or user message.
+fn add_input_message(mut input: Vec<std.json.Value>, m: deepagents.langchain.Message, role: str) fails { deepagents.py.Raise } {
+    let content = responses_content(m.content, false)?
+    if content is .List(_) {
+        let blocks: Vec<std.json.Value> = []
+        for raw in list_items(content) {
+            let block = if str_of(raw, "type") == "non_standard" { deepagents.py.field(raw, "value") } else { raw.clone() }
+            if !(block is .Object { .. }) { fail not_subscriptable(block) }
+            let kind = str_of(block, "type")
+            if kind == "text" || kind == "image_url" || kind == "file" {
+                blocks.push(responses_block(block))
+            } else if kind == "input_text" || kind == "input_image" || kind == "input_file" {
+                blocks.push(move block)
+            } else if kind == "mcp_approval_response" || kind == "tool_search_output" || kind == "apply_patch_call_output"
+                || kind == "configuration_update" || (kind == "additional_tools" && m.kind == .System) {
+                input.push(move block)
+            }
+        }
+        if blocks.len() == 0 { return }
+        content = deepagents.py.list(move blocks)
+    }
+    input.push(obj([("content", move content), ("role", .Str(role.clone())), ("type", .Str("message"))]))
+}
+
+/// `_construct_responses_api_input`. With `store=False` the server keeps nothing, so ids it could not resolve are left out.
+fn responses_input(messages: Vec<deepagents.langchain.Message>, stored: bool) -> std.json.Value fails { deepagents.py.Raise } {
+    let input: Vec<std.json.Value> = []
+    for m in messages {
+        match m.kind {
+            .Ai => add_assistant(mut input, m, stored)?,
+            .Tool => add_tool_result(mut input, m)?,
+            .Human => add_input_message(mut input, m, "user")?,
+            .System => {
+                let extra = kwargs(m)
+                add_input_message(mut input, m, if has(extra, "__openai_role__") { str_of(extra, "__openai_role__") } else { "system" })?
+            },
+            .Function => input.push(obj([("content", responses_content(m.content, false)?), ("role", .Str("function"))])),
+            .Remove => fail deepagents.py.Raise.type_error("Got unknown type ${deepagents.py.repr_value(m.to_value())}"),
+        }
+    }
+    deepagents.py.list(move input)
+}
+
+/// A function tool of the Responses API: the function's fields beside its type. Without `strict` the API would turn
+/// strict mode on and make every parameter required.
+fn responses_tool(tool: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    if str_of(tool, "type") != "function" {
+        if str_of(tool, "type") == "image_generation" && has(tool, "partial_images") {
+            fail deepagents.py.Raise.of("NotImplementedError",
+                "Partial image generation is not yet supported via the LangChain ChatOpenAI client. Please drop the 'partial_images' key from the image_generation tool.")
+        }
+        return tool.clone()
+    }
+    let out = tool.clone()
+    if has(tool, "function") {
+        out = update(update(obj([("type", .Str("function"))]), deepagents.py.field(tool, "function")),
+            deepagents.middleware.without_field(deepagents.middleware.without_field(tool, "type"), "function"))
+    }
+    if deepagents.py.field(out, "strict").is_null() { out = update(out, obj([("strict", .Bool(false))])) }
+    out
+}
+
+/// `_construct_responses_api_payload`, from the request as Chat Completions would name its arguments.
+fn responses_payload(payload: std.json.Value, messages: Vec<deepagents.langchain.Message>) -> std.json.Value
+    fails { deepagents.py.Raise } {
+    let out = payload.clone()
+    let renames: Vec<(str, str)> = [("max_tokens", "max_output_tokens"), ("max_completion_tokens", "max_output_tokens")]
+    for (old, new) in renames {
+        if !has(out, old) { continue }
+        let value = deepagents.py.field(out, old)
+        out = update(deepagents.middleware.without_field(out, old.clone()), obj([(new.clone(), move value)]))
+    }
+    if has(out, "reasoning_effort") && !has(out, "reasoning") {
+        let effort = deepagents.py.field(out, "reasoning_effort")
+        out = update(deepagents.middleware.without_field(out, "reasoning_effort"), obj([("reasoning", obj([("effort", move effort)]))]))
+    }
+    for key in ["stop", "messages", "stream_options"] { out = deepagents.middleware.without_field(out, key.clone()) }
+    let model = str_of(out, "model")
+    if model.starts_with("gpt-5") && !model.contains("chat") && str_of(deepagents.py.field(out, "reasoning"), "effort") != "none" {
+        out = deepagents.middleware.without_field(out, "temperature")
+    }
+    let tools = list_items(deepagents.py.field(out, "tools"))
+    if tools.len() == 0 { out = deepagents.middleware.without_field(out, "tools") }
+    if tools.len() > 0 {
+        let made: Vec<std.json.Value> = []
+        for t in tools {
+            let tool = responses_tool(t)?
+            if str_of(tool, "type") == "image_generation" && deepagents.py.bool_or(out, "stream", false) {
+                tool = update(tool, obj([("partial_images", deepagents.py.int(1))]))
+            }
+            made.push(move tool)
+        }
+        out = update(out, obj([("tools", deepagents.py.list(move made))]))
+    }
+    let choice = deepagents.py.field(out, "tool_choice")
+    if str_of(choice, "type") == "function" && has(choice, "function") {
+        out = update(out, obj([("tool_choice", update(obj([("type", .Str("function"))]), deepagents.py.field(choice, "function")))]))
+    }
+    let format = deepagents.py.field(out, "response_format")
+    out = deepagents.middleware.without_field(out, "response_format")
+    let strict = deepagents.py.field(out, "strict")
+    out = deepagents.middleware.without_field(out, "strict")
+    let text = deepagents.py.field(out, "text")
+    if text.is_null() { text = obj([]) }
+    if deepagents.py.truthy(format) {
+        if str_of(format, "type") == "json_object" && format.len() == 1 {
+            text = update(text, obj([("format", move format)]))
+        } else {
+            let whole = openai_response_format(format, strict.as_bool())?
+            if str_of(whole, "type") == "json_schema" {
+                text = update(text, obj([("format", update(obj([("type", .Str("json_schema"))]), deepagents.py.field(whole, "json_schema")))]))
+            }
+        }
+    }
+    let verbosity = deepagents.py.field(out, "verbosity")
+    out = deepagents.middleware.without_field(out, "verbosity")
+    if !verbosity.is_null() { text = update(text, obj([("verbosity", move verbosity)])) }
+    if text.len() > 0 { out = update(out, obj([("text", move text)])) }
+    update(out, obj([("input", responses_input(messages, deepagents.py.field(out, "store") != .Bool(false))?)]))
+}
+
+/// `_create_usage_metadata_responses`.
+fn responses_usage(usage: std.json.Value, tier: str) -> std.json.Value {
+    let input = deepagents.py.i64_or(usage, "input_tokens", 0)
+    let output = deepagents.py.i64_or(usage, "output_tokens", 0)
+    let read = deepagents.py.field(usage, "input_tokens_details")
+    let written = deepagents.py.field(usage, "output_tokens_details")
+    let special = if tier == "priority" || tier == "flex" { tier.clone() } else { "" }
+    let prefix = if special.is_empty() { "" } else { "${special}_" }
+    let input_details = std.json.object()
+    let output_details = std.json.object()
+    push_counted(mut output_details, "${prefix}reasoning", deepagents.py.field(written, "reasoning_tokens"))
+    push_counted(mut input_details, "${prefix}cache_read", deepagents.py.field(read, "cached_tokens"))
+    push_counted(mut input_details, "${prefix}cache_creation", deepagents.py.field(read, "cache_write_tokens"))
+    if !special.is_empty() {
+        output_details.push(special, deepagents.py.int(output.saturating_sub(deepagents.py.i64_or(written, "reasoning_tokens", 0))))
+        input_details.push(special, deepagents.py.int(input.saturating_sub(deepagents.py.i64_or(read, "cached_tokens", 0))))
+    }
+    obj([
+        ("input_tokens", deepagents.py.int(input)),
+        ("output_tokens", deepagents.py.int(output)),
+        ("total_tokens", deepagents.py.int(deepagents.py.i64_or(usage, "total_tokens", input.saturating_add(output)))),
+        ("input_token_details", input_details.finish()),
+        ("output_token_details", output_details.finish()),
+    ])
+}
+
+/// `model_dump(exclude_none=True)`.
+fn without_null_fields(v: std.json.Value) -> std.json.Value {
+    if v is .List(_) {
+        let out: Vec<std.json.Value> = []
+        for item in list_items(v) { out.push(without_null_fields(item)) }
+        return deepagents.py.list(move out)
+    }
+    if !(v is .Object { .. }) { return v.clone() }
+    let o = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if !values[i].is_null() { o.push(keys[i], without_null_fields(values[i])) } }
+    }
+    o.finish()
+}
+
+/// How pydantic prints the `error` of a response.
+fn response_error_text(error: std.json.Value) -> str {
+    if !(error is .Object { .. }) { return deepagents.py.display(error) }
+    let fields: Vec<str> = []
+    for key in ["code", "message", "misalignment"] { fields.push("$key=${deepagents.py.repr_value(deepagents.py.field(error, key))}") }
+    "ResponseError(${std.text.join(fields, ", ")})"
+}
+
+/// A `function_call` item as a tool call of the message.
+fn add_item_call(mut message: deepagents.langchain.Message, mut misfits: Misfits, item: std.json.Value) {
+    let written = str_of(item, "arguments")
+    let id = deepagents.py.field(item, "call_id")
+    let name = deepagents.py.field(item, "name")
+    let at = "tool_calls.${message.tool_calls.len()}"
+    match deepagents.py.json_loads(written) {
+        .Ok(args) => {
+            misfits.text("$at.name", name)
+            misfits.dict("$at.args", args)
+            misfits.text("$at.id", id)
+            message.tool_calls.push(deepagents.langchain.ToolCall { id: id.as_str(), name: name.as_str() ?? "", args: args.clone() })
+        },
+        .Err(f) => message.invalid_tool_calls.push(deepagents.langchain.InvalidToolCall {
+            id: id.as_str(), name: name.as_str(), args: .Some(written.clone()), error: .Some(deepagents.py.json_fault_text(f, written)),
+        }),
+    }
+}
+
+fn finish_fields(status: str, details: std.json.Value, called: bool, refused: bool) -> std.json.Value {
+    if status.is_empty() { return obj([]) }
+    let normalized = if refused {
+        "refusal"
+    } else if status == "completed" {
+        if called { "tool_call" } else { "stop" }
+    } else if status == "incomplete" {
+        match str_of(details, "reason") {
+            "max_output_tokens" => "length",
+            "content_filter" => "content_filter",
+            _ => "other",
+        }
+    } else if status == "failed" {
+        "error"
+    } else {
+        "other"
+    }
+    obj([("finish_reason", deepagents.py.text(status)), ("normalized_finish_reason", .Str(normalized.clone()))])
+}
+
+/// `_construct_lc_result_from_responses_api`. `structured` is whether the call bound a `response_format`.
+fn responses_message(response: std.json.Value, structured: bool) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+    if !(response is .Object { .. }) { fail no_attribute(response, "error") }
+    let error = deepagents.py.field(response, "error")
+    if deepagents.py.truthy(error) { fail deepagents.py.Raise.value_error(response_error_text(error)) }
+    let output = deepagents.py.field(response, "output")
+    if !(output is .List(_)) { fail deepagents.py.Raise.type_error("'${deepagents.py.type_name(output)}' object is not iterable") }
+    let message = deepagents.langchain.Message { kind: .Ai, content: .Null }
+    let misfits = Misfits { class: "AIMessage" }
+    let blocks: Vec<std.json.Value> = []
+    let text: Vec<str> = []
+    let refused = false
+    for item in list_items(output) {
+        let kind = str_of(item, "type")
+        if kind == "message" {
+            let phase = deepagents.py.field(item, "phase")
+            for part in list_items(deepagents.py.field(item, "content")) {
+                let block = if str_of(part, "type") == "output_text" {
+                    text.push(str_of(part, "text"))
+                    let notes: Vec<std.json.Value> = []
+                    for note in list_items(deepagents.py.field(part, "annotations")) { notes.push(lc_annotation(note)) }
+                    obj([("type", .Str("text")), ("text", deepagents.py.field(part, "text")), ("annotations", deepagents.py.list(move notes)),
+                        ("id", deepagents.py.field(item, "id"))])
+                } else if str_of(part, "type") == "refusal" {
+                    refused = true
+                    obj([("type", .Str("refusal")), ("refusal", deepagents.py.field(part, "refusal")), ("id", deepagents.py.field(item, "id"))])
+                } else {
+                    continue
+                }
+                if !phase.is_null() { block = update(block, obj([("phase", phase.clone())])) }
+                blocks.push(move block)
+            }
+        } else if kind == "function_call" {
+            blocks.push(without_null_fields(item))
+            add_item_call(mut message, mut misfits, item)
+        } else if kind == "custom_tool_call" {
+            blocks.push(without_null_fields(item))
+            message.tool_calls.push(deepagents.langchain.ToolCall {
+                id: deepagents.py.opt_str(item, "call_id"), name: str_of(item, "name"),
+                args: obj([("__arg1", deepagents.py.field(item, "input"))]),
+            })
+        } else if KEPT_ITEMS.contains(kind) {
+            blocks.push(without_null_fields(item))
+        }
+    }
+    misfits.check()?
+    let about = std.json.object()
+    let kept: Vec<str> = ["created_at", "id", "incomplete_details", "metadata", "object", "status", "user", "model", "service_tier"]
+    for key in kept {
+        let value = deepagents.py.field(response, key)
+        if !value.is_null() { about.push(key, without_null_fields(value)) }
+    }
+    let called = message.tool_calls.len() > 0 || message.invalid_tool_calls.len() > 0
+    let metadata = update(about.finish(), obj([("model_provider", .Str("openai")), ("model_name", deepagents.py.field(response, "model"))]))
+    metadata = update(metadata, finish_fields(str_of(response, "status"), deepagents.py.field(response, "incomplete_details"), called, refused))
+    let rest = std.json.object()
+    let extra = obj([])
+    let joined = std.text.join(text, "")
+    if structured && !joined.is_empty() && str_of(deepagents.py.field(deepagents.py.field(response, "text"), "format"), "type") == "json_schema" {
+        if deepagents.py.json_loads(joined) is .Ok(parsed) { extra = obj([("parsed", parsed.clone())]) }
+    }
+    rest.push("additional_kwargs", extra)
+    rest.push("response_metadata", metadata)
+    let usage = deepagents.py.field(response, "usage")
+    if deepagents.py.truthy(usage) { rest.push("usage_metadata", responses_usage(usage, str_of(response, "service_tier"))) }
+    message.rest = rest.finish()
+    message.content = deepagents.py.list(move blocks)
+    message.id = deepagents.py.opt_str(response, "id")
+    message
+}
+
+fn lc_annotation(note: std.json.Value) -> std.json.Value {
+    if str_of(note, "type") != "file_citation" || !has(note, "index") { return note.clone() }
+    update(deepagents.middleware.without_field(note, "index"), obj([("file_index", deepagents.py.field(note, "index"))]))
+}
+
+fn responses_reply(config: OpenAIConfig, text: str, structured: bool) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+    let response = match deepagents.py.json_loads(text) {
+        .Ok(v) => v,
+        .Err(f) => fail bad_json(text, f),
+    }
+    if response is .Str(body) { fail no_attribute(deepagents.py.text(scrub(config.endpoint, body)), "error") }
+    responses_message(response, structured)?
+}
+
+/// A streamed reply, adding up as `AIMessageChunk`s do, and where the stream is in the response's output.
+struct ResponsesStream {
+    structured: bool
+    content: ContentSum = ContentSum {}
+    calls: Vec<PartialCall> = []
+    metadata: std.json.Value = .Null
+    usage: std.json.Value = .Null
+    parsed: std.json.Value = .Null
+    id: Option<str> = .None
+    chunks: u64 = 0
+    /// The content block being written, and the output item and part it came from.
+    index: i64 = -1
+    output: i64 = -1
+    part: i64 = -1
+    /// By item id: the `output_index` it was first seen at, its block, and the arguments so far.
+    outputs: std.json.Value = .Null
+    blocks: std.json.Value = .Null
+    arguments: std.json.Value = .Null
+    failure: Option<deepagents.py.Raise> = .None
+}
+
+fn remember(mut table: std.json.Value, key: str, move value: std.json.Value) {
+    let base = if table.is_null() { obj([]) } else { table.clone() }
+    table = update(base, obj([(key.clone(), move value)]))
+}
+
+/// Moves to the block of `output`, or of one part of it.
+fn ResponsesStream.advance(mut s: ResponsesStream, item: str, output: i64, part: Option<i64>) {
+    let at = deepagents.py.i64_or(s.outputs, item, output)
+    if part is .Some(p) {
+        if s.output != at || s.part != p { s.index += 1 }
+        s.part = p
+    } else if s.output != at {
+        s.index += 1
+    }
+    s.output = at
+}
+
+/// Adds one chunk to the reply and returns it as reported.
+fn ResponsesStream.emit(mut s: ResponsesStream, content: Vec<std.json.Value>, move calls: Vec<std.json.Value>, move metadata: std.json.Value,
+    move usage: std.json.Value) -> Option<std.json.Value> fails { deepagents.py.Raise } {
+    let tagged = update(obj([("model_provider", .Str("openai"))]), metadata)
+    s.metadata = if s.metadata.is_null() { tagged.clone() } else { update(s.metadata, tagged) }
+    s.chunks += 1
+    let list = deepagents.py.list(content.clone())
+    s.content.add(list)?
+    .Some(chunk(move list, move calls, move tagged, move usage))
+}
+
+/// The piece of a call's arguments that arrived, in the block at `index`.
+fn ResponsesStream.arguments_piece(mut s: ResponsesStream, index: i64, piece: str) -> Option<std.json.Value> fails { deepagents.py.Raise } {
+    add_piece(mut s.calls, .Some(index), .Null, .Null, deepagents.py.text(piece))
+    s.emit([obj([("type", .Str("function_call")), ("arguments", deepagents.py.text(piece)), ("index", deepagents.py.int(index))])],
+        [call_chunk(.Some(index), .Null, .Null, deepagents.py.text(piece))], obj([]), .Null)?
+}
+
+/// What of the finished arguments was not streamed.
+fn ResponsesStream.remaining(mut s: ResponsesStream, item: str, whole: str) -> str {
+    let so_far = str_of(s.arguments, item)
+    if !whole.starts_with(so_far) { return "" }
+    remember(mut s.arguments, item, deepagents.py.text(whole))
+    whole[so_far.len()..whole.len()].clone()
+}
+
+fn responses_failure(config: OpenAIConfig, code: str, message: str) -> deepagents.py.Raise {
+    let text = scrub(config.endpoint, message)
+    if code == "server_error" {
+        return raised("OpenAIResponsesServerError", ["ValueError", "ModelAPIError", MODEL_ERRORS], text, Verdict {})
+    }
+    deepagents.py.Raise.value_error(text)
+}
+
+/// `_convert_responses_chunk_to_generation_chunk`.
+fn responses_event(config: OpenAIConfig, mut s: ResponsesStream, data: str) -> Option<std.json.Value> fails { deepagents.py.Raise } {
+    let event = match deepagents.py.json_loads(data) {
+        .Ok(v) => v,
+        .Err(f) => fail bad_json(data, f),
+    }
+    let error = deepagents.py.field(event, "error")
+    if deepagents.py.truthy(error) { fail openai_stream_error(config, error) }
+    let kind = str_of(event, "type")
+    let item = deepagents.py.field(event, "item")
+    let item_kind = str_of(item, "type")
+    let item_id = if str_of(item, "id").is_empty() { str_of(event, "item_id") } else { str_of(item, "id") }
+    let output = deepagents.py.i64_or(event, "output_index", 0)
+    if !item_id.is_empty() && has(event, "output_index") && !has(s.outputs, item_id) {
+        remember(mut s.outputs, item_id, deepagents.py.int(output))
+    }
+    if kind == "response.output_text.delta" || kind == "response.output_text.done" || kind == "response.output_text.annotation.added" {
+        s.advance(item_id, output, .Some(deepagents.py.i64_or(event, "content_index", 0)))
+        let block = if kind == "response.output_text.delta" {
+            obj([("type", .Str("text")), ("text", deepagents.py.field(event, "delta")), ("index", deepagents.py.int(s.index))])
+        } else if kind == "response.output_text.done" {
+            obj([("type", .Str("text")), ("text", .Str("")), ("id", deepagents.py.field(event, "item_id")), ("index", deepagents.py.int(s.index))])
+        } else {
+            obj([("type", .Str("text")), ("annotations", deepagents.py.list([lc_annotation(deepagents.py.field(event, "annotation"))])),
+                ("index", deepagents.py.int(s.index))])
+        }
+        return s.emit([move block], [], obj([]), .Null)?
+    }
+    let response = deepagents.py.field(event, "response")
+    if kind == "response.created" {
+        s.id = deepagents.py.opt_str(response, "id")
+        return s.emit([], [], obj([("id", deepagents.py.field(response, "id"))]), .Null)?
+    }
+    if kind == "response.failed" {
+        let failed = deepagents.py.field(response, "error")
+        let text = if failed.is_null() { "Response ${str_of(response, "id")} failed." } else { response_error_text(failed) }
+        fail responses_failure(config, str_of(failed, "code"), text)
+    }
+    if kind == "error" {
+        let code = str_of(event, "code")
+        let message = str_of(event, "message")
+        fail responses_failure(config, code, if code.is_empty() { message } else { "$code: $message" })
+    }
+    if kind == "response.completed" || kind == "response.incomplete" {
+        let left: Vec<std.json.Value> = []
+        let pieces: Vec<std.json.Value> = []
+        for done in list_items(deepagents.py.field(response, "output")) {
+            let id = str_of(done, "id")
+            if str_of(done, "type") != "function_call" || !has(s.blocks, id) { continue }
+            let rest = s.remaining(id, str_of(done, "arguments"))
+            if rest.is_empty() { continue }
+            let at = deepagents.py.i64_or(s.blocks, id, 0)
+            add_piece(mut s.calls, .Some(at), .Null, .Null, deepagents.py.text(rest))
+            pieces.push(call_chunk(.Some(at), .Null, .Null, deepagents.py.text(rest)))
+            left.push(obj([("type", .Str("function_call")), ("arguments", deepagents.py.text(rest)), ("index", deepagents.py.int(at))]))
+        }
+        let whole = responses_message(response, s.structured)?
+        let extra = deepagents.py.field(whole.rest, "additional_kwargs")
+        if deepagents.py.truthy(deepagents.py.field(extra, "parsed")) { s.parsed = deepagents.py.field(extra, "parsed") }
+        s.usage = deepagents.py.field(whole.rest, "usage_metadata")
+        let about = deepagents.middleware.without_field(deepagents.py.field(whole.rest, "response_metadata"), "id")
+        return s.emit(left, move pieces, move about, s.usage.clone())?
+    }
+    if kind == "response.output_item.added" {
+        if item_kind == "message" {
+            let phase = deepagents.py.field(item, "phase")
+            if !deepagents.py.truthy(phase) { return s.emit([], [], obj([]), .Null)? }
+            s.advance(item_id, output, .Some(0))
+            return s.emit([obj([("type", .Str("text")), ("text", .Str("")), ("phase", move phase), ("index", deepagents.py.int(s.index))])],
+                [], obj([]), .Null)?
+        }
+        if item_kind == "function_call" {
+            s.advance(item_id, output, .None)
+            let args = deepagents.py.field(item, "arguments")
+            remember(mut s.arguments, item_id, deepagents.py.text(str_of(item, "arguments")))
+            remember(mut s.blocks, item_id, deepagents.py.int(s.index))
+            let call_id = deepagents.py.field(item, "call_id")
+            let name = deepagents.py.field(item, "name")
+            add_piece(mut s.calls, .Some(s.index), call_id, name, args)
+            let block = obj([("type", .Str("function_call")), ("name", name.clone()), ("arguments", args.clone()),
+                ("call_id", call_id.clone()), ("id", deepagents.py.field(item, "id")), ("index", deepagents.py.int(s.index))])
+            for key in ["namespace", "async"] {
+                let value = deepagents.py.field(item, key)
+                if !value.is_null() { block = update(block, obj([(key.clone(), move value)])) }
+            }
+            return s.emit([move block], [call_chunk(.Some(s.index), move call_id, move name, move args)], obj([]), .Null)?
+        }
+        if item_kind == "reasoning" {
+            s.advance(item_id, output, .None)
+            s.part = 0
+            let block = update(deepagents.middleware.without_field(without_null_fields(item), "encrypted_content"),
+                obj([("index", deepagents.py.int(s.index))]))
+            return s.emit([move block], [], obj([]), .Null)?
+        }
+        return .None
+    }
+    if kind == "response.output_item.done" {
+        if item_kind == "function_call" && has(s.blocks, item_id) {
+            let rest = s.remaining(item_id, str_of(item, "arguments"))
+            if rest.is_empty() { return .None }
+            return s.arguments_piece(deepagents.py.i64_or(s.blocks, item_id, 0), rest)?
+        }
+        if item_kind == "reasoning" {
+            let secret = deepagents.py.field(item, "encrypted_content")
+            if !deepagents.py.truthy(secret) { return .None }
+            s.advance(item_id, output, .None)
+            return s.emit([obj([("type", .Str("reasoning")), ("id", deepagents.py.field(item, "id")), ("summary", deepagents.py.list([])),
+                ("encrypted_content", move secret), ("index", deepagents.py.int(s.index))])], [], obj([]), .Null)?
+        }
+        if item_kind == "custom_tool_call" {
+            s.advance(item_id, output, .None)
+            let args = obj([("__arg1", deepagents.py.field(item, "input"))])
+            let written = deepagents.py.text(deepagents.py.dumps(args))
+            let call_id = deepagents.py.field(item, "call_id")
+            let name = deepagents.py.field(item, "name")
+            add_piece(mut s.calls, .Some(s.index), call_id, name, written)
+            return s.emit([update(without_null_fields(item), obj([("index", deepagents.py.int(s.index))]))],
+                [call_chunk(.Some(s.index), move call_id, move name, move written)], obj([]), .Null)?
+        }
+        if item_kind == "message" || !KEPT_ITEMS.contains(item_kind) { return .None }
+        s.advance(item_id, output, .None)
+        return s.emit([update(without_null_fields(item), obj([("index", deepagents.py.int(s.index))]))], [], obj([]), .Null)?
+    }
+    if kind == "response.function_call_arguments.delta" || kind == "response.function_call_arguments.done" {
+        let at = if has(s.blocks, item_id) {
+            deepagents.py.i64_or(s.blocks, item_id, 0)
+        } else {
+            s.advance(item_id, output, .None)
+            s.index
+        }
+        if kind == "response.function_call_arguments.done" {
+            let rest = s.remaining(item_id, str_of(event, "arguments"))
+            if rest.is_empty() { return .None }
+            return s.arguments_piece(at, rest)?
+        }
+        let delta = str_of(event, "delta")
+        remember(mut s.arguments, item_id, .Str("${str_of(s.arguments, item_id)}$delta"))
+        return s.arguments_piece(at, delta)?
+    }
+    if kind == "response.refusal.done" {
+        return s.emit([obj([("type", .Str("refusal")), ("refusal", deepagents.py.field(event, "refusal"))])], [], obj([]), .Null)?
+    }
+    if kind == "response.reasoning_summary_part.added" || kind == "response.reasoning_summary_text.delta" {
+        s.advance(item_id, output, .None)
+        let added = kind == "response.reasoning_summary_part.added"
+        let part = obj([("index", deepagents.py.field(event, "summary_index")), ("type", .Str("summary_text")),
+            ("text", if added { std.json.Value.Str("") } else { deepagents.py.field(event, "delta") })])
+        let block = obj([("summary", deepagents.py.list([move part])), ("index", deepagents.py.int(s.index)), ("type", .Str("reasoning"))])
+        if added { block = update(block, obj([("id", deepagents.py.field(event, "item_id"))])) }
+        return s.emit([move block], [], obj([]), .Null)?
+    }
+    .None
+}
+
+fn responses_add(config: OpenAIConfig, mut s: ResponsesStream, data: str) -> Option<std.json.Value> {
+    match try responses_event(config, mut s, data) {
+        .Ok(piece) => piece,
+        .Err(e) => {
+            s.failure = .Some(e.clone())
+            .None
+        },
+    }
+}
+
+fn responses_streamed(s: ResponsesStream) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+    if s.chunks == 0 { fail deepagents.py.Raise.value_error("No generation chunks were returned") }
+    let message = deepagents.langchain.Message { kind: .Ai, content: s.content.settled(), id: s.id.clone() }
+    for c in s.calls { finish_call(mut message, c.id, c.name.whole(), c.args.whole()) }
+    let rest = std.json.object()
+    if !s.parsed.is_null() { rest.push("additional_kwargs", obj([("parsed", s.parsed.clone())])) }
+    rest.push("response_metadata", s.metadata)
+    if !s.usage.is_null() { rest.push("usage_metadata", s.usage) }
+    message.rest = rest.finish()
+    message
+}
+
+fn responses_invoke(config: OpenAIConfig, payload: std.json.Value, request: deepagents.langchain.ChatRequest,
+    on_chunk: std.json.Value -> bool) -> deepagents.langchain.Message
+    needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
+    let endpoint = config.endpoint
+    let structured = deepagents.py.truthy(deepagents.py.field(payload, "response_format"))
+    let body = responses_payload(payload, conversation(request)?)?
+    let http_request = model_request(endpoint, .OpenAI, "/responses",
+        [("Authorization", "Bearer ${endpoint.api_key}")], body.encode())?
+    if !request.stream {
+        let text = send(endpoint, .OpenAI, http_request)?
+        let outcome = try responses_reply(config, text, structured)
+        return match outcome {
+            .Ok(message) => message.clone(),
+            .Err(e) => fail scrubbed(endpoint, e),
+        }
+    }
+    let reply = ResponsesStream { structured }
+    stream_events(endpoint, .OpenAI, http_request, |event| {
+        if event.data.starts_with("[DONE]") { return false }
+        let piece = responses_add(config, mut reply, event.data)
+        if reply.failure is .Some(_) { return false }
+        if piece is .Some(c) { return on_chunk(c) }
+        true
+    })?
+    if reply.failure is .Some(e) { fail scrubbed(endpoint, e) }
+    responses_streamed(reply)?
+}

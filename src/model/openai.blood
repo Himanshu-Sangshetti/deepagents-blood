@@ -8,9 +8,18 @@ pub struct OpenAIConfig {
     pub max_tokens: Option<u64> = .None
     /// Asks a streamed reply for its usage. LangChain only does so against OpenAI's own address.
     pub stream_usage: bool = false
+    /// The API to use. `.None` chooses as `ChatOpenAI` does, by the model and what the call asks for.
+    pub use_responses_api: Option<bool> = .None
+    /// Chat Completions' `stop`. The Responses API has none, so it is dropped there.
+    pub stop: Vec<str> = []
 }
 
 pub const OPENAI_URL: str = "https://api.openai.com/v1"
+
+/// The Blood client cannot reach a model through a proxy, so a proxy asked for by name is not passed over in silence.
+fn refuse_proxy(name: str) needs { std.sys.Env } fails { deepagents.py.Raise } {
+    if (std.sys.Env.var(name) ?? "") != "" { fail deepagents.py.Raise.not_ported("$name: a model reached through a proxy") }
+}
 
 /// The key and address as `ChatOpenAI` finds them: `OPENAI_API_KEY`, and `OPENAI_API_BASE` or `OPENAI_BASE_URL`.
 pub fn OpenAIConfig.from_env(model: str) -> OpenAIConfig needs { std.sys.Env } fails { deepagents.py.Raise } {
@@ -19,6 +28,7 @@ pub fn OpenAIConfig.from_env(model: str) -> OpenAIConfig needs { std.sys.Env } f
         fail deepagents.py.Raise.of("OpenAIError",
             "Missing credentials. Please pass an `api_key`, or set the `OPENAI_API_KEY` environment variable.")
     }
+    refuse_proxy("OPENAI_PROXY")?
     let base = std.sys.Env.var("OPENAI_API_BASE") ?? std.sys.Env.var("OPENAI_BASE_URL") ?? ""
     OpenAIConfig {
         endpoint: Endpoint { base_url: if base.is_empty() { OPENAI_URL.clone() } else { base.clone() }, api_key: key.clone() },
@@ -245,21 +255,31 @@ fn openai_payload(config: OpenAIConfig, request: deepagents.langchain.ChatReques
     let temperature: Option<f64> = if config.temperature is .None && lower.starts_with("o1") { .Some(1.0) } else { config.temperature }
     if temperature is .Some(t) && (!fixed_temperature || t == 1.0) { o.push("temperature", std.json.Value.from_f64(t)) }
     if config.max_tokens is .Some(n) { o.push("max_completion_tokens", deepagents.py.int(n.to_i64())) }
-    if request.tools.len() > 0 {
+    if config.stop.len() > 0 { o.push("stop", deepagents.py.texts(config.stop.clone())) }
+    // `create_agent` binds a provider strategy with `bind_tools`, which rewrites the format and may make tools strict.
+    let bound = str_of(request.response_format, "kind") == "provider"
+    let strict: Option<bool> = if !bound {
+        .None
+    } else if deepagents.py.field(request.settings, "strict").as_bool() is .Some(chosen) {
+        .Some(chosen)
+    } else if deepagents.py.truthy(deepagents.py.field(request.settings, "response_format")) && config.use_responses_api != .Some(true) {
+        .Some(true)
+    } else {
+        .None
+    }
+    if request.tools.len() > 0 || bound {
         let tools: Vec<std.json.Value> = []
-        for t in request.tools { tools.push(openai_tool(t)) }
+        for t in request.tools {
+            let made = openai_tool(t)
+            if strict is .Some(s) && str_of(made, "type") == "function" && has(made, "function") {
+                made = update(made, obj([("function", with_strict(deepagents.py.field(made, "function"), s)?)]))
+            }
+            tools.push(move made)
+        }
         o.push("tools", deepagents.py.list(move tools))
         let choice = openai_tool_choice(request.tool_choice, request.tools)
         if deepagents.py.truthy(choice) { o.push("tool_choice", choice) }
     }
-    let reasoning_model = o_series(lower)
-    let messages: Vec<std.json.Value> = []
-    for m in conversation(request)? {
-        let converted = openai_message(m)?
-        if reasoning_model && str_of(converted, "role") == "system" { converted = update(converted, obj([("role", .Str("developer"))])) }
-        messages.push(move converted)
-    }
-    o.push("messages", deepagents.py.list(move messages))
     if request.stream && config.stream_usage { o.push("stream_options", obj([("include_usage", .Bool(true))])) }
     let payload = o.finish()
     if request.settings is .Object { keys, values } {
@@ -269,7 +289,33 @@ fn openai_payload(config: OpenAIConfig, request: deepagents.langchain.ChatReques
         }
         payload = update(payload, extra.finish())
     }
+    if bound { payload = deepagents.middleware.without_field(payload, "strict") }
+    let body = deepagents.py.field(payload, "extra_body")
+    if body is .Object { .. } { payload = update(deepagents.middleware.without_field(payload, "extra_body"), body) }
     payload
+}
+
+/// The request as Chat Completions takes it: the messages, and a bound format in the form the API reads.
+fn completions_payload(payload: std.json.Value, request: deepagents.langchain.ChatRequest) -> std.json.Value
+    fails { deepagents.py.Raise } {
+    let reasoning_model = o_series(str_of(payload, "model").lower())
+    let messages: Vec<std.json.Value> = []
+    for m in conversation(request)? {
+        let converted = openai_message(m)?
+        if reasoning_model && str_of(converted, "role") == "system" { converted = update(converted, obj([("role", .Str("developer"))])) }
+        messages.push(move converted)
+    }
+    let out = update(payload, obj([("messages", deepagents.py.list(move messages))]))
+    let format = deepagents.py.field(out, "response_format")
+    if str_of(request.response_format, "kind") != "provider" || !deepagents.py.truthy(format) { return out }
+    for t in list_items(deepagents.py.field(out, "tools")) {
+        let function = deepagents.py.field(t, "function")
+        if deepagents.py.field(function, "strict") != .Bool(true) {
+            fail deepagents.py.Raise.value_error(
+                "`${str_of(function, "name")}` is not strict. Only `strict` function tools can be auto-parsed")
+        }
+    }
+    update(out, obj([("response_format", openai_response_format(format, .None)?)]))
 }
 
 fn push_counted(mut o: std.json.ObjectBuilder, key: str, v: std.json.Value) {
@@ -441,6 +487,25 @@ fn openai_reply(config: OpenAIConfig, text: str) -> deepagents.langchain.Message
     reply
 }
 
+/// The SDK's `parse` refuses a reply that was cut off. Upstream's text also prints the usage.
+fn check_parsable(finish: str) fails { deepagents.py.Raise } {
+    if finish == "length" {
+        fail deepagents.py.Raise.of("LengthFinishReasonError", "Could not parse response content as the length limit was reached")
+    }
+    if finish == "content_filter" {
+        fail deepagents.py.Raise.of("ContentFilterFinishReasonError",
+            "Could not parse response content as the request was rejected by the content filter")
+    }
+}
+
+/// A reply read by the SDK's `parse` says what it parsed, which for a JSON schema is nothing.
+fn parsed_by_sdk(message: deepagents.langchain.Message) -> deepagents.langchain.Message {
+    let out = message.clone()
+    let extra = update(obj([("parsed", .Null)]), kwargs(message))
+    out.rest = update(message.rest, obj([("additional_kwargs", move extra)]))
+    out
+}
+
 /// The call at one `index` of a streamed reply, as its pieces add up.
 struct PartialCall {
     /// `.None` for a piece without one, which nothing is merged into.
@@ -480,6 +545,8 @@ struct OpenAIStream {
     /// Whether a piece had a choice, which is what names the provider.
     chosen: bool = false
     failure: Option<deepagents.py.Raise> = .None
+    /// The first event.
+    head: std.json.Value = .Null
 }
 
 /// An error sent inside a stream that already answered 200.
@@ -557,6 +624,7 @@ fn openai_event(config: OpenAIConfig, mut reply: OpenAIStream, data: str) -> Opt
     }
     let error = deepagents.py.field(event, "error")
     if deepagents.py.truthy(error) { fail openai_stream_error(config, error) }
+    if reply.head.is_null() { reply.head = event.clone() }
     let usage = deepagents.py.field(event, "usage")
     let tier = str_of(event, "service_tier")
     let measured = if deepagents.py.truthy(usage) { openai_usage(usage, tier) } else { std.json.Value.Null }
@@ -631,14 +699,23 @@ fn openai_streamed(reply: OpenAIStream) -> deepagents.langchain.Message fails { 
 fn openai_invoke(config: OpenAIConfig, request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
     -> deepagents.langchain.Message needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
     let endpoint = config.endpoint
-    let body = openai_payload(config, request)?.encode()
+    let asked = openai_payload(config, request)?
+    if wants_responses(config, str_of(asked, "model"), asked) {
+        return responses_invoke(config, asked, request, on_chunk)?
+    }
+    let body = completions_payload(asked, request)?.encode()
     let http_request = model_request(endpoint, .OpenAI, "/chat/completions",
         [("Authorization", "Bearer ${endpoint.api_key}")], body)?
     if !request.stream {
         let text = send(endpoint, .OpenAI, http_request)?
         let outcome = try openai_reply(config, text)
         return match outcome {
-            .Ok(message) => message.clone(),
+            .Ok(message) => if str_of(request.response_format, "kind") == "provider" {
+                check_parsable(str_of(deepagents.py.field(message.rest, "response_metadata"), "finish_reason"))?
+                parsed_by_sdk(message)
+            } else {
+                message.clone()
+            },
             .Err(e) => fail scrubbed(endpoint, e),
         }
     }
@@ -651,7 +728,15 @@ fn openai_invoke(config: OpenAIConfig, request: deepagents.langchain.ChatRequest
         true
     })?
     if reply.failure is .Some(e) { fail scrubbed(endpoint, e) }
-    openai_streamed(reply)?
+    let message = openai_streamed(reply)?
+    if str_of(request.response_format, "kind") != "provider" { return message }
+    check_parsable(str_of(reply.finish, "finish_reason"))?
+    // The SDK's stream helper ends with what it parsed of the whole reply.
+    let out = parsed_by_sdk(message)
+    let extra = update(kwargs(out), obj([("refusal", .Null)]))
+    let about = update(deepagents.py.field(out.rest, "response_metadata"), obj([("id", deepagents.py.field(reply.head, "id"))]))
+    out.rest = update(out.rest, obj([("additional_kwargs", move extra), ("response_metadata", move about)]))
+    out
 }
 
 /// A model behind an OpenAI-compatible endpoint. Provide it with an `http.Client` that has TLS.

@@ -234,3 +234,63 @@ test "a long value in an error keeps its ends and whole characters" {
     assert shown_input(.Str(std.text.repeat("a", 48))) == "'${std.text.repeat("a", 48)}'"
     assert shown_input(.Str(std.text.repeat("é", 60))) == "'${std.text.repeat("é", 12)}...${std.text.repeat("é", 11)}'"
 }
+
+fn parsed(text: str) -> std.json.Value {
+    match try std.json.Value.parse(text) { .Ok(v) => v, .Err(_) => std.json.Value.Null }
+}
+
+test "the Responses API is chosen by the model, the arguments or the setting" {
+    let config = OpenAIConfig { endpoint: Endpoint { base_url: "http://x", api_key: "" }, model: "m" }
+    assert !wants_responses(config, "gpt-4.1", parsed("{}"))
+    assert wants_responses(config, "gpt-5.1-codex", parsed("{}"))
+    assert wants_responses(config, "gpt-5.4-pro-2026", parsed("{}"))
+    assert !wants_responses(config, "gpt-6", parsed("{}"))
+    assert wants_responses(config, "GPT-6-sol", parsed(r#"{"tools": [{"type": "function"}]}"#))
+    assert wants_responses(config, "m", parsed(r#"{"tools": [{"type": "web_search"}]}"#))
+    assert wants_responses(config, "m", parsed(r#"{"reasoning": {"effort": "low"}}"#))
+    assert !wants_responses(config, "m", parsed(r#"{"reasoning": null, "reasoning_effort": "low"}"#))
+    let off = OpenAIConfig { endpoint: Endpoint { base_url: "http://x", api_key: "" }, model: "m", use_responses_api: .Some(false) }
+    assert !wants_responses(off, "gpt-5.1-codex", parsed("{}"))
+}
+
+test "strict mode requires every property at every depth" {
+    let schema = parsed(r#"{"type": "object", "properties": {"a": {"type": "array", "items": {"type": "object", "properties": {}}}}}"#)
+    assert strict_parameters(schema).encode() == std.text.replace(r#"{"type":"object","properties":{"a":{"type":"array","items":
+        {"type":"object","properties":{},"additionalProperties":false}}},"required":["a"],"additionalProperties":false}"#, "\n        ", "")
+}
+
+test "a schema the Anthropic SDK cannot transform is refused in its words" {
+    assert (try transform_schema(parsed("{}"))) is .Err(e)
+        && e.message == "Schema must have a 'type', 'anyOf', 'oneOf', or 'allOf' field."
+    assert (try transform_schema(parsed(r#"{"type": "object", "properties": {"a": 1}}"#))) is .Err(e) && e.kind == "AttributeError"
+}
+
+test "a response_format without a title or a name is refused" {
+    let format = parsed(r#"{"type": "json_schema", "json_schema": {"schema": {"type": "object"}}}"#)
+    assert (try openai_response_format(format, .None)) is .Err(e) && e.message.starts_with("Unsupported function")
+}
+
+test "stop is stop_sequences to Anthropic, and an explicit one wins" {
+    assert bound_settings(parsed(r#"{"stop": ["a"], "strict": true}"#)) == parsed(r#"{"stop_sequences": ["a"]}"#)
+    assert bound_settings(parsed(r#"{"stop": ["a"], "stop_sequences": ["b"]}"#)) == parsed(r#"{"stop_sequences": ["b"]}"#)
+    assert bound_settings(parsed(r#"{"stop": null}"#)) == parsed("{}")
+}
+
+test "events of a stream that do not fit fail or pass, and never stop the program" {
+    let config = OpenAIConfig { endpoint: Endpoint { base_url: "http://x", api_key: "sk-secret" }, model: "m" }
+    let kinds: Vec<str> = ["response.created", "response.completed", "response.incomplete", "response.failed", "error",
+        "response.output_text.delta", "response.output_item.added", "response.output_item.done",
+        "response.function_call_arguments.delta", "response.function_call_arguments.done", "response.reasoning_summary_text.delta",
+        "response.refusal.done", "response.output_text.annotation.added", "unknown"]
+    let bodies: Vec<str> = ["", r#", "item": 1, "item_id": 2, "output_index": "x", "delta": 3"#, r#", "response": []"#,
+        r#", "item": {"type": "function_call", "id": "f", "arguments": 5}, "item_id": "f", "arguments": "{""#,
+        r#", "item": {"type": "reasoning", "id": "r", "encrypted_content": "e"}, "response": {"output": 7}"#,
+        r#", "output_index": 99999999999999999999, "content_index": -1, "annotation": "a""#]
+    let s = ResponsesStream { structured: true }
+    for kind in kinds {
+        for body in bodies { let _ = responses_add(config, mut s, "{\"type\": \"$kind\"$body}") }
+    }
+    let _ = responses_add(config, mut s, "[")
+    let done = try responses_streamed(s)
+    assert done.is_ok() || done.is_err()
+}

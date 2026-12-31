@@ -24,6 +24,7 @@ import report  # noqa: E402
 import sides  # noqa: E402
 from deepagents import create_deep_agent  # noqa: E402
 from deepagents.backends import FilesystemBackend, LocalShellBackend  # noqa: E402
+from check_chat_models import asked, response, response_stream, said  # noqa: E402
 from deepagents.middleware import filesystem  # noqa: E402
 from fake_model import server  # noqa: E402
 from langchain.agents.middleware import TodoListMiddleware  # noqa: E402
@@ -225,6 +226,15 @@ CASES |= {
 }
 
 
+def responses_reply(reply: dict, stream: bool) -> dict:
+    """A scripted Chat Completions message, as the Responses API sends it."""
+    output = [said(reply["content"])] if reply.get("content") else []
+    output += [asked(c["function"]["arguments"], c["id"], f"fc_{n}", c["function"]["name"]) for n, c in enumerate(reply.get("tool_calls") or [])]
+    if stream:
+        return {"sse": response_stream(output)["body"]}
+    return response(output)["body"]
+
+
 def serve(replies: list) -> server.Model:
     model = server.start()
     left = [*replies]
@@ -233,6 +243,8 @@ def serve(replies: list) -> server.Model:
         reply = left.pop(0) if left else {"content": "finished"}
         if isinstance(reply, tuple):
             return reply
+        if "input" in request:
+            return 200, responses_reply(reply, request.get("stream", False))
         if isinstance(reply, Odd):
             if request.get("stream"):
                 return 200, {"deltas": reply.deltas, "choices": reply.choices}
@@ -246,11 +258,8 @@ def serve(replies: list) -> server.Model:
 
 
 def python(root: Path, url: str, env: dict) -> list[str | None]:
-    """The agent `deepagents run` stands for. LangChain sends some models to the Responses API unless told not to, and the
-    program has only a Chat Completions URL."""
-    name = env.get("MODEL", "gpt-4.1-mini")
-    responses = {"use_responses_api": False} if "codex" in name or name.startswith("gpt-6") else {}
-    model = ChatOpenAI(model=name, base_url=url, api_key="fake", streaming=env.get("STREAM") == "1", **responses)
+    """The agent `deepagents run` stands for. Both choose between Chat Completions and Responses by the model."""
+    model = ChatOpenAI(model=env.get("MODEL", "gpt-4.1-mini"), base_url=url, api_key="fake", streaming=env.get("STREAM") == "1")
     if window := env.get("CONTEXT_WINDOW"):
         model.profile = {**model.profile, "max_input_tokens": int(window)}
     skills = env["SKILLS"].split(":") if "SKILLS" in env else None

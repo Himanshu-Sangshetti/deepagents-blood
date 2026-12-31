@@ -198,7 +198,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.server.held.set()
         time.sleep(self.server.delay)
         status, completion = self.server.respond(request)
-        if "deltas" in completion:
+        if "sse" in completion:
+            payload, content_type = completion["sse"].encode(), "text/event-stream"
+        elif "deltas" in completion:
             chunks = [{"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in completion["deltas"]]
             if completion.get("choices") is not None:
                 chunks = [{"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": completion["choices"]}]

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import ssl
 import subprocess
 import sys
@@ -36,7 +37,7 @@ failures: list[str] = []
 def check(name: str, ok: bool, detail: Any = "") -> None:
     if not ok:
         failures.append(name)
-        print(f"FAIL {name}: {str(detail)[:700]}")
+        print(f"FAIL {name}: {str(detail)[:int(os.environ.get("CHECK_DETAIL", "700"))]}")
 
 
 class Server(ThreadingHTTPServer):
@@ -61,12 +62,19 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args: Any) -> None:
         pass
 
+    def do_GET(self) -> None:
+        self.server.requests.append((self.path, {}, None))
+        replies = self.server.replies
+        self.answer(replies.pop(0) if len(replies) > 1 else replies[0])
+
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers.get("content-length", 0)))
         headers = {k.lower(): v for k, v in self.headers.items()}
         self.server.requests.append((self.path, headers, json.loads(body)))
         replies = self.server.replies
-        reply = replies.pop(0) if len(replies) > 1 else replies[0]
+        self.answer(replies.pop(0) if len(replies) > 1 else replies[0])
+
+    def answer(self, reply: dict) -> None:
         if "raw" in reply:
             self.wfile.write(reply["raw"])
             return
@@ -142,10 +150,10 @@ def upstream(model: Any, case: dict) -> Any:
     messages: list[BaseMessage] = ([case["system"]] if case.get("system") else []) + case["messages"]
     bound = model
     extra = dict(case.get("settings", {}))
-    if case.get("tools"):
+    if case.get("tools") or "response_format" in case:
         if "tool_choice" in case:
             extra["tool_choice"] = case["tool_choice"]
-        bound = model.bind_tools(case["tools"], **extra)
+        bound = model.bind_tools(case.get("tools", []), **extra)
     elif extra:
         bound = model.bind(**extra)
     try:
@@ -164,10 +172,12 @@ def request_of(case: dict) -> dict:
     return {
         "system": case["system"].model_dump() if case.get("system") else None,
         "messages": [m.model_dump() for m in case["messages"]],
-        "tools": [{"name": t.get("function", t)["name"], "definition": json.dumps(t)} for t in case.get("tools", [])],
+        "tools": [{"name": t.get("function", t).get("name", t.get("type")), "definition": json.dumps(t),
+                   "hosted": t.get("type", "function") != "function"} for t in case.get("tools", [])],
         "tool_choice": case.get("tool_choice"),
         "settings": case.get("settings"),
         "stream": case.get("stream", False),
+        "response_format": case.get("response_format"),
     }
 
 
@@ -179,18 +189,21 @@ class Pair:
         root = f"{scheme}://127.0.0.1:{server.server_port}"
         self.url = root + ("/v1" if provider == "openai" else "")
 
-    def client(self, retries: int = 0) -> Any:
+    def client(self, retries: int = 0, **settings: Any) -> Any:
         cls = ChatOpenAI if self.provider == "openai" else ChatAnthropic
-        return cls(model=self.model, api_key=KEY, base_url=self.url, max_retries=retries)
+        return cls(model=self.model, api_key=KEY, base_url=self.url, max_retries=retries, **settings)
 
     def blood_case(self, case: dict, **extra: Any) -> dict:
         return {"provider": self.provider, "model": self.model, "base_url": self.url, "api_key": KEY,
                 "request": request_of(case), **extra}
 
-    def compare(self, name: str, case: dict, *replies: dict, retries: int = 0, **options: Any) -> None:
+    def compare(self, name: str, case: dict, *replies: dict, retries: int = 0, built: dict | None = None,
+                **options: Any) -> None:
         name = f"{self.provider} {name}"
         self.server.script(*replies)
-        theirs = upstream(self.client(retries), case)
+        built = built or {}
+        options = {**built, **options}
+        theirs = upstream(self.client(retries, **built), case)
         their_requests = self.server.requests
         self.server.script(*replies)
         ours = self.probe.run(self.blood_case(case, retries=retries, **options))
@@ -713,6 +726,258 @@ def hostile(server: Server, probe: Probe) -> None:
         check(f"{name}: a started stream is not retried", "error" in out and len(server.requests) == 1, out)
 
 
+def response(output: list, **extra: Any) -> dict:
+    return {"body": {"id": "resp_1", "object": "response", "created_at": 1, "status": "completed", "model": "served-model",
+                     "output": output, "error": None, "incomplete_details": None, "metadata": {}, "user": None,
+                     "usage": {"input_tokens": 10, "output_tokens": 6, "total_tokens": 16,
+                               "input_tokens_details": {"cached_tokens": 3},
+                               "output_tokens_details": {"reasoning_tokens": 2}}, **extra}}
+
+
+def said(text: str, id: str = "msg_1", **extra: Any) -> dict:
+    return {"type": "message", "id": id, "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": text, "annotations": []}], **extra}
+
+
+def asked(arguments: str, call: str = "call_1", id: str = "fc_1", name: str = "ls") -> dict:
+    return {"type": "function_call", "id": id, "call_id": call, "name": name, "arguments": arguments, "status": "completed"}
+
+
+def reasoned(**extra: Any) -> dict:
+    return {"type": "reasoning", "id": "rs_1", "summary": [{"type": "summary_text", "text": "thought it over"}], **extra}
+
+
+def response_stream(output: list[dict], status: str = "completed", pieces: int = 2, done: bool = True, **extra: Any) -> dict:
+    """The events a server sends for `output`, then the finished response."""
+    whole = response(output, status=status, **extra)["body"]
+    events: list[dict] = [{"type": "response.created", "response": {**whole, "status": "in_progress", "output": [], "usage": None}}]
+
+    def split(text: str) -> list[str]:
+        size = max(1, len(text) // pieces)
+        return [text[i:i + size] for i in range(0, len(text), size)]
+
+    for at, item in enumerate(output):
+        kind = item["type"]
+        head = {"output_index": at}
+        inside = {**head, "item_id": item.get("id")}
+        start = dict(item)
+        if kind == "function_call":
+            start["arguments"] = ""
+        if kind == "custom_tool_call":
+            start["input"] = ""
+        if kind == "message":
+            start["content"] = []
+        if kind == "reasoning":
+            start["summary"] = []
+        events.append({"type": "response.output_item.added", **head, "item": start})
+        if kind == "message":
+            for part, content in enumerate(item["content"]):
+                if content["type"] == "refusal":
+                    events.append({"type": "response.refusal.done", **inside, "content_index": part, "refusal": content["refusal"]})
+                    continue
+                events += [{"type": "response.output_text.delta", **inside, "content_index": part, "delta": d, "logprobs": []}
+                           for d in split(content["text"])]
+                events += [{"type": "response.output_text.annotation.added", **inside, "content_index": part,
+                            "annotation_index": n, "annotation": note} for n, note in enumerate(content["annotations"])]
+                events.append({"type": "response.output_text.done", **inside, "content_index": part, "text": content["text"],
+                               "logprobs": []})
+        if kind == "function_call":
+            sent = split(item["arguments"])
+            events += [{"type": "response.function_call_arguments.delta", **inside, "delta": d}
+                       for d in (sent if done else sent[:-1])]
+            if done:
+                events.append({"type": "response.function_call_arguments.done", **inside, "arguments": item["arguments"]})
+        if kind == "reasoning":
+            for part, summary in enumerate(item["summary"]):
+                events.append({"type": "response.reasoning_summary_part.added", **inside, "summary_index": part,
+                               "part": {"type": "summary_text", "text": ""}})
+                events += [{"type": "response.reasoning_summary_text.delta", **inside, "summary_index": part, "delta": d}
+                           for d in split(summary["text"])]
+        if done:
+            events.append({"type": "response.output_item.done", **head, "item": item})
+    events.append({"type": "response.completed" if status == "completed" else "response.incomplete", "response": whole})
+    return sse([{**e, "sequence_number": n} for n, e in enumerate(events)])
+
+
+def responses(server: Server, probe: Probe) -> None:
+    openai = Pair("openai", "gpt-4.1-mini", server, probe)
+    forced = {"use_responses_api": True}
+    text = response([said("ok")])
+    for name, case in conversations().items():
+        openai.compare(f"responses {name}", case, text, built=forced)
+    ask = {"messages": [HumanMessage("go")], "tools": [tool("ls")]}
+    call = {"name": "ls", "args": {"path": "é \"q\""}, "id": "call_1"}
+    for model in ("gpt-5-codex", "gpt-5.4-pro", "gpt-6", "gpt-6-luna", "gpt-5", "o3-mini"):
+        pair = Pair("openai", model, server, probe)
+        reply = text if "codex" in model or "pro" in model or model.startswith("gpt-6") else openai_reply({"content": "ok"})
+        pair.compare(f"route {model} with tools", ask, reply)
+        plain = openai_reply({"content": "ok"}) if not ("codex" in model or "pro" in model) else text
+        pair.compare(f"route {model} without tools", {"messages": [HumanMessage("x")]}, plain)
+    Pair("openai", "gpt-5-codex", server, probe).compare("responses turned off", ask, openai_reply({"content": "ok"}),
+                                                        built={"use_responses_api": False})
+    for name, settings in {"reasoning": {"reasoning": {"effort": "low", "summary": "auto"}}, "include": {"include": ["x"]},
+                           "truncation": {"truncation": "auto"}, "previous id": {"previous_response_id": "resp_0"},
+                           "text": {"text": {"verbosity": "low"}}}.items():
+        openai.compare(f"route by {name}", {**ask, "settings": settings}, text)
+    openai.compare("route by a built-in tool", {"messages": [HumanMessage("x")], "tools": [{"type": "web_search"}]}, text)
+    openai.compare("responses settings", {**ask, "settings": {"reasoning_effort": "high", "max_tokens": 9, "verbosity": "low",
+                                                             "parallel_tool_calls": False, "store": False}}, text, built=forced)
+    for choice in ("ls", "any", "auto", "none"):
+        openai.compare(f"responses tool choice {choice}", {**ask, "tool_choice": choice}, text, built=forced)
+
+    history = [
+        HumanMessage("list"),
+        AIMessage(content=[reasoned(), said("x")["content"][0] | {"type": "text", "id": "msg_a", "index": 0},
+                           {"type": "text", "text": "y", "id": "msg_a"}, {"type": "text", "text": "z", "id": "lc_auto"},
+                           asked('{"path": "é"}'), {"type": "refusal", "refusal": "no", "id": "msg_b"},
+                           {"type": "web_search_call", "id": "ws_1", "status": "completed"},
+                           {"type": "image_generation_call", "id": "ig_1", "result": "AAAA"},
+                           {"type": "tool_use", "id": "t", "name": "n", "input": {}}],
+                  tool_calls=[call, {"name": "cat", "args": {}, "id": "call_2"}],
+                  response_metadata={"model_provider": "openai"}, id="resp_0"),
+        ToolMessage("out", tool_call_id="call_1", name="ls"),
+        ToolMessage([{"type": "text", "text": "r", "id": "x"}, {"type": "image", "base64": "AAAA", "mime_type": "image/png"}],
+                    tool_call_id="call_2"),
+        AIMessage("plain answer"),
+        HumanMessage([{"type": "text", "text": "see"}, {"type": "image_url", "image_url": {"url": "data:x", "detail": "low"}},
+                      {"type": "file", "url": "https://example.com/a.pdf"}, {"type": "file", "file_id": "file_1"},
+                      {"type": "file", "base64": "CCCC", "mime_type": "application/pdf", "filename": "a.pdf"},
+                      {"type": "input_text", "text": "raw"}, {"type": "mystery"}]),
+        SystemMessage("later"),
+    ]
+    for store in (None, False):
+        settings = {} if store is None else {"store": store}
+        openai.compare(f"responses history store={store}", {"system": SystemMessage("s"), "messages": history, "tools": [tool("ls")],
+                                                            "settings": settings}, text, built=forced)
+    openai.compare("responses tool objects", {"messages": [HumanMessage("x"), AIMessage("", tool_calls=[call]),
+                                                          ToolMessage([{"a": 1, "é": None}], tool_call_id="call_1")]},
+                   text, built=forced)
+
+    cited = said("ok")
+    cited["content"][0]["annotations"] = [
+        {"type": "url_citation", "url": "https://x", "title": "t", "start_index": 0, "end_index": 2},
+        {"type": "file_citation", "file_id": "f", "filename": "a", "index": 4}]
+    outputs = {
+        "text": [said("he said é")], "two messages": [said("a"), said("b", "msg_2", phase="final_answer")],
+        "call": [asked('{"path": "/é"}')], "reasoning and calls": [reasoned(), said("x"), asked("{}"), asked("{}", "call_2", "fc_2")],
+        "encrypted": [reasoned(encrypted_content="secret"), said("x")], "cited": [cited],
+        "refusal": [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+                     "content": [{"type": "refusal", "refusal": "I will not."}]}],
+        "search": [{"type": "web_search_call", "id": "ws_1", "status": "completed", "action": {"type": "search", "query": "q"}},
+                   said("found")],
+        "nothing": [],
+    }
+    for name, output in outputs.items():
+        openai.compare(f"responses reply {name}", ask, response(output), built=forced)
+        openai.compare(f"responses stream {name}", {**ask, "stream": True}, response_stream(output), built=forced)
+    for bad in ("{bad", '{"a" 1}', '{"a": "\n"}', ""):
+        openai.compare(f"responses arguments {bad!r}", ask, response([asked(bad)]), built=forced)
+        openai.compare(f"responses stream arguments {bad!r}", {**ask, "stream": True}, response_stream([asked(bad)]), built=forced)
+    openai.compare("responses stream without done events", {**ask, "stream": True},
+                   response_stream([asked('{"path": "/a/b/c"}')], done=False), built=forced)
+    for reason in ("max_output_tokens", "content_filter", "other"):
+        extra = {"incomplete_details": {"reason": reason}}
+        openai.compare(f"responses incomplete {reason}", ask, response([said("part")], status="incomplete", **extra), built=forced)
+        openai.compare(f"responses stream incomplete {reason}", {**ask, "stream": True},
+                       response_stream([said("part")], status="incomplete", **extra), built=forced)
+    openai.compare("responses priority tier", ask, response([said("ok")], service_tier="priority"), built=forced)
+    failed = {"code": "server_error", "message": "it broke"}
+    openai.compare("responses error", ask, response([], status="failed", error=failed), built=forced)
+    for code in ("server_error", "invalid_prompt"):
+        openai.compare(f"responses stream failed {code}", {**ask, "stream": True}, sse([
+            {"type": "response.failed", "sequence_number": 0,
+             "response": response([], status="failed", error={"code": code, "message": "it broke"})["body"]}]), built=forced)
+        openai.compare(f"responses stream error {code}", {**ask, "stream": True},
+                       sse([{"type": "error", "sequence_number": 0, "code": code, "message": "bad", "param": None}]), built=forced)
+    openai.compare("responses no events", {**ask, "stream": True}, sse([]), built=forced)
+    for name, status, body in ERRORS:
+        openai.compare(f"responses {name}", ask, {"status": status, "body": body}, built=forced)
+
+    schema = {"title": "Answer", "description": "The answer.", "type": "object",
+              "properties": {"text": {"type": "string", "format": "weird", "minLength": 1},
+                             "tags": {"type": "array", "items": {"type": "string", "format": "uuid"}, "minItems": 3},
+                             "who": {"anyOf": [{"$ref": "#/$defs/Who"}, {"type": "null"}], "default": None},
+                             "n": {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "number", "enum": [1, 2]}]}},
+              "required": ["text"], "$defs": {"Who": {"type": "object", "title": "Who", "properties": {"name": {"type": "string"}}}}}
+    anthropic = Pair("anthropic", "claude-sonnet-4-5", server, probe)
+    provider = {"kind": "provider", "schemas": []}
+    for strict in (False, True):
+        inner = {"name": "Answer", "schema": schema, **({"strict": True} if strict else {})}
+        rf = {"type": "json_schema", "json_schema": inner}
+        for tools in ([], [tool("ls")["function"]]):
+            name = f"format strict={strict} tools={len(tools)}"
+            common = {"messages": [HumanMessage("go")], "tools": tools, "response_format": provider}
+            chat = {**common, "settings": {"response_format": rf, "strict": True}}
+            openai.compare(name, chat, openai_reply({"content": '{"text": "a"}'}))
+            openai.compare(f"stream {name}", {**chat, "stream": True},
+                           sse([chunk({"role": "assistant", "content": '{"text": '}), chunk({"content": '"a"}'}, "stop")], done=True))
+            anthropic.compare(name, {**common, "settings": {"response_format": rf}},
+                              anthropic_reply([{"type": "text", "text": '{"text": "a"}'}]))
+            echoed = response([said('{"text": "a"}')], text={"format": {"type": "json_schema", "name": "Answer", "schema": {}}})
+            openai.compare(f"responses {name}", {**common, "settings": {"response_format": rf}}, echoed, built=forced)
+    chat_format = {"messages": [HumanMessage("go")], "tools": [], "response_format": provider,
+                   "settings": {"response_format": {"type": "json_schema", "json_schema": {"name": "Answer", "schema": schema}},
+                                "strict": True}}
+    for finish in ("length", "content_filter"):
+        openai.compare(f"format finish {finish}", chat_format, openai_reply({"content": "{"}, finish))
+    openai.compare("json mode", {"messages": [HumanMessage("go")], "settings": {"response_format": {"type": "json_object"}}},
+                   response([said("{}")]), built=forced)
+
+    stop = {"messages": [HumanMessage("x")]}
+    for pair, reply in ((openai, openai_reply({"content": "ok"})), (anthropic, anthropic_reply([{"type": "text", "text": "ok"}]))):
+        key = "stop" if pair.provider == "openai" else "stop_sequences"
+        pair.compare("stop argument", {**stop, "settings": {"stop": ["END", "é"]}}, reply)
+        pair.compare("stop built in", stop, reply, built={key: ["END"]} if pair.provider == "openai" else {"stop_sequences": ["END"]},
+                     stop=["END"])
+    openai.compare("responses has no stop", {**stop, "settings": {"stop": ["END"]}}, text, built={**forced, "stop": ["X"]})
+
+
+def hostile_responses(server: Server, probe: Probe) -> None:
+    """Replies no Responses server should send, and random damage to good ones: an answer or an error, never a crash."""
+    pair = Pair("openai", "gpt-5-codex", server, probe)
+    ask = {"messages": [HumanMessage("go")], "tools": [tool("ls")]}
+    streamed = {**ask, "stream": True}
+    bodies = ["", "null", "[]", '"text"', "{", '{"output": 5}', '{"output": [1, null, {}]}', '{"output": [{"type": "message", "content": 5}]}',
+              '{"output": [{"type": "function_call", "arguments": 5, "call_id": 1, "name": []}]}', '{"error": 5}',
+              '{"output": [], "usage": {"input_tokens": 1e999}}', "[" * 5000]
+    for body in bodies:
+        for case, reply in ((ask, {"body": body}), (streamed, {"type": "text/event-stream", "body": f"data: {body}\n\n"})):
+            server.script(reply)
+            out = probe.run(pair.blood_case(case))
+            check(f"responses hostile {body[:40]!r} stream={case.get('stream', False)}", "crash" not in out, out)
+    good = response_stream([reasoned(), said("hello"), asked('{"path": "/"}')])["body"]
+    rng = random.Random(7)
+    for round in range(150):
+        damaged = list(good)
+        for _ in range(rng.randint(1, 8)):
+            at = rng.randrange(len(damaged))
+            damaged[at] = rng.choice(['"', "{", "}", "0", "-1", "null", "[]", "", ",", "\n", "e99"])
+        server.script({"type": "text/event-stream", "body": "".join(damaged)})
+        out = probe.run(pair.blood_case(streamed))
+        check(f"responses fuzz {round}", "crash" not in out, out)
+
+
+def redirects(server: Server, probe: Probe) -> None:
+    for provider in ("openai", "anthropic"):
+        pair = Pair(provider, "m", server, probe)
+        reply = openai_reply({"content": "ok"}) if provider == "openai" else anthropic_reply([{"type": "text", "text": "ok"}])
+        stream = openai_stream("{}", finish="stop") if provider == "openai" else anthropic_stream("{}")
+        for status in (301, 302, 303, 307, 308):
+            for streamed in (False, True):
+                name = f"{provider} redirect {status} stream={streamed}"
+                first = {"status": status, "headers": {"location": "/moved"}}
+                second = stream if streamed else reply
+                case = {"messages": [HumanMessage("x")], "tools": [tool("ls")], "stream": streamed}
+                server.script(first, second)
+                theirs = upstream(pair.client(), case)
+                their_requests = [p for p, _, _ in server.requests]
+                server.script(first, second)
+                ours = probe.run(pair.blood_case(case))
+                our_requests = [p for p, _, _ in server.requests]
+                check(f"{name}: requests", our_requests == their_requests, (our_requests, their_requests))
+                check(f"{name}: outcome", ("message" in ours) == ("message" in theirs), (ours, theirs))
+
+
 def environment(server: Server, probe: Probe) -> None:
     reply = openai_reply({"content": "ok"})
     for provider, variables in {"openai": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "/v1", "authorization", f"Bearer {KEY}"),
@@ -725,6 +990,8 @@ def environment(server: Server, probe: Probe) -> None:
         check(f"{provider}: key and address from the environment", "message" in out and sent == value, out)
         out = probe.run(case, {key: ""})
         check(f"{provider}: a missing key is refused", "error" in out, out)
+        out = probe.run(case, {key: KEY, f"{provider.upper()}_PROXY": "http://127.0.0.1:1"})
+        check(f"{provider}: a proxy asked for by name is refused", out.get("error", {}).get("kind") == "NotPortedError", out)
 
 
 def tls(probe: Probe, work: Path) -> None:
@@ -776,6 +1043,9 @@ def main() -> int:
         probe = Probe(work)
         server = Server()
         differential(server, probe)
+        responses(server, probe)
+        redirects(server, probe)
+        hostile_responses(server, probe)
         fidelity(server, probe)
         hostile(server, probe)
         environment(server, probe)

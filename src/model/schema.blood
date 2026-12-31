@@ -1,0 +1,162 @@
+/// What `bind_tools` does to a schema before it is sent: OpenAI's strict mode and `response_format`, and the Anthropic
+/// SDK's `transform_schema`.
+namespace deepagents.model
+
+/// `_recursive_set_additional_properties_false`: strict mode wants every property required and no others.
+fn strict_parameters(schema: std.json.Value) -> std.json.Value {
+    if !(schema is .Object { .. }) { return schema.clone() }
+    let out = schema.clone()
+    let properties = deepagents.py.field(out, "properties")
+    if properties is .Object { keys, .. } {
+        if keys.len() > 0 {
+            let names: Vec<str> = []
+            for i in 0..keys.len() { names.push(keys[i].clone()) }
+            out = update(out, obj([("required", deepagents.py.texts(names))]))
+        }
+    }
+    if has(out, "required") || (has(out, "properties") && !deepagents.py.truthy(deepagents.py.field(out, "properties")))
+        || has(out, "additionalProperties") {
+        out = update(out, obj([("additionalProperties", .Bool(false))]))
+    }
+    let lists: Vec<str> = ["anyOf", "allOf"]
+    for key in lists {
+        if !has(out, key) { continue }
+        let members: Vec<std.json.Value> = []
+        for member in list_items(deepagents.py.field(out, key)) { members.push(strict_parameters(member)) }
+        out = update(out, obj([(key.clone(), deepagents.py.list(move members))]))
+    }
+    let tables: Vec<str> = ["properties", "$$defs"]
+    for key in tables {
+        let table = deepagents.py.field(out, key)
+        if table is .Object { keys, values } {
+            let made = std.json.object()
+            for i in 0..keys.len() { made.push(keys[i], strict_parameters(values[i])) }
+            out = update(out, obj([(key.clone(), made.finish())]))
+        }
+    }
+    if has(out, "items") { out = update(out, obj([("items", strict_parameters(deepagents.py.field(out, "items")))])) }
+    out
+}
+
+/// `convert_to_openai_function(function, strict=strict)` for a function that already has its fields.
+fn with_strict(function: std.json.Value, strict: bool) -> std.json.Value fails { deepagents.py.Raise } {
+    if has(function, "strict") && deepagents.py.field(function, "strict") != .Bool(strict) {
+        fail deepagents.py.Raise.value_error(
+            "Tool/function already has a 'strict' key with value ${deepagents.py.display(deepagents.py.field(function, "strict"))} which is different from the explicit `strict` arg received strict=${deepagents.py.display(.Bool(strict))}.")
+    }
+    let out = update(function, obj([("strict", .Bool(strict))]))
+    if strict { out = update(out, obj([("parameters", strict_parameters(required(out, "parameters")?))])) }
+    out
+}
+
+/// `_convert_to_openai_response_format`, after `bind_tools` has unwrapped a `json_schema` format to its schema.
+fn openai_response_format(format: std.json.Value, strict: Option<bool>) -> std.json.Value fails { deepagents.py.Raise } {
+    let inner = deepagents.py.field(format, "json_schema")
+    let schema = format.clone()
+    let strictness = strict
+    if str_of(format, "type") == "json_schema" && has(inner, "schema") {
+        strictness = deepagents.py.field(inner, "strict").as_bool()
+        schema = deepagents.py.field(inner, "schema")
+    }
+    if str_of(schema, "type") == "json_schema" && has(schema, "json_schema") { return schema }
+    if has(schema, "name") && has(schema, "schema") {
+        return obj([("type", .Str("json_schema")), ("json_schema", move schema)])
+    }
+    let chosen: bool = strictness ?? (deepagents.py.field(schema, "strict").as_bool() ?? false)
+    let function = std.json.object()
+    if has(schema, "name") {
+        for key in ["name", "description", "parameters", "strict"] {
+            if has(schema, key) { function.push(key.clone(), deepagents.py.field(schema, key)) }
+        }
+    } else if has(schema, "title") {
+        function.push("name", deepagents.py.field(schema, "title"))
+        if has(schema, "description") { function.push("description", deepagents.py.field(schema, "description")) }
+        let rest = deepagents.middleware.without_field(deepagents.middleware.without_field(schema, "title"), "description")
+        if has(rest, "properties") { function.push("parameters", rest) }
+    } else {
+        fail deepagents.py.Raise.value_error(
+            "Unsupported function\n\n${deepagents.py.repr_value(schema)}\n\nTo use a JSON schema as a function, it must have a top-level 'title' key to be used as the function name.")
+    }
+    let made = with_strict(function.finish(), chosen)?
+    let parameters = required(made, "parameters")?
+    let named = update(deepagents.middleware.without_field(made, "parameters"), obj([("schema", move parameters)]))
+    obj([("type", .Str("json_schema")), ("json_schema", move named)])
+}
+
+/// The Anthropic SDK's `transform_schema`: what the API does not take moves into the description.
+fn transform_schema(schema: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    if !(schema is .Object { .. }) { fail no_attribute(schema, "pop") }
+    let out = obj([])
+    let defs = deepagents.py.field(schema, "$$defs")
+    if defs is .Object { keys, values } {
+        let made = std.json.object()
+        for i in 0..keys.len() { made.push(keys[i], transform_schema(values[i])?) }
+        out = obj([("$$defs", made.finish())])
+    }
+    if !deepagents.py.field(schema, "$$ref").is_null() { return update(out, obj([("$$ref", deepagents.py.field(schema, "$$ref"))])) }
+    let kind = str_of(schema, "type")
+    let used: Vec<str> = ["$$defs", "$$ref", "type", "anyOf", "oneOf", "allOf"]
+    let any_of = deepagents.py.field(schema, "anyOf")
+    let one_of = deepagents.py.field(schema, "oneOf")
+    let all_of = deepagents.py.field(schema, "allOf")
+    let (under, members): (str, std.json.Value) = if any_of is .List(_) {
+        ("anyOf", any_of.clone())
+    } else if one_of is .List(_) {
+        ("anyOf", one_of.clone())
+    } else {
+        ("allOf", all_of.clone())
+    }
+    if members is .List(_) {
+        let made: Vec<std.json.Value> = []
+        for member in list_items(members) { made.push(transform_schema(member)?) }
+        out = update(out, obj([(under.clone(), deepagents.py.list(move made))]))
+    } else {
+        if deepagents.py.field(schema, "type").is_null() {
+            fail deepagents.py.Raise.value_error("Schema must have a 'type', 'anyOf', 'oneOf', or 'allOf' field.")
+        }
+        out = update(out, obj([("type", deepagents.py.field(schema, "type"))]))
+    }
+    if deepagents.py.field(schema, "enum") is .List(_) { out = update(out, obj([("enum", deepagents.py.field(schema, "enum"))])) }
+    used.push("enum")
+    for key in ["description", "title"] {
+        if !deepagents.py.field(schema, key).is_null() { out = update(out, obj([(key.clone(), deepagents.py.field(schema, key))])) }
+        used.push(key.clone())
+    }
+    let late: Option<str> = .None
+    if kind == "object" {
+        let made = std.json.object()
+        let properties = deepagents.py.field(schema, "properties")
+        if properties is .Object { keys, values } {
+            for i in 0..keys.len() { made.push(keys[i], transform_schema(values[i])?) }
+        }
+        out = update(out, obj([("properties", made.finish()), ("additionalProperties", .Bool(false))]))
+        if !deepagents.py.field(schema, "required").is_null() { out = update(out, obj([("required", deepagents.py.field(schema, "required"))])) }
+        for key in ["properties", "additionalProperties", "required"] { used.push(key.clone()) }
+    } else if kind == "string" {
+        let format = str_of(schema, "format")
+        let supported: Vec<str> = ["date-time", "time", "date", "duration", "email", "hostname", "uri", "ipv4", "ipv6", "uuid"]
+        if supported.contains(format) { out = update(out, obj([("format", deepagents.py.text(format))])) }
+        used.push("format")
+        if !format.is_empty() && !supported.contains(format) { late = .Some("format: $format") }
+    } else if kind == "array" {
+        if !deepagents.py.field(schema, "items").is_null() {
+            out = update(out, obj([("items", transform_schema(deepagents.py.field(schema, "items"))?)]))
+        }
+        used.push("items")
+        let least = deepagents.py.field(schema, "minItems")
+        if least.as_i64() == .Some(0) || least.as_i64() == .Some(1) { out = update(out, obj([("minItems", least.clone())])) }
+        if least.is_null() || least.as_i64() == .Some(0) || least.as_i64() == .Some(1) { used.push("minItems") }
+    }
+    let left: Vec<str> = []
+    if schema is .Object { keys, values } {
+        for i in 0..keys.len() { if !used.contains(keys[i]) { left.push("${keys[i]}: ${deepagents.py.display(values[i])}") } }
+    }
+    // Python takes an unsupported format out and puts it back, so it is listed last.
+    if late is .Some(line) { left.push(line.clone()) }
+    if left.len() > 0 {
+        let before = deepagents.py.field(out, "description")
+        let lead = if before.is_null() { "" } else { "${deepagents.py.display(before)}\n\n" }
+        out = update(out, obj([("description", .Str("$lead{${std.text.join(left, ", ")}}"))]))
+    }
+    out
+}

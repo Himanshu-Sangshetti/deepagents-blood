@@ -14,7 +14,7 @@ def text(value: object) -> str:
 
 
 def opening(request: dict) -> str:
-    return next((text(m.get("content")) for m in request["messages"] if m["role"] == "user"), "")
+    return next((text(m.get("content")) for m in request.get("messages", request.get("input", [])) if m.get("role") == "user"), "")
 
 
 def canonical(requests: list[dict]) -> list[dict]:

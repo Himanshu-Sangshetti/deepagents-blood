@@ -7,6 +7,8 @@ pub struct AnthropicConfig {
     /// Required by the API. `.None` takes the model's limit, as `ChatAnthropic` does.
     pub max_tokens: Option<u64> = .None
     pub temperature: Option<f64> = .None
+    /// `stop_sequences`.
+    pub stop: Vec<str> = []
 }
 
 pub const ANTHROPIC_URL: str = "https://api.anthropic.com"
@@ -20,6 +22,7 @@ pub fn AnthropicConfig.from_env(model: str) -> AnthropicConfig needs { std.sys.E
         fail deepagents.py.Raise.type_error(
             "\"Could not resolve authentication method. Expected one of api_key, auth_token, or credentials to be set. Or for one of the `X-Api-Key` or `Authorization` headers to be explicitly omitted\"")
     }
+    refuse_proxy("ANTHROPIC_PROXY")?
     let base = std.sys.Env.var("ANTHROPIC_API_URL") ?? std.sys.Env.var("ANTHROPIC_BASE_URL") ?? ""
     AnthropicConfig {
         endpoint: Endpoint { base_url: if base.is_empty() { ANTHROPIC_URL.clone() } else { base.clone() }, api_key: key.clone() },
@@ -479,19 +482,35 @@ fn anthropic_payload(config: AnthropicConfig, request: deepagents.langchain.Chat
     if config.temperature is .Some(t) { o.push("temperature", std.json.Value.from_f64(t)) }
     let system = formatted.system.clone()
     if !system.is_null() && !(system is .List(_) && system.len() == 0) { o.push("system", system) }
-    if request.tools.len() > 0 {
+    if config.stop.len() > 0 { o.push("stop_sequences", deepagents.py.texts(config.stop.clone())) }
+    let strict = deepagents.py.field(request.settings, "strict").as_bool()
+    // `bind_tools` sends its list even when a provider strategy leaves it empty.
+    if request.tools.len() > 0 || str_of(request.response_format, "kind") == "provider" {
         let tools: Vec<std.json.Value> = []
-        for t in request.tools { tools.push(anthropic_tool(t)) }
+        for t in request.tools {
+            let made = anthropic_tool(t)
+            if strict is .Some(s) && !has(made, "type") {
+                let schema = deepagents.py.field(made, "input_schema")
+                made = update(made, obj([("input_schema", if s { strict_parameters(schema) } else { schema }), ("strict", .Bool(s))]))
+            }
+            tools.push(move made)
+        }
         o.push("tools", deepagents.py.list(move tools))
         let choice = anthropic_tool_choice(request.tool_choice)?
         if !choice.is_null() { o.push("tool_choice", choice) }
     }
     if request.stream { o.push("stream", .Bool(true)) }
     let payload = o.finish()
-    if !deepagents.py.field(request.settings, "response_format").is_null() {
-        fail deepagents.py.Raise.not_ported("ChatAnthropic's provider-side structured output")
+    if request.settings is .Object { .. } { payload = update(payload, bound_settings(request.settings)) }
+    let format = deepagents.py.field(payload, "response_format")
+    if has(payload, "response_format") {
+        let inner = deepagents.py.field(format, "json_schema")
+        let schema = if str_of(format, "type") == "json_schema" && has(inner, "schema") { deepagents.py.field(inner, "schema") } else { format }
+        let output = deepagents.py.field(payload, "output_config")
+        if output.is_null() { output = obj([]) }
+        output = update(output, obj([("format", obj([("type", .Str("json_schema")), ("schema", transform_schema(schema)?)]))]))
+        payload = update(deepagents.middleware.without_field(payload, "response_format"), obj([("output_config", move output)]))
     }
-    if request.settings is .Object { .. } { payload = update(payload, request.settings) }
     check_model_settings(config.model, payload)?
     if always_thinks(model) {
         for key in ["temperature", "top_k", "top_p"] { payload = deepagents.middleware.without_field(payload, key.clone()) }
@@ -503,6 +522,14 @@ fn anthropic_payload(config: AnthropicConfig, request: deepagents.langchain.Chat
         payload = update(payload, obj([("betas", deepagents.py.list(move names))]))
     }
     without_nulls(payload)
+}
+
+/// The settings under the names the API has: `stop` is `stop_sequences`, and `strict` belongs to the tools.
+fn bound_settings(settings: std.json.Value) -> std.json.Value {
+    let stop = deepagents.py.field(settings, "stop")
+    let out = deepagents.middleware.without_field(deepagents.middleware.without_field(settings, "stop"), "strict")
+    if deepagents.py.truthy(stop) && !has(out, "stop_sequences") { out = update(out, obj([("stop_sequences", move stop)])) }
+    out
 }
 
 /// `_assert_valid_model_configuration`: settings some models refuse. It names the model the client was built with.

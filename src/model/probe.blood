@@ -9,6 +9,12 @@ namespace deepagents.model
 
 fn number(v: std.json.Value, key: str, fallback: u64) -> u64 { deepagents.py.i64_or(v, key, fallback.to_i64()).to_u64() }
 
+fn stops(c: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in list_items(deepagents.py.field(c, "stop")) { if s.as_str() is .Some(text) { out.push(text) } }
+    out
+}
+
 fn endpoint_of(c: std.json.Value) -> Endpoint {
     Endpoint {
         base_url: str_of(c, "base_url"), api_key: str_of(c, "api_key"),
@@ -54,10 +60,11 @@ fn run_case(c: std.json.Value) -> std.json.Value
         endpoint_of(c)
     }
     if provider == "openai" {
-        let config = OpenAIConfig { endpoint: move endpoint, model: model.clone(), temperature, max_tokens, stream_usage }
+        let use_responses_api = deepagents.py.field(c, "use_responses_api").as_bool()
+        let config = OpenAIConfig { endpoint: move endpoint, model: model.clone(), temperature, max_tokens, stream_usage, use_responses_api, stop: stops(c) }
         return provide { deepagents.langchain.ChatModel.OpenAI(config.clone()), deepagents.langchain.ChatModel.Retry(retry) } { answer(c)? }
     }
-    let config = AnthropicConfig { endpoint: move endpoint, model: model.clone(), temperature, max_tokens }
+    let config = AnthropicConfig { endpoint: move endpoint, model: model.clone(), temperature, max_tokens, stop: stops(c) }
     provide { deepagents.langchain.ChatModel.Anthropic(config.clone()), deepagents.langchain.ChatModel.Retry(retry) } { answer(c)? }
 }
 
