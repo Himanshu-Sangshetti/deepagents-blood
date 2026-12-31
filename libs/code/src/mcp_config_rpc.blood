@@ -3,6 +3,18 @@ namespace deepagents_code
 
 pub fn mcp_config_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     match name {
+        "preview_env_interpolation" => deepagents.py.text(preview_env_interpolation(p.text("value"), env_param(p))),
+        "resolve_mcp_server_env" => resolve_mcp_server_env(p.text("server_name"), p.raw("server_config"), env_param(p))?,
         _ => fail deepagents.py.Raise.not_ported("deepagents_code.mcp_config:$name"),
     }
+}
+
+/// The environment the caller reads references from.
+fn env_param(p: deepagents.py.Params) -> Map<str, str> {
+    let env: Map<str, str> = Map.new()
+    let given = p.raw("env")
+    if given is .Object { keys, values } {
+        for i in 0..keys.len() { env.insert(keys[i].clone(), values[i].as_str() ?? "") }
+    }
+    env
 }

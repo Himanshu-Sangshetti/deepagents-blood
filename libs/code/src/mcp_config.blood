@@ -1,0 +1,261 @@
+/// Validation and `${VAR}` / `${VAR:-default}` expansion for MCP server config, as `deepagents_code.mcp_config`.
+namespace deepagents_code
+
+/// A supported reference found in a string: bytes `start..end`, the name and the `:-` default.
+struct EnvRef { start: u64, end: u64, name: str, default: Option<str> }
+
+fn name_byte(b: u8, first: bool) -> bool {
+    b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (!first && b >= '0' && b <= '9')
+}
+
+/// The reference that starts at byte `at`, if one does: `\$\{NAME(?::-[^{}]*)?\}`.
+fn ref_at(s: str, at: u64) -> Option<EnvRef> {
+    if at + 2 >= s.len() || s.byte(at) != '$' || s.byte(at + 1) != '{' || !name_byte(s.byte(at + 2), true) { return .None }
+    let i = at + 3
+    while i < s.len() && name_byte(s.byte(i), false) { i += 1 }
+    let name = deepagents.py.cut(s, at + 2, i)
+    if i < s.len() && s.byte(i) == '}' { return .Some(EnvRef { start: at, end: i + 1, name, default: .None }) }
+    if i + 1 >= s.len() || s.byte(i) != ':' || s.byte(i + 1) != '-' { return .None }
+    let from = i + 2
+    let j = from
+    while j < s.len() && s.byte(j) != '{' && s.byte(j) != '}' { j += 1 }
+    if j >= s.len() || s.byte(j) != '}' { return .None }
+    .Some(EnvRef { start: at, end: j + 1, name, default: .Some(deepagents.py.cut(s, from, j)) })
+}
+
+fn env_refs(s: str) -> Vec<EnvRef> {
+    let refs: Vec<EnvRef> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if ref_at(s, i) is .Some(found) {
+            i = found.end
+            refs.push(found)
+        } else {
+            i += 1
+        }
+    }
+    refs
+}
+
+fn substitute(s: str, refs: Vec<EnvRef>, values: Vec<str>) -> str {
+    let out = ""
+    let done: u64 = 0
+    for i in 0..refs.len() {
+        out.push(deepagents.py.cut(s, done, refs[i].start))
+        out.push(values[i])
+        done = refs[i].end
+    }
+    out.push(deepagents.py.cut(s, done, s.len()))
+    out
+}
+
+fn interpolate_env(value: str, field: str, env: Map<str, str>) -> str fails { deepagents.py.Raise } {
+    let refs = env_refs(value)
+    for i in 0..value.len() {
+        if value.byte(i) != '$' || i + 1 >= value.len() || value.byte(i + 1) != '{' { continue }
+        let inside = false
+        for r in refs { if r.start <= i && i < r.end { inside = true } }
+        if !inside {
+            fail deepagents.py.Raise.of(
+                "RuntimeError",
+                "$field contains a malformed '$${...}' reference. Use '$${VAR}' or '$${VAR:-default}'.",
+            )
+        }
+    }
+    let values: Vec<str> = []
+    for r in refs {
+        let resolved = env.lookup(r.name)
+        if resolved is .Some(set) && set != "" {
+            values.push(set.clone())
+        } else if r.default is .Some(fallback) {
+            values.push(fallback.clone())
+        } else if resolved is .Some(set) {
+            values.push(set.clone())
+        } else {
+            fail deepagents.py.Raise.of(
+                "RuntimeError",
+                "$field references unset env var ${r.name}. Set ${r.name} in the environment or provide a default.",
+            )
+        }
+    }
+    substitute(value, refs, values)
+}
+
+const DISPLAY_SECRET_NAME_MARKERS: [str; 8] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH", "COOKIE"]
+
+fn looks_secret(name: str) -> bool {
+    let upper = name.upper()
+    for marker in DISPLAY_SECRET_NAME_MARKERS { if upper.contains(marker) { return true } }
+    false
+}
+
+/// Expand references for an approval prompt. Never fails, and a secret-looking name shows as `<NAME>`.
+pub fn preview_env_interpolation(value: str, env: Map<str, str>) -> str {
+    let refs = env_refs(value)
+    let values: Vec<str> = []
+    for r in refs {
+        let resolved = env.lookup(r.name)
+        if looks_secret(r.name) {
+            values.push("<${r.name}>")
+        } else if resolved is .Some(set) && set != "" {
+            values.push(set.clone())
+        } else if r.default is .Some(fallback) {
+            values.push(fallback.clone())
+        } else if resolved is .Some(set) {
+            values.push(set.clone())
+        } else {
+            values.push("<unset ${r.name}>")
+        }
+    }
+    substitute(value, refs, values)
+}
+
+fn resolve_string(value: std.json.Value, field: str, env: Map<str, str>) -> std.json.Value fails { deepagents.py.Raise } {
+    let .Some(text) = value.as_str() else {
+        fail deepagents.py.Raise.type_error("$field must be a string, got ${deepagents.py.type_name(value)}")
+    }
+    deepagents.py.text(interpolate_env(text, field, env)?)
+}
+
+fn resolve_mapping_values(value: std.json.Value, field: str, env: Map<str, str>) -> std.json.Value fails { deepagents.py.Raise } {
+    let .Object { keys, values } = value else {
+        fail deepagents.py.Raise.type_error("$field must be a dictionary, got ${deepagents.py.type_name(value)}")
+    }
+    let out = std.json.object()
+    for i in 0..keys.len() {
+        out.push(keys[i], resolve_string(values[i], "$field.${keys[i]}", env)?)
+    }
+    out.finish()
+}
+
+fn resolve_args(value: std.json.Value, field: str, env: Map<str, str>) -> std.json.Value fails { deepagents.py.Raise } {
+    let .List(items) = value else {
+        fail deepagents.py.Raise.type_error("$field must be a list, got ${deepagents.py.type_name(value)}")
+    }
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.len() { out.push(resolve_string(items[i], "$field[$i]", env)?) }
+    deepagents.py.list(move out)
+}
+
+/// `config` with its `command`, `url`, `args`, `env`, `headers` and `oauth` references expanded, checked in upstream's order.
+pub fn resolve_mcp_server_env(server_name: str, config: std.json.Value, env: Map<str, str>) -> std.json.Value fails { deepagents.py.Raise } {
+    let .Object { keys, values } = config else {
+        fail deepagents.py.Raise.type_error("mcpServers.$server_name must be a dictionary, got ${deepagents.py.type_name(config)}")
+    }
+    let prefix = "mcpServers.$server_name"
+    let resolved: Map<str, std.json.Value> = Map.new()
+    for name in ["command", "url"] {
+        if config.get_view(name) is .Some(v) {
+            resolved.insert(name.clone(), resolve_string(v.to_owned(), "$prefix.$name", env)?)
+        }
+    }
+    if config.get_view("args") is .Some(v) {
+        resolved.insert("args", resolve_args(v.to_owned(), "$prefix.args", env)?)
+    }
+    for name in ["env", "headers", "oauth"] {
+        if config.get_view(name) is .Some(v) {
+            resolved.insert(name.clone(), resolve_mapping_values(v.to_owned(), "$prefix.$name", env)?)
+        }
+    }
+    let out = std.json.object()
+    for i in 0..keys.len() {
+        out.push(keys[i], resolved.lookup(keys[i]) ?? values[i].clone())
+    }
+    let result = out.finish()
+    validate_oauth_client_config(server_name, result)?
+    result
+}
+
+fn validate_oauth_client_config(server_name: str, config: std.json.Value) fails { deepagents.py.Raise } {
+    if config.get_view("oauth") is .None { return }
+    let prefix = "mcpServers.$server_name.oauth"
+    let oauth = deepagents.py.field(config, "oauth")
+    let .Object { keys, values } = oauth else {
+        fail deepagents.py.Raise.type_error("$prefix must be a dictionary")
+    }
+    if oauth.get_view("client_id") is .None { fail deepagents.py.Raise.value_error("$prefix requires client_id") }
+    for i in 0..keys.len() {
+        if keys[i] != "client_id" && keys[i] != "client_secret" && keys[i] != "callback_url" {
+            fail deepagents.py.Raise.value_error("$prefix supports only client_id, client_secret, and callback_url")
+        }
+    }
+    for i in 0..keys.len() {
+        let text = values[i].as_str() ?? ""
+        if deepagents.py.is_blank(text) || has_control(text) {
+            fail deepagents.py.Raise.value_error("$prefix.${keys[i]} must be a non-empty string without control characters")
+        }
+        if keys[i] == "callback_url" { validate_callback_url(text, prefix)? }
+    }
+    if deepagents.py.str_or(config, "auth", "") != "oauth" {
+        fail deepagents.py.Raise.value_error("$prefix requires auth: oauth")
+    }
+    let url = deepagents.py.opt_str(config, "url")
+    let host: Option<str> = if url is .Some(u) { config_hostname(u)? } else { .None }
+    if host is .Some(h) && h == "api.githubcopilot.com" {
+        fail deepagents.py.Raise.value_error("$prefix is not supported for GitHub, which signs in with its own app")
+    }
+    if oauth.get_view("callback_url") is .Some(_) && url is .Some(u) && is_slack_mcp_url(u)? {
+        fail deepagents.py.Raise.value_error("$prefix.callback_url is not supported for Slack")
+    }
+}
+
+fn has_control(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < 32 || s.byte(i) == 127 { return true } }
+    false
+}
+
+/// `http://(?:localhost|127\.0\.0\.1):([1-9][0-9]{0,4})/callback` with a port from 1024 to 65535.
+fn loopback_callback(url: str) -> bool {
+    let rest = if url.starts_with("http://localhost:") {
+        deepagents.py.cut(url, 17, url.len())
+    } else if url.starts_with("http://127.0.0.1:") {
+        deepagents.py.cut(url, 17, url.len())
+    } else {
+        return false
+    }
+    let i: u64 = 0
+    let port: u64 = 0
+    while i < rest.len() && i < 5 && rest.byte(i) >= '0' && rest.byte(i) <= '9' {
+        port = port * 10 + (rest.byte(i) - '0').to_u64()
+        i += 1
+    }
+    i > 0 && rest.byte(0) != '0' && deepagents.py.cut(rest, i, rest.len()) == "/callback" && port >= 1024 && port <= 65535
+}
+
+fn validate_callback_url(url: str, prefix: str) fails { deepagents.py.Raise } {
+    if !loopback_callback(url) {
+        fail deepagents.py.Raise.value_error(
+            "$prefix.callback_url must be http://localhost:<port>/callback or http://127.0.0.1:<port>/callback with a port from 1024 to 65535",
+        )
+    }
+}
+
+/// `urlparse(url).hostname`, raising its `ValueError`.
+fn config_hostname(url: str) -> Option<str> fails { deepagents.py.Raise } {
+    try { url_hostname(url)? } catch { std.Malformed { .. } => fail deepagents.py.Raise.value_error("Invalid IPv6 URL") }
+}
+
+/// Whether `url` points at a Slack-hosted MCP endpoint.
+pub fn is_slack_mcp_url(url: str) -> bool fails { deepagents.py.Raise } {
+    let host = config_hostname(url)? ?? ""
+    host == "slack.com" || host.ends_with(".slack.com")
+}
+
+test "references expand and a typo is refused" {
+    let env: Map<str, str> = Map.new()
+    env.insert("HOST", "h")
+    env.insert("EMPTY", "")
+    let got: Result<str, deepagents.py.Raise> = try interpolate_env("$${HOST}/$${EMPTY:-x}/$${EMPTY}$${NO:-$$}", "f", env)
+    assert got is .Ok(text) && text == "h/x/$$"
+    for bad in ["$${HOST-x}", "$${HOST", "$${NO:-{}"] {
+        let refused: Result<str, deepagents.py.Raise> = try interpolate_env(bad, "f", env)
+        assert refused is .Err(e) && e.message.contains("malformed")
+    }
+}
+
+test "a hostname is read as urlparse reads it" {
+    for (url, host) in [("HTTPS://u:p@Mcp.Slack.com:443/x", "mcp.slack.com"), ("http://[::1]:8/", "::1"), ("mcp.slack.com/x", "")] {
+        let got: Result<Option<str>, deepagents.py.Raise> = try config_hostname(url)
+        assert got is .Ok(found) && (found ?? "") == host
+    }
+}

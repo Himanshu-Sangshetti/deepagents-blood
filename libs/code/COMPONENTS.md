@@ -14,6 +14,7 @@ Upstream's `libs/code` (`deepagents_code`) and where it stands in Blood. Tests:
 | `unicode_security` | `src/unicode_security.blood`, `src/unicode_url.blood` | ported | tables from `scripts/gen_unicode_tables.py`; lowercasing, IDNA and `urlsplit` as Python 3.14 |
 | `command_registry.py` | `src/command_registry.blood` | ported | six upstream tests read only tables loaded at import, so the scoreboard has them as vacuous |
 | `skills/trust.py` | `src/skills/trust.blood` | partial | the default store path reads `DEEPAGENTS_HOME` itself until `_paths` is ported |
+| `mcp_config` | `src/mcp_config.blood` | partial | `preview_env_interpolation`'s tests wait on `config.use_environment`; `url_hostname` can move to the URL code of `unicode_security` |
 
 ## Tests out of reach
 
