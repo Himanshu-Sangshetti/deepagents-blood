@@ -79,7 +79,8 @@ fn parsed_definition(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
     out.finish()
 }
 
-fn function_definition(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
+/// The `function` part of the tool in OpenAI's form.
+pub fn function_definition(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
     let parsed = parsed_definition(tool)
     if parsed.get_view("function") is .Some(function) && function is .Object { .. } { return function.to_owned() }
     if parsed.get_view("parameters").is_some() || parsed.get_view("input_schema").is_some() {
