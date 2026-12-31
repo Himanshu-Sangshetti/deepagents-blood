@@ -1,0 +1,134 @@
+/// What the client says about the active model, and the small decisions over those facts that middleware needs.
+namespace deepagents.middleware
+
+pub fn is_anthropic(facts: std.json.Value) -> bool {
+    deepagents.py.bool_or(facts, "is_anthropic", false)
+}
+
+pub fn is_bedrock(facts: std.json.Value) -> bool {
+    deepagents.py.bool_or(facts, "is_bedrock", false)
+}
+
+pub fn is_fireworks(facts: std.json.Value) -> bool {
+    deepagents.py.bool_or(facts, "is_fireworks", false)
+}
+
+pub fn is_openai(facts: std.json.Value) -> bool {
+    deepagents.py.bool_or(facts, "is_openai", false)
+}
+
+pub fn is_chat_openai(facts: std.json.Value) -> bool {
+    deepagents.py.bool_or(facts, "is_chat_openai", false)
+}
+
+pub fn profile_of(facts: std.json.Value) -> std.json.Value {
+    let p = deepagents.py.field(facts, "profile")
+    if p is .Object { .. } { p } else { std.json.object().finish() }
+}
+
+/// `profile.get(field) is False`, which only an explicit false rejects.
+pub fn rejects(profile: std.json.Value, field: str) -> bool {
+    match profile.get_view(field) {
+        .Some(v) => v.as_bool() == .Some(false),
+        .None => false,
+    }
+}
+
+/// A fact as text, or `.None` when the model did not give one.
+pub fn fact_text(facts: std.json.Value, key: str) -> Option<str> {
+    deepagents.py.opt_str(facts, key)
+}
+
+/// The lowercased text of a bedrock model name, built from the fields upstream tries in order.
+pub fn bedrock_model_id(facts: std.json.Value) -> str {
+    for key in ["base_model_id", "model_id", "model"] {
+        if deepagents.py.opt_str(facts, key) is .Some(text) && !text.is_empty() {
+            return deepagents.py.casefold(text)
+        }
+    }
+    ""
+}
+
+/// `urlparse(url)`'s scheme and hostname, or `.None` when the URL has no authority.
+pub fn url_host(url: str) -> Option<(str, str)> {
+    let scheme_end: Option<u64> = try url.find("://")
+    let .Some(at) = scheme_end else { return .None }
+    let scheme = std.text.ascii_lower_str(deepagents.py.cut(url, 0, at))
+    let rest = deepagents.py.cut(url, at + 3, url.len())
+    let slash: Option<u64> = try rest.find("/")
+    let authority = match slash {
+        .Some(pos) => deepagents.py.cut(rest, 0, pos),
+        .None => rest,
+    }
+    let at_sign: Option<u64> = try authority.rfind("@")
+    let host_port = match at_sign {
+        .Some(pos) => deepagents.py.cut(authority, pos + 1, authority.len()),
+        .None => authority,
+    }
+    let colon: Option<u64> = try host_port.find(":")
+    let host = match colon {
+        .Some(pos) => deepagents.py.cut(host_port, 0, pos),
+        .None => host_port,
+    }
+    .Some((scheme, std.text.ascii_lower_str(host)))
+}
+
+pub fn https_host(url: str) -> Option<str> {
+    match url_host(url) {
+        .Some((scheme, host)) => if scheme == "https" { .Some(host) } else { .None },
+        .None => .None,
+    }
+}
+
+pub fn root_urls(facts: std.json.Value) -> Vec<str> {
+    deepagents.py.str_list(facts, "root_urls")
+}
+
+
+/// `{**v, key: value}`: a key keeps its place if it was already there.
+pub fn with_field(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    let found = false
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                out.push(key, value)
+                found = true
+            } else {
+                out.push(keys[i], values[i])
+            }
+        }
+    }
+    if !found { out.push(key, value) }
+    out.finish()
+}
+
+pub fn has_key(v: std.json.Value, key: str) -> bool {
+    if v is .Object { .. } { v.get_view(key).is_some() } else { false }
+}
+
+pub fn provider_model_name(request: deepagents.langchain.ChatRequest, facts: std.json.Value) -> std.json.Value {
+    let settings = request.settings
+    if has_key(settings, "model") { return deepagents.py.field(settings, "model") }
+    if deepagents.py.bool_or(facts, "model_kwargs_has_model", false) {
+        return match facts.get_view("model_kwargs_model") {
+            .Some(v) => v.to_owned(),
+            .None => .Null,
+        }
+    }
+    match facts.get_view("model_name") {
+        .Some(v) => v.to_owned(),
+        .None => .Null,
+    }
+}
+
+/// `{k: v for k, v in value.items() if k != key}`, keeping the other keys' order.
+pub fn without_field(v: std.json.Value, key: str) -> std.json.Value {
+    let out = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != key { out.push(keys[i], values[i]) }
+        }
+    }
+    out.finish()
+}

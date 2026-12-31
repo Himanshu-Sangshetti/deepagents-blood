@@ -30,6 +30,8 @@ pub struct ToolSpec {
     /// May run at the same time as other calls of the same turn.
     pub concurrent: bool = true
     pub params: Vec<HiddenParam> = []
+    /// Provider tool extras, such as `defer_loading` or `cache_control`.
+    pub extras: std.json.Value = .Null
     /// For whoever made the tool. The runtime only carries it.
     pub tag: std.json.Value = .Null
 }
@@ -49,6 +51,8 @@ pub struct ChatRequest {
     pub lane: str = ""
     /// The state a wrapper replaced the run's with, for the wrappers inside it.
     pub state: Option<std.json.Value> = .None
+    /// What the client says about the model object: provider flags, profile and endpoint facts.
+    pub model_facts: std.json.Value = .Null
 }
 
 /// `langgraph.types.Command`.
@@ -160,6 +164,7 @@ pub struct MiddlewareSpec {
     pub async_only: Vec<(Hook, str)> = []
     pub tools: Vec<ToolSpec> = []
     pub channels: Vec<Channel> = []
+    pub config: std.json.Value = .Null
     pub tag: std.json.Value = .Null
 }
 

@@ -1,0 +1,167 @@
+/// `deepagents/middleware/unsupported_content.py`: replace input blocks the active model cannot accept with a notice,
+/// leaving the thread's own content alone.
+namespace deepagents.middleware
+
+pub const UNSUPPORTED_CONTENT: str = "UnsupportedContentMiddleware"
+
+pub fn unsupported_content() -> deepagents.langchain.MiddlewareSpec {
+    deepagents.langchain.MiddlewareSpec { name: UNSUPPORTED_CONTENT, hooks: [.WrapModelCall] }
+}
+
+pub const PDF_MIME_TYPE: str = "application/pdf"
+
+fn known_block_type(kind: str) -> bool {
+    match kind {
+        "non_standard" | "audio" | "video" | "tool_call_chunk" | "server_tool_call_chunk" | "tool_call"
+        | "server_tool_result" | "file" | "refusal" | "text-plain" | "server_tool_call" | "text" | "image"
+        | "invalid_tool_call" | "reasoning" => true,
+        _ => false,
+    }
+}
+
+/// The standard content blocks a message's content stands for. Standard v1 blocks pass through unchanged; anything
+/// else is a non-standard block, which no profile field rejects.
+pub fn content_blocks(content: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    match content {
+        .Str(text) => if !text.is_empty() {
+            let owned = text.clone()
+            let block = std.json.object()
+            block.push("type", .Str("text"))
+            block.push("text", .Str(owned))
+            out.push(block.finish())
+        },
+        .List(items) => for i in 0..items.len() {
+            let item = items[i]
+            if item is .Str(text) {
+                let owned = text.clone()
+                let block = std.json.object()
+                block.push("type", .Str("text"))
+                block.push("text", .Str(owned))
+                out.push(block.finish())
+            } else if item is .Object { .. } {
+                let kind = deepagents.py.str_or(item, "type", "")
+                let wrapped = std.json.object()
+                wrapped.push("type", .Str("non_standard"))
+                wrapped.push("value", item)
+                if !known_block_type(kind) || item.get_view("source_type").is_some() {
+                    out.push(wrapped.finish())
+                } else {
+                    out.push(item.clone())
+                }
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+fn mime_text(block: std.json.Value) -> str {
+    match block.get_view("mime_type") {
+        .Some(v) => deepagents.py.display(v),
+        .None => "unknown",
+    }
+}
+
+fn is_inline_document(block: std.json.Value) -> bool {
+    deepagents.py.str_or(block, "type", "") == "file" && block.get_view("base64").is_some()
+        && mime_text(block) != PDF_MIME_TYPE
+}
+
+fn openai_responses_accepts(block: std.json.Value, facts: std.json.Value) -> bool {
+    if !deepagents.py.bool_or(facts, "openai_file_model", false) { return false }
+    if !deepagents.py.bool_or(facts, "use_responses_bool", false) { return false }
+    let .Some(mime) = deepagents.py.opt_str(block, "mime_type") else { return false }
+    OPENAI_FILE_MIME_TYPES.contains(mime)
+}
+
+fn profile_accepts(block: std.json.Value, profile: std.json.Value, in_tool_message: bool) -> bool {
+    let kind = deepagents.py.str_or(block, "type", "")
+    let field = match kind {
+        "image" => "image_inputs",
+        "audio" => "audio_inputs",
+        "video" => "video_inputs",
+        "file" => "pdf_inputs",
+        _ => return true,
+    }
+    if kind == "file" {
+        if block.get_view("base64").is_none() || mime_text(block) != PDF_MIME_TYPE { return true }
+    }
+    if in_tool_message {
+        let tool_field = match kind {
+            "image" => "image_tool_message",
+            "file" => "pdf_tool_message",
+            _ => "",
+        }
+        if tool_field != "" && rejects(profile, tool_field) { return false }
+    }
+    !rejects(profile, field)
+}
+
+pub fn block_supported(block: std.json.Value, facts: std.json.Value, in_tool_message: bool) -> bool {
+    if is_inline_document(block) { return openai_responses_accepts(block, facts) }
+    profile_accepts(block, profile_of(facts), in_tool_message)
+}
+
+fn read_file_path(message: deepagents.langchain.Message) -> str {
+    let kwargs = deepagents.py.field(message.rest, "additional_kwargs")
+    if kwargs.get_view("read_file_path") is .Some(path) { return deepagents.py.display(path) }
+    "the requested file"
+}
+
+fn placeholder(block: std.json.Value, message: deepagents.langchain.Message) -> std.json.Value {
+    let kind = deepagents.py.str_or(block, "type", "")
+    let mime = mime_text(block)
+    let path = read_file_path(message)
+    let out = std.json.object()
+    out.push("type", .Str("text"))
+    out.push("text", .Str("[read_file: $path was not attached because this model does not support $kind content ($mime).]"))
+    out.finish()
+}
+
+pub fn filter_message(message: deepagents.langchain.Message, facts: std.json.Value) -> Option<deepagents.langchain.Message> {
+    let in_tool = message.kind == .Tool
+    let blocks = content_blocks(message.content)
+    let changed = false
+    let out: Vec<std.json.Value> = []
+    for block in blocks.clone() {
+        if block_supported(block, facts, in_tool) {
+            out.push(block.clone())
+        } else {
+            changed = true
+            out.push(placeholder(block, message))
+        }
+    }
+    if !changed { return .None }
+    let m = message.clone()
+    m.content = deepagents.py.list(move out)
+    .Some(m)
+}
+
+/// The messages as the active model accepts them, and whether any changed.
+pub fn filter_messages(messages: Vec<deepagents.langchain.Message>, facts: std.json.Value)
+    -> (bool, Vec<deepagents.langchain.Message>) {
+    let changed = false
+    let out: Vec<deepagents.langchain.Message> = []
+    for message in messages {
+        if message.kind == .Human || message.kind == .Tool {
+            match filter_message(message, facts) {
+                .Some(filtered) => { changed = true; out.push(filtered) },
+                .None => out.push(message.clone()),
+            }
+        } else {
+            out.push(message.clone())
+        }
+    }
+    (changed, move out)
+}
+
+pub fn unsupported_content_hook(request: deepagents.langchain.ChatRequest,
+    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+    let (changed, messages) = filter_messages(request.messages, request.model_facts)
+    if !changed { return next(request)? }
+    let r = request.clone()
+    r.messages = messages
+    next(r)?
+}

@@ -5,6 +5,231 @@ fn state_messages(p: deepagents.py.Params) -> Vec<deepagents.langchain.Message> 
     deepagents.langchain.coerce_messages(deepagents.py.field(p.raw("state"), "messages"))?
 }
 
+fn request_of(p: deepagents.py.Params) -> deepagents.langchain.ChatRequest fails { deepagents.py.Raise } {
+    deepagents.langchain.ChatRequest.from_value(p.raw("request"))?
+}
+
+fn tool_exclusion_filter(p: deepagents.py.Params) -> std.json.Value {
+    let excluded = p.texts("excluded")
+    let kept: Vec<std.json.Value> = []
+    let items = p.items("tools")
+    for i in 0..items.len() {
+        let keep = match items[i].as_str() {
+            .Some(name) => !excluded.contains(name),
+            .None => true,
+        }
+        if keep { kept.push(deepagents.py.uint(i)) }
+    }
+    let out = std.json.object()
+    out.push("active", .Bool(excluded.len() > 0))
+    out.push("kept", deepagents.py.list(move kept))
+    out.finish()
+}
+
+fn tool_exclusion_rejection(p: deepagents.py.Params) -> std.json.Value {
+    let id = p.opt_text("id")
+    match deepagents.middleware.rejection(p.texts("excluded"), p.text("name"), id) {
+        .Some(message) => message.to_value(),
+        .None => .Null,
+    }
+}
+
+fn unsupported_filter(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let facts = p.raw("model_facts")
+    let raw = p.items("messages")
+    let updates: Vec<std.json.Value> = []
+    for i in 0..raw.len() {
+        let message = deepagents.langchain.Message.coerce(raw[i].clone())?
+        if message.kind == .Human || message.kind == .Tool {
+            if deepagents.middleware.filter_message(message, facts) is .Some(filtered) {
+                let item = std.json.object()
+                item.push("index", deepagents.py.uint(i))
+                item.push("message", filtered.to_value())
+                updates.push(item.finish())
+            }
+        }
+    }
+    let out = std.json.object()
+    out.push("changed", .Bool(updates.len() > 0))
+    out.push("messages", deepagents.py.list(move updates))
+    out.finish()
+}
+
+fn prompt_caching_apply(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let req = request_of(p)?
+    let name = p.text("name")
+    let applied: Option<deepagents.langchain.ChatRequest> = if name == deepagents.middleware.ANTHROPIC_PROMPT_CACHING {
+        deepagents.middleware.apply_anthropic(req, .Null)
+    } else if name == deepagents.middleware.BEDROCK_PROMPT_CACHING {
+        deepagents.middleware.apply_bedrock(req, .Null)
+    } else if name == deepagents.middleware.FIREWORKS_PROMPT_CACHING {
+        deepagents.middleware.apply_fireworks(req, .Null)
+    } else if name == deepagents.middleware.OPENAI_PROMPT_CACHING {
+        deepagents.middleware.apply_openai(req, .Null)?
+    } else {
+        .None
+    }
+    let out = std.json.object()
+    match applied {
+        .Some(updated) => {
+            out.push("changed", .Bool(true))
+            out.push("request", updated.to_value())
+        },
+        .None => out.push("changed", .Bool(false)),
+    }
+    out.finish()
+}
+
+fn provider_fact(p: deepagents.py.Params) -> std.json.Value {
+    let facts = p.raw("facts")
+    let provider = p.text("provider")
+    let found = match provider {
+        "anthropic" => deepagents.middleware.is_anthropic(facts),
+        "bedrock" => deepagents.middleware.is_bedrock(facts),
+        "fireworks" => deepagents.middleware.is_fireworks(facts),
+        "openai" => deepagents.middleware.is_openai(facts),
+        _ => false,
+    }
+    .Bool(found)
+}
+
+
+fn disclosure_tools_of(p: deepagents.py.Params, key: str) -> Vec<deepagents.langchain.ToolSpec> {
+    let out: Vec<deepagents.langchain.ToolSpec> = []
+    for item in p.items(key) { out.push(deepagents.langchain.ToolSpec.from_value(item)) }
+    out
+}
+
+fn disclosure_of(p: deepagents.py.Params) -> deepagents.middleware.Disclosure {
+    let anchors: Vec<(str, u64)> = []
+    for item in p.items("anchors") {
+        anchors.push((deepagents.py.str_or(item, "name", ""), deepagents.py.i64_or(item, "anchor", 0).to_u64()))
+    }
+    deepagents.middleware.Disclosure {
+        deferred: disclosure_tools_of(p, "deferred"),
+        added: disclosure_tools_of(p, "added"),
+        anchors: move anchors,
+    }
+}
+
+fn disclosure_value(disclosure: deepagents.middleware.Disclosure) -> std.json.Value {
+    let deferred: Vec<std.json.Value> = []
+    for tool in disclosure.deferred { deferred.push(tool.to_value()) }
+    let added: Vec<std.json.Value> = []
+    for tool in disclosure.added { added.push(tool.to_value()) }
+    let anchors: Vec<std.json.Value> = []
+    for pair in disclosure.anchors {
+        let o = std.json.object()
+        o.push("name", deepagents.py.text(pair.0))
+        o.push("anchor", deepagents.py.uint(pair.1))
+        anchors.push(o.finish())
+    }
+    let out = std.json.object()
+    out.push("deferred", deepagents.py.list(move deferred))
+    out.push("added", deepagents.py.list(move added))
+    out.push("anchors", deepagents.py.list(move anchors))
+    out.finish()
+}
+
+fn tool_disclosure_disclose(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let request = request_of(p)?
+    let disclosure = disclosure_of(p)
+    let (updated, kept) = deepagents.middleware.disclose(request, disclosure)
+    let out = std.json.object()
+    out.push("request", updated.to_value())
+    out.push("disclosure", disclosure_value(kept))
+    out.finish()
+}
+
+fn tool_disclosure_insertion_point(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let messages = deepagents.langchain.coerce_messages(p.raw("messages"))?
+    let anchor = p.int("anchor", 0).to_u64()
+    deepagents.py.uint(deepagents.middleware.insertion_point(messages, anchor))
+}
+
+fn tool_disclosure_plan(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let messages = deepagents.langchain.coerce_messages(p.raw("messages"))?
+    let points: Vec<u64> = []
+    let groups: Vec<Vec<str>> = []
+    for item in p.items("tools") {
+        let name = deepagents.py.str_or(item, "name", "")
+        let anchor = deepagents.py.i64_or(item, "anchor", 0).to_u64()
+        let index = deepagents.middleware.insertion_point(messages, anchor)
+        let found = false
+        for i in 0..points.len() {
+            if points[i] == index {
+                groups[i].push(name.clone())
+                found = true
+                break
+            }
+        }
+        if !found { points.push(index); groups.push([name.clone()]) }
+    }
+    let order: Vec<u64> = []
+    for i in 0..points.len() { order.push(i) }
+    order.sort_by(|a, b| points[b].cmp(points[a]))
+    let out: Vec<std.json.Value> = []
+    for k in order {
+        let names: Vec<str> = []
+        for n in groups[k].clone() { names.push(n.clone()) }
+        names.sort()
+        let o = std.json.object()
+        o.push("index", deepagents.py.uint(points[k]))
+        o.push("names", deepagents.py.texts(names))
+        out.push(o.finish())
+    }
+    deepagents.py.list(move out)
+}
+
+fn tool_disclosure_inline_provider(p: deepagents.py.Params) -> std.json.Value {
+    match deepagents.middleware.inline_provider(p.raw("facts")) {
+        .Some(provider) => deepagents.py.text(provider),
+        .None => .Null,
+    }
+}
+
+fn tool_disclosure_discard(p: deepagents.py.Params) -> std.json.Value {
+    let facts = p.raw("facts")
+    let out: Vec<std.json.Value> = []
+    if deepagents.middleware.is_anthropic(facts) {
+        for tool in p.items("tools") {
+            let schema = deepagents.py.field(tool, "input_schema")
+            let keys = deepagents.middleware.rejected_keys(schema)
+            if keys.len() > 0 {
+                let o = std.json.object()
+                o.push("name", deepagents.py.text(deepagents.py.str_or(tool, "name", "")))
+                o.push("keys", deepagents.py.texts(keys))
+                out.push(o.finish())
+            }
+        }
+    }
+    deepagents.py.list(move out)
+}
+
+fn tool_disclosure_bind(p: deepagents.py.Params) -> std.json.Value {
+    let deferred = p.items("deferred")
+    let undefer: Vec<std.json.Value> = []
+    let request_tools = p.items("request_tools")
+    for i in 0..request_tools.len() {
+        let name = deepagents.py.str_or(request_tools[i], "name", "")
+        let tag = deepagents.py.field(request_tools[i], "tag")
+        let matched = false
+        for d in deferred {
+            if deepagents.py.str_or(d, "name", "") != name { continue }
+            let dtag = deepagents.py.field(d, "tag")
+            if tag.is_null() || dtag.is_null() || tag == dtag { matched = true }
+        }
+        if matched { undefer.push(deepagents.py.uint(i)) }
+    }
+    let names: Vec<str> = []
+    for added in p.items("added") { names.push(deepagents.py.str_or(added, "name", "")) }
+    names.sort()
+    let out = std.json.object()
+    out.push("undefer", deepagents.py.list(move undefer))
+    out.push("added", deepagents.py.texts(names))
+    out.finish()
+}
+
 pub fn middleware_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { Host } fails { deepagents.py.Raise } {
     let subagents: Option<str> = try std.text.strip_prefix(name, "subagents.")
     if subagents is .Some(op) { return subagents_rpc(op, p)? }
@@ -12,6 +237,31 @@ pub fn middleware_rpc(name: str, p: deepagents.py.Params) -> std.json.Value need
         "patch_tool_calls.before_agent" => match deepagents.middleware.patched(state_messages(p)?) {
             .Some(update) => update.to_value(),
             .None => .Null,
+        },
+        "tool_exclusion.filter" => tool_exclusion_filter(p),
+        "tool_exclusion.rejection" => tool_exclusion_rejection(p),
+        "unsupported_content.filter" => unsupported_filter(p)?,
+        "prompt_caching.apply" => prompt_caching_apply(p)?,
+        "utils.provider" => provider_fact(p),
+        "utils.append_to_system" => {
+            let system: Option<deepagents.langchain.Message> = if p.raw("system").is_null() {
+                deepagents.langchain.Message.coerce(.Null)?
+                .None
+            } else {
+                .Some(deepagents.langchain.Message.coerce(p.raw("system"))?)
+            }
+            deepagents.middleware.append_to_system(system, p.text("text")).to_value()
+        },
+        "tool_disclosure.insertion_point" => tool_disclosure_insertion_point(p)?,
+        "tool_disclosure.plan" => tool_disclosure_plan(p)?,
+        "tool_disclosure.inline_provider" => tool_disclosure_inline_provider(p),
+        "tool_disclosure.discard" => tool_disclosure_discard(p),
+        "tool_disclosure.bind" => tool_disclosure_bind(p),
+        "tool_disclosure.disclose" => tool_disclosure_disclose(p)?,
+        "model_refusal.check" => {
+            let messages = deepagents.langchain.coerce_messages(deepagents.py.field(p.raw("response"), "result"))?
+            deepagents.middleware.check_refusal(messages)?
+            .Null
         },
         _ => fail deepagents.py.Raise.not_ported("middleware.$name"),
     }

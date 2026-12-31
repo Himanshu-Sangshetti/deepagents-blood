@@ -8,6 +8,7 @@ namespace deepagents.graph
 /// What the caller passed to `create_deep_agent`, with Python's objects as the client's tags.
 pub struct Options {
     pub model: std.json.Value = .Null
+    pub model_facts: std.json.Value = .Null
     pub tools: Vec<deepagents.langchain.ToolSpec> = []
     pub system_prompt: Option<deepagents.langchain.Message> = .None
     pub middleware: Vec<deepagents.langchain.MiddlewareSpec> = []
@@ -15,6 +16,7 @@ pub struct Options {
     pub channels: Vec<deepagents.langchain.Channel> = []
     pub name: Option<str> = .None
     pub has_store: bool = false
+    pub excluded_tools: Vec<str> = []
 }
 
 /// One place in the stack.
@@ -104,14 +106,14 @@ fn main_stack(task: deepagents.langchain.MiddlewareSpec) -> (Vec<Slot>, Vec<str>
     let names: Vec<str> = []
     for s in core { names.push(s.name()) }
     let stack = move core
-    for name in CACHING { stack.push(missing(name)) }
-    stack.push(missing("UnsupportedContentMiddleware"))
-    stack.push(missing("ModelRefusalMiddleware"))
+    stack.push(built(deepagents.middleware.prompt_caching_anthropic()))
+    stack.push(built(deepagents.middleware.prompt_caching_bedrock()))
+    stack.push(built(deepagents.middleware.prompt_caching_fireworks()))
+    stack.push(built(deepagents.middleware.prompt_caching_openai()))
+    stack.push(built(deepagents.middleware.unsupported_content()))
+    stack.push(built(deepagents.middleware.model_refusal()))
     (move stack, move names)
 }
-
-const CACHING: [str; 4] = ["AnthropicPromptCachingMiddleware", "BedrockPromptCachingMiddleware",
-    "FireworksPromptCachingMiddleware", "OpenAIPromptCachingMiddleware"]
 
 /// The stack of a declarative subagent of a deep agent, merged with `custom`.
 fn subagent_stack(custom: Vec<deepagents.langchain.MiddlewareSpec>) -> Vec<Slot> {
@@ -127,8 +129,11 @@ fn subagent_stack(custom: Vec<deepagents.langchain.MiddlewareSpec>) -> Vec<Slot>
     ]
     let core: Vec<str> = []
     for s in stack { core.push(s.name()) }
-    for name in CACHING { stack.push(missing(name)) }
-    stack.push(missing("ModelRefusalMiddleware"))
+    stack.push(built(deepagents.middleware.prompt_caching_anthropic()))
+    stack.push(built(deepagents.middleware.prompt_caching_bedrock()))
+    stack.push(built(deepagents.middleware.prompt_caching_fireworks()))
+    stack.push(built(deepagents.middleware.prompt_caching_openai()))
+    stack.push(built(deepagents.middleware.model_refusal()))
     let merged = merge(move stack, own, core)
     let .Some(task) = fork_task else { return merged }
     let out: Vec<Slot> = []
@@ -190,7 +195,7 @@ pub fn create_sub_agent(options: SubAgentOptions) -> deepagents.langchain.Agent 
     if options.interrupt_on { slots.push(missing("HumanInTheLoopMiddleware")) }
     let content = false
     for s in slots { if s.name() == "UnsupportedContentMiddleware" { content = true } }
-    if !content { slots.push(missing("UnsupportedContentMiddleware")) }
+    if !content { slots.push(built(deepagents.middleware.unsupported_content())) }
     let (middleware, missing_middleware) = filled(move slots)
     let model: std.json.Value = .Null
     if options.model is .Some(m) { model = m.clone() }
@@ -308,10 +313,15 @@ pub fn create_deep_agent_with(move options: Options, subagents: Vec<SubAgent>)
     let list: Vec<deepagents.middleware.Subagent> = []
     for s in all { list.push(build_subagent(s, options, task.tools[0])?) }
     let (stack, core) = main_stack(task)
-    let (middleware, missing_middleware) = filled(merge(move stack, options.middleware, core))
+    let slots = merge(move stack, options.middleware.clone(), core)
+    if options.excluded_tools.len() > 0 {
+        slots.push(built(deepagents.middleware.tool_exclusion_spec(options.excluded_tools.clone())))
+    }
+    let (middleware, missing_middleware) = filled(move slots)
     let agent = deepagents.langchain.create_agent(deepagents.langchain.Agent {
         name: options.name.clone(),
         model: options.model.clone(),
+        model_facts: options.model_facts.clone(),
         system: options.system_prompt.clone(),
         tools: options.tools.clone(),
         middleware: move middleware,

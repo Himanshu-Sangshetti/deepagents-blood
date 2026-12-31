@@ -1,0 +1,214 @@
+/// `deepagents/middleware/_prompt_caching.py` and the provider prompt-caching middleware `create_deep_agent` adds.
+namespace deepagents.middleware
+
+pub const ANTHROPIC_PROMPT_CACHING: str = "AnthropicPromptCachingMiddleware"
+pub const BEDROCK_PROMPT_CACHING: str = "BedrockPromptCachingMiddleware"
+pub const FIREWORKS_PROMPT_CACHING: str = "FireworksPromptCachingMiddleware"
+pub const OPENAI_PROMPT_CACHING: str = "OpenAIPromptCachingMiddleware"
+
+fn prompt_caching_spec(name: str) -> deepagents.langchain.MiddlewareSpec {
+    deepagents.langchain.MiddlewareSpec { name: name.clone(), hooks: [.WrapModelCall] }
+}
+
+pub fn prompt_caching_anthropic() -> deepagents.langchain.MiddlewareSpec { prompt_caching_spec(ANTHROPIC_PROMPT_CACHING) }
+
+pub fn prompt_caching_bedrock() -> deepagents.langchain.MiddlewareSpec { prompt_caching_spec(BEDROCK_PROMPT_CACHING) }
+
+pub fn prompt_caching_fireworks() -> deepagents.langchain.MiddlewareSpec { prompt_caching_spec(FIREWORKS_PROMPT_CACHING) }
+
+pub fn prompt_caching_openai() -> deepagents.langchain.MiddlewareSpec { prompt_caching_spec(OPENAI_PROMPT_CACHING) }
+
+fn cache_control(config: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    out.push("type", deepagents.py.text(deepagents.py.str_or(config, "type", "ephemeral")))
+    out.push("ttl", deepagents.py.text(deepagents.py.str_or(config, "ttl", "5m")))
+    out.finish()
+}
+
+fn min_messages(config: std.json.Value) -> i64 {
+    deepagents.py.i64_or(config, "min_messages_to_cache", 0)
+}
+
+fn message_count(request: deepagents.langchain.ChatRequest) -> i64 {
+    if request.system.is_some() { (request.messages.len() + 1).to_i64() } else { request.messages.len().to_i64() }
+}
+
+fn enough_messages(config: std.json.Value, request: deepagents.langchain.ChatRequest) -> bool {
+    message_count(request) >= min_messages(config)
+}
+
+fn tag_system(system: deepagents.langchain.Message, control: std.json.Value) -> Option<deepagents.langchain.Message> {
+    let changed = false
+    let content = system.content.clone()
+    match content {
+        .Str(text) => {
+            if text.is_empty() { return .None }
+            let owned = text.clone()
+            let block = std.json.object()
+            block.push("type", .Str("text"))
+            block.push("text", .Str(owned))
+            block.push("cache_control", control)
+            changed = true
+            content = deepagents.py.list([block.finish()])
+        },
+        .List(items) => {
+            if items.len() == 0 { return .None }
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() - 1 { out.push(items[i].clone()) }
+            let last = items[items.len() - 1]
+            out.push(if last is .Object { .. } {
+                with_field(last, "cache_control", control)
+            } else {
+                let base = std.json.object()
+                base.push("cache_control", control)
+                base.finish()
+            })
+            changed = true
+            content = deepagents.py.list(move out)
+        },
+        _ => (),
+    }
+    if !changed { return .None }
+    let m = system.clone()
+    m.content = move content
+    .Some(m)
+}
+
+fn tag_tools(tools: Vec<deepagents.langchain.ToolSpec>, control: std.json.Value) -> Option<Vec<deepagents.langchain.ToolSpec>> {
+    if tools.len() == 0 { return .None }
+    let last = tools[tools.len() - 1]
+    if last.hosted { return .None }
+    let out = tools.clone()
+    let extras = if last.extras is .Object { .. } { last.extras.clone() } else { std.json.object().finish() }
+    out[tools.len() - 1].extras = with_field(extras, "cache_control", control)
+    .Some(move out)
+}
+
+fn with_settings(request: deepagents.langchain.ChatRequest, extra: std.json.Value) -> deepagents.langchain.ChatRequest {
+    let r = request.clone()
+    r.settings = with_field(request.settings, "cache_control", extra)
+    r
+}
+
+pub fn apply_anthropic(request: deepagents.langchain.ChatRequest, config: std.json.Value) -> Option<deepagents.langchain.ChatRequest> {
+    if !is_anthropic(request.model_facts) { return .None }
+    if !enough_messages(config, request) { return .None }
+    let control = cache_control(config)
+    let r = with_settings(request, control.clone())
+    if request.system is .Some(system) {
+        if tag_system(system, control.clone()) is .Some(tagged) { r.system = .Some(tagged) }
+    }
+    if tag_tools(request.tools, control) is .Some(tagged) { r.tools = tagged }
+    .Some(r)
+}
+
+fn bedrock_supports(facts: std.json.Value) -> bool {
+    let id = bedrock_model_id(facts)
+    id.contains("anthropic") || id.contains("amazon.nova")
+}
+
+pub fn apply_bedrock(request: deepagents.langchain.ChatRequest, config: std.json.Value) -> Option<deepagents.langchain.ChatRequest> {
+    if !is_bedrock(request.model_facts) || !bedrock_supports(request.model_facts) { return .None }
+    if !enough_messages(config, request) { return .None }
+    .Some(with_settings(request, cache_control(config)))
+}
+
+pub fn apply_fireworks(request: deepagents.langchain.ChatRequest, config: std.json.Value) -> Option<deepagents.langchain.ChatRequest> {
+    // Fireworks affinity needs the thread id of the run, which the runtime does not carry yet.
+    .None
+}
+
+fn supports_openai_cache_hosts(facts: std.json.Value) -> bool {
+    let urls = root_urls(facts)
+    if urls.len() == 0 { return false }
+    for url in urls {
+        match https_host(url) {
+            .Some(host) => if host != "api.openai.com" && host != "gateway.smith.langchain.com" { return false },
+            .None => return false,
+        }
+    }
+    true
+}
+
+fn gateway_anthropic_key(request: deepagents.langchain.ChatRequest) -> Option<str> {
+    let facts = request.model_facts
+    let responses: Option<bool> = match facts.get_view("use_responses_api") { .Some(v) => v.as_bool(), .None => .None }
+    if responses != .Some(true) { return .None }
+    let name = provider_model_name(request, facts)
+    let .Some(model_name) = name.as_str() else { return .None }
+    if !model_name.starts_with("anthropic/") { return .None }
+    let urls = root_urls(facts)
+    if urls.len() == 0 { return .None }
+    for url in urls {
+        match https_host(url) {
+            .Some(host) => if host != "gateway.smith.langchain.com" { return .None },
+            .None => return .None,
+        }
+    }
+    .Some("deepagents")
+}
+
+fn openai_extra_body(request: deepagents.langchain.ChatRequest) -> std.json.Value {
+    let facts = request.model_facts
+    if has_key(request.settings, "extra_body") { return deepagents.py.field(request.settings, "extra_body") }
+    if deepagents.py.bool_or(facts, "model_kwargs_has_extra_body", false) {
+        return deepagents.py.field(facts, "model_kwargs_extra_body")
+    }
+    deepagents.py.field(facts, "extra_body")
+}
+
+pub fn apply_openai(request: deepagents.langchain.ChatRequest, config: std.json.Value) -> Option<deepagents.langchain.ChatRequest> fails { deepagents.py.Raise } {
+    let facts = request.model_facts
+    if !is_openai(facts) { return .None }
+    if !is_chat_openai(facts) { return .None }
+    if !supports_openai_cache_hosts(facts) { return .None }
+    if has_key(request.settings, "prompt_cache_key") { return .None }
+    if deepagents.py.bool_or(facts, "model_kwargs_has_prompt_cache_key", false) { return .None }
+    if has_key(openai_extra_body(request), "prompt_cache_key") { return .None }
+    let .Some(key) = gateway_anthropic_key(request) else { return .None }
+    if deepagents.py.strip_space(key).is_empty() {
+        fail deepagents.py.Raise.value_error("prompt_cache_key must not be blank.")
+    }
+    let r = request.clone()
+    r.settings = with_field(request.settings, "prompt_cache_key", deepagents.py.text(key))
+    .Some(r)
+}
+
+fn run_hook(name: str, request: deepagents.langchain.ChatRequest, config: std.json.Value,
+    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+    if name == ANTHROPIC_PROMPT_CACHING {
+        if apply_anthropic(request, config) is .Some(r) { return next(r)? }
+    } else if name == BEDROCK_PROMPT_CACHING {
+        if apply_bedrock(request, config) is .Some(r) { return next(r)? }
+    } else if name == FIREWORKS_PROMPT_CACHING {
+        if apply_fireworks(request, config) is .Some(r) { return next(r)? }
+    } else if name == OPENAI_PROMPT_CACHING {
+        if apply_openai(request, config)? is .Some(r) { return next(r)? }
+    }
+    next(request)?
+}
+
+pub fn prompt_caching_anthropic_hook(request: deepagents.langchain.ChatRequest, config: std.json.Value,
+    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+    run_hook(ANTHROPIC_PROMPT_CACHING, request, config, next)?
+}
+
+pub fn prompt_caching_bedrock_hook(request: deepagents.langchain.ChatRequest, config: std.json.Value,
+    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+    run_hook(BEDROCK_PROMPT_CACHING, request, config, next)?
+}
+
+pub fn prompt_caching_fireworks_hook(request: deepagents.langchain.ChatRequest, config: std.json.Value,
+    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+    run_hook(FIREWORKS_PROMPT_CACHING, request, config, next)?
+}
+
+pub fn prompt_caching_openai_hook(request: deepagents.langchain.ChatRequest, config: std.json.Value,
+    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+    run_hook(OPENAI_PROMPT_CACHING, request, config, next)?
+}

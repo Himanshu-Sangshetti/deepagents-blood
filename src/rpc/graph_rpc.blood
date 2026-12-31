@@ -31,12 +31,14 @@ fn system_prompt(v: std.json.Value) -> Option<deepagents.langchain.Message> fail
 fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     let options = deepagents.graph.Options {
         model: p.raw("model"),
+        model_facts: p.raw("model_facts"),
         tools: tool_specs(p, "tools"),
         system_prompt: system_prompt(p.raw("system_prompt"))?,
         middleware: middleware_specs(p)?,
         channels: channel_specs(p)?,
         name: p.opt_text("name"),
         has_store: p.flag("has_store"),
+        excluded_tools: p.texts("excluded_tools"),
     }
     deepagents.graph.create_deep_agent(move options)?.to_value()
 }
@@ -100,7 +102,7 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sy
         deepagents.backends.BackendProtocol.Bare, deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged,
         deepagents.middleware.PermissionPaths.Plain, deepagents.middleware.FsRunner.Native(false),
         deepagents.langchain.Tools.Filesystem(files.clone()), deepagents.langchain.Middleware.Filesystem(files.clone()),
-        deepagents.langchain.Middleware.Deep, deepagents.langchain.Middleware.Host(hosted),
+        deepagents.langchain.Middleware.Deep(agent.middleware.clone()), deepagents.langchain.Middleware.Host(hosted),
     } {
         deepagents.langchain.invoke(agent, move input, run)?
     }

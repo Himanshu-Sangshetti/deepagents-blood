@@ -112,6 +112,7 @@ fn model_step(agent: Agent, state: State, run: Run) -> Vec<Update> needs { ChatM
     let repaired = answered_invalid_calls(state.messages)
     let request = ChatRequest {
         model: agent.model.clone(),
+        model_facts: agent.model_facts.clone(),
         system: agent.system.clone(),
         messages: repaired.clone() ?? state.messages.clone(),
         tools: agent.tools.clone(),

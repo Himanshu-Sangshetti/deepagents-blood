@@ -1,0 +1,290 @@
+/// `deepagents/middleware/_tool_disclosure.py`: show a tool partway through a conversation without changing the
+/// request's tool list, when the provider takes tools inline, and bind it when it cannot.
+namespace deepagents.middleware
+
+pub const DEFER_LOADING: str = "defer_loading"
+
+pub struct Disclosure {
+    pub deferred: Vec<deepagents.langchain.ToolSpec> = []
+    pub added: Vec<deepagents.langchain.ToolSpec> = []
+    pub anchors: Vec<(str, u64)> = []
+}
+
+fn find_tool(tools: Vec<deepagents.langchain.ToolSpec>, name: str) -> Option<deepagents.langchain.ToolSpec> {
+    for tool in tools { if tool.name == name { return .Some(tool.clone()) } }
+    .None
+}
+
+fn anchor_of(disclosure: Disclosure, name: str) -> Option<u64> {
+    for pair in disclosure.anchors { if pair.0 == name { return .Some(pair.1) } }
+    .None
+}
+
+/// Every disclosed tool by name: deferred ones first, an added one replacing one of the same name in place.
+pub fn disclosure_tools(disclosure: Disclosure) -> Vec<deepagents.langchain.ToolSpec> {
+    let out: Vec<deepagents.langchain.ToolSpec> = []
+    for tool in disclosure.deferred { out.push(tool.clone()) }
+    for added in disclosure.added {
+        let replaced = false
+        for i in 0..out.len() {
+            if out[i].name == added.name {
+                out[i] = added.clone()
+                replaced = true
+            }
+        }
+        if !replaced { out.push(added.clone()) }
+    }
+    out
+}
+
+pub fn discard(disclosure: Disclosure, name: str) -> Disclosure {
+    let deferred: Vec<deepagents.langchain.ToolSpec> = []
+    for tool in disclosure.deferred { if tool.name != name { deferred.push(tool.clone()) } }
+    let added: Vec<deepagents.langchain.ToolSpec> = []
+    for tool in disclosure.added { if tool.name != name { added.push(tool.clone()) } }
+    let anchors: Vec<(str, u64)> = []
+    for pair in disclosure.anchors { if pair.0 != name { anchors.push(pair.clone()) } }
+    Disclosure { deferred: move deferred, added: move added, anchors: move anchors }
+}
+
+/// The index after the anchor's tool-result batch and any follow-ups queued behind it.
+pub fn insertion_point(messages: Vec<deepagents.langchain.Message>, anchor: u64) -> u64 {
+    let index = anchor + 1
+    while index < messages.len() {
+        let skip = match messages[index].kind {
+            .Tool | .Human => true,
+            .Ai => !deepagents.py.truthy(messages[index].content) && messages[index].tool_calls.len() == 0,
+            _ => false,
+        }
+        if !skip { break }
+        index += 1
+    }
+    index
+}
+
+fn parsed_definition(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
+    if !tool.definition.is_empty() {
+        match try std.json.Value.parse(tool.definition) {
+            .Ok(v) => if v is .Object { .. } { return v } else { () },
+            .Err(_) => (),
+        }
+    }
+    let out = std.json.object()
+    out.push("name", .Str(tool.name.clone()))
+    if !tool.description.is_empty() { out.push("description", .Str(tool.description.clone())) }
+    let schema = std.json.object()
+    schema.push("type", .Str("object"))
+    schema.push("properties", std.json.object().finish())
+    out.push("input_schema", schema.finish())
+    out.finish()
+}
+
+fn function_definition(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
+    let parsed = parsed_definition(tool)
+    if parsed.get_view("function") is .Some(function) && function is .Object { .. } { return function.to_owned() }
+    if parsed.get_view("parameters").is_some() || parsed.get_view("input_schema").is_some() {
+        let out = std.json.object()
+        out.push("name", deepagents.py.field(parsed, "name"))
+        if parsed.get_view("description").is_some() { out.push("description", deepagents.py.field(parsed, "description")) }
+        let parameters = if parsed.get_view("input_schema").is_some() {
+            deepagents.py.field(parsed, "input_schema")
+        } else {
+            deepagents.py.field(parsed, "parameters")
+        }
+        out.push("parameters", parameters)
+        return out.finish()
+    }
+    let out = std.json.object()
+    out.push("name", .Str(tool.name.clone()))
+    if !tool.description.is_empty() { out.push("description", .Str(tool.description.clone())) }
+    let schema = std.json.object()
+    schema.push("type", .Str("object"))
+    schema.push("properties", std.json.object().finish())
+    out.push("parameters", schema.finish())
+    out.finish()
+}
+
+fn anthropic_definition(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
+    let parsed = parsed_definition(tool)
+    let out = std.json.object()
+    out.push("name", deepagents.py.field(parsed, "name"))
+    if parsed.get_view("description").is_some() { out.push("description", deepagents.py.field(parsed, "description")) }
+    let schema = if parsed.get_view("input_schema").is_some() {
+        deepagents.py.field(parsed, "input_schema")
+    } else if parsed.get_view("parameters").is_some() {
+        deepagents.py.field(parsed, "parameters")
+    } else if parsed.get_view("function") is .Some(function) && function is .Object { .. } {
+        if function.get_view("parameters").is_some() { deepagents.py.field(function, "parameters") }
+        else { std.json.object().finish() }
+    } else {
+        std.json.object().finish()
+    }
+    out.push("input_schema", without_field(schema, DEFER_LOADING))
+    let cleaned = without_field(out.finish(), DEFER_LOADING)
+    without_field(cleaned, "cache_control")
+}
+
+pub fn anthropic_block(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
+    let definition = std.json.object()
+    definition.push("type", .Str("tool_definition"))
+    definition.push("definition", anthropic_definition(tool))
+    let block = std.json.object()
+    block.push("type", .Str("tool_addition"))
+    block.push("tool", definition.finish())
+    block.finish()
+}
+
+pub fn openai_block(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
+    let function = without_field(function_definition(tool), DEFER_LOADING)
+    let wrapped = std.json.object()
+    wrapped.push("type", .Str("function"))
+    if function is .Object { keys, values } {
+        for i in 0..keys.len() { wrapped.push(keys[i], values[i]) }
+    }
+    let block = std.json.object()
+    block.push("type", .Str("additional_tools"))
+    block.push("role", .Str("developer"))
+    block.push("tools", deepagents.py.list([wrapped.finish()]))
+    block.finish()
+}
+
+fn sort_strings(items: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in items { out.push(item.clone()) }
+    out.sort()
+    out
+}
+
+/// Insert one `SystemMessage` per insertion point, carrying the tools anchored there.
+pub fn insert_disclosures(messages: Vec<deepagents.langchain.Message>, disclosure: Disclosure, anthropic: bool)
+    -> Vec<deepagents.langchain.Message> {
+    let tools = disclosure_tools(disclosure)
+    let points: Vec<u64> = []
+    let groups: Vec<Vec<str>> = []
+    for tool in tools {
+        let .Some(anchor) = anchor_of(disclosure, tool.name) else { continue }
+        let index = insertion_point(messages, anchor)
+        let found = false
+        for i in 0..points.len() {
+            if points[i] == index {
+                groups[i].push(tool.name.clone())
+                found = true
+                break
+            }
+        }
+        if !found { points.push(index); groups.push([tool.name.clone()]) }
+    }
+    let result = messages.clone()
+    // Indexes were computed against the unmodified list, so insert back to front.
+    let order: Vec<u64> = []
+    for i in 0..points.len() { order.push(i) }
+    order.sort_by(|a, b| points[b].cmp(points[a]))
+    for k in order {
+        let index = points[k]
+        let names = sort_strings(groups[k].clone())
+        let blocks: Vec<std.json.Value> = []
+        for name in names {
+            let .Some(tool) = find_tool(tools, name) else { continue }
+            blocks.push(if anthropic { anthropic_block(tool) } else { openai_block(tool) })
+        }
+        let message = deepagents.langchain.Message {
+            kind: .System,
+            content: deepagents.py.list(move blocks),
+        }
+        let rebuilt: Vec<deepagents.langchain.Message> = []
+        for i in 0..result.len() {
+            if i == index { rebuilt.push(message.clone()) }
+            rebuilt.push(result[i].clone())
+        }
+        if index >= result.len() { rebuilt.push(message) }
+        result = rebuilt
+    }
+    result
+}
+
+fn same_tool(a: deepagents.langchain.ToolSpec, b: deepagents.langchain.ToolSpec) -> bool {
+    if a.tag.is_null() || b.tag.is_null() { return a.name == b.name }
+    a.tag == b.tag
+}
+
+/// Return `request_tools` with deferred disclosures undeferred and added ones appended.
+pub fn bind_disclosures(request_tools: Vec<deepagents.langchain.ToolSpec>, disclosure: Disclosure)
+    -> Vec<deepagents.langchain.ToolSpec> {
+    let out: Vec<deepagents.langchain.ToolSpec> = []
+    for tool in request_tools {
+        match find_tool(disclosure.deferred, tool.name) {
+            .Some(deferred) if same_tool(deferred, tool) => {
+                let copy = tool.clone()
+                copy.extras = without_field(tool.extras, DEFER_LOADING)
+                out.push(copy)
+            },
+            _ => out.push(tool.clone()),
+        }
+    }
+    let raw_names: Vec<str> = []
+    for tool in disclosure.added { raw_names.push(tool.name.clone()) }
+    let names = sort_strings(raw_names)
+    for name in names {
+        if find_tool(disclosure.added, name) is .Some(tool) { out.push(tool) }
+    }
+    out
+}
+
+fn schema_of(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
+    let parsed = parsed_definition(tool)
+    if parsed.get_view("input_schema").is_some() { return deepagents.py.field(parsed, "input_schema") }
+    if parsed.get_view("parameters").is_some() { return deepagents.py.field(parsed, "parameters") }
+    if parsed.get_view("function") is .Some(function) && function is .Object { .. } {
+        return deepagents.py.field(function, "parameters")
+    }
+    .Null
+}
+
+pub const ANTHROPIC_ROOT_COMBINATORS: Vec<str> = ["oneOf", "anyOf", "allOf"]
+
+/// The root combinators Anthropic rejects in a tool's input schema, in upstream's order.
+pub fn rejected_keys(schema: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if schema is .Object { .. } {
+        for key in ANTHROPIC_ROOT_COMBINATORS {
+            if schema.get_view(key).is_some() { out.push(key.clone()) }
+        }
+    }
+    out
+}
+
+/// Withhold disclosed tools whose input schema has a root combinator Anthropic rejects.
+pub fn discard_rejected_schemas(disclosure: Disclosure, facts: std.json.Value) -> Disclosure {
+    if !is_anthropic(facts) { return disclosure.clone() }
+    let current = disclosure.clone()
+    for tool in disclosure_tools(disclosure) {
+        if rejected_keys(schema_of(tool)).len() > 0 { current = discard(current, tool.name) }
+    }
+    current
+}
+
+/// The inline block style the model takes, or `.None` when it binds disclosed tools in `request.tools`.
+pub fn inline_provider(facts: std.json.Value) -> Option<str> {
+    let profile = profile_of(facts)
+    if !deepagents.py.truthy(deepagents.py.field(profile, "mid_conversation_tools")) { return .None }
+    if is_anthropic(facts) { .Some("anthropic") }
+    else if is_openai(facts) { .Some("openai") }
+    else { .None }
+}
+
+/// Disclose the tools to the model: inline when it takes them mid-conversation, else in the tool list.
+pub fn disclose(request: deepagents.langchain.ChatRequest, disclosure: Disclosure)
+    -> (deepagents.langchain.ChatRequest, Disclosure) {
+    let kept = discard_rejected_schemas(disclosure, request.model_facts)
+    let r = request.clone()
+    if kept.anchors.len() == 0 { return (r, kept) }
+    match inline_provider(request.model_facts) {
+        .Some(provider) => {
+            r.messages = insert_disclosures(request.messages, kept, provider == "anthropic")
+        },
+        .None => {
+            r.tools = bind_disclosures(request.tools, kept)
+        },
+    }
+    (r, kept)
+}

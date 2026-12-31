@@ -9,6 +9,7 @@ namespace deepagents.langchain
 pub struct Agent {
     pub name: Option<str> = .None
     pub model: std.json.Value = .Null
+    pub model_facts: std.json.Value = .Null
     pub system: Option<Message> = .None
     /// What the model is offered at first: the tools below and the hosted ones.
     pub tools: Vec<ToolSpec> = []

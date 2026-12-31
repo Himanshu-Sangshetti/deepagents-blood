@@ -1,0 +1,55 @@
+/// `deepagents/middleware/_tool_exclusion.py`: keep tools a profile excludes out of the model's request and refuse a
+/// call that names one anyway.
+namespace deepagents.middleware
+
+pub const TOOL_EXCLUSION: str = "_ToolExclusionMiddleware"
+
+pub fn tool_exclusion_spec(excluded: Vec<str>) -> deepagents.langchain.MiddlewareSpec {
+    let config = std.json.object()
+    config.push("excluded", deepagents.py.texts(excluded))
+    deepagents.langchain.MiddlewareSpec {
+        name: TOOL_EXCLUSION,
+        hooks: [.WrapModelCall, .WrapToolCall],
+        config: config.finish(),
+    }
+}
+
+pub fn excluded_of(config: std.json.Value) -> Vec<str> {
+    deepagents.py.str_list(config, "excluded")
+}
+
+/// The request's tools without the excluded names.
+pub fn filter_tools(tools: Vec<deepagents.langchain.ToolSpec>, excluded: Vec<str>) -> Vec<deepagents.langchain.ToolSpec> {
+    let out: Vec<deepagents.langchain.ToolSpec> = []
+    for tool in tools {
+        if !excluded.contains(tool.name) { out.push(tool.clone()) }
+    }
+    out
+}
+
+/// The error result for a call naming an excluded tool, or `.None` when the call may run.
+pub fn rejection(excluded: Vec<str>, name: str, id: Option<str>) -> Option<deepagents.langchain.Message> {
+    if !excluded.contains(name) { return .None }
+    let call_id = match id { .Some(s) => s.clone(), .None => "" }
+    .Some(deepagents.langchain.Message.tool_error(
+        "Error: $name is not available.", name, .Some(call_id)))
+}
+
+pub fn tool_exclusion_model_hook(config: std.json.Value, request: deepagents.langchain.ChatRequest,
+    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+    let excluded = excluded_of(config)
+    if excluded.len() == 0 { return next(request)? }
+    let r = request.clone()
+    r.tools = filter_tools(request.tools, excluded)
+    next(r)?
+}
+
+pub fn tool_exclusion_tool_hook(config: std.json.Value, request: deepagents.langchain.ToolRequest,
+    next: deepagents.langchain.ToolRequest -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise>)
+    -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+    match rejection(excluded_of(config), request.call.name, request.call.id) {
+        .Some(message) => .Message(message),
+        .None => next(request)?,
+    }
+}

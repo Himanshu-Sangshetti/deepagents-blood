@@ -57,6 +57,7 @@ pub fn ToolSpec.to_value(t: ToolSpec) -> std.json.Value {
     o.push("hosted", .Bool(t.hosted))
     o.push("concurrent", .Bool(t.concurrent))
     o.push("params", params_value(t.params))
+    o.push("extras", t.extras)
     o.push("tag", t.tag)
     o.finish()
 }
@@ -70,6 +71,7 @@ pub fn ToolSpec.from_value(v: std.json.Value) -> ToolSpec {
         hosted: deepagents.py.bool_or(v, "hosted", false),
         concurrent: deepagents.py.bool_or(v, "concurrent", true),
         params: params_of(deepagents.py.field(v, "params")),
+        extras: deepagents.py.field(v, "extras"),
         tag: deepagents.py.field(v, "tag"),
     }
 }
@@ -200,6 +202,7 @@ pub fn MiddlewareSpec.to_value(m: MiddlewareSpec) -> std.json.Value {
     o.push("async_only", names.finish())
     o.push("tools", tools_value(m.tools))
     o.push("channels", channels_value(m.channels))
+    o.push("config", m.config)
     o.push("tag", m.tag)
     o.finish()
 }
@@ -216,6 +219,7 @@ pub fn MiddlewareSpec.from_value(v: std.json.Value) -> MiddlewareSpec fails { de
         async_only: move async_only,
         tools: tools_of(deepagents.py.field(v, "tools")),
         channels: channels_of(deepagents.py.field(v, "channels"))?,
+        config: deepagents.py.field(v, "config"),
         tag: deepagents.py.field(v, "tag"),
     }
 }
@@ -234,6 +238,7 @@ pub fn Agent.to_value(a: Agent) -> std.json.Value {
     let o = std.json.object()
     o.push("name", deepagents.py.opt_text(a.name))
     o.push("model", a.model)
+    o.push("model_facts", a.model_facts)
     o.push("system", opt_message(a.system))
     o.push("tools", tools_value(a.tools))
     o.push("node_tools", tools_value(a.node_tools))
@@ -254,6 +259,7 @@ pub fn Agent.from_value(v: std.json.Value) -> Agent fails { deepagents.py.Raise 
     Agent {
         name: deepagents.py.opt_str(v, "name"),
         model: deepagents.py.field(v, "model"),
+        model_facts: deepagents.py.field(v, "model_facts"),
         system: message_of(deepagents.py.field(v, "system"))?,
         tools: tools_of(deepagents.py.field(v, "tools")),
         node_tools: tools_of(deepagents.py.field(v, "node_tools")),
@@ -272,6 +278,7 @@ fn state_of(v: std.json.Value) -> Option<std.json.Value> {
 pub fn ChatRequest.to_value(r: ChatRequest) -> std.json.Value {
     let o = std.json.object()
     o.push("model", r.model)
+    o.push("model_facts", r.model_facts)
     o.push("system", opt_message(r.system))
     o.push("messages", messages_value(r.messages))
     o.push("tools", tools_value(r.tools))
@@ -285,6 +292,7 @@ pub fn ChatRequest.to_value(r: ChatRequest) -> std.json.Value {
 pub fn ChatRequest.from_value(v: std.json.Value) -> ChatRequest fails { deepagents.py.Raise } {
     ChatRequest {
         model: deepagents.py.field(v, "model"),
+        model_facts: deepagents.py.field(v, "model_facts"),
         system: message_of(deepagents.py.field(v, "system"))?,
         messages: coerce_messages(deepagents.py.field(v, "messages"))?,
         tools: tools_of(deepagents.py.field(v, "tools")),
