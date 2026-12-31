@@ -636,3 +636,21 @@ def test_a_tool_may_not_update_with_a_list_of_pairs():
 def test_a_hook_may_update_with_a_list_of_pairs():
     watch = hook(lambda self, state: Command(update=[("key", 5)]))
     assert agent(middleware=[watch], state_schema=state(key=NotRequired[int])).invoke(HELLO)["key"] == 5
+
+
+def test_the_model_is_bound_even_with_nothing_to_bind():
+    bound = []
+
+    class Counted(Model):
+        def bind(self, **kwargs):
+            bound.append(kwargs)
+            return super().bind(**kwargs)
+
+    class NoTools(AgentMiddleware):
+        def wrap_model_call(self, request, handler):
+            return handler(request.override(tools=[]))
+
+    replaced = [type(name, (AgentMiddleware,), {})() for name in REPLACED]
+    model = Counted(messages=iter([AIMessage("done")]))
+    create_deep_agent(model=model, middleware=[*replaced, NoTools()]).invoke(HELLO)
+    assert bound == [{}]

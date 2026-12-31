@@ -4,11 +4,10 @@
 /// runtime only carries their tags.
 namespace deepagents.rpc
 
-/// How `create_agent` binds the model for a call: with the tools when there are any, else with the settings alone.
+/// How `create_agent` binds the model for a call: with the tools when there are any, else with the settings alone,
+/// even empty ones.
 fn binding(request: deepagents.langchain.ChatRequest) -> str {
-    if request.tools.len() > 0 { return "tools" }
-    if request.settings.len() > 0 { return "settings" }
-    "none"
+    if request.tools.len() > 0 { "tools" } else { "settings" }
 }
 
 fn model_params(request: deepagents.langchain.ChatRequest) -> std.json.Value {

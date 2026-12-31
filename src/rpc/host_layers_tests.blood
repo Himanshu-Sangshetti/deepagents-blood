@@ -69,7 +69,7 @@ test "a client's hook and model drive a run, and each call names the client's ob
         assert deepagents.py.str_or(hook, "callback", "") == "middleware.before_model"
         assert deepagents.py.field(hook, "params").get_view("middleware") is .Some(t) && t.encode() == r#"{"__host__":1}"#
         let model = std.json.Value.parse(sent[1])?
-        assert deepagents.py.str_or(deepagents.py.field(model, "params"), "bind", "") == "none"
+        assert deepagents.py.str_or(deepagents.py.field(model, "params"), "bind", "") == "settings"
     }
 }
 
@@ -84,7 +84,7 @@ test "a client's wrapper calls the model through Blood and may change its answer
         assert texts_of(out?) == "go / wrapped"
         let inner = std.json.Value.parse(sent[1])?
         assert deepagents.py.str_or(inner, "callback", "") == "model.invoke"
-        assert deepagents.py.str_or(deepagents.py.field(inner, "params"), "bind", "") == "none"
+        assert deepagents.py.str_or(deepagents.py.field(inner, "params"), "bind", "") == "settings"
         let back = std.json.Value.parse(sent[2])?
         assert texts_of(deepagents.py.field(back, "result")) == ""
         assert deepagents.py.field(back, "result").get_view("result") is .Some(r) && r.len() == 1
