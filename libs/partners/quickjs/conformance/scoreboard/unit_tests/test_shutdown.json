@@ -1,0 +1,5 @@
+{
+ "test_process_exits_after_run[complete]": "fail",
+ "test_process_exits_after_run[error]": "fail",
+ "test_process_exits_after_run[interrupt]": "fail"
+}

@@ -1,0 +1,10 @@
+{
+ "test_system_prompt_snapshot_no_tools[call]": "fail",
+ "test_system_prompt_snapshot_no_tools[thread]": "fail",
+ "test_system_prompt_snapshot_no_tools[turn]": "fail",
+ "test_system_prompt_snapshot_with_mixed_foreign_functions[call]": "fail",
+ "test_system_prompt_snapshot_with_mixed_foreign_functions[thread]": "fail",
+ "test_system_prompt_snapshot_with_mixed_foreign_functions[turn]": "fail",
+ "test_system_prompt_snapshot_with_nested_models": "fail",
+ "test_system_prompt_snapshot_without_timeout": "fail"
+}

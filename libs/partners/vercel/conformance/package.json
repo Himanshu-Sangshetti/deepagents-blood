@@ -1,0 +1,14 @@
+{
+ "blood": "langchain_vercel_sandbox",
+ "imports": [
+  "langchain_vercel_sandbox"
+ ],
+ "python": "3.12",
+ "tests": [
+  "tests/unit_tests/"
+ ],
+ "pytest_args": [
+  "--disable-socket",
+  "--allow-unix-socket"
+ ]
+}

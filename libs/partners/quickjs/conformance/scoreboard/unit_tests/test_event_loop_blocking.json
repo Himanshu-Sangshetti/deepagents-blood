@@ -1,0 +1,8 @@
+{
+ "test_after_agent_does_not_block_loop[thread]": "fail",
+ "test_after_agent_does_not_block_loop[turn]": "fail",
+ "test_closing_an_evicted_slot_does_not_block_loop": "fail",
+ "test_concurrent_first_evals_build_one_runtime": "fail",
+ "test_first_eval_build_does_not_block_loop": "fail",
+ "test_fresh_context_does_not_block_loop": "fail"
+}

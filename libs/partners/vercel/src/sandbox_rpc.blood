@@ -1,0 +1,8 @@
+/// `langchain_vercel_sandbox.sandbox` over RPC.
+namespace langchain_vercel_sandbox
+
+pub fn sandbox_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("langchain_vercel_sandbox.sandbox:$name"),
+    }
+}

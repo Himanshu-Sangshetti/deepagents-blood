@@ -1,0 +1,8 @@
+/// `langchain_daytona._version` over RPC.
+namespace langchain_daytona
+
+pub fn _version_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("langchain_daytona._version:$name"),
+    }
+}

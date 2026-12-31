@@ -1,0 +1,14 @@
+{
+ "blood": "langchain_daytona",
+ "imports": [
+  "langchain_daytona"
+ ],
+ "python": "3.12",
+ "tests": [
+  "tests/unit_tests/"
+ ],
+ "pytest_args": [
+  "--disable-socket",
+  "--allow-unix-socket"
+ ]
+}

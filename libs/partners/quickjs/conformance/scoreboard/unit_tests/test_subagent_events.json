@@ -1,0 +1,22 @@
+{
+ "TestReplayStableDispatchIds::test_changed_response_schema_gets_distinct_id": "fail",
+ "TestReplayStableDispatchIds::test_field_boundaries_are_not_smearable[-]": "fail",
+ "TestReplayStableDispatchIds::test_field_boundaries_are_not_smearable[:]": "fail",
+ "TestReplayStableDispatchIds::test_field_boundaries_are_not_smearable[\\x1f]": "fail",
+ "TestReplayStableDispatchIds::test_field_boundaries_are_not_smearable[]": "fail",
+ "TestReplayStableDispatchIds::test_field_boundaries_are_not_smearable[|]": "fail",
+ "TestReplayStableDispatchIds::test_identical_payloads_in_different_evals_differ": "fail",
+ "TestReplayStableDispatchIds::test_missing_eval_id_keeps_independent_dispatches_distinct[None]": "fail",
+ "TestReplayStableDispatchIds::test_missing_eval_id_keeps_independent_dispatches_distinct[]": "fail",
+ "TestReplayStableDispatchIds::test_replayed_complete_matches_interrupted_start_id": "fail",
+ "TestReplayStableDispatchIds::test_response_schema_key_order_does_not_change_id": "fail",
+ "test_description_is_truncated_in_event": "fail",
+ "test_emits_error_event_and_reraises": "fail",
+ "test_emits_start_then_complete": "fail",
+ "test_label_is_truncated_in_event": "fail",
+ "test_missing_label_falls_back_to_short_description": "fail",
+ "test_missing_tool_call_id_omits_eval_id": "fail",
+ "test_missing_writer_is_a_noop": "fail",
+ "test_structured_output_path_still_emits_events": "fail",
+ "test_writer_failure_does_not_break_dispatch": "fail"
+}

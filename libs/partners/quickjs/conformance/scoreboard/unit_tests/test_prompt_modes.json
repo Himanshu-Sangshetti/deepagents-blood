@@ -1,0 +1,14 @@
+{
+ "test_render_eval_tool_code_doc_mode_specific[call-Each call runs in a fresh REPL environment (no cross-call state).]": "fail",
+ "test_render_eval_tool_code_doc_mode_specific[thread-State persists across calls and across turns in this conversation.]": "fail",
+ "test_render_eval_tool_code_doc_mode_specific[turn-State persists across calls within a turn, but resets between turns.]": "fail",
+ "test_render_eval_tool_description_mode_specific[call-Each call runs in a fresh sandboxed REPL with no state carried over.]": "fail",
+ "test_render_eval_tool_description_mode_specific[thread-Persistent state is enabled: variables and functions defined in one call are visible to subsequent calls in this conversation.]": "fail",
+ "test_render_eval_tool_description_mode_specific[turn-Persistent state is enabled within a single turn: variables and functions defined in one call are visible to later calls within the same turn, but reset between turns.]": "fail",
+ "test_render_repl_system_prompt_mode_specific[call-runs JavaScript in a fresh sandboxed REPL for each invocation]": "fail",
+ "test_render_repl_system_prompt_mode_specific[thread-persists across tool calls and across multiple turns for this conversation thread]": "fail",
+ "test_render_repl_system_prompt_mode_specific[turn-persists across tool calls within a single turn of conversation]": "fail",
+ "test_render_repl_without_timeout[call]": "fail",
+ "test_render_repl_without_timeout[thread]": "fail",
+ "test_render_repl_without_timeout[turn]": "fail"
+}

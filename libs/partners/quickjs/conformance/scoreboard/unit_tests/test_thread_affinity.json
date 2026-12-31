@@ -1,0 +1,5 @@
+{
+ "test_quickjs_async_ptc_runs_tools_on_outer_loop": "fail",
+ "test_quickjs_async_task_global_subagent_loop_affinity_e2e": "fail",
+ "test_quickjs_task_global_available_without_ptc_e2e": "fail"
+}

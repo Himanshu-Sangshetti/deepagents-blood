@@ -1,0 +1,8 @@
+/// `langchain_quickjs._snapshot` over RPC.
+namespace langchain_quickjs
+
+pub fn _snapshot_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("langchain_quickjs._snapshot:$name"),
+    }
+}

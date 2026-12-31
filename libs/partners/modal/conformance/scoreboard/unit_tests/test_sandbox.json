@@ -1,0 +1,10 @@
+{
+ "test_download_files_continues_after_error[SandboxFilesystemIsADirectoryError-is_directory]": "fail",
+ "test_download_files_continues_after_error[SandboxFilesystemNotADirectoryError-file_not_found]": "fail",
+ "test_download_files_continues_after_error[SandboxFilesystemNotFoundError-file_not_found]": "fail",
+ "test_download_files_continues_after_error[SandboxFilesystemPermissionError-permission_denied]": "fail",
+ "test_download_files_propagates_unmapped_filesystem_error": "fail",
+ "test_upload_files_continues_after_error[SandboxFilesystemIsADirectoryError-is_directory]": "fail",
+ "test_upload_files_continues_after_error[SandboxFilesystemNotADirectoryError-file_not_found]": "fail",
+ "test_upload_files_continues_after_error[SandboxFilesystemPermissionError-permission_denied]": "fail"
+}

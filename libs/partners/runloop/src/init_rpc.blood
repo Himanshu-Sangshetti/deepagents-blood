@@ -1,0 +1,8 @@
+/// `langchain_runloop` over RPC.
+namespace langchain_runloop
+
+pub fn init_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("langchain_runloop:$name"),
+    }
+}

@@ -1,0 +1,16 @@
+{
+ "test_execute_bounds_every_request_by_the_time_left": "fail",
+ "test_execute_polls_with_callable_interval": "fail",
+ "test_execute_polls_with_fixed_interval": "fail",
+ "test_execute_result_survives_session_cleanup_timeout": "fail",
+ "test_execute_returns_stdout": "fail",
+ "test_execute_timeout": "fail",
+ "test_execute_timeout_cleanup_shares_one_grace_budget": "fail",
+ "test_execute_timeout_during_final_logs_recovers_partial_output": "fail",
+ "test_execute_timeout_keeps_output_produced_before_deadline": "fail",
+ "test_execute_timeout_still_reported_when_partial_output_unreadable": "fail",
+ "test_execute_without_deadline_sends_unbounded_command_requests": "fail",
+ "test_import_daytona": "fail",
+ "test_sdk_final_log_timeout_is_converted": "fail",
+ "test_sdk_startup_timeout_uses_remaining_budget": "fail"
+}

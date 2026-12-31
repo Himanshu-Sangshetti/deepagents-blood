@@ -1,0 +1,14 @@
+{
+ "test_a_model_without_tool_message_images_gets_a_placeholder": "fail",
+ "test_image_read_through_fs_reaches_the_next_model_request": "fail",
+ "test_image_survives_interrupt_and_resume": "fail",
+ "test_json_stringify_opts_out_to_text": "fail",
+ "test_mixed_caption_and_block_keeps_order": "fail",
+ "test_non_content_value_stays_text[({type: \"image\", base64: \"AAAA\"})]": "fail",
+ "test_non_content_value_stays_text[({type: \"image\", base64: 42})]": "fail",
+ "test_non_content_value_stays_text[({type: \"image\", mime_type: \"image/png\"})]": "fail",
+ "test_non_content_value_stays_text[[\"a\", \"b\"]]": "fail",
+ "test_non_content_value_stays_text[[]]": "fail",
+ "test_non_content_value_stays_text[[{type: \"image\", base64: \"AAAA\"}, 1]]": "fail",
+ "test_read_file_image_as_final_value_reaches_model": "fail"
+}

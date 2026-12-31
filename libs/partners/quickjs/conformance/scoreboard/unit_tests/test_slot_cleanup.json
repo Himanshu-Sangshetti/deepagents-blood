@@ -1,0 +1,14 @@
+{
+ "test_abefore_agent_closes_stale_context": "fail",
+ "test_before_agent_closes_stale_context_and_its_caches": "fail",
+ "test_before_agent_keeps_context_only_if_it_matches_the_snapshot": "fail",
+ "test_next_run_restores_snapshot_after_cancelled_run": "fail",
+ "test_next_run_restores_snapshot_after_failed_run[ainvoke]": "fail",
+ "test_next_run_restores_snapshot_after_failed_run[invoke]": "fail",
+ "test_next_turn_reuses_warm_context[ainvoke]": "fail",
+ "test_next_turn_reuses_warm_context[invoke]": "fail",
+ "test_rebuilt_agent_resumes_paused_eval_with_its_tools[ainvoke]": "fail",
+ "test_rebuilt_agent_resumes_paused_eval_with_its_tools[invoke]": "fail",
+ "test_resume_after_interrupt_keeps_live_slot[ainvoke]": "fail",
+ "test_resume_after_interrupt_keeps_live_slot[invoke]": "fail"
+}
