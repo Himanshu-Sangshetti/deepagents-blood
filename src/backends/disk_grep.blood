@@ -167,7 +167,12 @@ fn Disk.ripgrep_search(d: Disk, rg: str, base: str, s: Search) -> Option<Searche
 }
 
 /// Text as Python's file iterator would give it: the lines before a bad byte, then the error.
-struct Decoded { lines: Vec<str>, bad: Option<BadText> }
+struct Decoded {
+    lines: Vec<str>
+    /// The last line has no newline.
+    open_end: bool = false
+    bad: Option<BadText>
+}
 struct BadText { reason: str }
 
 fn decode_lines(bytes: Vec<u8>, universal: bool) -> Decoded {
@@ -182,8 +187,9 @@ fn decode_lines(bytes: Vec<u8>, universal: bool) -> Decoded {
     if universal { text = deepagents.py.universal_newlines(text) }
     let lines = std.text.split(text, "\n")
     // The last piece is empty after a final newline, or unfinished when decoding stopped.
-    if lines.len() > 0 && (bad is .Some(_) || lines[lines.len() - 1] == "") { lines.truncate(lines.len() - 1) }
-    Decoded { lines: lines, bad: match bad { .Some(e) => .Some(BadText { reason: e.reason }), .None => .None } }
+    let closed = lines.len() > 0 && (bad is .Some(_) || lines[lines.len() - 1] == "")
+    if closed { lines.truncate(lines.len() - 1) }
+    Decoded { lines: lines, open_end: !closed, bad: match bad { .Some(e) => .Some(BadText { reason: e.reason }), .None => .None } }
 }
 
 /// The bytes of `path`, or `.None` when there are more than `limit`.
@@ -231,7 +237,7 @@ fn Disk.builtin_search(d: Disk, base: str, s: Search) -> Searched needs { std.sy
         for i in 0..text.lines.len() {
             if (i + 1) % 2048 == 0 && std.sys.Clock.now() > deadline { return Searched { hits: hits, truncated: true, error: .None } }
             let line = if s.ignore_case { deepagents.py.casefold(text.lines[i]) } else { text.lines[i].clone() }
-            if !line.contains(needle) && !(spans_newline && "$line\n".contains(needle)) { continue }
+            if !line.contains(needle) && !(spans_newline && !(text.open_end && i + 1 == text.lines.len()) && "$line\n".contains(needle)) { continue }
             if hits.full(s.max_count) { return Searched { hits: hits, truncated: true, error: unfinished(errors) } }
             hits.add(shown, i + 1, text.lines[i])
         }
