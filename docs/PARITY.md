@@ -9,9 +9,8 @@ Each was reproduced by running the same Python on upstream and on the shim, unle
 1. **The agent lacks methods upstream's has.** It has no `stream` or `get_graph`, so both raise `AttributeError`.
    Recorded in [`COMPONENTS.md`](COMPONENTS.md). `response_format` and `memory` with a `backend`, listed here before, are
    ported.
-2. **`from deepagents.backends import BackendProtocol` is a stub**, though `deepagents.backends.protocol` has the real
-   class. Upstream's `BackendProtocol().delete(...)` raises `NotImplementedError`; Blood's raises `NotPortedError`. None
-   of the four package roots has `__all__`, so `from deepagents import *` differs.
+2. **Fixed:** `from deepagents.backends import BackendProtocol` was a stub, and no package root had `__all__`. What is
+   still a stand-in is listed in [`COMPONENTS.md`](COMPONENTS.md) under "Packaging".
 3. **Behaviour in Python.** The surrogate repair of `backends/utils.py::_encodable_text` is `_well_formed` in
    `conformance/shim/deepagents/_blood.py`. `graph.py` in the shim also assembles each subagent's spec. By inspection;
    it breaks the rule that the shim only marshals.

@@ -21,4 +21,26 @@ from deepagents.profiles import (
     register_provider_profile,
 )
 
+__all__ = [
+    "AsyncSubAgent",
+    "AsyncSubAgentMiddleware",
+    "CompiledSubAgent",
+    "DeepAgentState",
+    "FilesystemMiddleware",
+    "FilesystemPermission",
+    "FsToolName",
+    "GeneralPurposeSubagentProfile",
+    "HarnessProfile",
+    "HarnessProfileConfig",
+    "MemoryMiddleware",
+    "ProviderProfile",
+    "RubricMiddleware",
+    "SubAgent",
+    "SubAgentMiddleware",
+    "__version__",
+    "create_deep_agent",
+    "register_harness_profile",
+    "register_provider_profile",
+]
+
 __getattr__ = _stubs.attribute(__name__, {"__version__": "_version.__version__"})

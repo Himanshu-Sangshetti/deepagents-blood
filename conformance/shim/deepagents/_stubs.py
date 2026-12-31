@@ -63,11 +63,25 @@ def _is_submodule(module: str, name: str) -> bool:
     )
 
 
+# Upstream's modules that have no file here. Any other unknown name fails to import, as it does upstream.
+_UNPORTED = frozenset(
+    f"deepagents.{name}"
+    for name in (
+        "_excluded_middleware",
+        "backends._posix_process",
+        "backends._windows_process",
+        "middleware._overflow_clip",
+        "middleware._skill_tools",
+        "middleware._state",
+    )
+)
+
+
 class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
-    """Last on `sys.meta_path`: only asked for `deepagents.*` modules that do not exist here."""
+    """Last on `sys.meta_path`: answers the imports of upstream's modules that are not ported."""
 
     def find_spec(self, fullname: str, path: object, target: object = None) -> importlib.machinery.ModuleSpec | None:
-        if not fullname.startswith("deepagents."):
+        if fullname not in _UNPORTED:
             return None
         return importlib.machinery.ModuleSpec(fullname, self, is_package=True)
 
