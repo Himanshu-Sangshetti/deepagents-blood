@@ -462,6 +462,19 @@ pub struct Turn {
     pub event: Option<SummaryEvent> = .None
     pub session_id: Option<str> = .None
     pub is_async: bool = false
+    /// Why the model refused the request as it is, if it was sent already; see `fits_as_sent`.
+    pub overflow: Option<deepagents.py.Raise> = .None
+}
+
+/// Whether `wrap_model` would send the request as it is: nothing was summarized before and nothing has to be shortened.
+/// The caller can then send its own request, without the copy of the conversation a `Turn` takes.
+fn fits_as_sent(cfg: Summarization, facts: AgentFacts, event: Option<SummaryEvent>, request: deepagents.langchain.ChatRequest) -> bool
+    needs { deepagents.langchain.TokenCounter } fails { deepagents.py.Raise } {
+    if event.is_some() { return false }
+    let total = count_of(cfg, request)?
+    truncated(cfg, request.messages, total)?.is_none()
+        && !deepagents.langchain.should_summarize(cfg.clauses, request.messages, total.to_u64(), cfg.facts)
+        && !over_budget(cfg, facts, request, .Some(total))?
 }
 
 /// The response, and what to write to the state besides.
@@ -503,10 +516,10 @@ pub fn wrap_model(cfg: Summarization, move turn: Turn, state_messages: Vec<deepa
     }
     let should = deepagents.langchain.should_summarize(cfg.clauses, history, total.to_u64(), cfg.facts)
         || over_budget(cfg, turn.facts, request, .Some(total))?
-    let overflow: Option<deepagents.py.Raise> = .None
+    let overflow = turn.overflow.clone()
     let call = AgentCall { request: request.replacing(move history) }
     let shorter = call.request
-    if !should {
+    if !should && overflow.is_none() {
         match handler(call) {
             .Ok(response) => return Wrapped { response: response.clone() },
             .Err(e) => {
