@@ -1,0 +1,21 @@
+{
+ "TestContainsDangerousPatterns::test_ansi_c_quoting": "fail",
+ "TestContainsDangerousPatterns::test_background_operator": "fail",
+ "TestContainsDangerousPatterns::test_bare_variable_expansion": "fail",
+ "TestContainsDangerousPatterns::test_carriage_return_injection": "fail",
+ "TestContainsDangerousPatterns::test_command_substitution_backticks": "fail",
+ "TestContainsDangerousPatterns::test_command_substitution_dollar_paren": "fail",
+ "TestContainsDangerousPatterns::test_double_ampersand_is_safe": "fail",
+ "TestContainsDangerousPatterns::test_here_doc_and_here_string": "fail",
+ "TestContainsDangerousPatterns::test_newline_injection": "fail",
+ "TestContainsDangerousPatterns::test_process_substitution": "fail",
+ "TestContainsDangerousPatterns::test_redirects": "fail",
+ "TestContainsDangerousPatterns::test_safe_commands": "fail",
+ "TestContainsDangerousPatterns::test_tab_injection": "fail",
+ "TestContainsDangerousPatterns::test_variable_expansion_braces": "fail",
+ "TestExtractCommandTypesWithSemicolon::test_double_pipe_splits_commands": "fail",
+ "TestExtractCommandTypesWithSemicolon::test_existing_and_pipe_still_work": "fail",
+ "TestExtractCommandTypesWithSemicolon::test_existing_complex_command": "fail",
+ "TestExtractCommandTypesWithSemicolon::test_mixed_operators": "fail",
+ "TestExtractCommandTypesWithSemicolon::test_semicolon_splits_commands": "fail"
+}

@@ -1,0 +1,9 @@
+{
+ "test_config_options_with_modes_and_models": "fail",
+ "test_default_model_when_none_configured": "fail",
+ "test_model_passed_to_agent_context": "fail",
+ "test_new_session_returns_config_options": "fail",
+ "test_set_config_option_invalid_model_raises_error": "fail",
+ "test_set_config_option_switches_model": "fail",
+ "test_switching_mode_via_config_option": "fail"
+}

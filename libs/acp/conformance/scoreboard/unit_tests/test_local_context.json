@@ -1,0 +1,6 @@
+{
+ "test_failed_refresh_preserves_snapshot_and_is_not_retried[-0]": "vacuous",
+ "test_failed_refresh_preserves_snapshot_and_is_not_retried[failed-1]": "vacuous",
+ "test_refresh_keeps_system_prompt_and_deduplicates_snapshots": "vacuous",
+ "test_unchanged_context_survives_repeated_compaction": "vacuous"
+}

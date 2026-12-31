@@ -1,0 +1,16 @@
+{
+ "blood": "deepagents_acp",
+ "imports": [
+  "deepagents_acp"
+ ],
+ "python": "3.12",
+ "tests": [
+  "tests/"
+ ],
+ "pytest_args": [
+  "--disable-socket",
+  "--allow-unix-socket",
+  "--timeout",
+  "10"
+ ]
+}
