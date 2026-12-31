@@ -14,7 +14,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | part | status | notes |
 |---|---|---|
 | Model and tool loop | partial | `src/langchain`: `create_agent`'s graph, its model node and tool node, with LangChain's error texts; no structured output. `src/run.blood` runs it for `deepagents run`, with no host |
-| OpenAI-compatible chat model | partial | `src/model/openai.blood`: `ChatOpenAI`'s Chat Completions request, reply, stream, usage and errors. No Responses API or structured output. `deepagents run` uses it with a fake key and no TLS |
+| OpenAI-compatible chat model | partial | `src/model/openai.blood`: `ChatOpenAI`'s Chat Completions request, reply, stream, usage and errors. No Responses API or structured output. `deepagents run` uses it, with a fake key and no TLS unless `API_KEY` and an `https://` `URL` are given |
 | Anthropic chat model | partial | `src/model/anthropic.blood`: `ChatAnthropic`'s Messages request, reply, stream, usage and errors; gaps under "Chat models" |
 | Model retries | ported | `src/model/retry.blood`: the SDKs' rules for what to retry and how long to wait |
 | Model replay layer | ported | `src/model/replay.blood`: a JSON lines cassette, one queue per lane; it does not record |

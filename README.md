@@ -19,7 +19,7 @@ Not ported yet:
 - the hosted backends
 - skills, memory, summarization, async subagents and the rubric
 - checkpoints and resume, human approval, and streaming to the caller
-- real API keys, HTTPS and the Anthropic model in `deepagents run`: the layers are in `src/model`, but the program only wires the OpenAI-compatible one, over plain HTTP
+- the Anthropic model in `deepagents run`: its layer is in `src/model`, but the program only wires the OpenAI-compatible one
 - model profiles
 
 [docs/COMPONENTS.md](docs/COMPONENTS.md) has the full list.
@@ -37,7 +37,8 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | variable | default | meaning |
 |---|---|---|
 | `ROOT` | `.` | the directory the file tools see as `/` |
-| `URL` | `http://127.0.0.1:8765/v1/chat/completions` | the chat completions endpoint; a failed request is retried twice, as `ChatOpenAI` does |
+| `URL` | `http://127.0.0.1:8765/v1/chat/completions` | the chat completions endpoint; a failed request is retried twice, as `ChatOpenAI` does. An `https://` address turns TLS on |
+| `API_KEY` | `fake` | the key to send. `OPENAI_API_KEY` is not read, so a run never spends money by accident |
 | `MODEL` | `gpt-4.1-mini` | the model's name |
 | `PROMPT` | `do the task` | what to ask |
 | `STREAM=1` | off | ask the model for streamed replies |

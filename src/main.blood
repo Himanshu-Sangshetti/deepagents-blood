@@ -38,7 +38,7 @@ fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.
         tools: tools,
     }
     let openai = model.OpenAIConfig {
-        endpoint: model.Endpoint { base_url: base.clone(), api_key: "fake" },
+        endpoint: model.Endpoint { base_url: base.clone(), api_key: std.sys.Env.var("API_KEY") ?? "fake" },
         model: settings.model.clone(),
     }
     let done: Result<(), py.Raise> = provide { langchain.ChatModel.OpenAI(openai), langchain.ChatModel.Retry(model.RetryConfig {}) } {
@@ -89,8 +89,18 @@ fn rpc_command() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
 
 pub fn main() -> u8 needs { std.sys.Host } {
     match std.sys.Env.arg(0) ?? "" {
-        "run" => provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }), std.tasks.PoolTasks } {
-            run_command()
+        "run" => {
+            let client = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+            if (std.sys.Env.var("URL") ?? "").lower().starts_with("https://") {
+                return provide { tls.awslc.Sys } {
+                    provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.awslc.Live, http.Client.Reactor(client), std.tasks.PoolTasks } {
+                        run_command()
+                    }
+                }
+            }
+            provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client), std.tasks.PoolTasks } {
+                run_command()
+            }
         },
         "rpc" => provide { std.sys.ProcSys, std.Log.Null, std.tasks.PoolTasks } { rpc_command() },
         _ => {

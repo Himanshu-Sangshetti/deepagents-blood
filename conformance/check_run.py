@@ -1,12 +1,15 @@
 """`deepagents run` against upstream Python on conversations the end-to-end tasks do not have: both must send the same
 requests, leave the same files and end the same way."""
 
+import http.server
 import json
 import os
 import signal
+import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import warnings
 from pathlib import Path
@@ -238,6 +241,41 @@ def check_steps() -> None:
     model.server_close()
 
 
+def check_key_and_tls() -> None:
+    """The key is a fake one unless `API_KEY` is set, and an https address with an unknown certificate gets no request."""
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            seen.append(self.headers["Authorization"])
+            self.send_response(400)
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    with tempfile.TemporaryDirectory() as root:
+        cert, key = Path(root, "cert.pem"), Path(root, "key.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "2",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        for scheme, extra, want in (("http", {"OPENAI_API_KEY": "sk-ambient"}, ["Bearer fake"]), ("http", {"API_KEY": "sk-given"}, ["Bearer sk-given"]),
+                                    ("https", {"API_KEY": "sk-given"}, [])):
+            seen.clear()
+            host = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            host.handle_error = lambda *args: None
+            if scheme == "https":
+                host.socket = context.wrap_socket(host.socket, server_side=True)
+            threading.Thread(target=host.serve_forever, daemon=True).start()
+            base = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "STREAM", "THREAD")}
+            env = {**base, **extra, "ROOT": root, "URL": f"{scheme}://localhost:{host.server_port}/v1/chat/completions"}
+            done = subprocess.run([str(REPO / "deepagents"), "run"], env=env, capture_output=True, text=True, timeout=60)
+            host.shutdown()
+            host.server_close()
+            assert seen == want and done.returncode == 1 and "sk-" not in done.stdout + done.stderr, (scheme, seen, done)
+
+
 def observe(side, env: dict, replies: list) -> dict:
     model = serve(replies)
     with tempfile.TemporaryDirectory() as tmp:
@@ -263,6 +301,7 @@ def observe(side, env: dict, replies: list) -> dict:
 def main() -> int:
     check_interrupt()
     check_steps()
+    check_key_and_tls()
     bad = 0
     for name, (env, replies) in CASES.items():
         for stream in ({}, {"STREAM": "1"}):
