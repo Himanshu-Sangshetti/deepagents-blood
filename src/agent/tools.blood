@@ -15,6 +15,17 @@ fn host_path(root: str, vpath: str) -> str {
     "${base}/${rel}"
 }
 
+/// `ROOT` as an absolute, resolved path. Empty means the working directory, as upstream's `root_dir` does.
+fn absolute_root(root: str) -> Result<str, str> needs { std.sys.Fs } {
+    let given = if root == "" { "." } else { root.clone() }
+    let cwd = std.path.resolve(".") ?? "/"
+    let full: Result<str, deepagents.py.Raise> = try deepagents.py.resolve_path(if given.starts_with("/") { given } else { "$cwd/$given" })
+    match full {
+        .Ok(f) => .Ok(f),
+        .Err(e) => .Err("Error: ${e.message}"),
+    }
+}
+
 /// Where `vpath` really is on disk, refusing what upstream refuses and any link that leaves `root`.
 fn guarded(root: str, vpath: str) -> Result<str, str> needs { std.sys.Fs } {
     let checked: Result<str, deepagents.py.Raise> = try deepagents.backends.validate_path(if vpath == "" { "/" } else { vpath }, .None)
@@ -86,6 +97,7 @@ fn tool_ls(root: str, args: std.json.Value) -> str needs { std.sys.Fs } {
     let names: Vec<str> = []
     for e in entries {
         let child = "${std.text.strip_suffix(hp, "/") ?? hp}/${e.name}"
+        if !inside(root, child) { continue }
         let v = virt_path(root, child)
         if is_dir(child) { names.push("${v}/") } else { names.push(v) }
     }
@@ -381,7 +393,11 @@ fn tool_todos(args: std.json.Value, mut st: State) -> str {
     "Updated todo list to [${std.text.join(items, ", ")}]"
 }
 
-fn run_tool(root: str, name: str, args_text: str, mut st: State) -> str needs { std.sys.Fs } {
+fn run_tool(given_root: str, name: str, args_text: str, mut st: State) -> str needs { std.sys.Fs } {
+    let root = match absolute_root(given_root) {
+        .Ok(r) => r,
+        .Err(e) => return e,
+    }
     let args = match try std.json.Value.parse(args_text) {
         .Ok(a) => a,
         .Err(_) => return "Error: bad arguments",
@@ -423,6 +439,13 @@ test "file tools stay under their root" {
             assert run_tool(root, "write_file", "{\"file_path\": \"/out/made\", \"content\": \"x\"}", mut st) == "Error: Path traversal not allowed: /out/made"
             let made: Option<str> = try std.sys.Fs.read_text("$dir/made")
             assert made == .None
+            let ups: Vec<str> = []
+            for _ in std.text.split(std.path.resolve(".") ?? "/", "/") { ups.push("..") }
+            let relative = "${std.text.join(ups, "/")}$root"
+            assert run_tool(relative, "read_file", "{\"file_path\": \"/ok\"}", mut st) != "Error: Path traversal not allowed: /ok"
+            assert run_tool(relative, "read_file", "{\"file_path\": \"/out/secret\"}", mut st) == "Error: Path traversal not allowed: /out/secret"
+            assert run_tool("", "read_file", "{\"file_path\": \"${dir}/secret\"}", mut st) == "Error: File '${dir}/secret' not found"
+            assert !std.text.contains(run_tool(root, "ls", "{}", mut st), "/out")
             let kept: Option<str> = try std.sys.Fs.read_text("$dir/secret")
             assert kept == .Some("marker")
         })?
