@@ -1219,10 +1219,30 @@ class Session:
             method = getattr(middleware, _async_name(hook) if use_async else hook)
             # LangGraph reads one signature for both, the sync one if there is one.
             declared = getattr(middleware, hook if _overrides(middleware, hook) else _async_name(hook))
-            result = method(state, **self.arguments(declared))
-            return self._then(result, self.hook_value) if use_async else self.hook_value(result)
+            access = _StateAccess(lambda: state)
+            if use_async:
+
+                async def awaited() -> Any:
+                    with access.within(self.run_config()):
+                        result = await method(state, **self.arguments(declared))
+                    return self.hook_value(self._with_written(result, access))
+
+                return awaited()
+            with access.within(self.run_config()):
+                result = method(state, **self.arguments(declared))
+            return self.hook_value(self._with_written(result, access))
 
         return run
+
+    def _with_written(self, value: Any, access: _StateAccess) -> Any:
+        """A hook's result with what it wrote to the state besides."""
+        if not access.sent:
+            return value
+        if value is None:
+            return dict(access.sent)
+        if isinstance(value, dict):
+            return {**access.sent, **value}
+        return [Command(update=access.sent), *(value if isinstance(value, (list, tuple)) else [value])]
 
     def hook_value(self, value: Any) -> Any:
         commands = value if isinstance(value, (list, tuple)) else [value]
