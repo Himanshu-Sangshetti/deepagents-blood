@@ -36,7 +36,7 @@ fn snapshot(agent: Agent, thread: Thread, saved: Saved, live: bool) -> Snapshot 
     let done: Vec<Update> = []
     if saved.checkpoint.next is .Some(name) && (name == START || node_named(agent, name).is_some()) {
         let node = node_named(agent, name) ?? .End
-        let count = if node == .Tools { pending_calls(state.messages).len() } else { 1 }
+        let count = if node == .Tools { pending_calls(agent, state.messages).len() } else { 1 }
         let run = Run { thread: .Some(thread.clone()) }
         let i: u64 = 0
         for t in plan(name, count, Place.of(saved, state), run, saved.tasks, Answers {}, false) {

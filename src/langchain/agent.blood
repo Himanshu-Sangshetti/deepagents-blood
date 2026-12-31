@@ -145,12 +145,14 @@ fn last_ai(messages: Vec<Message>) -> Option<u64> {
     found
 }
 
-/// The calls of the last AI message that no tool message after it answers.
-fn pending_calls(messages: Vec<Message>) -> Vec<ToolCall> {
+/// The calls of the last AI message that no tool message after it answers. One that names a structured answer is the model
+/// node's to read and never runs, even when the model was asked for its answer in another way.
+fn pending_calls(agent: Agent, messages: Vec<Message>) -> Vec<ToolCall> {
     let out: Vec<ToolCall> = []
+    let structured = structured_tool_names(agent.response_format)
     let .Some(at) = last_ai(messages) else { return out }
     for call in messages[at].tool_calls {
-        let answered = false
+        let answered = structured.contains(call.name)
         for i in at + 1..messages.len() { if answers(messages[i], call) { answered = true } }
         if !answered { out.push(call.clone()) }
     }
@@ -177,7 +179,7 @@ fn after_model(agent: Agent, state: State) -> Node {
     }
     let .Some(at) = last_ai(state.messages) else { return exit(agent) }
     if state.messages[at].tool_calls.len() == 0 { return exit(agent) }
-    if pending_calls(state.messages).len() > 0 { return .Tools }
+    if pending_calls(agent, state.messages).len() > 0 { return .Tools }
     if has_structured_response(state) { return exit(agent) }
     // Every call was answered already, by a hook for example.
     loop_entry(agent)
@@ -237,7 +239,7 @@ fn next_node(agent: Agent, node: Node, state: State) -> Node {
                 match jump(state) {
                     "model" => return loop_entry(agent),
                     "end" => return if hook == .AfterAgent { .End } else { exit(agent) },
-                    "tools" if pending_calls(state.messages).len() > 0 => return .Tools,
+                    "tools" if pending_calls(agent, state.messages).len() > 0 => return .Tools,
                     _ => (),
                 }
             }
@@ -431,7 +433,7 @@ enum StepEnd { Done { writes: Vec<Update> }, Asked { interrupts: Vec<Interrupt>,
 /// the calls.
 fn tools_step(agent: Agent, state: State, tasks: Vec<Task>, records: Vec<TaskRecord>, run: Run) -> StepEnd
     needs { Checkpoints, Middleware, Pace, Stream, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
-    let calls = pending_calls(state.messages)
+    let calls = pending_calls(agent, state.messages)
     let turn = Turn { writes: Vec.filled(calls.len(), .None), interrupts: Vec.filled(calls.len(), []) }
     let together: Vec<u64> = []
     for i in 0..calls.len() {
@@ -576,7 +578,7 @@ fn begin(agent: Agent, mut state: State, input: Update, run: Run, mut place: Pla
 /// Show the checkpoint a run stops at.
 fn emit_next(agent: Agent, node: Node, place: Place, state: State, run: Run) needs { Stream } fails { deepagents.py.Raise } {
     let tasks: Vec<Task> = match node_name(agent, node) {
-        .Some(name) => plan(name, if node == .Tools { pending_calls(state.messages).len() } else { 1 }, place, run, [], Answers {}, false),
+        .Some(name) => plan(name, if node == .Tools { pending_calls(agent, state.messages).len() } else { 1 }, place, run, [], Answers {}, false),
         .None => [],
     }
     emit_checkpoint(place, tasks, [], state, run)?
@@ -732,7 +734,7 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
     while true {
         if steps == agent.recursion_limit {
             if node_name(agent, node) is .Some(name) {
-                let count = if node == .Tools { pending_calls(state.messages).len() } else { 1 }
+                let count = if node == .Tools { pending_calls(agent, state.messages).len() } else { 1 }
                 emit_checkpoint(place, plan(name, count, place, run, records, answers, resuming), records, state, run)?
             }
             fail deepagents.py.Raise.of("GraphRecursionError",
@@ -743,7 +745,7 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
             break
         }
         steps += 1
-        let calls = if node == .Tools { pending_calls(state.messages) } else { [] }
+        let calls = if node == .Tools { pending_calls(agent, state.messages) } else { [] }
         let count = if node == .Tools { calls.len() } else { 1 }
         let tasks = plan(name, count, place, run, records, answers, resuming)
         emit_checkpoint(place, tasks, records, state, run)?
