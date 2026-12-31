@@ -51,7 +51,7 @@ pub struct Conversation {
 
 struct Summarized { count: u64, summary: str, file_path: Option<str> }
 
-fn never(_call: AgentCall) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise> {
+fn never(mut _call: AgentCall) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise> {
     .Err(deepagents.py.Raise.of("RuntimeError", "the compact tool has no model call to continue"))
 }
 
@@ -59,7 +59,7 @@ fn summarize_and_save(messages: Vec<deepagents.langchain.Message>, cutoff: u64, 
     needs { CompactionSteps } fails { deepagents.py.Raise } {
     let split = CompactionSteps.partition(messages, cutoff)?
     let older = messages.slice(0, split)
-    let summary = CompactionSteps.summarize(older, .None, |c| never(c))?
+    let summary = CompactionSteps.summarize(older, .None, |c| never(mut c))?
     let file_path = CompactionSteps.offload(older, session.id, session.created)?
     Summarized { count: older.len(), summary: move summary, file_path: move file_path }
 }

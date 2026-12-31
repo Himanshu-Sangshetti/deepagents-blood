@@ -210,17 +210,17 @@ pub layer deepagents.langchain.Middleware.Skills(move specs: Vec<deepagents.lang
         write_logs(logs)
         .Some(update)
     }
-    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
-        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    fn wrap_model_call(name: str, mut request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
         -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-        if name != SKILLS { return deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)? }
+        if name != SKILLS { return deepagents.langchain.Middleware.wrap_model_call(name, mut request, state, next)? }
         let c = config_of(specs)
         let metadata = seen(request, state, SKILLS_METADATA)
         let prompted = with_skills_prompt(c, request, metadata, seen(request, state, SKILLS_LOAD_ERRORS))?
         let logs: Vec<SkillLog> = []
         let (sent, record) = disclose_skill_tools(c, prompted, metadata, mut logs)
         write_logs(logs)
-        let response = next(sent)?
+        let response = next(mut sent)?
         response.commands.push(deepagents.langchain.Command { update: deepagents.langchain.Update { values: [(SKILL_TOOLS_DISCLOSED.clone(), record)] } })
         response
     }

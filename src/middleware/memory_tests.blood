@@ -228,7 +228,7 @@ test "the deep layer loads memory from state files and injects it" {
         system: .Some(deepagents.langchain.Message.system("base")),
     }
     provide { std.sys.Clock.Live, deepagents.backends.BackendProtocol.Bare, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.DeepConfigured([spec]) } {
-        let response = deepagents.langchain.Middleware.wrap_model_call("MemoryMiddleware", request, loaded, |r| {
+        let response = deepagents.langchain.Middleware.wrap_model_call("MemoryMiddleware", mut request, loaded, |r| {
             let system: Option<deepagents.langchain.Message> = match r.system { .Some(m) => .Some(m.clone()), .None => .None }
             .Ok(deepagents.langchain.ChatResponse { messages: [system ?? deepagents.langchain.Message.system("")] })
         })?

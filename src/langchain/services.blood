@@ -63,6 +63,11 @@ pub struct ChatRequest {
     pub task: Option<Task> = .None
 }
 
+/// `own` if there is one, else `given`, without the copy `??` makes.
+pub fn own_or(own: Option<Vec<Message>>, given: Vec<Message>) -> view Vec<Message> {
+    match own { .Some(messages) => messages, .None => given }
+}
+
 /// The request with another conversation. Copying the one it replaces would be wasted.
 pub fn ChatRequest.replacing(r: ChatRequest, move messages: Vec<Message>) -> ChatRequest {
     ChatRequest {
@@ -172,9 +177,12 @@ pub shareable service Middleware {
     fn after_model(name: str, state: State) -> Option<Update> fails { deepagents.py.Raise } { .None }
     fn after_agent(name: str, state: State) -> Option<Update> fails { deepagents.py.Raise } { .None }
     /// `next` runs the middleware inside this one, and in the end the model. Call it again to retry.
-    fn wrap_model_call(name: str, request: ChatRequest, state: State, next: ChatRequest -> Result<ChatResponse, deepagents.py.Raise>)
+    ///
+    /// A long conversation is too large to copy for every middleware, so a request is lent: whoever moves its messages
+    /// into another request puts them back before returning or failing. A caller may count on that.
+    fn wrap_model_call(name: str, mut request: ChatRequest, state: State, next: (mut ChatRequest) -> Result<ChatResponse, deepagents.py.Raise>)
         -> ChatResponse fails { deepagents.py.Raise } {
-        next(request)?
+        next(mut request)?
     }
     fn wrap_tool_call(name: str, request: ToolRequest, state: State, next: ToolRequest -> Result<ToolReply, deepagents.py.Raise>)
         -> ToolReply fails { deepagents.py.Raise } {

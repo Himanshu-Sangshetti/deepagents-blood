@@ -127,3 +127,25 @@ test "the same agent works on a disk, inside its rules" {
         })?
     }
 }
+
+test "a conversation is lent exactly when media_after_results would not change it" {
+    let kinds: Vec<deepagents.langchain.Message> = [human("h"), turn("a", []), turn("c", [calls_for("1", "big", "{}")?]), tool_said(.Ok("t"), "big", .Some("1"))]
+    let media = human("m")
+    media.rest = std.json.Value.parse("{\"additional_kwargs\":{\"$MEDIA_RESULT\":true}}")?
+    kinds.push(media)
+    let (lent, moved) = (0u64, 0u64)
+    for n in 0u64..3125 {
+        let messages: Vec<deepagents.langchain.Message> = []
+        let left = n
+        for i in 0..5 {
+            let m = kinds[left % 5].clone()
+            m.id = .Some("$i")
+            messages.push(m)
+            left = left / 5
+        }
+        let same = media_after_results(messages) == messages
+        assert media_in_place(messages) == same
+        if same { lent += 1 } else { moved += 1 }
+    }
+    assert lent > 0 && moved > 0
+}

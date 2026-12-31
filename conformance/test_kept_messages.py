@@ -279,3 +279,46 @@ def test_a_wrapper_that_replaced_a_shim_wrapper_reads_the_conversation(monkeypat
     model = Model(2)
     run(model)
     assert seen == [texts(sent) for sent in model.sent]
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_every_attempt_of_a_wrapper_gets_the_whole_conversation(is_async):
+    class Flaky(Model):
+        failures = 0
+
+        def invoke(self, messages):
+            if self.failures < 3 * (len(self.sent) + 1):
+                self.failures += 1
+                self.tried.append(texts(messages))
+                raise ValueError("busy")
+            return super().invoke(messages)
+
+    class Retry(AgentMiddleware):
+        def __init__(self, name):
+            super().__init__()
+            self.label = name
+
+        @property
+        def name(self):
+            return self.label
+
+        def wrap_model_call(self, request, handler):
+            try:
+                return handler(request)
+            except ValueError:
+                return handler(request)
+
+        async def awrap_model_call(self, request, handler):
+            try:
+                return await handler(request)
+            except ValueError:
+                return await handler(request)
+
+    model = Flaky(3)
+    model.tried = []
+    agent = create_deep_agent(model=model, tools=[look], middleware=[Retry("outer"), Retry("inner")])
+    given = {"messages": ["go"]}
+    out = texts((asyncio.run(agent.ainvoke(given)) if is_async else agent.invoke(given))["messages"])
+    sent = [texts(messages) for messages in model.sent]
+    assert sent == [out[: 2 * turn + 1] for turn in range(4)]
+    assert model.tried == [messages for messages in sent for _ in range(3)]

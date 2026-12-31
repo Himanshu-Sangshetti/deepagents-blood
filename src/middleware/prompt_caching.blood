@@ -174,41 +174,41 @@ pub fn apply_openai(request: deepagents.langchain.ChatRequest, config: std.json.
     .Some(r)
 }
 
-fn run_hook(name: str, request: deepagents.langchain.ChatRequest, config: std.json.Value,
-    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+fn run_hook(name: str, mut request: deepagents.langchain.ChatRequest, config: std.json.Value,
+    next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
     -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
     if name == ANTHROPIC_PROMPT_CACHING {
-        if apply_anthropic(request, config) is .Some(r) { return next(r)? }
+        if apply_anthropic(request, config) is .Some(r) { return next(mut r)? }
     } else if name == BEDROCK_PROMPT_CACHING {
-        if apply_bedrock(request, config) is .Some(r) { return next(r)? }
+        if apply_bedrock(request, config) is .Some(r) { return next(mut r)? }
     } else if name == FIREWORKS_PROMPT_CACHING {
-        if apply_fireworks(request, config) is .Some(r) { return next(r)? }
+        if apply_fireworks(request, config) is .Some(r) { return next(mut r)? }
     } else if name == OPENAI_PROMPT_CACHING {
-        if apply_openai(request, config)? is .Some(r) { return next(r)? }
+        if apply_openai(request, config)? is .Some(r) { return next(mut r)? }
     }
-    next(request)?
+    next(mut request)?
 }
 
-pub fn prompt_caching_anthropic_hook(request: deepagents.langchain.ChatRequest, config: std.json.Value,
-    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+pub fn prompt_caching_anthropic_hook(mut request: deepagents.langchain.ChatRequest, config: std.json.Value,
+    next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
     -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-    run_hook(ANTHROPIC_PROMPT_CACHING, request, config, next)?
+    run_hook(ANTHROPIC_PROMPT_CACHING, mut request, config, next)?
 }
 
-pub fn prompt_caching_bedrock_hook(request: deepagents.langchain.ChatRequest, config: std.json.Value,
-    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+pub fn prompt_caching_bedrock_hook(mut request: deepagents.langchain.ChatRequest, config: std.json.Value,
+    next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
     -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-    run_hook(BEDROCK_PROMPT_CACHING, request, config, next)?
+    run_hook(BEDROCK_PROMPT_CACHING, mut request, config, next)?
 }
 
-pub fn prompt_caching_fireworks_hook(request: deepagents.langchain.ChatRequest, config: std.json.Value,
-    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+pub fn prompt_caching_fireworks_hook(mut request: deepagents.langchain.ChatRequest, config: std.json.Value,
+    next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
     -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-    run_hook(FIREWORKS_PROMPT_CACHING, request, config, next)?
+    run_hook(FIREWORKS_PROMPT_CACHING, mut request, config, next)?
 }
 
-pub fn prompt_caching_openai_hook(request: deepagents.langchain.ChatRequest, config: std.json.Value,
-    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+pub fn prompt_caching_openai_hook(mut request: deepagents.langchain.ChatRequest, config: std.json.Value,
+    next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
     -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-    run_hook(OPENAI_PROMPT_CACHING, request, config, next)?
+    run_hook(OPENAI_PROMPT_CACHING, mut request, config, next)?
 }

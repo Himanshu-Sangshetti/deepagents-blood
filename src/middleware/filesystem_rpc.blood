@@ -273,7 +273,7 @@ fn model_call(c: FsConfig, p: deepagents.py.Params) -> std.json.Value
     state.messages = deepagents.langchain.coerce_messages(p.raw("state_messages"))?
     if !p.is_null("payloads") { state.values.insert(BLOB_PAYLOADS.clone(), p.raw("payloads").clone()) }
     let request = deepagents.langchain.ChatRequest.from_value(p.raw("request"))?
-    let response = filesystem_model_call(c, request, state, |r| next_model(r))?
+    let response = filesystem_model_call(c, mut request, state, |r| next_model(r))?
     if response.commands.is_empty() { .Null } else { response.commands[0].update.to_value() }
 }
 

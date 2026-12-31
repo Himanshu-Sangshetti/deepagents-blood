@@ -201,6 +201,23 @@ fn media_after_results(messages: Vec<deepagents.langchain.Message>) -> Vec<deepa
     out
 }
 
+/// Whether `media_after_results` would leave the conversation as it is.
+fn media_in_place(messages: Vec<deepagents.langchain.Message>) -> bool {
+    let answering = false
+    let seen = false
+    for m in messages {
+        if answering && m.kind == .Tool {
+            if seen { return false }
+        } else if answering && is_media_result(m) {
+            seen = true
+        } else {
+            answering = m.kind == .Ai && !m.tool_calls.is_empty()
+            seen = false
+        }
+    }
+    true
+}
+
 /// The human messages to look at for one too long: whether one was stored before, and which ones to store now. Those
 /// are at the end; notifications may follow the user's prompt, and the prompt must be found behind them.
 fn eviction_needed(c: FsConfig, messages: Vec<deepagents.langchain.Message>) -> (bool, Vec<u64>) {
@@ -250,10 +267,8 @@ fn shorten_evicted(move all: Vec<deepagents.langchain.Message>, stored: Vec<(u64
 }
 
 /// Stores human messages that are too long. A message that cannot be written stays whole.
-fn evict_human(c: FsConfig, move messages: Vec<deepagents.langchain.Message>) -> (Vec<deepagents.langchain.Message>, Vec<deepagents.langchain.Message>)
+fn evict_human(c: FsConfig, move messages: Vec<deepagents.langchain.Message>, long: Vec<u64>) -> (Vec<deepagents.langchain.Message>, Vec<deepagents.langchain.Message>)
     needs { deepagents.backends.BackendProtocol, std.sys.Random } fails { deepagents.py.Raise } {
-    let (tagged, long) = eviction_needed(c, messages)
-    if !tagged && long.is_empty() { return (move messages, []) }
     let stored: Vec<(u64, str)> = []
     for i in long {
         let path = "${c.folder("conversation_history")}/${deepagents.langchain.new_id()?}.md"
@@ -293,25 +308,37 @@ fn without_media(messages: Vec<deepagents.langchain.Message>) -> Vec<(u64, deepa
     out
 }
 
-/// `wrap_model_call`.
-fn filesystem_model_call(c: FsConfig, given: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
-    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> deepagents.langchain.ChatResponse
+/// `wrap_model_call`. The conversation is lent to `next` when nothing in it has to change.
+fn filesystem_model_call(c: FsConfig, mut given: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+    next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> deepagents.langchain.ChatResponse
     needs { deepagents.backends.BackendProtocol, std.sys.Random } fails { deepagents.py.Raise } {
-    let request = given.replacing(media_after_results(given.messages))
+    let own: Option<Vec<deepagents.langchain.Message>> = if media_in_place(given.messages) { .None } else { .Some(media_after_results(given.messages)) }
+    let request = given.replacing([])
     let offer = c.offer(request.tools)
     if offer.tools is .Some(tools) { request.tools = tools.clone() }
     if offer.prompt != "" { request.system = .Some(append_to_system_message(request.system, offer.prompt)?) }
-    let (messages, changed) = evict_human(c, std.mem.take(mut request.messages))?
-    request.messages = messages
-    let update = deepagents.langchain.Update.messages(changed)
+    let (tagged, long) = eviction_needed(c, deepagents.langchain.own_or(own, given.messages))
+    let update = deepagents.langchain.Update {}
+    if tagged || !long.is_empty() {
+        let (messages, changed) = evict_human(c, own ?? given.messages.clone(), long)?
+        own = .Some(messages)
+        update.messages = changed
+    }
     if c.offload_binary {
         let payloads = Payloads.of(state.get(BLOB_PAYLOADS))
         let known = payloads.found.len()
         update.messages = offload_history(state.messages, update.messages, c.folder("blobs"), mut payloads)?
-        request.messages = hydrated(request.messages, c.folder("blobs"), mut payloads)?
+        own = .Some(hydrated(deepagents.langchain.own_or(own, given.messages), c.folder("blobs"), mut payloads)?)
         if payloads.found.len() != known { update.values.push((BLOB_PAYLOADS, payloads.to_value())) }
     }
-    let response = match next(request) {
+    let lent = own.is_none()
+    request.messages = if move own is .Some(messages) { move messages } else { std.mem.take(mut given.messages) }
+    let answer = next(mut request)
+    if lent {
+        let refused = answer is .Err(e) && e.is_a("ModelInvalidRequestError")
+        given.messages = if refused { request.messages.clone() } else { std.mem.take(mut request.messages) }
+    }
+    let response = match answer {
         .Ok(r) => r.clone(),
         .Err(e) => {
             if !e.is_a("ModelInvalidRequestError") { fail e.clone() }
@@ -321,7 +348,7 @@ fn filesystem_model_call(c: FsConfig, given: deepagents.langchain.ChatRequest, s
                 request.messages[x.0] = x.1.clone()
                 update.messages.push(x.1.clone())
             }
-            match next(request) { .Ok(r) => r.clone(), .Err(again) => fail again.clone() }
+            match next(mut request) { .Ok(r) => r.clone(), .Err(again) => fail again.clone() }
         },
     }
     if !update.messages.is_empty() || !update.values.is_empty() { response.commands.push(deepagents.langchain.Command { update: move update }) }

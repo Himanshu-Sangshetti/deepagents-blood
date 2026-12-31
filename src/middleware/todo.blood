@@ -98,13 +98,13 @@ pub layer deepagents.langchain.Tools.Todos: deepagents.langchain.Tools needs { d
 }
 
 pub layer deepagents.langchain.Middleware.Todos: deepagents.langchain.Middleware needs { deepagents.langchain.Middleware } {
-    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
-        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    fn wrap_model_call(name: str, mut request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
         -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-        if name != TODO_LIST { return deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)? }
+        if name != TODO_LIST { return deepagents.langchain.Middleware.wrap_model_call(name, mut request, state, next)? }
         let r = request.clone()
         r.system = .Some(append_to_system(request.system, WRITE_TODOS_SYSTEM_PROMPT)?)
-        next(r)?
+        next(mut r)?
     }
     fn after_model(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
         if name != TODO_LIST { return deepagents.langchain.Middleware.after_model(name, state)? }

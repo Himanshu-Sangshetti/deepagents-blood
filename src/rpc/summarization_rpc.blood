@@ -244,7 +244,7 @@ layer deepagents.middleware.CompactionSteps.Client(pool: Pool, custom_partition:
         Host.call("step.offload", session_params(pool, messages, session_id, create).finish())?.as_str()
     }
     fn summarize(messages: Vec<deepagents.langchain.Message>, agent: Option<deepagents.langchain.ChatRequest>,
-        handler: deepagents.middleware.AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> str
+        handler: (mut deepagents.middleware.AgentCall) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> str
         fails { deepagents.py.Raise } {
         let o = step_params(pool, messages)
         o.push("agent", agent_params(pool, agent))
@@ -252,7 +252,7 @@ layer deepagents.middleware.CompactionSteps.Client(pool: Pool, custom_partition:
     }
     fn offload_and_summarize(messages: Vec<deepagents.langchain.Message>, session_id: str, create: bool,
         agent: Option<deepagents.langchain.ChatRequest>,
-        handler: deepagents.middleware.AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+        handler: (mut deepagents.middleware.AgentCall) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
         -> deepagents.middleware.Saved fails { deepagents.py.Raise } {
         let o = session_params(pool, messages, session_id, create)
         o.push("agent", agent_params(pool, agent))
@@ -310,7 +310,7 @@ fn wrap(p: deepagents.py.Params) -> std.json.Value needs { Host, std.Log, std.sy
         deepagents.backends.BackendProtocol.Client,
         deepagents.middleware.CompactionSteps.Client(pool_of(turn.request.messages), deepagents.py.bool_or(cfg_value, "custom_partition", false)),
     } {
-        deepagents.middleware.wrap_model(cfg, move turn, state_messages, |c| run_handler(pool, c, sent))?
+        deepagents.middleware.wrap_model(cfg, mut turn, state_messages, |c| run_handler(pool, c, sent))?
     }
     let o = std.json.object()
     let id: std.json.Value = if wrapped.response.commands.len() > 0 { wrapped.response.commands[0].tag.clone() } else { .Null }

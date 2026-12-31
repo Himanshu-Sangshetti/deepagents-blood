@@ -72,11 +72,11 @@ layer Middleware.Trace(me: str): Middleware needs { Middleware, Tape } {
         Tape.note("$me.after_agent")
         .None
     }
-    fn wrap_model_call(name: str, request: ChatRequest, state: State, next: ChatRequest -> Result<ChatResponse, deepagents.py.Raise>)
+    fn wrap_model_call(name: str, mut request: ChatRequest, state: State, next: (mut ChatRequest) -> Result<ChatResponse, deepagents.py.Raise>)
         -> ChatResponse fails { deepagents.py.Raise } {
-        if name != me { return Middleware.wrap_model_call(name, request, state, next)? }
+        if name != me { return Middleware.wrap_model_call(name, mut request, state, next)? }
         Tape.note("$me.model{")
-        let response = next(request)?
+        let response = next(mut request)?
         Tape.note("}$me.model")
         response
     }
@@ -102,19 +102,23 @@ layer Middleware.Odd: Middleware needs { Middleware, Tape } {
         if state.messages.len() > 3 { return .None }
         .Some(value_update("jump_to", .Str("model")))
     }
-    fn wrap_model_call(name: str, request: ChatRequest, state: State, next: ChatRequest -> Result<ChatResponse, deepagents.py.Raise>)
+    fn wrap_model_call(name: str, mut request: ChatRequest, state: State, next: (mut ChatRequest) -> Result<ChatResponse, deepagents.py.Raise>)
         -> ChatResponse fails { deepagents.py.Raise } {
         match name {
             "tint" => {
-                let response = next(ChatRequest { system: .Some(Message.system("tinted")), ..request.clone() })?
+                let tinted = ChatRequest { system: .Some(Message.system("tinted")), ..request.clone() }
+                let response = next(mut tinted)?
                 let seen = std.json.Value.from_u64(response.messages.len())
                 ChatResponse { messages: response.messages.clone(), commands: [Command { update: value_update("seen", seen) }] }
             },
-            "retry" => { let _ = next(request)?; next(request)? },
+            "retry" => { let _ = next(mut request)?; next(mut request)? },
             "short" => ChatResponse { messages: [ai("cached")] },
-            "smuggle" => next(ChatRequest { tools: [tool("ghost")], ..request.clone() })?,
-            "leap" => ChatResponse { messages: next(request)?.messages, commands: [Command { goto: .Str("tools") }] },
-            _ => Middleware.wrap_model_call(name, request, state, next)?,
+            "smuggle" => {
+                let smuggled = ChatRequest { tools: [tool("ghost")], ..request.clone() }
+                next(mut smuggled)?
+            },
+            "leap" => ChatResponse { messages: next(mut request)?.messages, commands: [Command { goto: .Str("tools") }] },
+            _ => Middleware.wrap_model_call(name, mut request, state, next)?,
         }
     }
     fn wrap_tool_call(name: str, request: ToolRequest, state: State, next: ToolRequest -> Result<ToolReply, deepagents.py.Raise>)

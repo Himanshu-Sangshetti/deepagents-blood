@@ -85,15 +85,15 @@ fn call_model(agent: Agent, request: ChatRequest) -> ChatResponse needs { ChatMo
 
 /// Middleware from `at` inwards, then the model. `commands` gets the state changes of the attempt that counted,
 /// innermost first; the middleware outside only sees the messages.
-fn wrapped_model(agent: Agent, at: u64, request: ChatRequest, state: State, mut commands: Vec<Command>) -> ChatResponse
+fn wrapped_model(agent: Agent, at: u64, mut request: ChatRequest, state: State, mut commands: Vec<Command>) -> ChatResponse
     needs { ChatModel, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     for i in at..agent.middleware.len() {
         let m = agent.middleware[i]
         if !m.has(.WrapModelCall) { continue }
         let inner: Vec<Command> = []
-        let response = Middleware.wrap_model_call(m.name, request, state, |r| {
+        let response = Middleware.wrap_model_call(m.name, mut request, state, |r| {
             inner.clear()
-            match try wrapped_model(agent, i + 1, r, state, mut inner) {
+            match try wrapped_model(agent, i + 1, mut r, state, mut inner) {
                 .Ok(inner_response) => .Ok(inner_response.clone()),
                 .Err(e) => .Err(e.clone()),
             }
@@ -132,7 +132,7 @@ fn model_step(agent: Agent, state: State, run: Run) -> Vec<Update> needs { ChatM
         task: state.task.clone(),
     }
     let commands: Vec<Command> = []
-    let reply = wrapped_model(agent, 0, request, state, mut commands)?
+    let reply = wrapped_model(agent, 0, mut request, state, mut commands)?
     let messages: Vec<Message> = []
     if move repaired is .Some(whole) {
         messages.push(Message.remove_all())

@@ -36,10 +36,10 @@ pub fn check_refusal(messages: Vec<deepagents.langchain.Message>) fails { deepag
     }
 }
 
-pub fn model_refusal_hook(request: deepagents.langchain.ChatRequest,
-    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+pub fn model_refusal_hook(mut request: deepagents.langchain.ChatRequest,
+    next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
     -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-    let response = next(request)?
+    let response = next(mut request)?
     check_refusal(response.messages)?
     response
 }

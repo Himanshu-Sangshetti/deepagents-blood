@@ -74,15 +74,15 @@ pub layer deepagents.langchain.Tools.Filesystem(move config: FsConfig): deepagen
 
 pub layer deepagents.langchain.Middleware.Filesystem(move config: FsConfig): deepagents.langchain.Middleware
     needs { deepagents.langchain.Middleware, deepagents.backends.BackendProtocol, std.sys.Clock, std.sys.Random } {
-    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
-        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    fn wrap_model_call(name: str, mut request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
         -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-        if name != FILESYSTEM { return deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)? }
-        if !config.traits.in_state { return filesystem_model_call(config, request, state, next)? }
+        if name != FILESYSTEM { return deepagents.langchain.Middleware.wrap_model_call(name, mut request, state, next)? }
+        if !config.traits.in_state { return filesystem_model_call(config, mut request, state, next)? }
         let step = step_of(state)
         defer std.sync.Shared.release_mutex(move step)
         let response = provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.StateBackend } {
-            filesystem_model_call(config, request, state, next)?
+            filesystem_model_call(config, mut request, state, next)?
         }
         if sent_files(step) is .Some(write) {
             response.commands.push(deepagents.langchain.Command { update: deepagents.langchain.Update { values: [write] } })

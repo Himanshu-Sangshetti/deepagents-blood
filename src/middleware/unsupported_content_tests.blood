@@ -104,7 +104,7 @@ test "the unsupported content hook forwards the filtered request" {
         model_facts: uc_json(r#"{"profile":{"audio_inputs":false}}"#),
         messages: [uc_human(uc_json(r#"[{"type":"audio","base64":"A","mime_type":"audio/wav"}]"#))],
     }
-    let response = unsupported_content_hook(req, |r| .Ok(deepagents.langchain.ChatResponse { messages: r.messages.clone() }))?
+    let response = unsupported_content_hook(mut req, |r| .Ok(deepagents.langchain.ChatResponse { messages: r.messages.clone() }))?
     assert response.messages.len() == 1
     assert uc_first_text(response.messages, 0).contains("audio content (audio/wav)")
 }

@@ -115,9 +115,10 @@ fn filtered_messages(messages: Vec<deepagents.langchain.Message>, facts: std.jso
     .Some(out)
 }
 
-pub fn unsupported_content_hook(request: deepagents.langchain.ChatRequest,
-    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+pub fn unsupported_content_hook(mut request: deepagents.langchain.ChatRequest,
+    next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
     -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-    let .Some(messages) = filtered_messages(request.messages, request.model_facts)? else { return next(request)? }
-    next(request.replacing(messages))?
+    let .Some(messages) = filtered_messages(request.messages, request.model_facts)? else { return next(mut request)? }
+    let filtered = request.replacing(messages)
+    next(mut filtered)?
 }

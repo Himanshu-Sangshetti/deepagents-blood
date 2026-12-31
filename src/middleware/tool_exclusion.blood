@@ -35,14 +35,14 @@ pub fn rejection(excluded: Vec<str>, name: str, id: Option<str>) -> Option<deepa
         "Error: $name is not available.", name, .Some(call_id)))
 }
 
-pub fn tool_exclusion_model_hook(config: std.json.Value, request: deepagents.langchain.ChatRequest,
-    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+pub fn tool_exclusion_model_hook(config: std.json.Value, mut request: deepagents.langchain.ChatRequest,
+    next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
     -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
     let excluded = excluded_of(config)
-    if excluded.len() == 0 { return next(request)? }
+    if excluded.len() == 0 { return next(mut request)? }
     let r = request.clone()
     r.tools = filter_tools(request.tools, excluded)
-    next(r)?
+    next(mut r)?
 }
 
 pub fn tool_exclusion_tool_hook(config: std.json.Value, request: deepagents.langchain.ToolRequest,

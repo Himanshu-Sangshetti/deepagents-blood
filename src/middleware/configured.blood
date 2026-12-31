@@ -105,17 +105,17 @@ pub layer deepagents.langchain.Middleware.OverState(move mounts: deepagents.back
         }
         with_written(update, sent_files(step))
     }
-    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
-        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    fn wrap_model_call(name: str, mut request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
         -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-        if !files.traits.uses_state() || !reads_files(name) { return deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)? }
+        if !files.traits.uses_state() || !reads_files(name) { return deepagents.langchain.Middleware.wrap_model_call(name, mut request, state, next)? }
         let step = step_of(state)
         defer std.sync.Shared.release_mutex(move step)
         let response = provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.BackendProtocol.Composite(mounts.clone()),
             PermissionPaths.Mounted(mounts.clone()) } {
             provide { deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.DeepConfigured(specs.clone()),
                 deepagents.langchain.Middleware.Skills(specs.clone()), deepagents.langchain.Middleware.Filesystem(files.clone()) } {
-                deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)?
+                deepagents.langchain.Middleware.wrap_model_call(name, mut request, state, next)?
             }
         }
         if sent_files(step) is .Some(write) {

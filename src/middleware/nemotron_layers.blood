@@ -210,11 +210,11 @@ pub layer deepagents.langchain.Middleware.Nemotron: deepagents.langchain.Middlew
         if name == FINAL_ANSWER { return one_nudge(nemotron_final_nudge(state.messages, flagged(state, "nemotron_final_guard_fired"))?) }
         deepagents.langchain.Middleware.after_agent(name, state)?
     }
-    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
-        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    fn wrap_model_call(name: str, mut request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
         -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
         if name == BUDGET {
-            let .Some(stop) = nemotron_budget(state.messages, NemotronBudget {})? else { return next(request)? }
+            let .Some(stop) = nemotron_budget(state.messages, NemotronBudget {})? else { return next(mut request)? }
             let details = std.json.object()
             details.push("nemotron_progress_budget_reason", deepagents.py.text(stop.reason))
             let rest = std.json.object()
@@ -223,10 +223,13 @@ pub layer deepagents.langchain.Middleware.Nemotron: deepagents.langchain.Middlew
                 kind: .Ai, content: deepagents.py.text(stop.content), name: .Some("nemotron_progress_budget"), rest: rest.finish(),
             }] }
         }
-        if name == POLICY { return next(preferred(request, state)?)? }
+        if name == POLICY {
+            let sent = preferred(request, state)?
+            return next(mut sent)?
+        }
         if name == RATE_LIMIT {
             for delay in RATE_LIMIT_DELAYS_MS {
-                match next(request) {
+                match next(mut request) {
                     .Ok(response) => return response.clone(),
                     .Err(e) => {
                         if !nemotron_is_rate_limit(e.kind, deepagents.py.opt_i64(e.cause, "status"), e.message) { fail e.clone() }
@@ -234,10 +237,10 @@ pub layer deepagents.langchain.Middleware.Nemotron: deepagents.langchain.Middlew
                     },
                 }
             }
-            return next(request)?
+            return next(mut request)?
         }
         if name == TAG_CLEANUP || name == TEXT_CALLS {
-            let response = next(request)?
+            let response = next(mut request)?
             let valid = request_tool_names(request)
             for i in 0..response.messages.len() {
                 if response.messages[i].kind != .Ai { continue }
@@ -247,7 +250,7 @@ pub layer deepagents.langchain.Middleware.Nemotron: deepagents.langchain.Middlew
             }
             return response
         }
-        deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)?
+        deepagents.langchain.Middleware.wrap_model_call(name, mut request, state, next)?
     }
     fn wrap_tool_call(name: str, request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State,
         next: deepagents.langchain.ToolRequest -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise>)

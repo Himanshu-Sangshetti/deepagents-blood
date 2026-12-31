@@ -45,11 +45,11 @@ test "a refusal in any response message stops the call and a fallback exception 
     let ref = mr_ai(mr_json(r#"[{"type":"refusal","refusal":"no"}]"#), mr_json(r#"{}"#))
     assert mr_error([ok.clone(), ref]) == "ModelRefusalError: Model refused to produce the requested output: no"
     let req = deepagents.langchain.ChatRequest { model: .Null, messages: [] }
-    let response = model_refusal_hook(req, |_r| .Ok(deepagents.langchain.ChatResponse { messages: [ok.clone()] }))?
+    let response = model_refusal_hook(mut req, |_r| .Ok(deepagents.langchain.ChatResponse { messages: [ok.clone()] }))?
     assert response.messages.len() == 1
     let ref2 = mr_ai(mr_json(r#"[{"type":"refusal","refusal":"no"}]"#), mr_json(r#"{}"#))
     let req2 = deepagents.langchain.ChatRequest { model: .Null, messages: [] }
-    let .Err(e) = try model_refusal_hook(req2, |_r| .Ok(deepagents.langchain.ChatResponse { messages: [ref2.clone()] })) else { assert false; return }
+    let .Err(e) = try model_refusal_hook(mut req2, |_r| .Ok(deepagents.langchain.ChatResponse { messages: [ref2.clone()] })) else { assert false; return }
     assert e.kind == "ModelRefusalError"
 }
 

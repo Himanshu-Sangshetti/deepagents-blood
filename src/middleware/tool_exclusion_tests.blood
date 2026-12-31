@@ -24,10 +24,10 @@ test "a rejection errors with upstream's text and an empty id when the call has 
 
 test "the model hook filters tools only when names are excluded, and the tool hook stops a refused call" {
     let request = deepagents.langchain.ChatRequest { model: .Null, tools: [te_tool("keep"), te_tool("drop")] }
-    let kept = tool_exclusion_model_hook(std.json.Value.parse(r#"{"excluded": ["drop"]}"#)?, request.clone(),
+    let kept = tool_exclusion_model_hook(std.json.Value.parse(r#"{"excluded": ["drop"]}"#)?, mut request,
         |r| .Ok(deepagents.langchain.ChatResponse { messages: [deepagents.langchain.Message.system(if r.tools.len() == 1 { "one" } else { "bad" })] }))?
     assert kept.messages[0].content.as_str() == .Some("one")
-    let same = tool_exclusion_model_hook(.Null, request, |r| .Ok(deepagents.langchain.ChatResponse { messages: [deepagents.langchain.Message.system(if r.tools.len() == 2 { "two" } else { "bad" })] }))?
+    let same = tool_exclusion_model_hook(.Null, mut request, |r| .Ok(deepagents.langchain.ChatResponse { messages: [deepagents.langchain.Message.system(if r.tools.len() == 2 { "two" } else { "bad" })] }))?
     assert same.messages[0].content.as_str() == .Some("two")
     let call = deepagents.langchain.ToolCall { id: .None, name: "drop", args: .Null }
     let reply = tool_exclusion_tool_hook(std.json.Value.parse(r#"{"excluded": ["drop"]}"#)?,

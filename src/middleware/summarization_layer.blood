@@ -19,13 +19,13 @@ pub layer CompactionSteps.Native(move cfg: Summarization, move writer: std.json.
         save_section(messages, cfg.history_path(session_id), create)?
     }
     fn summarize(messages: Vec<deepagents.langchain.Message>, agent: Option<deepagents.langchain.ChatRequest>,
-        handler: AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> str
+        handler: (mut AgentCall) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> str
         fails { deepagents.py.Raise } {
         native_summary(cfg, writer, facts, messages, agent, handler)?
     }
     fn offload_and_summarize(messages: Vec<deepagents.langchain.Message>, session_id: str, create: bool,
         agent: Option<deepagents.langchain.ChatRequest>,
-        handler: AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> Saved
+        handler: (mut AgentCall) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> Saved
         fails { deepagents.py.Raise } {
         let file_path = save_section(messages, cfg.history_path(session_id), create)?
         let summary = native_summary(cfg, writer, facts, messages, agent, handler)?
@@ -36,10 +36,10 @@ pub layer CompactionSteps.Native(move cfg: Summarization, move writer: std.json.
 /// `_create_summary`: through the agent's own prompt when that works, and by a call of its own when not.
 fn native_summary(cfg: Summarization, writer: std.json.Value, facts: AgentFacts, messages: Vec<deepagents.langchain.Message>,
     agent: Option<deepagents.langchain.ChatRequest>,
-    handler: AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> str
+    handler: (mut AgentCall) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> str
     needs { deepagents.langchain.ChatModel, deepagents.langchain.TokenCounter, std.Log, std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
     if agent is .Some(request) {
-        if agent_prompt_summary(cfg, facts, request, |c| handler(c))? is .Some(text) { return text.clone() }
+        if agent_prompt_summary(cfg, facts, request, |c| handler(mut c))? is .Some(text) { return text.clone() }
     }
     if messages.len() == 0 { return "No previous conversation history." }
     let trimmed = deepagents.langchain.trim_for_summary(messages, cfg.plan.trim_tokens)
@@ -99,21 +99,22 @@ fn state_value(state: deepagents.langchain.State, key: str) -> std.json.Value {
 }
 
 /// One model call under summarization, with the history kept by the backend, and `sent` for the files it left in the state.
-fn summarized_call(request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
-    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>,
+fn summarized_call(mut request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+    next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>,
     sent: () -> Option<std.json.Value>) -> deepagents.langchain.ChatResponse
     needs { deepagents.backends.BackendProtocol, deepagents.langchain.ChatModel, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Random }
     fails { deepagents.py.Raise } {
-    let facts = request.model_facts
+    let facts = request.model_facts.clone()
+    let model = request.model.clone()
     let cfg = standard_summarization(request_facts(facts))
     let event = SummaryEvent.from_value(state_value(state, SUMMARIZATION_EVENT_KEY))?
-    let wrapped = provide {
+    let answer: Result<Wrapped, deepagents.py.Raise> = provide {
         deepagents.langchain.TokenCounter.Approximate(deepagents.langchain.chars_per_token(deepagents.py.str_or(facts, "llm_type", ""))),
-        CompactionSteps.Native(standard_summarization(request_facts(facts)), request.model.clone(), agent_facts(facts)),
+        CompactionSteps.Native(standard_summarization(request_facts(facts)), model.clone(), agent_facts(facts)),
     } {
         let overflow: Option<deepagents.py.Raise> = .None
         if fits_as_sent(cfg, agent_facts(facts), event, request)? {
-            match next(request) {
+            match next(mut request) {
                 .Ok(response) => return response.clone(),
                 .Err(e) => {
                     if !is_context_overflow(e) { fail e.clone() }
@@ -122,14 +123,22 @@ fn summarized_call(request: deepagents.langchain.ChatRequest, state: deepagents.
             }
         }
         let turn = Turn {
-            request: request.clone(),
+            request: request.replacing([]),
             facts: agent_facts(facts),
             event: move event,
             session_id: state_value(state, SUMMARIZATION_SESSION_ID_KEY).as_str(),
             overflow: move overflow,
         }
-        wrap_model(cfg, move turn, state.messages, { c => if c.summary { next(summary_request_of(c.request)) } else { next(c.request) } })?
+        turn.request.messages = std.mem.take(mut request.messages)
+        let wrapped = try wrap_model(cfg, mut turn, state.messages, |c| {
+            if !c.summary { return next(mut c.request) }
+            let marked = summary_request_of(c.request)
+            next(mut marked)
+        })
+        request.messages = std.mem.take(mut turn.request.messages)
+        wrapped
     }
+    let wrapped = answer?
     let response = wrapped.response.clone()
     if wrapped.event is .Some(event) {
         let values: Vec<(str, std.json.Value)> = [
@@ -149,17 +158,17 @@ fn summarized_call(request: deepagents.langchain.ChatRequest, state: deepagents.
 
 pub layer deepagents.langchain.Middleware.Summarization: deepagents.langchain.Middleware
     needs { deepagents.langchain.Middleware, deepagents.langchain.ChatModel, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Random } {
-    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
-        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    fn wrap_model_call(name: str, mut request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
         -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
         if name != SUMMARIZATION {
-            return deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)?
+            return deepagents.langchain.Middleware.wrap_model_call(name, mut request, state, next)?
         }
         let files = state_value(state, deepagents.backends.FILES_CHANNEL)
         let step = std.sync.Shared.new_mutex(deepagents.backends.StateStep { files: deepagents.backends.stored_files(files), sent: [] })
         defer std.sync.Shared.release_mutex(move step)
         provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.StateBackend } {
-            summarized_call(request, state, next, || {
+            summarized_call(mut request, state, next, || {
                 let sent = std.sync.Shared.with_mutex(step) { mut s => s.sent.clone() }
                 if sent.len() > 0 { .Some(deepagents.backends.update_to_value(sent)) } else { .None }
             })?
@@ -172,13 +181,13 @@ pub layer deepagents.langchain.Middleware.Summarization: deepagents.langchain.Mi
 pub layer deepagents.langchain.Middleware.SummarizationOnBackend: deepagents.langchain.Middleware
     needs { deepagents.backends.BackendProtocol, deepagents.langchain.Middleware, deepagents.langchain.ChatModel, std.Log, std.sys.Clock,
         std.sys.Fs, std.sys.Random } {
-    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
-        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+    fn wrap_model_call(name: str, mut request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: (mut deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
         -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
         if name != SUMMARIZATION {
-            return deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)?
+            return deepagents.langchain.Middleware.wrap_model_call(name, mut request, state, next)?
         }
-        summarized_call(request, state, next, || Option<std.json.Value>.None)?
+        summarized_call(mut request, state, next, || Option<std.json.Value>.None)?
     }
     ..
 }
