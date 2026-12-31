@@ -101,29 +101,26 @@ fn private_file(path: str) needs { std.sys.Fs } fails { deepagents.py.Raise } {
     }
 }
 
-/// Open the database and give it its tables.
+/// Open the database and give it its tables, without waiting for anyone.
 fn open_ready(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw_trusted(path)?
-    db.set_busy_timeout(std.time.millis(PATIENCE_MS.to_i64()))
-    let failure: Option<bsqlite.Error> = .None
-    for sql in SCHEMA {
-        if failure.is_some() { break }
-        match try db.exec(sql) {
-            .Ok(_) => (),
-            .Err(e) => failure = .Some(e),
-        }
-    }
-    if move failure is .Some(e) {
+    if (try make_tables(mut db)) is .Err(e) {
         db.close()
         fail e
     }
+    db.set_busy_timeout(std.time.millis(PATIENCE_MS.to_i64()))
     db
+}
+
+fn make_tables(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for sql in SCHEMA { let _ = db.exec(sql)? }
 }
 
 /// Open the file, and create it and its folder when they are missing. Close it with `close`.
 ///
-/// The busy timeout covers neither the open nor the switch to WAL, which fail at once while another process does the same
-/// to a new file. So all of it is tried again.
+/// While another process makes a new file, a connection can be busy for good: one that was opened before the other's switch
+/// to WAL never gets to use that WAL, though nobody holds a lock. Waiting on it is no use, so each try opens the file anew,
+/// and the busy timeout is only set once the tables are there.
 pub fn SqliteThreads.open(path: str) -> SqliteThreads needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
     private_parents(path)?
     private_file(path)?

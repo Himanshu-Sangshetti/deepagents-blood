@@ -125,6 +125,22 @@ test "one run of a thread at a time" {
     }
 }
 
+test "a connection from before the switch to WAL stays busy, and a new one works" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("threads", |dir| {
+            let stale = bsqlite.Database.open_rw_trusted("$dir/db")?
+            defer bsqlite.Database.close(move stale)
+            let winner = SqliteThreads.open("$dir/db")?
+            let first = try make_tables(mut stale)
+            winner.close()
+            let alone = try make_tables(mut stale)
+            assert first is .Err(.Busy)
+            assert alone is .Err(.Busy)
+            SqliteThreads.open("$dir/db")?.close()
+        })?
+    }
+}
+
 test "ids sort after their parent when the clock does not move" {
     provide { std.sys.Host } {
         let last: Option<str> = .None
