@@ -17,7 +17,8 @@ fn answered_invalid_calls(messages: Vec<Message>) -> Option<Vec<Message>> {
         for c in m.invalid_tool_calls {
             let .Some(id) = c.id else { continue }
             if !known.insert(id.clone()) { continue }
-            let name = c.name.clone() ?? "unknown"
+            let given = c.name.clone() ?? ""
+            let name = if given.is_empty() { "unknown" } else { given }
             out.push(Message.tool_error(
                 "Tool call $name with id $id could not be executed - arguments were malformed or truncated.", name, .Some(id.clone())))
         }
