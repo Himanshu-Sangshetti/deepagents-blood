@@ -204,3 +204,49 @@ pub fn Checkpoint.from_value(v: std.json.Value) -> Checkpoint {
         values: deepagents.py.field(v, "values"),
     }
 }
+
+/// Where a run's checkpoints are, chosen when it starts. One layer for all: a `provide` for each would compile the
+/// runtime inside it that many times.
+pub enum CheckpointsAt {
+    Nowhere
+    Memory(std.sync.Shared<std.sync.Mutex<MemoryThreads>>)
+    Sqlite(std.sync.Shared<std.sync.Mutex<bsqlite.Database>>)
+}
+
+pub layer Checkpoints.At(at: CheckpointsAt): Checkpoints needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    fn load(thread: Thread) -> Option<Saved> fails { deepagents.py.Raise } {
+        match at {
+            .Nowhere => provide { Checkpoints.None } { Checkpoints.load(thread)? },
+            .Memory(kept) => provide { Checkpoints.Memory(kept) } { Checkpoints.load(thread)? },
+            .Sqlite(db) => provide { Checkpoints.Sqlite(db) } { Checkpoints.load(thread)? },
+        }
+    }
+    fn list(thread: Thread, listing: Listing) -> Vec<Saved> fails { deepagents.py.Raise } {
+        match at {
+            .Nowhere => provide { Checkpoints.None } { Checkpoints.list(thread, listing)? },
+            .Memory(kept) => provide { Checkpoints.Memory(kept) } { Checkpoints.list(thread, listing)? },
+            .Sqlite(db) => provide { Checkpoints.Sqlite(db) } { Checkpoints.list(thread, listing)? },
+        }
+    }
+    fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise } {
+        match at {
+            .Nowhere => provide { Checkpoints.None } { Checkpoints.save(thread, checkpoint)? },
+            .Memory(kept) => provide { Checkpoints.Memory(kept) } { Checkpoints.save(thread, checkpoint)? },
+            .Sqlite(db) => provide { Checkpoints.Sqlite(db) } { Checkpoints.save(thread, checkpoint)? },
+        }
+    }
+    fn record(thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise } {
+        match at {
+            .Nowhere => provide { Checkpoints.None } { Checkpoints.record(thread, checkpoint_id, task)? },
+            .Memory(kept) => provide { Checkpoints.Memory(kept) } { Checkpoints.record(thread, checkpoint_id, task)? },
+            .Sqlite(db) => provide { Checkpoints.Sqlite(db) } { Checkpoints.record(thread, checkpoint_id, task)? },
+        }
+    }
+    fn stamp(parent: Option<str>) -> (str, str) fails { deepagents.py.Raise } {
+        match at {
+            .Nowhere => provide { Checkpoints.None } { Checkpoints.stamp(parent)? },
+            .Memory(kept) => provide { Checkpoints.Memory(kept) } { Checkpoints.stamp(parent)? },
+            .Sqlite(db) => provide { Checkpoints.Sqlite(db) } { Checkpoints.stamp(parent)? },
+        }
+    }
+}

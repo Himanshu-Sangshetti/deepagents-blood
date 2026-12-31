@@ -96,6 +96,40 @@ fn check_tables(mut db: bsqlite.Database, path: str) needs { std.sys.Fs } fails 
     }
 }
 
+/// Where a run's items are, chosen when it starts. One layer for both: a `provide` for each would compile the runtime
+/// inside it twice.
+pub enum ItemsAt {
+    Memory(std.sync.Shared<std.sync.Mutex<MemoryItems>>)
+    Sqlite(std.sync.Shared<std.sync.Mutex<bsqlite.Database>>)
+}
+
+pub layer NativeItems.At(at: ItemsAt): NativeItems needs { std.sys.Fs } {
+    fn get(scope: Vec<str>, key: str) -> Option<std.json.Value> fails { deepagents.py.Raise } {
+        match at {
+            .Memory(items) => provide { NativeItems.Memory(items.share()) } { NativeItems.get(scope, key)? },
+            .Sqlite(db) => provide { NativeItems.Sqlite(db) } { NativeItems.get(scope, key)? },
+        }
+    }
+    fn put(scope: Vec<str>, key: str, value: std.json.Value) fails { deepagents.py.Raise } {
+        match at {
+            .Memory(items) => provide { NativeItems.Memory(items.share()) } { NativeItems.put(scope, key, value)? },
+            .Sqlite(db) => provide { NativeItems.Sqlite(db) } { NativeItems.put(scope, key, value)? },
+        }
+    }
+    fn delete(scope: Vec<str>, keys: Vec<str>) fails { deepagents.py.Raise } {
+        match at {
+            .Memory(items) => provide { NativeItems.Memory(items.share()) } { NativeItems.delete(scope, keys)? },
+            .Sqlite(db) => provide { NativeItems.Sqlite(db) } { NativeItems.delete(scope, keys)? },
+        }
+    }
+    fn search(prefix: Vec<str>, offset: u64, limit: u64) -> Vec<StoreItem> fails { deepagents.py.Raise } {
+        match at {
+            .Memory(items) => provide { NativeItems.Memory(items.share()) } { NativeItems.search(prefix, offset, limit)? },
+            .Sqlite(db) => provide { NativeItems.Sqlite(db) } { NativeItems.search(prefix, offset, limit)? },
+        }
+    }
+}
+
 /// Opens the file, or makes it for this user alone. The folder must be there. A connection that another process's
 /// switch to WAL overtook can stay busy for good, so each try opens the file anew, as the checkpoints do.
 pub fn open_items(path: str) -> bsqlite.Database needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {

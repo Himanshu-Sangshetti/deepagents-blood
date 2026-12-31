@@ -187,14 +187,15 @@ pub fn converse(s: Settings, next: () -> Result<Option<Step>, deepagents.py.Rais
     needs { deepagents.middleware.VideoFrames, Stops, deepagents.langchain.ChatModel, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let done: Result<(), deepagents.py.Raise> = .Ok(())
-    if s.config.store_path is .Some(path) {
-        let db = std.sync.Shared.new_mutex(deepagents.backends.open_items(path)?)
-        provide { deepagents.backends.NativeItems.Sqlite(db) } { done = try on_thread(s, next, said) }
-        deepagents.backends.close_items(move db)
+    let at: deepagents.backends.ItemsAt = if s.config.store_path is .Some(path) {
+        .Sqlite(std.sync.Shared.new_mutex(deepagents.backends.open_items(path)?))
     } else {
-        let kept = std.sync.Shared.new_mutex(deepagents.backends.MemoryItems {})
-        provide { deepagents.backends.NativeItems.Memory(kept.share()) } { done = try on_thread(s, next, said) }
-        std.sync.Shared.release_mutex(move kept)
+        .Memory(std.sync.Shared.new_mutex(deepagents.backends.MemoryItems {}))
+    }
+    provide { deepagents.backends.NativeItems.At(at) } { done = try on_thread(s, next, said) }
+    match move at {
+        .Sqlite(db) => deepagents.backends.close_items(move db),
+        .Memory(kept) => std.sync.Shared.release_mutex(move kept),
     }
     done?
 }
@@ -209,15 +210,19 @@ fn on_thread(s: Settings, next: () -> Result<Option<Step>, deepagents.py.Raise>,
         .Some(path) => .Some(deepagents.langchain.SqliteThreads.open(path)?),
         .None => .None,
     }
-    let done: Result<(), deepagents.py.Raise> = .Ok(())
-    if threads is .Some(t) {
-        done = provide { deepagents.langchain.Checkpoints.Sqlite(t.db) } { try with_shell(s, mounted, threads, next, said) }
+    let at: deepagents.langchain.CheckpointsAt = if threads is .Some(t) {
+        .Sqlite(t.db.share())
     } else if asks {
-        let kept = std.sync.Shared.new_mutex(deepagents.langchain.MemoryThreads {})
-        done = provide { deepagents.langchain.Checkpoints.Memory(kept) } { try with_shell(s, mounted, threads, next, said) }
-        std.sync.Shared.release_mutex(move kept)
+        .Memory(std.sync.Shared.new_mutex(deepagents.langchain.MemoryThreads {}))
     } else {
-        done = provide { deepagents.langchain.Checkpoints.None } { try with_shell(s, mounted, threads, next, said) }
+        .Nowhere
+    }
+    let done: Result<(), deepagents.py.Raise> = .Ok(())
+    provide { deepagents.langchain.Checkpoints.At(at) } { done = try with_shell(s, mounted, threads, next, said) }
+    match move at {
+        .Nowhere => (),
+        .Memory(kept) => std.sync.Shared.release_mutex(move kept),
+        .Sqlite(db) => std.sync.Shared.release_mutex_with(move db, |move db| db.close()),
     }
     if move threads is .Some(t) { t.close() }
     done?
