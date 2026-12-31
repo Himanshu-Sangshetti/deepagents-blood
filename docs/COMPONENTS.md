@@ -130,8 +130,8 @@ Gaps:
 | `backends/composite.py` | 1024 | ported | `src/backends/composite*.blood`: routing and merging over the dicts of results, called back to the client's backends over RPC, and `BackendProtocol.Composite` for Blood's own; `conformance/check_composite.py` compares random sessions with upstream. Gaps below |
 | `backends/local_shell.py`, `_posix_process.py` | 820 | partial | `src/backends/local_shell*.blood`, `posix_process.blood`; 76 of 96 tests pass. Native commands run in their own session with bounded capture, and a guard process kills them if the Blood worker dies. The 20 other tests replace Python internals, see below. Gaps: see "Shell gaps". |
 | `backends/sandbox.py` | 2182 | ported | `src/backends/sandbox*.blood`: the remote scripts are upstream's text, the parsers and the capture wrapper are Blood, and a sandbox supplies `SandboxBackendProtocol` and `SandboxTransfers`; differences and unreached tests are listed below |
-| `backends/langsmith.py` | 352 | to do | hosted; becomes a local equivalent |
-| `backends/context_hub.py` | 729 | to do | hosted; becomes a local equivalent |
+| `backends/langsmith.py` | 352 | ported | `src/backends/langsmith.blood`, over a `LangSmithSdk` service; see "Hosted backends" |
+| `backends/context_hub.py` | 729 | ported | `src/backends/context_hub.blood`, over a `Hub` service; see "Hosted backends" |
 | `backends/_windows_process.py` | 141 | to do | Blood 0.0.28 ships for Windows, but this repo does not test there |
 
 ## Agent and middleware
@@ -156,6 +156,18 @@ Gaps:
 | `middleware/_tool_disclosure.py` | 213 | partial | `src/middleware/tool_disclosure.blood`: anchors, insertion points, binding, schema rejection, inline blocks and `disclose`. `Wire.tool` gives each host tool its converted OpenAI tool definition so the Blood block builders see its real schema; provider warnings stay in the shim, and skill-driven disclosure waits for `SkillsMiddleware` |
 | `middleware/_utils.py` | 85 | ported | `src/middleware/utils.blood`: `append_to_system_message` |
 | `middleware/_state.py` | 49 | to do | |
+
+### Hosted backends
+
+`ContextHubBackend` and `LangSmithSandbox` reach LangSmith through a service, `Hub` and `LangSmithSdk`. Their one layer
+is the RPC client's: `langsmith`'s `Client` or `Sandbox` object. Gaps:
+
+- No Blood layer speaks LangSmith's HTTP API, so `deepagents run` and a Blood program cannot use either backend without
+  writing one. Nothing here was run against LangSmith.
+- A `ContextHubBackend` keeps one `deepagents rpc` process for as long as it lives, since the cache and the batch queue
+  are its state.
+- Upstream's worker thread is gone: the caller that gets the lock commits the waiting batch. A backend never read or
+  written again holds nothing unsent, as upstream's.
 
 ### `middleware/skills.py`
 
@@ -334,6 +346,11 @@ checked by a Blood test instead, or named here as unchecked.
 | `test_glob_returns_matches_gathered_before_deadline`, `*_per_line_timeout` | `time.monotonic` | `disk_tests.blood`: "a glob or a built-in search that runs out of time"; that earlier matches are kept is unchecked for `glob` |
 | 8 in `TestFilesystemGrepContext`, `test_grep_flags_timeout_*` | methods of the backend | `disk_tests.blood`: the two context tests and the time limit test |
 | `test_delete_resolve_failure_*`, `test_delete_unlink_failure_*` | `_resolve_path`, `Path.unlink` | `disk_tests.blood`: a symlink loop and a read-only directory, with upstream's messages |
+
+| upstream tests, in `backends/test_context_hub_backend.py` | what they replace or reach into | covered by |
+|---|---|---|
+| `test_batch_window_*`, `test_eight_concurrent_*`, `test_mixed_mutations_*`, `test_later_same_path_*`, `test_pending_mutation_*`, `test_conflict_*`, `test_hashless_context_url_*`, `test_hashless_snapshot_*`, `test_hashless_commit_*`, `test_in_flight_failure_*` (11) | the backend's `_mutations` queue, `_worker` thread and `_cache` | `context_hub_tests.blood`; `conformance/check_hosted.py` runs 400 writes at once |
+| `test_worker_start_failure_cleans_mutation_state` | `threading.Thread` | nothing to check: Blood has no worker thread |
 
 | upstream tests, in `_api/test_deprecation.py` | what they replace | covered by |
 |---|---|---|
