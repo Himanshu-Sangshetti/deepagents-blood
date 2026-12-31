@@ -495,7 +495,14 @@ def check_mcp_servers() -> None:
 
 
 def observe(side, env: dict, replies: list) -> dict:
-    model = serve(replies)
+    model, broken = serve(replies), []
+
+    def failed(*args: object) -> None:
+        error = sys.exc_info()[1]
+        if not isinstance(error, ConnectionError):  # A client that exits may cut its idle connection.
+            broken.append(repr(error))
+
+    model.handle_error = failed
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp).resolve()
         root = base / "root"
@@ -546,3 +553,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+    assert not broken, f"the scripted model failed: {broken}"
