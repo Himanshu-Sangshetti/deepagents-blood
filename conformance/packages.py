@@ -241,7 +241,7 @@ def run_pytest(pkg: Package, targets: list[str], *, upstream: bool = False, verb
         *([f"tests/{target}" for target in targets] or pkg.config["tests"]),
     ]
     with (out / "pytest.log").open("w") as log:
-        subprocess.run(command, cwd=pkg.suite, env=env, stdout=None if verbose else log, stderr=subprocess.STDOUT, check=False)
+        subprocess.run(command, cwd=pkg.suite, env=env, stdout=None if verbose else log, stderr=subprocess.STDOUT, check=False, timeout=3600)
     if not results.exists():
         sys.exit(f"packages: pytest did not finish for {pkg.key}; see {out / 'pytest.log'}")
     statuses = json.loads(results.read_text())
@@ -297,7 +297,8 @@ def run(pkg: Package, targets: list[str], record: bool) -> int:
         results = run_pytest(pkg, kept) if kept else {}
         board_now = {test: status for test, status in board.items() if test.split("::", 1)[0] in kept}
         board, unrun = board_now, {test: status for test, status in board.items() if test not in board_now}
-    now = {test: results.get(test, "fail") for test in board if not targets or test in results}
+    # A test the shim makes skip proves nothing: it is a fail.
+    now = {test: results.get(test, "fail") if results.get(test) in ("pass", "vacuous") else "fail" for test in board if not targets or test in results}
     regressed = [test for test, status in now.items() if board[test] == "pass" and status != "pass"]
     flaky = []
     if regressed and not targets:
@@ -328,6 +329,10 @@ def inventory(pkg: Package) -> int:
     old = flat_dir(pkg.scoreboard)
     upstream = run_pytest(pkg, [], upstream=True)
     broken = sorted(test for test, status in upstream.items() if status == "fail")
+    lost = sorted(test for test, status in old.items() if status == "pass" and upstream.get(test) != "pass")
+    if lost:
+        # Upstream failing or dropping a test Blood passes is a broken environment or a moved pin; neither is decided here.
+        sys.exit(f"packages: upstream does not pass {len(lost)} tests the scoreboard has as pass, so nothing was written: {lost[:5]}")
     save(pkg, {test: old.get(test, "fail") for test, status in upstream.items() if status == "pass"}, prune=True)
     excluded = pkg.conformance / "upstream_fails.json"
     if broken:
@@ -456,27 +461,38 @@ def stubs(pkg: Package, check: bool) -> int:
 # ---- lint
 
 
-def lowered(pkg: Package, base: str = "origin/main") -> list[str]:
-    """Tests `base` has as pass that this tree has as anything else. A moved pin may drop tests; nothing else may."""
+def pinned(ref: str | None) -> str:
+    text = (HERE / "upstream.json").read_text() if ref is None else subprocess.run(
+        ["git", "show", f"{ref}:conformance/upstream.json"], cwd=REPO, capture_output=True, text=True, check=True).stdout
+    return json.loads(text)["commit"]
+
+
+def lowered(base: str = "origin/main") -> list[str]:
+    """Tests `base` has as pass in any libs/ scoreboard that this tree does not, wherever the package went.
+
+    Only a moved pin may drop a test, and only one that upstream no longer has: inventory refuses the rest.
+    """
     if subprocess.run(["git", "rev-parse", "-q", "--verify", f"{base}^{{commit}}"], cwd=REPO, capture_output=True).returncode:
         return []
-    folder = pkg.scoreboard.relative_to(REPO).as_posix()
-    listing = subprocess.run(["git", "ls-tree", "-r", "--name-only", base, "--", folder], cwd=REPO, capture_output=True, text=True).stdout.split()
+    listing = [path for path in subprocess.run(["git", "ls-tree", "-r", "--name-only", base, "--", "libs"], cwd=REPO,
+                                               capture_output=True, text=True, check=True).stdout.split()
+               if re.match(r"^libs/.+/conformance/scoreboard/.+\.json$", path)]
     if not listing:
         return []
     batch = "".join(f"{base}:{path}\n" for path in listing)
     blobs = subprocess.run(["git", "cat-file", "--batch"], cwd=REPO, input=batch.encode(), capture_output=True, check=True).stdout
-    then: Board = {}
+    moved = pinned(base) != pinned(None)
+    problems = []
     for path in listing:
         header, _, blobs = blobs.partition(b"\n")
         size = int(header.split()[2])
         body, blobs = blobs[:size], blobs[size + 1 :]
-        file = Path(path).relative_to(folder).with_suffix(".py").as_posix()
-        then.update({f"{file}::{name}": status for name, status in json.loads(body).items()})
-    now = flat_dir(pkg.scoreboard)
-    moved = subprocess.run(["git", "diff", "--quiet", base, "--", "conformance/upstream.json"], cwd=REPO).returncode != 0
-    return [test for test, status in then.items() if status == "pass" and now.get(test, "gone" if not moved else "pass") != "pass"]
-
+        here = REPO / path
+        now = json.loads(here.read_text()) if here.exists() else {}
+        for name, status in json.loads(body).items():
+            if status == "pass" and now.get(name, "pass" if moved else "gone") != "pass":
+                problems.append(f"{path}: {name} was pass on {base}; the scoreboard only goes up")
+    return problems
 
 
 def lint() -> int:
@@ -494,7 +510,6 @@ def lint() -> int:
             tests = json.loads(path.read_text())
             if not isinstance(tests, dict) or not all(s in ("pass", "vacuous", "fail") for s in tests.values()):
                 problems.append(f"{path.relative_to(REPO)}: not an object of pass, vacuous or fail")
-        problems += [f"{pkg.key}: {test} was pass on main; the scoreboard only goes up" for test in lowered(pkg)]
         if UPSTREAM.exists():
             with open(os.devnull, "w") as quiet:
                 sys.stdout, real = quiet, sys.stdout
@@ -504,6 +519,7 @@ def lint() -> int:
                     sys.stdout = real
             if stale:
                 problems.append(f"{pkg.key}: RPC stubs are out of date; run conformance/packages.py stubs {pkg.key}")
+    problems += lowered()
     print("\n".join(problems) or f"packages-lint: ok ({len(discover())} packages)")
     return int(bool(problems))
 

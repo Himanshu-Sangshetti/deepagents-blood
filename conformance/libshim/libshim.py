@@ -48,6 +48,8 @@ def client(name: str) -> types.ModuleType:
     sys.modules[name] = module
     spec.loader.exec_module(module)
     module.BINARY = binary(package)
+    if not module.BINARY.exists():
+        raise FileNotFoundError(f"{module.BINARY} is not built; run conformance/packages.py build")
     return module
 
 

@@ -1,8 +1,0 @@
-Package {
-    name: "bridge"
-    version: "0.1.0"
-    src: "src"
-    deps: [
-        Dep { name: "deepagents", source: .Path { path: "../.." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
-    ]
-}
