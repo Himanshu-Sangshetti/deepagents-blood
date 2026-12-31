@@ -3,6 +3,7 @@ namespace deepagents_code
 
 pub fn mcp_middleware_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     match name {
+        "dropped_mcp_arguments" => deepagents.py.texts(dropped_mcp_arguments(p.raw("arguments"), p.raw("input_schema"))),
         _ => fail deepagents.py.Raise.not_ported("deepagents_code.mcp_middleware:$name"),
     }
 }

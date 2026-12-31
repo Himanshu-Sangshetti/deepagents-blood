@@ -1,8 +1,177 @@
 /// `deepagents_code.mcp_tools` over RPC.
 namespace deepagents_code
 
-pub fn mcp_tools_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+fn warned(move result: std.json.Value, warnings: Vec<str>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("result", result)
+    o.push("warnings", deepagents.py.texts(warnings))
+    o.finish()
+}
+
+fn loaded_json(got: Loaded) -> std.json.Value {
+    let config = got.config ?? .Null
+    deepagents.py.list([config.clone(), deepagents.py.opt_text(got.error)])
+}
+
+fn sources_json(sources: Vec<(str, u64)>) -> std.json.Value {
+    let o = std.json.object()
+    for (name, index) in sources { o.push(name, deepagents.py.uint(index)) }
+    o.finish()
+}
+
+fn scoped_configs(items: Vec<std.json.Value>) -> Vec<Discovered> {
+    let out: Vec<Discovered> = []
+    for item in items {
+        out.push(Discovered {
+            path: deepagents.py.str_or(item, "path", ""),
+            scope: deepagents.py.str_or(item, "scope", ""),
+            root: deepagents.py.opt_str(item, "project_root"),
+        })
+    }
+    out
+}
+
+fn discovered_json(found: Vec<Discovered>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for each in found {
+        let o = std.json.object()
+        o.push("path", deepagents.py.text(each.path))
+        o.push("scope", deepagents.py.text(each.scope))
+        o.push("project_root", deepagents.py.opt_text(each.root))
+        out.push(o.finish())
+    }
+    deepagents.py.list(move out)
+}
+
+fn filtered_json(p: deepagents.py.Params) -> std.json.Value {
+    let tools: Vec<(str, Option<str>)> = []
+    for tool in p.items("tools") {
+        tools.push((deepagents.py.str_or(tool, "name", ""), deepagents.py.opt_str(tool, "original")))
+    }
+    let got = filter_tools(tools, p.text("server_name"), p.raw("server_config"))
+    let keep: Vec<std.json.Value> = []
+    for i in got.keep { keep.push(deepagents.py.uint(i)) }
+    let o = std.json.object()
+    o.push("keep", deepagents.py.list(move keep))
+    o.push("field", deepagents.py.text(got.field))
+    o.push("missing", deepagents.py.texts(got.missing))
+    o.finish()
+}
+
+fn names_json(identities: Vec<std.json.Value>) -> std.json.Value {
+    let pairs: Vec<(str, str)> = []
+    for item in identities {
+        if item is .List(parts) && parts.len() == 2 {
+            pairs.push((parts[0].as_str() ?? "", parts[1].as_str() ?? ""))
+        }
+    }
+    let out: Vec<std.json.Value> = []
+    for ((server, tool), name) in unique_mcp_tool_names(pairs) { out.push(deepagents.py.texts([server.clone(), tool.clone(), name.clone()])) }
+    deepagents.py.list(move out)
+}
+
+fn check_server_info(p: deepagents.py.Params) fails { deepagents.py.Raise } {
+    let name = deepagents.py.repr(p.text("name"))
+    let status = p.text("status")
+    if status == "ok" {
+        if !p.is_null("error") {
+            fail deepagents.py.Raise.value_error(
+                "MCPServerInfo $name: status='ok' cannot carry an error (got ${deepagents.py.repr(p.text("error"))})",
+            )
+        }
+    } else {
+        if p.is_null("error") {
+            fail deepagents.py.Raise.value_error(
+                "MCPServerInfo $name: status=${deepagents.py.repr(status)} requires an error message",
+            )
+        }
+        if p.flag("has_tools") {
+            fail deepagents.py.Raise.value_error("MCPServerInfo $name: status=${deepagents.py.repr(status)} cannot carry tools")
+        }
+    }
+    if p.flag("pending_reconnect") && status != "disabled" {
+        fail deepagents.py.Raise.value_error(
+            "MCPServerInfo $name: pending_reconnect requires status='disabled' (got ${deepagents.py.repr(status)})",
+        )
+    }
+}
+
+pub fn mcp_tools_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let warnings: Vec<str> = []
     match name {
+        "check_server_info" => {
+            check_server_info(p)?
+            .Null
+        },
+        "resolve_server_type" => resolve_server_type(p.raw("server_config"))?,
+        "validate_server_config" => {
+            validate_server_config(p.text("server_name"), p.raw("server_config"))?
+            .Null
+        },
+        "json_error_snippet" => deepagents.py.opt_text(json_error_snippet(
+            p.text("doc"), uint_param(p, "lineno"), uint_param(p, "colno"), p.opt_uint("pos"),
+        )),
+        "load_mcp_config" => {
+            match try load_mcp_config(p.text("path")) {
+                .Ok(config) => deepagents.py.object("config", config.clone()),
+                .Err(.Json { message, doc, pos }) => {
+                    let o = std.json.object()
+                    o.push("message", deepagents.py.text(message))
+                    o.push("doc", deepagents.py.text(doc))
+                    o.push("pos", deepagents.py.uint(pos))
+                    deepagents.py.object("json_error", o.finish())
+                },
+                .Err(.Other(e)) => {
+                    if e.kind == "FileNotFoundError" {
+                        fail deepagents.py.Raise.of("FileNotFoundError", "MCP config file not found: ${p.text("shown")}")
+                    }
+                    fail e.clone()
+                },
+            }
+        },
+        "load_mcp_config_with_error" => {
+            let got = load_mcp_config_with_error(p.text("path"), mut warnings)
+            warned(loaded_json(got), warnings)
+        },
+        "load_top_level_with_error" => {
+            let got = load_top_level_with_error(p.text("path"), mut warnings)
+            warned(loaded_json(got), warnings)
+        },
+        "load_mcp_config_lenient" => {
+            let got = load_mcp_config_lenient(p.text("path"), p.texts("disabled"), mut warnings)
+            warned(got ?? .Null, warnings)
+        },
+        "load_merged_mcp_configs_lenient" => {
+            let got = load_merged_mcp_configs_lenient(p.texts("paths"), p.texts("disabled"), mut warnings)
+            warned(got ?? .Null, warnings)
+        },
+        "resolve_mcp_server_sources" => {
+            let got = resolve_mcp_server_sources(p.texts("paths"), mut warnings)
+            warned(sources_json(got), warnings)
+        },
+        "merge_mcp_configs" => {
+            let merged = merge_mcp_configs(p.items("configs"))
+            let o = std.json.object()
+            o.push("config", deepagents.py.object("mcpServers", merged.servers.clone()))
+            o.push("sources", sources_json(merged.sources))
+            o.finish()
+        },
+        "extract_stdio_server_commands" => deepagents.py.list(extract_stdio_server_commands(p.raw("config"))?),
+        "extract_project_server_summaries" => deepagents.py.list(extract_project_server_summaries(p.raw("config"))?),
+        "config_uses_env_interpolation" => deepagents.py.flag(config_uses_env_interpolation(p.raw("server_config"))),
+        "mcp_tool_name" => deepagents.py.text(mcp_tool_name(p.text("server_name"), p.text("tool_name"))),
+        "unique_mcp_tool_names" => names_json(p.items("identities")),
+        "apply_tool_filter" => filtered_json(p),
+        "same_config_location" => {
+            let got = same_config_location(p.text("first"), p.text("second"), mut warnings)
+            warned(deepagents.py.text(got), warnings)
+        },
+        "discover_configs" => {
+            let got = discover_configs(scoped_configs(p.items("candidates")), mut warnings)?
+            warned(discovered_json(got), warnings)
+        },
         _ => fail deepagents.py.Raise.not_ported("deepagents_code.mcp_tools:$name"),
     }
 }
+
+fn uint_param(p: deepagents.py.Params, key: str) -> u64 { p.opt_uint(key) ?? 0 }

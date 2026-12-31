@@ -1,0 +1,39 @@
+/// Argument clean-up of `deepagents_code.mcp_middleware`.
+namespace deepagents_code
+
+fn string_typed(kind: std.json.Value) -> bool {
+    match kind {
+        .Str(name) => name == "string",
+        .List(items) => {
+            for i in 0..items.len() { if (items[i].as_str() ?? "") == "string" { return true } }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// The names of the `""` arguments an optional MCP parameter should not be sent.
+pub fn dropped_mcp_arguments(arguments: std.json.Value, schema: std.json.Value) -> Vec<str> {
+    let dropped: Vec<str> = []
+    if !schema.is_object() { return dropped }
+    let required = deepagents.py.str_list(schema, "required")
+    let properties = deepagents.py.field(schema, "properties")
+    if arguments is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if (values[i].as_str() ?? "x") != "" || required.contains(keys[i]) { continue }
+            let property = deepagents.py.field(properties, keys[i])
+            let kind = deepagents.py.field(property, "type")
+            if property.is_object() && !string_typed(kind) && !kind.is_null() { continue }
+            dropped.push(keys[i].clone())
+        }
+    }
+    dropped
+}
+
+test "an empty string is dropped only where a value is optional and may be text" {
+    let schema: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(
+        r#"{"required":["a"],"properties":{"b":{"type":"string"},"c":{"type":"integer"},"d":{}}}"#,
+    )
+    let args: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(r#"{"a":"","b":"","c":"","d":"","e":""}"#)
+    assert schema is .Ok(s) && args is .Ok(a) && dropped_mcp_arguments(a, s) == ["b", "d", "e"]
+}

@@ -1,0 +1,267 @@
+/// Tool naming, filtering and discovery for `deepagents_code.mcp_tools`.
+namespace deepagents_code
+
+const MCP_TOOL_NAME_MAX_LENGTH: u64 = 64
+const MCP_TOOL_NAME_HASH_LENGTH: u64 = 12
+
+/// `re.sub(r"[^A-Za-z0-9_-]+", "_", s)`.
+fn provider_safe(s: str) -> str {
+    let out = ""
+    let replaced = false
+    for i in 0..s.len() {
+        if name_char(s.byte(i)) {
+            out.push(deepagents.py.ascii(s.byte(i)))
+            replaced = false
+        } else if !replaced {
+            out.push("_")
+            replaced = true
+        }
+    }
+    out
+}
+
+fn stripped_part(s: str) -> str {
+    let part = deepagents.py.rstrip(deepagents.py.lstrip(provider_safe(s), '_'), '_')
+    if part == "" { "unnamed" } else { part }
+}
+
+/// A deterministic name no longer than the strictest provider limit.
+pub fn mcp_tool_name(server_name: str, tool_name: str) -> str {
+    let raw_name = "${server_name}_$tool_name"
+    let sanitized = stripped_part(raw_name)
+    if sanitized == raw_name && sanitized.len() <= MCP_TOOL_NAME_MAX_LENGTH { return sanitized }
+    let digest = deepagents.py.cut(
+        std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$server_name\0$tool_name"))), 0, MCP_TOOL_NAME_HASH_LENGTH,
+    )
+    let server = stripped_part(server_name)
+    let tool = stripped_part(tool_name)
+    let available = MCP_TOOL_NAME_MAX_LENGTH - MCP_TOOL_NAME_HASH_LENGTH - 2
+    let tool_length = std.num.min(tool.len(), available / 2)
+    let server_length = std.num.min(server.len(), available - tool_length)
+    tool_length = std.num.min(tool.len(), available - server_length)
+    "${deepagents.py.cut(server, 0, server_length)}_${deepagents.py.cut(tool, 0, tool_length)}_$digest"
+}
+
+fn before_pair(a: (str, str), b: (str, str)) -> Ordering {
+    match a.0.cmp(b.0) {
+        .Equal => a.1.cmp(b.1),
+        order => order,
+    }
+}
+
+/// A name for each `(server, tool)` pair that does not depend on the order they are configured in.
+pub fn unique_mcp_tool_names(identities: Vec<(str, str)>) -> Vec<((str, str), str)> {
+    let reserved: Set<str> = Set.new()
+    for (server, tool) in identities { reserved.insert(mcp_tool_name(server, tool)) }
+    let order: Vec<(str, str)> = []
+    for (server, tool) in identities { order.push((server.clone(), tool.clone())) }
+    order.sort_by(before_pair)
+    let used: Set<str> = Set.new()
+    let names: Vec<((str, str), str)> = []
+    for (server, tool) in order {
+        let base = mcp_tool_name(server, tool)
+        let name = base.clone()
+        let index: u64 = 1
+        while used.contains(name) || (name != base && reserved.contains(name)) {
+            let suffix = "_$index"
+            name = "${deepagents.py.cut(base, 0, std.num.min(base.len(), MCP_TOOL_NAME_MAX_LENGTH - suffix.len()))}$suffix"
+            index += 1
+        }
+        used.insert(name.clone())
+        names.push(((server.clone(), tool.clone()), name))
+    }
+    names
+}
+
+fn code_at(pattern: Vec<u32>, i: u64) -> u32 { if i < pattern.len() { pattern[i] } else { 0 } }
+
+/// Where the set that opens before `from` closes, or `.None` when the `[` is a literal.
+fn set_end(pattern: Vec<u32>, from: u64) -> Option<u64> {
+    let j = from
+    if code_at(pattern, j) == '!' { j += 1 }
+    if code_at(pattern, j) == ']' { j += 1 }
+    while j < pattern.len() && pattern[j] != ']' { j += 1 }
+    if j < pattern.len() { .Some(j) } else { .None }
+}
+
+fn in_set(pattern: Vec<u32>, from: u64, to: u64, c: u32) -> bool {
+    let i = from
+    let negate = code_at(pattern, i) == '!'
+    if negate { i += 1 }
+    let found = false
+    while i < to {
+        if i + 2 < to && pattern[i + 1] == '-' {
+            if pattern[i] <= c && c <= pattern[i + 2] { found = true }
+            i += 3
+        } else {
+            if pattern[i] == c { found = true }
+            i += 1
+        }
+    }
+    found != negate
+}
+
+/// The pattern index after matching one character `c` at `p`, if it does.
+fn step(pattern: Vec<u32>, p: u64, c: u32) -> Option<u64> {
+    if p >= pattern.len() { return .None }
+    let token = pattern[p]
+    if token == '?' { return .Some(p + 1) }
+    if token == '[' && set_end(pattern, p + 1) is .Some(end) {
+        return if in_set(pattern, p + 1, end, c) { .Some(end + 1) } else { .None }
+    }
+    if token == c { .Some(p + 1) } else { .None }
+}
+
+/// `fnmatch.fnmatchcase(name, pattern)`.
+pub fn fnmatchcase(name: str, pattern: str) -> bool {
+    let text = code_points(name)
+    let pat = code_points(pattern)
+    let t: u64 = 0
+    let p: u64 = 0
+    let star: Option<(u64, u64)> = .None
+    while t < text.len() {
+        if p < pat.len() && pat[p] == '*' {
+            p += 1
+            star = .Some((p, t))
+        } else if step(pat, p, text[t]) is .Some(next) {
+            p = next
+            t += 1
+        } else {
+            let .Some((after, from)) = star else { return false }
+            p = after
+            t = from + 1
+            star = .Some((after, from + 1))
+        }
+    }
+    while p < pat.len() && pat[p] == '*' { p += 1 }
+    p == pat.len()
+}
+
+fn entry_matches_tool(entry: str, tool_name: str, prefix: str, original: Option<str>) -> bool {
+    let candidates: Vec<str> = [tool_name.clone()]
+    if original is .Some(own) {
+        candidates.push(own.clone())
+        candidates.push("$prefix$own")
+    } else if tool_name.starts_with(prefix) {
+        candidates.push(deepagents.py.cut(tool_name, prefix.len(), tool_name.len()))
+    }
+    if entry.contains("*") || entry.contains("?") || entry.contains("[") {
+        for candidate in candidates { if fnmatchcase(candidate, entry) { return true } }
+        return false
+    }
+    candidates.contains(entry)
+}
+
+/// The positions of the tools `allowedTools` / `disabledTools` keeps, and the entries that matched nothing.
+pub struct Filtered { keep: Vec<u64>, field: str, missing: Vec<str> }
+
+pub fn filter_tools(tools: Vec<(str, Option<str>)>, server_name: str, config: std.json.Value) -> Filtered {
+    let allowed = deepagents.py.field(config, "allowedTools")
+    let disabled = deepagents.py.field(config, "disabledTools")
+    let allowing = !allowed.is_null()
+    let chosen = if allowing { allowed } else { disabled }
+    let everything: Vec<u64> = []
+    for i in 0..tools.len() { everything.push(i) }
+    if chosen.is_null() { return Filtered { keep: everything, field: "", missing: [] } }
+    let entries = deepagents.py.str_list(config, if allowing { "allowedTools" } else { "disabledTools" })
+    let prefix = "${server_name}_"
+    let missing: Vec<str> = []
+    let hit = Vec.filled(tools.len(), false)
+    for entry in entries {
+        let found = false
+        for i in 0..tools.len() {
+            let (name, original) = tools[i]
+            if entry_matches_tool(entry, name, prefix, original) {
+                hit[i] = true
+                found = true
+            }
+        }
+        if !found { missing.push(entry.clone()) }
+    }
+    let keep: Vec<u64> = []
+    for i in 0..tools.len() { if hit[i] == allowing { keep.push(i) } }
+    Filtered { keep, field: if allowing { "allowedTools" } else { "disabledTools" }, missing }
+}
+
+/// How two config paths relate. `UNKNOWN` when the file system would not say.
+pub fn same_config_location(first: str, second: str, mut warnings: Vec<str>) -> str needs { std.sys.Fs } {
+    if deepagents.py.normpath(first) == deepagents.py.normpath(second) { return "same" }
+    let a: Result<std.sys.Stat, std.sys.IoError> = try deepagents.py.stat(first)
+    let b: Result<std.sys.Stat, std.sys.IoError> = try deepagents.py.stat(second)
+    if a is .Ok(x) && b is .Ok(y) {
+        return if x.inode == y.inode && x.inode_hi == y.inode_hi && x.dev == y.dev { "same" } else { "different" }
+    }
+    warnings.push("Could not determine whether $first and $second are the same MCP config; the pair cannot be told apart")
+    "unknown"
+}
+
+/// A discovered config: its path, `user` or `project` scope and the root its approvals are recorded against.
+pub struct Discovered { path: str, scope: str, root: Option<str> }
+
+fn append_discovered(
+    mut found: Vec<Discovered>, move candidate: Discovered, mut warnings: Vec<str>,
+) needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    if candidate.scope != "project" {
+        if !found.is_empty() {
+            fail deepagents.py.Raise.of(
+                "AssertionError", "The user MCP config must be discovered first; collision handling has no user-scope branch.",
+            )
+        }
+        found.push(candidate)
+        return
+    }
+    for index in 0..found.len() {
+        let identity = same_config_location(found[index].path, candidate.path, mut warnings)
+        if identity == "different" { continue }
+        if identity == "unknown" && found[index].scope == candidate.scope { continue }
+        if identity == "same" {
+            if found[index].scope != candidate.scope {
+                warnings.push(
+                    "MCP config ${found[index].path} is both the user profile config and a project config, so it now loads at project scope. Its servers require project trust approval. Set DEEPAGENTS_HOME to a directory outside ${candidate.root ?? "None"} to keep them user-trusted.",
+                )
+            }
+            let rest: Vec<Discovered> = []
+            for i in 0..found.len() { if i != index { rest.push(found[i].clone()) } }
+            rest.push(candidate)
+            found = rest
+            return
+        }
+        warnings.push(
+            "Demoting MCP config ${found[index].path} to project scope because it could not be distinguished from ${candidate.path}",
+        )
+        found[index] = Discovered { path: found[index].path.clone(), scope: "project", root: candidate.root.clone() }
+        found.push(candidate)
+        return
+    }
+    found.push(candidate)
+}
+
+/// The candidates that are files, in precedence order. A collision resolves toward project scope.
+pub fn discover_configs(
+    candidates: Vec<Discovered>, mut warnings: Vec<str>,
+) -> Vec<Discovered> needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let found: Vec<Discovered> = []
+    for candidate in candidates {
+        let kind: Result<Option<std.sys.FileKind>, std.sys.IoError> = try deepagents.py.kind_of(candidate.path)
+        match kind {
+            .Ok(.Some(.File)) => append_discovered(mut found, candidate.clone(), mut warnings)?,
+            .Ok(_) => {},
+            .Err(e) => warnings.push("Could not check MCP config ${candidate.path}: ${deepagents.py.io_detail(e)}"),
+        }
+    }
+    found
+}
+
+test "names are sanitised, hashed and made unique" {
+    assert mcp_tool_name("fs", "read_file") == "fs_read_file"
+    let hashed = mcp_tool_name("fs", "read.file")
+    assert hashed.starts_with("fs_read_file_") && hashed.len() == 25
+    assert mcp_tool_name("a".repeat(80), "b".repeat(80)).len() == 64
+    let names = unique_mcp_tool_names([("a", "b_c"), ("a_b", "c")])
+    assert names[0].1 == "a_b_c" && names[1].1 == "a_b_c_1"
+}
+
+test "patterns match as fnmatchcase does" {
+    assert fnmatchcase("read_file", "read_*") && fnmatchcase("a1", "a[0-9]") && fnmatchcase("a", "[!b]")
+    assert !fnmatchcase("Read", "read") && !fnmatchcase("a", "a?") && fnmatchcase("[x", "[x")
+}

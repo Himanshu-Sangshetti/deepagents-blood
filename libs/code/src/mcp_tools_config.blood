@@ -1,0 +1,578 @@
+/// The config half of `deepagents_code.mcp_tools`: reading, checking, merging and discovering `.mcp.json` files.
+namespace deepagents_code
+
+const MCP_STARTUP_TIMEOUT_FLOOR: f64 = 1.0
+const MCP_STARTUP_TIMEOUT_CEILING: f64 = 600.0
+
+/// Why a config did not load. `Json` is Python's `json.JSONDecodeError(message, doc, pos)`.
+pub enum ConfigFault {
+    Json { message: str, doc: str, pos: u64 },
+    Other(deepagents.py.Raise),
+}
+
+fn other(e: deepagents.py.Raise) -> ConfigFault { .Other(e.clone()) }
+
+/// `a or b` of `type` and `transport`, then the implied transport. A value that is not text passes through.
+pub fn resolve_server_type(config: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    if config.get_view("type") is .None && config.get_view("transport") is .None && config.get_view("url") is .None
+        && !config.is_object()
+    {
+        fail deepagents.py.Raise.of("AttributeError", "'${deepagents.py.type_name(config)}' object has no attribute 'get'")
+    }
+    let kind = deepagents.py.field(config, "type")
+    let transport = if deepagents.py.truthy(kind) { kind } else { deepagents.py.field(config, "transport") }
+    if !transport.is_null() {
+        match transport {
+            .Str(name) => {
+                if name == "streamable_http" || name == "streamable-http" { return deepagents.py.text("http") }
+            },
+            .List(_) => fail deepagents.py.Raise.type_error("unhashable type: 'list'"),
+            .Object { .. } => fail deepagents.py.Raise.type_error("unhashable type: 'dict'"),
+            _ => {},
+        }
+        return transport
+    }
+    deepagents.py.text(if config.get_view("url") is .Some(_) { "http" } else { "stdio" })
+}
+
+/// The transport as text; empty for a value of another type, which no branch accepts.
+fn server_kind(config: std.json.Value) -> str fails { deepagents.py.Raise } {
+    resolve_server_type(config)?.as_str() ?? ""
+}
+
+fn path_safe_name(name: str) -> bool {
+    if name == "" { return false }
+    for i in 0..name.len() {
+        if !name_char(name.byte(i)) { return false }
+    }
+    true
+}
+
+fn name_char(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+pub fn validate_server_config(server_name: str, config: std.json.Value) fails { deepagents.py.Raise } {
+    if !path_safe_name(server_name) {
+        fail deepagents.py.Raise.value_error(
+            "Invalid server name ${deepagents.py.repr(server_name)}: server names must contain only alphanumerics, hyphens, and underscores.",
+        )
+    }
+    if !config.is_object() {
+        fail deepagents.py.Raise.type_error("Server '$server_name' config must be a dictionary")
+    }
+    if config.get_view("skillOnly") is .Some(flag) && !flag.is_bool() {
+        fail deepagents.py.Raise.type_error("Server '$server_name' 'skillOnly' must be a boolean")
+    }
+    if config.get_view("startupTimeout") is .Some(timeout) {
+        validate_startup_timeout(server_name, timeout.to_owned())?
+    }
+    let server_type = server_kind(config)?
+    if server_type == "sse" || server_type == "http" {
+        validate_remote(server_name, server_type, config)?
+    } else if server_type == "stdio" {
+        validate_stdio(server_name, config)?
+    } else {
+        fail deepagents.py.Raise.value_error(
+            "Server '$server_name' has an unsupported transport type. Supported types: stdio, sse, http",
+        )
+    }
+    let auth = deepagents.py.field(config, "auth")
+    if !auth.is_null() {
+        if (auth.as_str() ?? "") != "oauth" {
+            fail deepagents.py.Raise.value_error("Server '$server_name' has an unsupported 'auth' value. Only 'oauth' is supported.")
+        }
+        if server_type == "stdio" {
+            fail deepagents.py.Raise.value_error(
+                "Server '$server_name' uses stdio transport; 'auth: oauth' is only valid for http/sse transports.",
+            )
+        }
+        if deepagents.py.field(config, "headers") is .Object { keys, .. } {
+            for i in 0..keys.len() {
+                if keys[i].lower() == "authorization" {
+                    fail deepagents.py.Raise.value_error(
+                        "Server '$server_name' cannot combine 'auth: oauth' with an 'Authorization' header.",
+                    )
+                }
+            }
+        }
+    }
+    validate_tool_filter_fields(server_name, config)?
+}
+
+fn validate_remote(server_name: str, server_type: str, config: std.json.Value) fails { deepagents.py.Raise } {
+    if config.get_view("url") is .None {
+        fail deepagents.py.Raise.value_error("Server '$server_name' with type '$server_type' missing required 'url' field")
+    }
+    if config.get_view("command") is .Some(_) {
+        fail deepagents.py.Raise.value_error(
+            "Server '$server_name' has type '$server_type' (remote) but also declares a 'command' field. Remove 'command' or set `\"type\": \"stdio\"`.",
+        )
+    }
+    let headers = deepagents.py.field(config, "headers")
+    if headers.is_null() { return }
+    let .Object { keys, values } = headers else {
+        fail deepagents.py.Raise.type_error("Server '$server_name' 'headers' must be a dictionary")
+    }
+    for i in 0..keys.len() {
+        if !values[i].is_str() {
+            fail deepagents.py.Raise.type_error(
+                "Server '$server_name' header ${deepagents.py.repr(keys[i])} must be a string, got ${deepagents.py.type_name(values[i])}",
+            )
+        }
+    }
+}
+
+fn validate_stdio(server_name: str, config: std.json.Value) fails { deepagents.py.Raise } {
+    if config.get_view("command") is .None {
+        fail deepagents.py.Raise.value_error("Server '$server_name' missing required 'command' field")
+    }
+    if config.get_view("url") is .Some(_) {
+        fail deepagents.py.Raise.value_error(
+            "Server '$server_name' has type 'stdio' but also declares a 'url' field. Remove 'url' or set `\"type\": \"http\"` (or `\"sse\"`) for a remote server.",
+        )
+    }
+    if config.get_view("args") is .Some(args) && !args.is_array() {
+        fail deepagents.py.Raise.type_error("Server '$server_name' 'args' must be a list")
+    }
+    if config.get_view("env") is .Some(env) && !env.is_object() {
+        fail deepagents.py.Raise.type_error("Server '$server_name' 'env' must be a dictionary")
+    }
+}
+
+fn validate_startup_timeout(server_name: str, value: std.json.Value) fails { deepagents.py.Raise } {
+    if !value.is_number() {
+        fail deepagents.py.Raise.type_error("Server '$server_name' 'startupTimeout' must be a number of seconds")
+    }
+    let seconds = value.as_f64() ?? -1.0
+    if !(seconds >= MCP_STARTUP_TIMEOUT_FLOOR && seconds <= MCP_STARTUP_TIMEOUT_CEILING) {
+        fail deepagents.py.Raise.value_error("Server '$server_name' 'startupTimeout' must be between 1 and 600 seconds")
+    }
+}
+
+fn validate_tool_filter_fields(server_name: str, config: std.json.Value) fails { deepagents.py.Raise } {
+    if config.get_view("allowedTools") is .Some(_) && config.get_view("disabledTools") is .Some(_) {
+        fail deepagents.py.Raise.value_error(
+            "Server '$server_name' cannot set both 'allowedTools' and 'disabledTools' — pick one.",
+        )
+    }
+    for field_name in ["allowedTools", "disabledTools"] {
+        if config.get_view(field_name) is .None { continue }
+        let value = deepagents.py.field(config, field_name)
+        let strings = if value is .List(items) {
+            let all = true
+            for i in 0..items.len() { if !items[i].is_str() { all = false } }
+            all
+        } else {
+            false
+        }
+        if !strings {
+            fail deepagents.py.Raise.type_error("Server '$server_name' '$field_name' must be a list of strings")
+        }
+        if value.len() == 0 {
+            fail deepagents.py.Raise.value_error(
+                "Server '$server_name' '$field_name' must be non-empty; omit the field to disable filtering.",
+            )
+        }
+    }
+}
+
+fn looks_like_comment(doc: str, lineno: u64) -> bool {
+    let lines = deepagents.py.splitlines(doc)
+    if lineno < 1 || lineno > lines.len() { return false }
+    let stripped = deepagents.py.lstrip_space(lines[lineno - 1])
+    stripped.starts_with("//") || stripped.starts_with("/*")
+}
+
+/// A line and a column, both from 1, of the character at `pos`.
+fn line_column(chars: Vec<u32>, pos: u64) -> (u64, u64) {
+    let line: u64 = 1
+    let start: u64 = 0
+    for i in 0..chars.len() {
+        if i >= pos { break }
+        if chars[i] == 10 {
+            line += 1
+            start = i + 1
+        }
+    }
+    (line, pos - start + 1)
+}
+
+fn code_points(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let u: u32 = c
+        out.push(u)
+    }
+    out
+}
+
+/// The comma before the `}` or `]` at `pos`, when only white space lies between.
+fn trailing_comma_pos(chars: Vec<u32>, pos: u64) -> Option<u64> {
+    if pos >= chars.len() || (chars[pos] != '}' && chars[pos] != ']') { return .None }
+    let i = pos
+    while i > 0 && deepagents.py.is_space(chars[i - 1]) { i -= 1 }
+    if i > 0 && chars[i - 1] == ',' { .Some(i - 1) } else { .None }
+}
+
+/// The source line and a caret under the error. `.None` when the line is out of range or blank.
+pub fn json_error_snippet(doc: str, lineno: u64, colno: u64, pos: Option<u64>) -> Option<str> {
+    let at_line = lineno
+    let at_column = colno
+    if pos is .Some(p) {
+        let chars = code_points(doc)
+        if trailing_comma_pos(chars, p) is .Some(comma) {
+            let (line, column) = line_column(chars, comma)
+            at_line = line
+            at_column = column
+        }
+    }
+    let lines = deepagents.py.splitlines(doc)
+    if at_line < 1 || at_line > lines.len() { return .None }
+    let source = deepagents.py.rstrip_space(lines[at_line - 1])
+    if source == "" { return .None }
+    let width = deepagents.py.char_len(source)
+    let column = if at_column == 0 { 0 } else { std.num.min(at_column - 1, width) }
+    let pad = ""
+    for _ in 0..column { pad.push(" ") }
+    .Some("    $source\n    $pad^")
+}
+
+fn json_error_hint(message: str, doc: str, lineno: u64) -> Option<str> {
+    let lower = message.lower()
+    if lower.contains("trailing comma") {
+        return .Some("Hint: JSON does not allow trailing commas. Remove the comma before the closing '}' or ']'.")
+    }
+    if looks_like_comment(doc, lineno) { return .Some("Hint: JSON does not allow comments (// or /* */). Remove them.") }
+    if lower.contains("expecting property name") {
+        return .Some("Hint: check for trailing commas, a missing key, or an unquoted property name near this position.")
+    }
+    if lower.contains("expecting value") {
+        return .Some("Hint: check for a missing value, an extra comma, or unquoted text near this position.")
+    }
+    if lower.contains("delimiter") {
+        return .Some("Hint: check for a missing comma, ':', or closing bracket near this position.")
+    }
+    .None
+}
+
+/// Python 3.14 names a trailing comma and points at it; the SDK's parser reports what follows it, as 3.12 does.
+fn as_314(move fault: deepagents.py.JsonFault, chars: Vec<u32>) -> deepagents.py.JsonFault {
+    if fault.message != "Expecting value" && fault.message != "Expecting property name enclosed in double quotes" {
+        return fault
+    }
+    let .Some(comma) = trailing_comma_pos(chars, fault.at) else { return fault }
+    let closer = chars[fault.at]
+    if closer == '}' && fault.message != "Expecting value" {
+        return deepagents.py.JsonFault { message: "Illegal trailing comma before end of object", at: comma }
+    }
+    if closer == ']' && fault.message == "Expecting value" {
+        return deepagents.py.JsonFault { message: "Illegal trailing comma before end of array", at: comma }
+    }
+    fault
+}
+
+/// The value with every repeated key folded, the last winning, as `json.load` builds a `dict`.
+fn as_dict(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Object { keys, values } => {
+            let merged: Map<str, std.json.Value> = Map.new()
+            for i in 0..keys.len() { merged.insert(keys[i].clone(), as_dict(values[i])) }
+            map_object(merged)
+        },
+        .List(items) => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(as_dict(items[i])) }
+            deepagents.py.list(move out)
+        },
+        _ => v.clone(),
+    }
+}
+
+fn map_object(map: Map<str, std.json.Value>) -> std.json.Value {
+    let o = std.json.object()
+    for key in map.keys_view() { o.push(key, map.lookup(key) ?? .Null) }
+    o.finish()
+}
+
+/// The parsed file, with upstream's hint and caret on a syntax error.
+fn load_config_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { ConfigFault } {
+    if deepagents.py.has_nul(path) || !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }) {
+        fail other(deepagents.py.Raise.of("FileNotFoundError", "MCP config file not found: $path"))
+    }
+    let bytes: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+    let raw = match bytes {
+        .Ok(found) => found,
+        .Err(e) => fail other(deepagents.py.Raise.from_io(e.with_path(path))),
+    }
+    if deepagents.py.utf8_error(raw) is .Some(bad) { fail other(deepagents.py.unicode_decode_error(raw, bad)) }
+    let decoded: Result<str, std.Malformed> = try std.text.from_utf8_slice(raw)
+    let .Ok(text) = decoded else { fail other(deepagents.py.Raise.value_error("config is not UTF-8")) }
+    let doc = deepagents.py.universal_newlines(text)
+    let found = deepagents.py.json_loads(doc)
+    match found {
+        .Ok(value) => as_dict(value),
+        .Err(first) => {
+            let chars = code_points(doc)
+            let fault = as_314(first, chars)
+            let (lineno, colno) = line_column(chars, fault.at)
+            let parts: Vec<str> = ["Invalid JSON in MCP config file: ${fault.message}"]
+            if json_error_hint(fault.message, doc, lineno) is .Some(hint) { parts.push(hint) }
+            if json_error_snippet(doc, lineno, colno, .Some(fault.at)) is .Some(snippet) { parts.push(snippet) }
+            fail .Json { message: std.text.join(parts, "\n"), doc: doc.clone(), pos: fault.at }
+        },
+    }
+}
+
+fn validate_top_level(config: std.json.Value) fails { deepagents.py.Raise } {
+    let missing = "MCP config must contain 'mcpServers' field. Expected format: {\"mcpServers\": {\"server-name\": {...}}}"
+    match config {
+        .Object { .. } => {
+            if config.get_view("mcpServers") is .None { fail deepagents.py.Raise.value_error(missing) }
+        },
+        .List(items) => {
+            for i in 0..items.len() {
+                if (items[i].as_str() ?? "") == "mcpServers" {
+                    fail deepagents.py.Raise.type_error("list indices must be integers or slices, not str")
+                }
+            }
+            fail deepagents.py.Raise.value_error(missing)
+        },
+        .Str(s) => {
+            if s.contains("mcpServers") { fail deepagents.py.Raise.type_error("string indices must be integers, not 'str'") }
+            fail deepagents.py.Raise.value_error(missing)
+        },
+        _ => fail deepagents.py.Raise.type_error("argument of type '${deepagents.py.type_name(config)}' is not a container or iterable"),
+    }
+    let servers = deepagents.py.field(config, "mcpServers")
+    if !servers.is_object() { fail deepagents.py.Raise.type_error("'mcpServers' field must be a dictionary") }
+    if servers.len() == 0 { fail deepagents.py.Raise.value_error("'mcpServers' field is empty - no servers configured") }
+}
+
+fn load_top_level(path: str) -> std.json.Value needs { std.sys.Fs } fails { ConfigFault } {
+    let config = load_config_json(path)?
+    let checked: Result<(), deepagents.py.Raise> = try validate_top_level(config)
+    if checked is .Err(e) { fail other(e) }
+    config
+}
+
+fn validate_servers(servers: std.json.Value) fails { deepagents.py.Raise } {
+    if servers is .Object { keys, values } {
+        for i in 0..keys.len() { validate_server_config(keys[i], values[i])? }
+    }
+}
+
+/// `load_mcp_config`: the file, its top level and every server checked. `${VAR}` is not expanded here.
+pub fn load_mcp_config(path: str) -> std.json.Value needs { std.sys.Fs } fails { ConfigFault } {
+    let config = load_top_level(path)?
+    let checked: Result<(), deepagents.py.Raise> = try validate_servers(deepagents.py.field(config, "mcpServers"))
+    if checked is .Err(e) { fail other(e) }
+    config
+}
+
+/// `(config, error)`. A missing file is neither.
+pub struct Loaded { config: Option<std.json.Value>, error: Option<str> }
+
+fn loaded(outcome: Result<std.json.Value, ConfigFault>) -> Loaded {
+    match outcome {
+        .Ok(config) => Loaded { config: .Some(config.clone()), error: .None },
+        .Err(.Json { message, doc, pos }) => Loaded {
+            config: .None,
+            error: .Some(deepagents.py.json_fault_text(deepagents.py.JsonFault { message: message.clone(), at: pos }, doc)),
+        },
+        .Err(.Other(e)) => {
+            if e.kind == "FileNotFoundError" { return Loaded { config: .None, error: .None } }
+            let unreadable = e.kind == "PermissionError" || e.kind == "IsADirectoryError" || e.kind == "NotADirectoryError" || e.kind == "OSError"
+                || e.kind == "BlockingIOError" || e.kind == "TimeoutError"
+            Loaded { config: .None, error: .Some(if unreadable { "Unreadable: ${e.message}" } else { e.message.clone() }) }
+        },
+    }
+}
+
+fn warn_skipped(move result: Loaded, path: str, mut warnings: Vec<str>) -> Loaded {
+    if result.error is .Some(why) {
+        let what = if why.starts_with("Unreadable: ") { "unreadable" } else { "invalid" }
+        let detail = deepagents.py.cut(why, if what == "unreadable" { 12 } else { 0 }, why.len())
+        warnings.push("Skipping $what MCP config $path: $detail")
+    }
+    result
+}
+
+pub fn load_mcp_config_with_error(path: str, mut warnings: Vec<str>) -> Loaded needs { std.sys.Fs } {
+    warn_skipped(loaded(try load_mcp_config(path)), path, mut warnings)
+}
+
+pub fn load_top_level_with_error(path: str, mut warnings: Vec<str>) -> Loaded needs { std.sys.Fs } {
+    warn_skipped(loaded(try load_top_level(path)), path, mut warnings)
+}
+
+fn without(servers: std.json.Value, disabled: Vec<str>) -> std.json.Value {
+    let o = std.json.object()
+    if servers is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !disabled.contains(keys[i]) { o.push(keys[i], values[i].clone()) }
+        }
+    }
+    o.finish()
+}
+
+fn with_servers(config: std.json.Value, servers: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    if config is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == "mcpServers" {
+                o.push(keys[i], servers.clone())
+            } else {
+                o.push(keys[i], values[i].clone())
+            }
+        }
+    }
+    o.finish()
+}
+
+/// One file without the disabled servers, or `.None` on any error.
+pub fn load_mcp_config_lenient(
+    path: str, disabled: Vec<str>, mut warnings: Vec<str>,
+) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let .Some(config) = load_top_level_with_error(path, mut warnings).config else { return .None }
+    let servers = without(deepagents.py.field(config, "mcpServers"), disabled)
+    let checked: Result<(), deepagents.py.Raise> = try validate_servers(servers)
+    if checked is .Err(e) {
+        warnings.push("Skipping invalid MCP config $path: ${e.message}")
+        return .None
+    }
+    .Some(with_servers(config, servers))
+}
+
+/// The servers of every config, a later definition winning, and the index of the config each one came from.
+pub struct Merged { servers: std.json.Value, sources: Vec<(str, u64)> }
+
+pub fn merge_mcp_configs(configs: Vec<std.json.Value>) -> Merged {
+    let servers: Map<str, std.json.Value> = Map.new()
+    let sources: Map<str, u64> = Map.new()
+    for i in 0..configs.len() {
+        if deepagents.py.field(configs[i], "mcpServers") is .Object { keys, values } {
+            for k in 0..keys.len() {
+                servers.insert(keys[k].clone(), values[k].clone())
+                sources.insert(keys[k].clone(), i)
+            }
+        }
+    }
+    let pairs: Vec<(str, u64)> = []
+    for key in sources.keys_view() { pairs.push((key.clone(), sources.lookup(key) ?? 0)) }
+    Merged { servers: map_object(servers), sources: pairs }
+}
+
+/// Merge the files, then drop the disabled and the invalid winners.
+pub fn load_merged_mcp_configs_lenient(
+    paths: Vec<str>, disabled: Vec<str>, mut warnings: Vec<str>,
+) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let configs: Vec<std.json.Value> = []
+    for path in paths {
+        if load_top_level_with_error(path, mut warnings).config is .Some(config) { configs.push(config) }
+    }
+    if configs.is_empty() { return .None }
+    let servers = without(merge_mcp_configs(configs).servers, disabled)
+    let valid = std.json.object()
+    let kept: u64 = 0
+    let dropped: u64 = 0
+    if servers is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let checked: Result<(), deepagents.py.Raise> = try validate_server_config(keys[i], values[i])
+            match checked {
+                .Ok(_) => {
+                    valid.push(keys[i], values[i].clone())
+                    kept += 1
+                },
+                .Err(e) => {
+                    warnings.push("Skipping invalid merged MCP server ${deepagents.py.repr(keys[i])}: ${e.message}")
+                    dropped += 1
+                },
+            }
+        }
+    }
+    if dropped > 0 && kept == 0 { return .None }
+    .Some(deepagents.py.object("mcpServers", valid.finish()))
+}
+
+/// Server name to the index of the path whose definition wins. Unreadable files are skipped.
+pub fn resolve_mcp_server_sources(paths: Vec<str>, mut warnings: Vec<str>) -> Vec<(str, u64)> needs { std.sys.Fs } {
+    let configs: Vec<std.json.Value> = []
+    for path in paths {
+        let got = load_top_level_with_error(path, mut warnings).config ?? .Null
+        configs.push(got.clone())
+    }
+    merge_mcp_configs(configs).sources
+}
+
+/// `(name, command, args)` of each stdio server.
+pub fn extract_stdio_server_commands(config: std.json.Value) -> Vec<std.json.Value> fails { deepagents.py.Raise } {
+    let out: Vec<std.json.Value> = []
+    if deepagents.py.field(config, "mcpServers") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !values[i].is_object() || server_kind(values[i])? != "stdio" { continue }
+            let command = if values[i].get_view("command") is .Some(c) { c.to_owned() } else { deepagents.py.text("") }
+            let args = if values[i].get_view("args") is .Some(a) { a.to_owned() } else { deepagents.py.list([]) }
+            out.push(deepagents.py.list([deepagents.py.text(keys[i]), command, args]))
+        }
+    }
+    out
+}
+
+/// `(name, kind, summary)` of every server, for the trust prompt. The config is not validated.
+pub fn extract_project_server_summaries(config: std.json.Value) -> Vec<std.json.Value> fails { deepagents.py.Raise } {
+    let out: Vec<std.json.Value> = []
+    if deepagents.py.field(config, "mcpServers") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let server = values[i].clone()
+            if !server.is_object() { continue }
+            let kind = resolve_server_type(server)?
+            let summary = match kind.as_str() ?? "" {
+                "stdio" => stdio_summary(server),
+                "sse" | "http" => if server.get_view("url") is .Some(u) { deepagents.py.display(u.to_owned()) } else { "" },
+                _ => "",
+            }
+            out.push(deepagents.py.list([deepagents.py.text(keys[i]), kind, deepagents.py.text(summary)]))
+        }
+    }
+    out
+}
+
+fn stdio_summary(server: std.json.Value) -> str {
+    let args: Vec<str> = []
+    match deepagents.py.field(server, "args") {
+        .Null => {},
+        .List(items) => { for i in 0..items.len() { args.push(deepagents.py.display(items[i])) } },
+        one => args.push(deepagents.py.display(one)),
+    }
+    let command = deepagents.py.field(server, "command")
+    let head = if command.is_null() { "" } else { deepagents.py.display(command) }
+    deepagents.py.strip_space("$head ${std.text.join(args, " ")}")
+}
+
+/// Whether a supported value of the unresolved config holds a `${` reference.
+pub fn config_uses_env_interpolation(config: std.json.Value) -> bool {
+    for name in ["command", "url"] {
+        if deepagents.py.str_or(config, name, "").contains("$${") { return true }
+    }
+    if deepagents.py.field(config, "args") is .List(items) {
+        for i in 0..items.len() { if (items[i].as_str() ?? "").contains("$${") { return true } }
+    }
+    for name in ["env", "headers"] {
+        if deepagents.py.field(config, name) is .Object { values, .. } {
+            for i in 0..values.len() { if (values[i].as_str() ?? "").contains("$${") { return true } }
+        }
+    }
+    false
+}
+
+test "the last of two keys wins and keeps its place" {
+    let parsed = deepagents.py.json_loads(r#"{"a": 1, "b": 2, "a": 3}"#)
+    assert parsed is .Ok(value) && as_dict(value).encode() == r#"{"a":3,"b":2}"#
+}
+
+test "a trailing comma is reported where Python 3.14 reports it" {
+    let doc = "{\n  \"a\": [1, ],\n}"
+    let parsed = deepagents.py.json_loads(doc)
+    assert parsed is .Err(fault) && as_314(fault, code_points(doc)).message == "Illegal trailing comma before end of array"
+}
