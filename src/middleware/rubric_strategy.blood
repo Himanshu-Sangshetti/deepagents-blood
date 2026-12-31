@@ -1,0 +1,99 @@
+/// Which structured-output strategy the grader is using, for the diagnostics on a failed grading.
+namespace deepagents.middleware
+
+fn calls_grader_response(names: std.json.Value) -> bool {
+    for i in 0..names.len() {
+        if names.at_view(i) is .Some(n) && n.as_str() is .Some(s) && s == GRADER_RESPONSE_NAME { return true }
+    }
+    false
+}
+
+fn strategy_of_calls(names: std.json.Value) -> str {
+    if calls_grader_response(names) { "ToolStrategy" } else { "ProviderStrategy" }
+}
+
+/// From a grader's result: `names` are the tools its last AI message calls, or null if it has none.
+pub fn strategy_from_result(has_response: bool, names: std.json.Value) -> Option<str> {
+    if !has_response || names.is_null() { return .None }
+    .Some(strategy_of_calls(names))
+}
+
+/// From the chain of a grader's exception. Node 0 was raised; each node says whether it is a
+/// `MultipleStructuredOutputsError`, which tools a `StructuredOutputValidationError`'s message calls, the members of
+/// an exception group, and its cause and context.
+pub fn strategy_from_exception(nodes: std.json.Value) -> Option<str> {
+    let seen: Vec<u64> = []
+    let pending: Vec<u64> = []
+    if nodes.len() > 0 { pending.push(0u64) }
+    while pending.len() > 0 {
+        let at = pending[pending.len() - 1]
+        pending.truncate(pending.len() - 1)
+        if seen.contains(at) { continue }
+        seen.push(at)
+        let .Some(found) = nodes.at_view(at) else { continue }
+        let node = found.to_owned()
+        if deepagents.py.bool_or(node, "multiple", false) { return .Some("ToolStrategy") }
+        let names = deepagents.py.field(node, "validation_tools")
+        if !names.is_null() { return .Some(strategy_of_calls(names)) }
+        let group = deepagents.py.field(node, "group")
+        for i in 0..group.len() {
+            if group.at_view(i) is .Some(member) && member.to_owned().as_u64() is .Some(n) { pending.push(n) }
+        }
+        let cause = deepagents.py.field(node, "cause")
+        let next = if cause.is_null() { deepagents.py.field(node, "context") } else { cause }
+        if next.as_u64() is .Some(n) { pending.push(n) }
+    }
+    .None
+}
+
+/// From the model, as LangChain picks: its profile, else LangChain's table of models with structured output.
+/// `patterns` is null when the table could not be read.
+pub fn strategy_from_model(facts: std.json.Value, patterns: std.json.Value)
+    -> Option<str> needs { RubricSink } fails { deepagents.py.Raise } {
+    if deepagents.py.bool_or(facts, "is_str", false) { return .None }
+    let identifier: Option<str> = .None
+    let attrs = deepagents.py.field(facts, "attrs")
+    for i in 0..attrs.len() {
+        if attrs.at_view(i) is .Some(a) && a.as_str() is .Some(s) && !s.is_empty() {
+            identifier = .Some(std.text.ascii_lower_str(s))
+            break
+        }
+    }
+    if deepagents.py.bool_or(facts, "profile_structured_output", false) {
+        if deepagents.py.bool_or(facts, "has_tools", false) && identifier is .Some(name) && name.contains("gemini") && !name.contains("gemini-3") {
+            return .Some("ToolStrategy")
+        }
+        return .Some("ProviderStrategy")
+    }
+    if patterns.is_null() { return .None }
+    let kind = deepagents.py.str_or(patterns, "kind", "")
+    if kind == "missing" {
+        RubricSink.log("debug", "LangChain's fallback-model patterns are unavailable for rubric grader diagnostics", false)?
+        return .None
+    }
+    if kind == "unimportable" {
+        RubricSink.log("debug", "Could not import LangChain's fallback-model patterns for rubric grader diagnostics", true)?
+        return .None
+    }
+    if kind == "unsupported" {
+        RubricSink.log("debug", "LangChain's fallback-model patterns have unsupported type ${deepagents.py.str_or(patterns, "type_name", "")}", false)?
+        return .None
+    }
+    if kind == "mixed" {
+        RubricSink.log("debug", "LangChain's fallback-model patterns contain non-string values", false)?
+        return .None
+    }
+    if identifier is .Some(name) {
+        for pattern in deepagents.py.str_list(patterns, "items") {
+            let .Some(found) = regex_search(pattern, name) else { return .None }
+            if found { return .Some("ProviderStrategy") }
+        }
+    }
+    .Some("ToolStrategy")
+}
+
+/// `_configured_model_label` for a model object: its class and its identifier.
+pub fn model_label(class_name: str, attrs: Vec<str>) -> str {
+    for a in attrs { if !a.is_empty() { return "$class_name:$a" } }
+    class_name.clone()
+}

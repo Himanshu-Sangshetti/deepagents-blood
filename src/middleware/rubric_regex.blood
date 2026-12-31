@@ -1,0 +1,196 @@
+/// `re.search` for the syntax LangChain's table of models uses: literals, `.`, `^`, `$$`, `\d`, escaped
+/// punctuation, classes, groups, `|`, `?`, `*`, `+` and `{n}`. Anything else is refused.
+namespace deepagents.middleware
+
+enum RegexAtom {
+    Char(u32),
+    AnyChar,
+    Digit,
+    Set { ranges: Vec<(u32, u32)>, negated: bool },
+    Start,
+    End,
+    Group(Vec<Vec<RegexPiece>>),
+}
+
+struct RegexPiece { atom: RegexAtom, min: u64, max: u64 }
+
+struct RegexSource { chars: Vec<u32>, at: u64 }
+
+const UNBOUNDED: u64 = 1000000
+
+fn peek(s: RegexSource) -> u32 { if s.at < s.chars.len() { s.chars[s.at] } else { 0 } }
+
+fn take(mut s: RegexSource) -> u32 {
+    let c = peek(s)
+    s.at += 1
+    c
+}
+
+fn is_ascii_word(c: u32) -> bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+fn parse_alternatives(mut s: RegexSource, depth: u64) -> Option<Vec<Vec<RegexPiece>>> {
+    let alternatives: Vec<Vec<RegexPiece>> = []
+    let pieces: Vec<RegexPiece> = []
+    while s.at < s.chars.len() {
+        let c = peek(s)
+        if c == 41 { break }
+        if c == 124 {
+            s.at += 1
+            alternatives.push(std.mem.take(mut pieces))
+            continue
+        }
+        let atom = parse_atom(mut s, depth)?
+        let min: u64 = 1
+        let max: u64 = 1
+        let q = peek(s)
+        if q == 63 { s.at += 1; min = 0 }
+        else if q == 42 { s.at += 1; min = 0; max = UNBOUNDED }
+        else if q == 43 { s.at += 1; max = UNBOUNDED }
+        else if q == 123 {
+            s.at += 1
+            min = parse_count(mut s)?
+            max = min
+            if peek(s) == 44 { s.at += 1; max = parse_count(mut s)? }
+            if take(mut s) != 125 { return .None }
+        }
+        let after = peek(s)
+        if after == 63 || after == 42 || after == 43 || after == 123 { return .None }
+        pieces.push(RegexPiece { atom: atom, min: min, max: max })
+    }
+    alternatives.push(move pieces)
+    .Some(move alternatives)
+}
+
+fn parse_count(mut s: RegexSource) -> Option<u64> {
+    let n: u64 = 0
+    let digits: u64 = 0
+    while peek(s) >= 48 && peek(s) <= 57 && digits < 4 {
+        n = n * 10 + (take(mut s) - 48).to_u64()
+        digits += 1
+    }
+    if digits == 0 { .None } else { .Some(n) }
+}
+
+fn parse_atom(mut s: RegexSource, depth: u64) -> Option<RegexAtom> {
+    let c = take(mut s)
+    if c == 46 { return .Some(.AnyChar) }
+    if c == 94 { return .Some(.Start) }
+    if c == 36 { return .Some(.End) }
+    if c == 42 || c == 43 || c == 63 || c == 123 { return .None }
+    if c == 92 {
+        let e = take(mut s)
+        if e == 100 { return .Some(.Digit) }
+        if e == 0 || is_ascii_word(e) { return .None }
+        return .Some(.Char(e))
+    }
+    if c == 40 {
+        if depth > 20 { return .None }
+        if peek(s) == 63 {
+            s.at += 1
+            if take(mut s) != 58 { return .None }
+        }
+        let inner = parse_alternatives(mut s, depth + 1)?
+        if take(mut s) != 41 { return .None }
+        return .Some(.Group(move inner))
+    }
+    if c == 91 { return parse_set(mut s) }
+    .Some(.Char(c))
+}
+
+fn parse_set(mut s: RegexSource) -> Option<RegexAtom> {
+    let negated = peek(s) == 94
+    if negated { s.at += 1 }
+    let ranges: Vec<(u32, u32)> = []
+    while s.at < s.chars.len() && (peek(s) != 93 || ranges.len() == 0) {
+        let low = take(mut s)
+        if low == 92 {
+            let e = take(mut s)
+            if e == 0 || is_ascii_word(e) { return .None }
+            ranges.push((e, e))
+        } else if peek(s) == 45 && s.at + 1 < s.chars.len() && s.chars[s.at + 1] != 93 {
+            s.at += 1
+            let high = take(mut s)
+            if high == 92 || high < low { return .None }
+            ranges.push((low, high))
+        } else {
+            ranges.push((low, low))
+        }
+    }
+    if take(mut s) != 93 { return .None }
+    .Some(.Set { ranges: move ranges, negated: negated })
+}
+
+/// Where a match of `alternatives` starting at `pos` can end.
+fn ends_of(alternatives: Vec<Vec<RegexPiece>>, text: Vec<u32>, pos: u64) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    for i in 0..alternatives.len() {
+        let current: Vec<u64> = [pos]
+        for j in 0..alternatives[i].len() {
+            current = repeat_ends(alternatives[i][j], text, current)
+            if current.len() == 0 { break }
+        }
+        for e in current { if !ends.contains(e) { ends.push(e) } }
+    }
+    ends
+}
+
+fn repeat_ends(piece: RegexPiece, text: Vec<u32>, starts: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let current = starts.clone()
+    let count: u64 = 0
+    while current.len() > 0 {
+        if count >= piece.min { for p in current { if !out.contains(p) { out.push(p) } } }
+        if count >= piece.max { break }
+        let next: Vec<u64> = []
+        for p in current {
+            for e in atom_ends(piece.atom, text, p) {
+                // A repeat that consumed nothing cannot lead anywhere new.
+                if !next.contains(e) && !(count >= piece.min && out.contains(e)) { next.push(e) }
+            }
+        }
+        current = move next
+        count += 1
+    }
+    out
+}
+
+fn atom_ends(atom: RegexAtom, text: Vec<u32>, pos: u64) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    let more = pos < text.len()
+    let c: u32 = if more { text[pos] } else { 0 }
+    match atom {
+        .Start => if pos == 0 { ends.push(pos) },
+        .End => if pos == text.len() || (pos + 1 == text.len() && c == 10) { ends.push(pos) },
+        .Char(want) => if more && c == want { ends.push(pos + 1) },
+        .AnyChar => if more && c != 10 { ends.push(pos + 1) },
+        .Digit => if more && c >= 48 && c <= 57 { ends.push(pos + 1) },
+        .Set { ranges, negated } => {
+            let found = false
+            for r in ranges { if c >= r.0 && c <= r.1 { found = true } }
+            if more && found != negated { ends.push(pos + 1) }
+        },
+        .Group(inner) => return ends_of(inner, text, pos),
+    }
+    ends
+}
+
+fn code_points(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let u: u32 = c
+        out.push(u)
+    }
+    out
+}
+
+/// Whether `pattern` matches anywhere in `text`, or `None` for a pattern this does not read.
+pub fn regex_search(pattern: str, text: str) -> Option<bool> {
+    let source = RegexSource { chars: code_points(pattern), at: 0 }
+    let alternatives = parse_alternatives(mut source, 0)?
+    if source.at < source.chars.len() { return .None }
+    let chars = code_points(text)
+    for at in 0..(chars.len() + 1) {
+        if ends_of(alternatives, chars, at).len() > 0 { return .Some(true) }
+    }
+    .Some(false)
+}
