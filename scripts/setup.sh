@@ -27,6 +27,7 @@ if [ "$(uname -s)" = Linux ]; then
     command -v curl >/dev/null 2>&1 || need="$need curl ca-certificates"
     command -v git >/dev/null 2>&1 || need="$need git"
     command -v python3 >/dev/null 2>&1 || need="$need python3"
+    python3 -c 'import ensurepip' >/dev/null 2>&1 || need="$need python3-venv"
     command -v rg >/dev/null 2>&1 || need="$need ripgrep"
     [ -x /usr/bin/time ] || need="$need time"
     # Headers to build video reading in, and with them the libraries it loads. Without them the build leaves it out.
