@@ -821,6 +821,7 @@ class Session:
         own = agent.checkpointer
         self.saver = self.configurable.get(CONFIG_KEY_CHECKPOINTER) if own is None or own is True else own or None
         self.pads: dict[str, PregelScratchpad] = {}
+        self.loose: dict[tuple[str, int], list[Any]] = {}
         self.loaded: dict[str, Any] = {}
         self.plan: dict[str, Any] = {"modes": [], "shares": False}
         self.graph_run: Any = None
@@ -958,13 +959,22 @@ class Session:
     def scratchpad(self, task: dict[str, Any]) -> PregelScratchpad:
         """What `interrupt()` and a graph inside the task count with. One per task, whichever of its callbacks asks."""
         if task["id"] not in self.pads:
+            # An answer that names no question goes to the first task of the step that asks, so they share it.
             loose = [self.wire.decode(v) for v in task["loose"]]
+            if loose:
+                loose = self.loose.setdefault((task["checkpoint_id"], task["step"]), loose)
+
+            def null_resume(consume: bool = False) -> Any:  # noqa: FBT001, FBT002
+                try:
+                    return loose.pop() if consume else loose[0]
+                except IndexError:
+                    return None
             self.pads[task["id"]] = PregelScratchpad(
                 step=task["step"],
                 stop=task["step"] + 1,
                 call_counter=itertools.count().__next__,
                 interrupt_counter=itertools.count().__next__,
-                get_null_resume=lambda consume=False: None if not loose else loose.pop() if consume else loose[0],
+                get_null_resume=null_resume,
                 resume=[self.wire.decode(v) for v in task["resume"]],
                 subgraph_counter=itertools.count().__next__,
             )

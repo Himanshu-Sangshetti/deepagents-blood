@@ -22,7 +22,8 @@ pub struct Task {
     pub resume: Vec<std.json.Value> = []
     /// The questions it stopped at last.
     pub asked: Vec<Interrupt> = []
-    /// The answer of a caller that named no question, when none was open.
+    /// The answer of a caller that named no question, when none was open. Every task still to run has it, and the client
+    /// gives it to the one that asks first.
     pub loose: Option<std.json.Value> = .None
     /// Answers by question, for an agent this task runs.
     pub answers: std.json.Value = .Null
@@ -194,7 +195,7 @@ fn plan(node: str, count: u64, place: Place, run: Run, records: Vec<TaskRecord>,
         }
         if answers.by_id.get_view(interrupt_id(task.ns, task.resume.len())) is .Some(v) { task.resume.push(v.to_owned()) }
         let done = record is .Some(r) && r.writes.is_some()
-        if !done { task.loose = std.mem.take(mut loose) }
+        if !done { task.loose = loose.clone() }
         out.push(move task)
     }
     out

@@ -480,6 +480,15 @@ def test_a_fork_of_the_input_keeps_the_input(go):
         assert texts(go(graph, "invoke", None, newest)) == ["hello", f"done {n}"]
 
 
+def test_an_answer_that_names_no_question_goes_to_the_call_that_asks(go):
+    bench = Bench()
+    graph = agent(calls(("send", {"to": "Ann"}), ("quiz", {"topic": "art"})), tools=bench.tools)
+    go(graph, "invoke", HELLO, T1)
+    go(graph, "update_state", T1, {"messages": []}, as_node="model")
+    [second] = go(graph, "invoke", Command(resume="red"), T1)["__interrupt__"]
+    assert second.value == {"q": "art", "n": 2, "after": "red"}
+
+
 def test_question_without_a_checkpointer(go):
     bench = Bench()
     graph = agent(calls(("quiz", {"topic": "art"})), tools=bench.tools, checkpointer=None)
