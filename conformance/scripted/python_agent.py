@@ -39,6 +39,11 @@ async def serve(agent, config: dict, **options: str) -> None:
         print(json.dumps({"answer": answer, "pending": pending}), flush=True)
 
 
+async def announce(agent, config: dict, **options: str) -> None:
+    print("READY", flush=True)
+    await serve(agent, config, **options)
+
+
 async def main() -> None:
     with open(sys.argv[1], encoding="utf-8") as handle:
         settings = json.load(handle)
@@ -57,19 +62,19 @@ async def main() -> None:
 
         async with MCPAdapter({"mcpServers": settings["mcp"]}) as adapter:
             tools = await adapter.list_tools()
-            await serve(create_deep_agent(model=model, backend=backend, tools=tools, **options), config)
+            await announce(create_deep_agent(model=model, backend=backend, tools=tools, **options), config)
     elif "checkpoints" in settings:
         from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
         async with AsyncSqliteSaver.from_conn_string(settings["checkpoints"]) as saver:
             agent = create_deep_agent(model=model, backend=backend, checkpointer=saver, **options)
             # The default writes checkpoints in the background, so a kill may or may not lose the last one.
-            await serve(agent, config, durability="sync")
+            await announce(agent, config, durability="sync")
     else:
         from langgraph.checkpoint.memory import InMemorySaver
 
         saver = InMemorySaver() if settings.get("threads") else None
-        await serve(create_deep_agent(model=model, backend=backend, checkpointer=saver, **options), config)
+        await announce(create_deep_agent(model=model, backend=backend, checkpointer=saver, **options), config)
 
 
 asyncio.run(main())

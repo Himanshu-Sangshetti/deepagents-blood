@@ -90,8 +90,15 @@ class Model(ThreadingHTTPServer):
         self.held = threading.Event()
         self.received = 0
         self.log: list[dict] = []
+        self.connects: list[float] = []
         self.lock = threading.Lock()
         self.ids = itertools.count(1)
+
+    def get_request(self):
+        request, address = super().get_request()
+        with self.lock:
+            self.connects.append(time.perf_counter())
+        return request, address
 
     @property
     def url(self) -> str:

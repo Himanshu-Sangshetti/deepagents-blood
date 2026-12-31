@@ -1,12 +1,15 @@
 """Live mode: a local proxy between the agents and an OpenAI-compatible provider.
 
-Agents only know the proxy, so neither side ever holds the key, both use plain HTTP, and the caps hold whatever an
-agent does. A request reserves the most it could cost before it is sent: one token per byte of the request, plus the
-output limit the proxy sets. The reservation is then replaced by the usage the provider reports.
+Agents only know the proxy, so neither side ever holds the key, both use plain HTTP, and each request reserves the
+most it could cost before it is sent: one token per byte of the request, plus the output limit the proxy sets. The
+reservation is then replaced by the usage the provider reports. If the reported total passes a cap, the budget is
+marked exhausted at once and no further request is sent; one response can still overshoot the cap by the usage it
+reports, since that is known only after it arrives.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import http.client
 import json
 import os
@@ -54,6 +57,8 @@ class Budget:
     def settle(self, reserved: int, used: int) -> None:
         with self.lock:
             self.tokens += used - reserved
+            if self.tokens > self.max_tokens:
+                self.exhausted = True
 
 
 @dataclass
@@ -84,6 +89,28 @@ def from_env(allowed: bool) -> Provider:
 
 def refusal(message: str) -> dict:
     return {"error": {"message": message, "type": "e2e_proxy"}}
+
+
+REDACTED = "[REDACTED]"
+
+
+def redact(value: object, secret: str) -> object:
+    """Every string in `value` with `secret` replaced, so a leaked key cannot reach anything written."""
+    if not secret:
+        return value
+    if isinstance(value, str):
+        return value.replace(secret, REDACTED)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.replace(
+            value, **{field.name: redact(getattr(value, field.name), secret) for field in dataclasses.fields(value)}
+        )
+    if isinstance(value, dict):
+        return {redact(key, secret): redact(item, secret) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact(item, secret) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact(item, secret) for item in value)
+    return value
 
 
 class Proxy(server.Model):

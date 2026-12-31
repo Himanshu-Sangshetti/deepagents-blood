@@ -110,8 +110,10 @@ def cell(samples: list[dict], key: str, form) -> str:
     return form(statistics.median(sample["cost"][key] for sample in samples))
 
 
-def verdict(samples: list[dict], blocked: str) -> str:
+def verdict(samples: list[dict], blocked: str, refused: str = "") -> str:
     """One word or line for a side: every sample has to pass."""
+    if refused:
+        return f"**refused**: {refused}"
     passed = sum(not sample["failed"] for sample in samples)
     if blocked:
         return f"**unblocked, still marked {blocked}**" if passed else f"blocked: {blocked}"
@@ -131,6 +133,8 @@ COLUMNS = {
     "tool_calls": count,
     "turns": count,
     "tokens": count,
+    "startup_ms": ms,
+    "work_ms": ms,
     "wall_ms": ms,
     "cpu_ms": ms,
     "rss_mb": lambda value: f"{value:.1f} MB",
@@ -162,14 +166,18 @@ def render(data: dict) -> str:
         "",
         *([f"**Stopped early:** {data['stopped']}.", ""] if data["stopped"] else []),
         "Each cell reads Python / Blood. The numbers of a blocked or failed task are not a comparison: Blood did less work.",
+        "Startup is the sum over the run's agent processes of process start to ready, before any model call is "
+        "answered; work is the rest of the run (tools, request handling, and waiting for the model reply); total is "
+        "startup plus work.",
         data["token_note"],
         "",
-        "| task | Python | Blood | tool calls | model turns | tokens | time | CPU | peak memory |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| task | Python | Blood | tool calls | model turns | tokens | startup | work | total | CPU | peak memory |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for name, task in data["tasks"].items():
         sides = task["python"], task["blood"]
-        cells = [verdict(task["python"], ""), verdict(task["blood"], ", ".join(task["missing"]))]
+        refused = task.get("refused", "")
+        cells = [verdict(task["python"], "", refused), verdict(task["blood"], ", ".join(task["missing"]), refused)]
         for key, form in COLUMNS.items():
             cells.append(" / ".join(cell(side, key, form) for side in sides))
         lines.append(f"| {name} | " + " | ".join(cells) + " |")

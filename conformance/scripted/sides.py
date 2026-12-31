@@ -9,6 +9,7 @@ Every run gets a new directory with its own files, HOME, checkpoints and model s
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -66,11 +67,41 @@ class Outcome:
     mcp_calls: list[dict] = field(default_factory=list)
     leftovers: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    times: list[list[float]] = field(default_factory=list)
 
 
 def steady(text: str) -> str:
     """Upstream puts a random session in the name of a conversation history file, and the time in its text."""
     return SUMMARY_TIME.sub(r"\1TIME", SESSION.sub("session_ID", text))
+
+
+def clean_env() -> dict[str, str]:
+    """The runner's environment without any live-mode secrets, for setup and git subprocesses."""
+    return {name: value for name, value in os.environ.items() if not name.startswith("E2E_LIVE_")}
+
+
+@functools.lru_cache(maxsize=1)
+def isolation_prefix() -> tuple[str, ...] | None:
+    """Wrap an agent in its own user and PID namespace with its own /proc, so it cannot see the runner's /proc."""
+    if sys.platform != "linux":
+        return None
+    candidates = ("/usr/bin/unshare", "/bin/unshare", shutil.which("unshare"))
+    unshare = next((path for path in candidates if path and Path(path).exists()), None)
+    if unshare is None:
+        return None
+    prefix = (unshare, "-Ur", "--pid", "--fork", "--mount-proc")
+    try:
+        probe = subprocess.run(
+            [*prefix, "true"],
+            env={"PATH": "/usr/bin:/bin"},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return prefix if probe.returncode == 0 else None
 
 
 class Run:
@@ -131,10 +162,15 @@ def pin_name(requirement: str) -> str:
 def setup() -> None:
     """Build both sides from nothing."""
     pin = json.loads((REPO / "conformance/upstream.json").read_text())
-    subprocess.run([str(REPO / "conformance/setup.sh")], check=True)
+    env = clean_env()
+    subprocess.run([str(REPO / "conformance/setup.sh")], check=True, env=env)
     upstream = REPO / ".upstream/repo"
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=upstream, capture_output=True, text=True, check=True)
-    changed = subprocess.run(["git", "status", "--porcelain"], cwd=upstream, capture_output=True, text=True, check=True)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=upstream, capture_output=True, text=True, check=True, env=env
+    )
+    changed = subprocess.run(
+        ["git", "status", "--porcelain"], cwd=upstream, capture_output=True, text=True, check=True, env=env
+    )
     if head.stdout.strip() != pin["commit"] or changed.stdout.strip():
         sys.exit("e2e: .upstream/repo is not a clean checkout of the pinned commit; delete .upstream")
     shutil.rmtree(SETUP, ignore_errors=True)
@@ -142,30 +178,34 @@ def setup() -> None:
     export = ["uv", "export", "-q", "--frozen", "--no-emit-project", "--no-emit-local", "--no-hashes"]
     pins = {}
     for package, name, extra in (("deepagents", "sdk", ["--no-default-groups"]), ("code", "code", [])):
-        text = subprocess.run([*export, *extra], cwd=upstream / "libs" / package, capture_output=True, text=True, check=True)
+        text = subprocess.run(
+            [*export, *extra], cwd=upstream / "libs" / package, capture_output=True, text=True, check=True, env=env
+        )
         pins[name] = [line for line in text.stdout.splitlines() if line and not line.lstrip().startswith("#")]
     # The SDK's lock file decides; the other one only pins what the SDK does not have.
     known = {pin_name(line) for line in pins["sdk"]}
     (SETUP / "sdk.txt").write_text("\n".join(pins["sdk"]) + "\n")
     (SETUP / "extras.txt").write_text("\n".join(line for line in pins["code"] if pin_name(line) not in known) + "\n")
-    subprocess.run(["uv", "venv", "-q", "--python", pin["python"], str(SETUP / "python")], check=True)
+    subprocess.run(["uv", "venv", "-q", "--python", pin["python"], str(SETUP / "python")], check=True, env=env)
     install = ["uv", "pip", "install", "-q", "--python", str(PYTHON)]
     wanted = ["-r", str(SETUP / "sdk.txt"), "-r", str(HERE / "requirements.txt"), "-c", str(SETUP / "extras.txt")]
-    subprocess.run([*install, *wanted], check=True)
+    subprocess.run([*install, *wanted], check=True, env=env)
     # A copy, so that building the wheel leaves nothing behind in the checkout.
     source = SETUP / "source"
     shutil.copytree(upstream / "libs/deepagents", source, ignore=shutil.ignore_patterns("tests", "__pycache__"))
-    subprocess.run([*install, "--no-deps", str(source)], check=True)
+    subprocess.run([*install, "--no-deps", str(source)], check=True, env=env)
     shutil.rmtree(source)
-    subprocess.run([str(PYTHON), "-m", "compileall", "-q", str(SETUP / "python/lib")], check=False)
-    subprocess.run(["blood", "build"], cwd=REPO, check=True)
+    subprocess.run([str(PYTHON), "-m", "compileall", "-q", str(SETUP / "python/lib")], check=False, env=env)
+    subprocess.run(["blood", "build"], cwd=REPO, check=True, env=env)
     install_blood(SETUP / "blood")
     link_commands(SETUP / "bin")
 
 
 def python_version() -> str:
     """The version of the Python that runs upstream."""
-    return subprocess.run([str(PYTHON), "-V"], capture_output=True, text=True, check=True).stdout.split()[1]
+    return subprocess.run(
+        [str(PYTHON), "-V"], capture_output=True, text=True, check=True, env=clean_env()
+    ).stdout.split()[1]
 
 
 def install_blood(target: Path) -> Path:
@@ -183,11 +223,19 @@ def children_cpu() -> float:
 class Process:
     """An agent process under GNU time, which reports peak memory even when the agent is killed."""
 
-    def __init__(self, run: Run, command: list[str], env: dict[str, str]) -> None:
+    def __init__(self, run: Run, command: list[str], env: dict[str, str], *, kind: str, isolate: bool = True) -> None:
         self.report = run.base / f"time-{uuid.uuid4().hex}"
+        self.kind = kind
         self.interrupted = False
         self.timed = TIME.exists() and sys.platform == "linux"
-        prefix = [str(TIME), "-q", "-o", str(self.report), "-f", "%M"] if self.timed else []
+        isolation = isolation_prefix() if isolate else None
+        self.isolated = isolation is not None
+        prefix: list[str] = [str(TIME), "-q", "-o", str(self.report), "-f", "%M"] if self.timed else []
+        if isolation:
+            prefix.extend(isolation)
+        self.started_at = time.perf_counter()
+        self.ready_at: float | None = None
+        self.finished_at: float | None = None
         self.errors = (run.base / "stderr").open("a+")
         self.popen = subprocess.Popen(
             [*prefix, *command],
@@ -201,10 +249,23 @@ class Process:
         )
 
     def agent_pid(self) -> int:
-        if not self.timed:
-            return self.popen.pid
-        children = Path(f"/proc/{self.popen.pid}/task/{self.popen.pid}/children")
-        return int(children.read_text().split()[0])
+        pid = self.popen.pid
+        # GNU time forks its command, and unshare forks the agent into the new PID namespace.
+        for _ in range(int(self.timed) + int(self.isolated)):
+            children = Path(f"/proc/{pid}/task/{pid}/children")
+            deadline = time.monotonic() + 2
+            while True:
+                try:
+                    found = children.read_text().split()
+                except OSError:
+                    found = []
+                if found:
+                    pid = int(found[0])
+                    break
+                if time.monotonic() > deadline or self.popen.poll() is not None:
+                    return pid
+                time.sleep(0.005)
+        return pid
 
     def interrupt(self, sig: signal.Signals) -> None:
         if self.popen.poll() is None:
@@ -237,7 +298,10 @@ class Python:
             settings["mcp"] = {"desk": {"command": sys.executable, "args": server}}
         path = run.base / "settings.json"
         path.write_text(json.dumps(settings))
-        return Process(run, [str(PYTHON), str(HERE / "python_agent.py"), str(path)], run.env(self.bin))
+        process = Process(run, [str(PYTHON), str(HERE / "python_agent.py"), str(path)], run.env(self.bin), kind=self.name)
+        if process.popen.stdout.readline().strip() == "READY":
+            process.ready_at = time.perf_counter()
+        return process
 
     def ask(self, process: Process, step: dict) -> dict | None:
         try:
@@ -272,7 +336,7 @@ class Blood:
             "TOOLS_FILE": str(self.binary.parent / "tools.json"),
             "PROMPT": step["say"],
         }
-        return Process(run, [str(self.binary), "run"], env)
+        return Process(run, [str(self.binary), "run"], env, kind=self.name)
 
     def ask(self, process: Process, step: dict) -> dict | None:
         out = process.popen.stdout.read()
@@ -300,6 +364,7 @@ def interrupter(run: Run, process: Process, model, step: dict, done: threading.E
 def perform(side, task, model, *, model_name: str, limit: float) -> tuple[Outcome, dict[str, float]]:
     """Run one task on one side against `model`, a started server. Returns what happened and what it cost."""
     outcome = Outcome()
+    started_processes: list[Process] = []
     with tempfile.TemporaryDirectory(prefix="e2e-") as tmp:
         run = Run(Path(tmp).resolve(), task)
         cpu, started, peak = children_cpu(), time.perf_counter(), 0
@@ -313,6 +378,7 @@ def perform(side, task, model, *, model_name: str, limit: float) -> tuple[Outcom
                     if process is None:
                         outcome.errors.append(f"cannot do the step {json.dumps(step)}")
                         continue
+                    started_processes.append(process)
                 guard = threading.Timer(limit, process.interrupt, [signal.SIGKILL])
                 guard.start()
                 if "kill_at_request" in step:
@@ -343,15 +409,39 @@ def perform(side, task, model, *, model_name: str, limit: float) -> tuple[Outcom
         outcome.leftovers = sorted(command for _, command in left)
         for pid, _ in left:
             os.kill(pid, signal.SIGKILL)
-        cost = {"wall_ms": wall * 1000, "cpu_ms": (children_cpu() - cpu) * 1000, "rss_mb": peak / 1024}
         while len(model.log) < model.received and time.monotonic() < until + 5:
             time.sleep(0.01)
         outcome.files = run.snapshot()
         if run.mcp_log.exists():
             outcome.mcp_calls = [json.loads(line) for line in run.mcp_log.read_text().splitlines()]
         log = sorted(model.log, key=lambda entry: entry["received"])
+        if task.timed:
+            outcome.times = [
+                [
+                    round((entry["received"] - started) * 1000, 2),
+                    round((entry.get("sent", entry["received"]) - started) * 1000, 2),
+                ]
+                for entry in log
+            ]
         sent = steady(json.dumps([entry["request"] for entry in log]))
         outcome.requests = json.loads(sent.replace(str(run.root), "<root>"))
+        ready_spans = []
+        connects = getattr(model, "connects", [])
+        for process in started_processes:
+            ready = process.ready_at
+            if ready is None:
+                end = process.finished_at or time.perf_counter()
+                seen = [when for when in connects if process.started_at <= when <= end]
+                ready = min(seen) if seen else end
+            ready_spans.append(max(0.0, ready - process.started_at))
+        startup = min(sum(ready_spans), wall)
+        cost = {
+            "startup_ms": startup * 1000,
+            "work_ms": max(0.0, wall - startup) * 1000,
+            "wall_ms": wall * 1000,
+            "cpu_ms": (children_cpu() - cpu) * 1000,
+            "rss_mb": peak / 1024,
+        }
     replies = [entry["completion"] for entry in log if entry.get("status") == 200]
     cost["turns"] = len(replies)
     cost["tool_calls"] = sum(len(c["message"].get("tool_calls") or []) for r in replies for c in r["choices"])
@@ -372,4 +462,5 @@ def finish(run: Run, process: Process, outcome: Outcome, limit: float) -> int:
         process.errors.seek(0)
         outcome.errors.append(f"exit code {process.popen.returncode}: {process.errors.read()[-2000:].strip()}")
     process.errors.close()
+    process.finished_at = time.perf_counter()
     return process.peak_kb()

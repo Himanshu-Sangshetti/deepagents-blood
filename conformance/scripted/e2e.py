@@ -22,17 +22,19 @@ RESULTS = sides.HERE / "results"
 BASELINE = RESULTS / "scripted.json"
 MODEL = "gpt-4.1-mini"
 SCRIPTED_NOTE = (
-    "The model is a local script, so tokens are an estimate (four characters each), made the same way for both, "
-    "and time is the agent's own: with a real model, waiting for it dominates."
+    "The model is a local script, so tokens are an estimate (four characters each), made the same way for both."
 )
-LIVE_NOTE = "Tokens are what the provider reported. Time includes waiting for the model."
+LIVE_NOTE = (
+    "Tokens are what the provider reported. Work and total include waiting for the model. "
+    "One response can overshoot a cap by the usage it reports; the run stops as soon as the reported total passes it."
+)
 SCRIPTED_DIVERGENCE = "Every request body is compared as JSON, in order. Random session ids and times are masked first."
 LIVE_DIVERGENCE = "From the first run on each side. A real model varies, so a difference here is not a defect by itself."
 
 
 def pack(outcome: sides.Outcome, blobs: dict) -> str:
     """The key of an outcome in `blobs`. Equal outcomes, such as repeated scripted runs, share one entry."""
-    data = dataclasses.asdict(outcome)
+    data = dataclasses.asdict(dataclasses.replace(outcome, times=[]))
     data["requests"] = report.pack(data["requests"], blobs)
     for holder in (data, *data["steps"]):
         holder["files"] = {name: report.store(text, blobs) for name, text in holder["files"].items()}
@@ -69,12 +71,22 @@ def unproven(task: tasks.Task, good: sides.Outcome) -> list[str]:
 
 
 def run_once(side, task: tasks.Task, provider: live.Provider | None) -> tuple[sides.Outcome, dict]:
-    model = live.start(provider) if provider else server.start(script=task.script)
+    model = live.start(provider) if provider else server.start(script=task.script, delay=task.delay)
     try:
-        return sides.perform(side, task, model, model_name=MODEL, limit=900 if provider else 60)
+        outcome, cost = sides.perform(side, task, model, model_name=MODEL, limit=900 if provider else 60)
+        if provider:
+            outcome = live.redact(outcome, provider.key)
+        return outcome, cost
     finally:
         model.shutdown()
         model.server_close()
+
+
+def live_refusal(task: tasks.Task, provider: live.Provider | None) -> str:
+    """Shell tasks are refused in live mode when agent processes cannot be isolated from the runner."""
+    if provider is not None and "shell" in task.needs and sides.isolation_prefix() is None:
+        return "no user and PID namespace isolation available for shell commands"
+    return ""
 
 
 def gate() -> int:
@@ -90,6 +102,7 @@ def gate() -> int:
                 bad += 1
                 continue
             python = unpack(recorded["python"][0]["outcome"], blobs)
+            python.times = recorded["python"][0].get("times", [])
             problems = [f"Python: {reason}" for reason in tasks.failed(task, python)]
             problems += [f"the check accepts a wrong result: {name}" for name in unproven(task, python)]
             if missing := side.missing(task):
@@ -124,7 +137,9 @@ def lowered(old: dict, new: dict) -> list[str]:
 
 
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=sides.REPO, capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(
+        ["git", *args], cwd=sides.REPO, env=sides.clean_env(), capture_output=True, text=True, check=True
+    ).stdout.strip()
 
 
 def compare(name: str, repeat: int, only: list[str], provider: live.Provider | None) -> int:
@@ -158,6 +173,18 @@ def compare(name: str, repeat: int, only: list[str], provider: live.Provider | N
         missing = pair[1].missing(task)
         rows: dict[str, list[dict]] = {side.name: [] for side in pair}
         outcomes: dict[str, list[sides.Outcome]] = {side.name: [] for side in pair}
+        refusal = live_refusal(task, provider)
+        if refusal:
+            data["tasks"][task.name] = {
+                "source": task.source,
+                "note": task.note,
+                "missing": [sides.MISSING[need] for need in missing],
+                "divergence": "",
+                "refused": refusal,
+                **rows,
+            }
+            print(f"e2e: {task.name} refused: {refusal}", file=sys.stderr)
+            continue
         for i in range(repeat):
             for side in pair[:: 1 if i % 2 == 0 else -1]:
                 # A scripted run shows that a blocked task really fails. With a real model that is only waste.
@@ -168,7 +195,10 @@ def compare(name: str, repeat: int, only: list[str], provider: live.Provider | N
                     data["stopped"] = f"the cap was reached in {task.name} on {side.name}; that run is not counted"
                     continue
                 outcomes[side.name].append(outcome)
-                rows[side.name].append({"failed": tasks.failed(task, outcome), "cost": cost, "outcome": pack(outcome, blobs)})
+                row = {"failed": tasks.failed(task, outcome), "cost": cost, "outcome": pack(outcome, blobs)}
+                if task.timed:
+                    row["times"] = outcome.times
+                rows[side.name].append(row)
         python, blood = outcomes["python"], outcomes["blood"]
         where = report.divergence(python[0].requests, blood[0].requests) if python and blood else ""
         data["tasks"][task.name] = {
@@ -187,6 +217,7 @@ def compare(name: str, repeat: int, only: list[str], provider: live.Provider | N
                     problems.append(f"{task.name}: Python does not repeat itself: {noise}")
     if provider:
         data["spent"] = {"calls": provider.budget.calls, "tokens": provider.budget.tokens}
+        data = live.redact(data, provider.key)
     text = report.render(data)
     print(text)
     if target.exists() and target == BASELINE:

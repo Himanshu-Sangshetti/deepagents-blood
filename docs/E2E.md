@@ -62,8 +62,14 @@ recorded request match is lost, and when a check accepts one of the task's delib
 When a capability lands: delete its line from `MISSING` in `sides.py`, pass the setting in `Blood.start`, and run
 `--compare --repeat 5`. A blocked task still runs in the comparison, so a stale label shows up there.
 
+The report has separate startup, work and total columns. Startup is the sum over a run's agent processes of process
+start to ready: for Python, until the agent is built and waits for a step; for Blood, until the process reaches the
+model server. No model call is answered during startup. Work is the rest of the run, including tool work, request
+handling and waiting for the model reply; total is startup plus work. In scripted mode the model is a local script, so
+waiting for it is small. In live mode work and total include waiting for the real model.
+
 Limits: the scripted model does not react to what a tool says, except that the outcome is then wrong. Token counts are
-estimates. Time leaves out waiting for a model. Finding processes left behind needs Linux.
+estimates. Finding processes left behind needs Linux.
 
 ## Live mode
 
@@ -75,9 +81,14 @@ conformance/scripted/run.py --compare live --live --allow-spend --repeat 3
 
 It has only been run against the local fake server. It costs money, so it needs the owner's approval.
 
-- It refuses to start without `--allow-spend` and both caps. The caps cover the whole command.
-- Agents talk to a local proxy that holds the key. A request that could pass a cap is never sent; the run then stops,
-  and the report says where.
+- It refuses to start without `--allow-spend` and both caps. The caps cover the whole command. A request that could
+  pass a cap is never sent; when a provider reports usage that passes a cap, the run stops at once and the report says
+  where. One response can still overshoot the cap by its own reported usage, since usage is known only after the reply.
+- Agents talk to a local proxy that holds the key. Agent processes are placed in their own user and PID namespace with
+  their own `/proc`, so no agent-run command can read the runner's environment, `/proc`, files or arguments. If that
+  isolation is unavailable, live mode refuses tasks that run shell commands instead of running them exposed. As a
+  second line of defence, the key is redacted from the results file and report.
 - Blocked tasks do not run on Blood, to save calls.
-- The shell tasks let the model run commands on this machine with no sandbox. Use a disposable one.
+- The shell tasks run commands on this machine inside the agent's namespace, with no general sandbox. Use a disposable
+  one anyway.
 - A provider that wants `max_tokens` instead of `max_completion_tokens` needs `E2E_LIVE_OUTPUT_FIELD=max_tokens`.
