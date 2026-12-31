@@ -704,6 +704,23 @@ def check_mcp_signals() -> None:
             model.server_close()
 
 
+def check_checkpoint_files() -> None:
+    """Programs that start on one new file wait for each other."""
+    model = serve([{"content": "x"}] * 200)
+    env = {**os.environ, "URL": f"{model.url}/chat/completions"}
+    for made in (False, True):
+        for _ in range(8):
+            with tempfile.TemporaryDirectory() as root:
+                if made:
+                    Path(root, "new").mkdir()
+                programs = [subprocess.Popen([str(REPO / "deepagents"), "run"], env={**env, "ROOT": root, "CHECKPOINTS": f"{root}/new/t.db", "THREAD_ID": f"t{i}"},
+                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(4)]
+                ended = [(*program.communicate(timeout=60), program.returncode) for program in programs]
+                assert all(end == ("RESULT x\n", "", 0) for end in ended), ended
+    model.shutdown()
+    model.server_close()
+
+
 def check_command_signals() -> None:
     """Told to stop, the program exits once its commands and their children are gone, and at once when it runs none."""
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -783,6 +800,7 @@ def main() -> int:
     check_mcp_servers()
     check_mcp_signals()
     check_thread_settings()
+    check_checkpoint_files()
     check_command_signals()
     bad = check_mcp_cases() + check_thread_cases()
     different = bad

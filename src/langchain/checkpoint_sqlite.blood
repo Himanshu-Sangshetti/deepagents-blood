@@ -78,41 +78,41 @@ fn rows(mut db: bsqlite.Database, sql: str, values: Vec<str>, width: u64) -> Vec
     out
 }
 
-/// The busy timeout can only be set on an open database, and opening one meets the locks of other processes too.
-fn open_database(path: str) -> bsqlite.Database needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
-    let waited: u64 = 0
-    while true {
-        let db = match try bsqlite.Database.open_rw_trusted(path) {
-            .Ok(d) => d,
-            .Err(e) => {
-                if !(e is .Busy) || waited >= PATIENCE_MS { fail sqlite_error(e) }
-                std.sys.Clock.sleep(std.time.millis(10))
-                waited += 10
-                continue
-            },
-        }
-        return db
-    }
-    fail sqlite_error(.Busy)
-}
-
-/// Open the file, and create it and its folder when they are missing. Close it with `close`.
-pub fn SqliteThreads.open(path: str) -> SqliteThreads needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
-    let db = open_database(path)?
+/// Open the database and give it its tables.
+fn open_ready(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw_trusted(path)?
     db.set_busy_timeout(std.time.millis(PATIENCE_MS.to_i64()))
-    let failure: Option<deepagents.py.Raise> = .None
+    let failure: Option<bsqlite.Error> = .None
     for sql in SCHEMA {
         if failure.is_some() { break }
         match try db.exec(sql) {
             .Ok(_) => (),
-            .Err(e) => failure = .Some(sqlite_error(e)),
+            .Err(e) => failure = .Some(e),
         }
     }
     if move failure is .Some(e) {
         db.close()
         fail e
     }
-    SqliteThreads { db: std.sync.Shared.new_mutex(move db), path: path.clone() }
+    db
+}
+
+/// Open the file, and create it and its folder when they are missing. Close it with `close`.
+///
+/// The busy timeout covers neither the open nor the switch to WAL, which fail at once while another process does the same
+/// to a new file. So all of it is tried again.
+pub fn SqliteThreads.open(path: str) -> SqliteThreads needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
+    let until = std.sys.Clock.now() + PATIENCE_MS * 1_000_000
+    while true {
+        match try open_ready(path) {
+            .Ok(db) => return SqliteThreads { db: std.sync.Shared.new_mutex(move db), path: path.clone() },
+            .Err(e) => {
+                if !(e is .Busy) || std.sys.Clock.now() >= until { fail sqlite_error(e) }
+                std.sys.Clock.sleep(std.time.millis(10))
+            },
+        }
+    }
+    fail sqlite_error(.Busy)
 }
 
 pub fn SqliteThreads.close(move s: SqliteThreads) needs { std.sys.Fs } {
