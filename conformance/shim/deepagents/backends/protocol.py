@@ -306,8 +306,9 @@ def _grep_call_kwargs(
 
 
 def _owner(cls: type, name: str) -> str:
-    """The class whose own `name` an instance of `cls` uses."""
-    owner = next(base for base in cls.__mro__ if name in vars(base))
+    """The class that wrote the `name` an instance of `cls` uses."""
+    method = getattr(cls, name)
+    owner = next((c for c in cls.__mro__ if c is not object and vars(c).get(name) is method and c.__module__ == method.__module__), cls)
     return f"{owner.__module__}.{owner.__qualname__}"
 
 

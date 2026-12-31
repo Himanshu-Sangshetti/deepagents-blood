@@ -1,0 +1,327 @@
+/// `middleware.filesystem.*` over RPC: the middleware for a backend that lives in the client. Every request carries the
+/// middleware's configuration.
+namespace deepagents.middleware
+
+fn BackendTraits.from_value(v: std.json.Value) -> BackendTraits {
+    let p = deepagents.py.Params.of(v)
+    let routes: Vec<BackendRoute> = []
+    for r in p.items("routes") {
+        routes.push(BackendRoute { prefix: deepagents.py.str_or(r, "prefix", ""), backend: BackendTraits.from_value(deepagents.py.field(r, "backend")) })
+    }
+    BackendTraits {
+        in_state: p.flag("in_state"), disk_root: p.opt_text("root_dir"), virtual_paths: p.flag_or("virtual_mode", true),
+        executes: p.flag("executes"), local_shell: p.flag("local_shell"), captures: p.flag("captures"),
+        deletes: p.flag("deletes"), ignores_case: p.flag("ignores_case"), routes,
+        default: if p.is_null("default") { .None } else { .Some(Box.new(BackendTraits.from_value(p.raw("default")))) },
+        artifacts_root: p.text_or("artifacts_root", "/"),
+    }
+}
+
+/// A token limit, where zero means none as well.
+fn limit_param(p: deepagents.py.Params, key: str) -> Option<i64> {
+    match p.raw(key).as_i64() { .Some(n) if n != 0 => .Some(n), _ => .None }
+}
+
+fn config_param(v: std.json.Value) -> FsConfig fails { deepagents.py.Raise } {
+    let p = deepagents.py.Params.of(v)
+    let c = FsConfig {
+        traits: BackendTraits.from_value(p.raw("backend")), rules: rules_param(p)?,
+        token_limit: limit_param(p, "tool_token_limit_before_evict"), human_token_limit: limit_param(p, "human_message_token_limit_before_evict"),
+        max_execute_timeout: p.int("max_execute_timeout", 3600), grep_max_count: p.opt_uint("grep_max_count"),
+        enabled: if p.is_list("tools") { .Some(p.texts("tools")) } else { .None }, system_prompt: p.text("system_prompt"),
+        offload_binary: p.flag("offload_binary_content"), glob_seconds: p.raw("glob_timeout").as_f64() ?? 10.0,
+        glob_shown: deepagents.py.display(p.raw("glob_timeout")),
+    }
+    if p.raw("custom_tool_descriptions") is .Object { keys, values } {
+        for i in 0..keys.len() { c.descriptions.insert(keys[i].clone(), values[i].as_str() ?? "") }
+    }
+    c
+}
+
+/// Why these arguments make no middleware, in upstream's order.
+fn check_config(p: deepagents.py.Params, c: FsConfig) fails { deepagents.py.Raise } {
+    if c.enabled is .Some(names) && !names.contains("read_file") {
+        fail deepagents.py.Raise.value_error("read_file must be included in tools; it is required by FilesystemMiddleware")
+    }
+    if c.max_execute_timeout <= 0 { fail deepagents.py.Raise.value_error("max_execute_timeout must be positive, got ${c.max_execute_timeout}") }
+    if p.raw("grep_max_count").as_i64() is .Some(n) && n <= 0 {
+        fail deepagents.py.Raise.value_error("grep_max_count must be positive or None, got $n")
+    }
+    if p.flag("backend_is_factory") {
+        fail deepagents.py.Raise.type_error("backend must be an initialized backend instance. Backend factories were removed in deepagents 0.7; pass StateBackend(), CompositeBackend(...), or another BackendProtocol instance instead.")
+    }
+    check_rules(c)?
+}
+
+/// Rules cannot hold back a shell, so with one they may only speak of paths the shell does not serve.
+fn check_rules(c: FsConfig) fails { deepagents.py.Raise } {
+    if c.rules.is_empty() || !c.traits.can_execute() { return }
+    let prefixes: Vec<str> = []
+    for r in c.traits.routes { prefixes.push(r.prefix.clone()) }
+    if !scoped_to_routes(c.rules, prefixes) {
+        fail deepagents.py.Raise.of("NotImplementedError", "FilesystemMiddleware does not yet support permissions with backends that provide command execution (SandboxBackendProtocol). Tool-level permissions for the execute tool are not implemented. Either remove permissions or use a backend without execution support.")
+    }
+}
+
+/// The client's class for a tool's arguments.
+fn schema_title(tool: str, c: FsConfig) -> str {
+    match tool {
+        "ls" => "LsSchema",
+        "read_file" => "ReadFileSchema",
+        "write_file" => "WriteFileSchema",
+        "edit_file" => "EditFileSchema",
+        "delete" => "DeleteSchema",
+        "glob" => "GlobSchema",
+        "grep" => if c.traits.ignores_case { "GrepSchema" } else { "_CaseSensitiveGrepSchema" },
+        _ => "ExecuteSchema",
+    }
+}
+
+fn args_value(args: Vec<ToolArg>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for a in args {
+        let o = std.json.object()
+        o.push("name", deepagents.py.text(a.name))
+        o.push("kind", .Str(a.kind.name()))
+        o.push("help", deepagents.py.text(a.help))
+        if a.fallback is .Some(v) { o.push("default", v) }
+        o.push("nullable", .Bool(a.nullable))
+        o.push("positive", .Bool(a.positive))
+        out.push(o.finish())
+    }
+    deepagents.py.list(move out)
+}
+
+fn tools_reply(c: FsConfig) -> std.json.Value {
+    let tools: Vec<std.json.Value> = []
+    for t in c.tools() {
+        let o = std.json.object()
+        o.push("name", deepagents.py.text(t.name))
+        o.push("description", deepagents.py.text(t.description))
+        o.push("title", .Str(schema_title(t.name, c)))
+        o.push("args", args_value(tool_args(t.name, c.traits.ignores_case)))
+        tools.push(o.finish())
+    }
+    deepagents.py.list(move tools)
+}
+
+/// Checks the arguments of a new middleware, and answers its tools and what to warn about.
+fn configured(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    if p.flag("both_permissions") { fail deepagents.py.Raise.value_error("Pass only permissions, not both permissions and _permissions.") }
+    let c = config_param(p.raw("config"))?
+    check_config(deepagents.py.Params.of(p.raw("config")), c)?
+    let o = std.json.object()
+    o.push("tools", tools_reply(c))
+    o.push("uses_state", .Bool(c.traits.uses_state()))
+    for name in ["large_tool_results", "conversation_history", "blobs"] { o.push(name, deepagents.py.text(c.folder(name))) }
+    let in_vain = c.offload_binary && c.traits.keeps_in_state("${c.folder("blobs")}/")
+    o.push("offload_binary_content", .Bool(c.offload_binary && !in_vain))
+    if in_vain {
+        o.push("warning", deepagents.py.text("`offload_binary_content` has no effect: `${c.folder("blobs")}/` routes to a `StateBackend`, which keeps files in checkpointed state."))
+    }
+    o.finish()
+}
+
+/// The deprecated `_permissions` argument, as `warn_deprecated` takes it.
+fn deprecated_permissions() -> std.json.Value {
+    let o = std.json.object()
+    o.push("since", .Str("0.7.31"))
+    o.push("removal", .Str("0.9.0"))
+    o.push("name", .Str("FilesystemMiddleware(_permissions=...)"))
+    o.push("alternative", .Str("FilesystemMiddleware(permissions=...)"))
+    o.push("package", .Str("deepagents"))
+    o.finish()
+}
+
+/// A template upstream once exported, with its warning.
+fn legacy_template(name: str) -> std.json.Value {
+    let text = match name {
+        "TOO_LARGE_TOOL_MSG" => LEGACY_TOO_LARGE_TOOL_MSG,
+        "TOO_LARGE_HUMAN_MSG" => LEGACY_TOO_LARGE_HUMAN_MSG,
+        _ => return .Null,
+    }
+    let warning = std.json.object()
+    warning.push("since", .Str("0.7.7"))
+    warning.push("removal", .Str("0.9.0"))
+    warning.push("message", deepagents.py.text("`$name` was deprecated in `deepagents==0.7.7` and will be removed in `deepagents==0.9.0`. Large-result prompt templates are internal implementation details and should not be imported. This frozen copy keeps the released wording; the live template now derives its preview note from what the preview actually elided."))
+    warning.push("package", .Str("deepagents"))
+    let o = std.json.object()
+    o.push("text", deepagents.py.text(text))
+    o.push("warning", warning.finish())
+    o.finish()
+}
+
+fn fs_constants() -> std.json.Value {
+    let o = std.json.object()
+    o.push("GLOB_TIMEOUT", std.json.Value.parse("10.0") ?? .Null)
+    o.push("NUM_CHARS_PER_TOKEN", deepagents.py.int(CHARS_PER_TOKEN))
+    o.push("DEFAULT_READ_OFFSET", deepagents.py.int(0))
+    o.push("DEFAULT_READ_LIMIT", deepagents.py.int(DEFAULT_READ_LIMIT))
+    o.push("GREP_LINE_CHAR_LIMIT", deepagents.py.uint(GREP_LINE_CHAR_LIMIT))
+    o.push("PREVIEW_LINE_CHAR_LIMIT", deepagents.py.uint(PREVIEW_LINE_CHAR_LIMIT))
+    o.push("TOOLS_EXCLUDED_FROM_EVICTION", deepagents.py.texts(NEVER_EVICTED))
+    let named: Vec<(str, str)> = [
+        ("EMPTY_CONTENT_WARNING", deepagents.backends.EMPTY_CONTENT_WARNING), ("NO_LINES_REQUESTED_WARNING", NO_LINES_REQUESTED_WARNING),
+        ("GREP_TRUNCATION_NOTE", GREP_TRUNCATION_NOTE), ("GLOB_TRUNCATION_NOTE", GLOB_TRUNCATION_NOTE),
+        ("GLOB_UNREADABLE_NOTE", GLOB_UNREADABLE_NOTE), ("GLOB_PATHLESS_DENIED_HINT", GLOB_PATHLESS_DENIED_HINT),
+        ("READ_FILE_TRUNCATION_MSG", READ_FILE_TRUNCATION_MSG), ("LIST_FILES_TOOL_DESCRIPTION", LIST_FILES_TOOL_DESCRIPTION),
+        ("READ_FILE_TOOL_DESCRIPTION", READ_FILE_TOOL_DESCRIPTION), ("WRITE_FILE_TOOL_DESCRIPTION", WRITE_FILE_TOOL_DESCRIPTION),
+        ("EDIT_FILE_TOOL_DESCRIPTION", EDIT_FILE_TOOL_DESCRIPTION), ("DELETE_TOOL_DESCRIPTION", DELETE_TOOL_DESCRIPTION),
+        ("GLOB_TOOL_DESCRIPTION", GLOB_TOOL_DESCRIPTION), ("GREP_TOOL_DESCRIPTION", grep_description(true)),
+        ("_GREP_TOOL_DESCRIPTION_WITHOUT_EXECUTE", grep_description(false)), ("EXECUTE_TOOL_DESCRIPTION", execute_description(["grep", "glob"])),
+        ("_EXECUTE_TOOL_DESCRIPTION_WITH_GREP_ONLY", execute_description(["grep"])),
+        ("_EXECUTE_TOOL_DESCRIPTION_WITH_GLOB_ONLY", execute_description(["glob"])),
+        ("_EXECUTE_TOOL_DESCRIPTION_WITHOUT_SEARCH", execute_description([])),
+        ("_BLOB_REF_KEY", BLOB_REF), ("_BLOB_PAYLOADS_KEY", BLOB_PAYLOADS), ("_MISSING_BLOB_TEXT", MISSING_BLOB_TEXT),
+    ]
+    for pair in named { o.push(pair.0, deepagents.py.text(pair.1)) }
+    o.finish()
+}
+
+fn preview_value(v: ContentPreview) -> std.json.Value {
+    let o = std.json.object()
+    o.push("text", deepagents.py.text(v.text))
+    o.push("lines_omitted", .Bool(v.lines_omitted))
+    o.push("lines_clipped", .Bool(v.lines_clipped))
+    o.finish()
+}
+
+/// The parts of the middleware that upstream's own code and tests call by themselves.
+fn fs_text_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { std.sys.Random } fails { deepagents.py.Raise } {
+    match name {
+        "constants" => fs_constants(),
+        "legacy_template" => legacy_template(p.text("name")),
+        "deprecated_permissions" => deprecated_permissions(),
+        "configure" => configured(p)?,
+        "schema" => args_value(tool_args(p.text("tool"), p.flag("ignore_case"))),
+        "supports_execution" => .Bool(BackendTraits.from_value(p.raw("backend")).can_execute()),
+        "route_prompt" => deepagents.py.text(route_prompt(BackendTraits.from_value(p.raw("backend")))),
+        "glob_text" => deepagents.py.text(glob_text(path_list(p.texts("paths")), p.flag("truncated"), p.opt_text("truncation_reason"))),
+        "content_preview" => preview_value(content_preview(p.text("content"), p.int("head_lines", 5).to_u64(), p.int("tail_lines", 5).to_u64())),
+        "preview_note" => deepagents.py.text(preview_note(ContentPreview {
+            text: "", lines_omitted: p.flag("lines_omitted"), lines_clipped: p.flag("lines_clipped"),
+        }, p.text("subject"))),
+        "too_large_tool_text" => deepagents.py.text(too_large_tool_text(p.text("tool_call_id"), p.text("file_path"), p.text("content"))),
+        "message_text" => deepagents.py.text(message_text(deepagents.langchain.Message.coerce(p.raw("message"))?)),
+        "evicted_content" => evicted_content(deepagents.langchain.Message.coerce(p.raw("message"))?, p.text("replacement"))?,
+        "merge_files" => merge_files(if p.is_null("old") { .None } else { .Some(p.raw("old")) }, p.raw("writes")),
+        "append_system" => {
+            let system: Option<deepagents.langchain.Message> = if p.is_null("system") { .None } else { .Some(deepagents.langchain.Message.coerce(p.raw("system"))?) }
+            append_to_system_message(system, p.text("text"))?.to_value()
+        },
+        "truncated_human" => truncated_human(deepagents.langchain.Message.coerce(p.raw("message"))?, p.text("file_path"))?.to_value(),
+        "media_after_results" => deepagents.langchain.messages_value(media_after_results(deepagents.langchain.coerce_messages(p.raw("messages"))?)),
+        "captured_text" => deepagents.py.text(captured_text(deepagents.backends.offload_result(p.raw("offload"))?, p.text("path"), p.text("tool_call_id"))),
+        _ => fail deepagents.py.Raise.not_ported("middleware.filesystem.$name"),
+    }
+}
+
+fn offer_reply(c: FsConfig, p: deepagents.py.Params) -> std.json.Value {
+    let offer = c.offer(deepagents.langchain.tools_of(p.raw("tools")))
+    let o = std.json.object()
+    o.push("tools", match offer.tools { .Some(ts) => deepagents.langchain.tools_value(ts), .None => .Null })
+    o.push("prompt", deepagents.py.text(offer.prompt))
+    o.finish()
+}
+
+fn eviction_reply(c: FsConfig, messages: Vec<deepagents.langchain.Message>) -> std.json.Value {
+    let (tagged, long) = eviction_needed(c, messages)
+    let indices: Vec<std.json.Value> = []
+    for i in long { indices.push(deepagents.py.uint(i)) }
+    deepagents.py.list([.Bool(tagged), deepagents.py.list(move indices)])
+}
+
+/// The client's model behind this middleware. It keeps the response, and answers only how the call went.
+fn next_model(request: deepagents.langchain.ChatRequest) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise> needs { deepagents.rpc.Host } {
+    let reply = match try deepagents.rpc.Host.call("next_model", request.to_value()) {
+        .Ok(v) => v.clone(),
+        .Err(e) => return .Err(e.clone()),
+    }
+    match try deepagents.backends.answered(reply) {
+        .Ok(_) => .Ok(deepagents.langchain.ChatResponse { messages: [] }),
+        .Err(e) => .Err(e.clone()),
+    }
+}
+
+fn next_tool(request: deepagents.langchain.ToolRequest) -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise> needs { deepagents.rpc.Host } {
+    match try deepagents.rpc.Host.call("next_tool", request.to_value()) {
+        .Ok(v) => try deepagents.langchain.ToolReply.from_value(v),
+        .Err(e) => .Err(e.clone()),
+    }
+}
+
+fn model_call(c: FsConfig, p: deepagents.py.Params) -> std.json.Value
+    needs { deepagents.backends.BackendProtocol, deepagents.rpc.Host, std.sys.Random } fails { deepagents.py.Raise } {
+    let state = deepagents.langchain.State.new([payloads_channel()])
+    state.messages = deepagents.langchain.coerce_messages(p.raw("state_messages"))?
+    if !p.is_null("payloads") { state.values.insert(BLOB_PAYLOADS.clone(), p.raw("payloads").clone()) }
+    let request = deepagents.langchain.ChatRequest.from_value(p.raw("request"))?
+    let response = filesystem_model_call(c, request, state, |r| next_model(r))?
+    if response.commands.is_empty() { .Null } else { response.commands[0].update.to_value() }
+}
+
+/// The layer that runs one of the middleware's operations for the client's backend.
+fn fs_client_rpc(name: str, c: FsConfig, p: deepagents.py.Params) -> std.json.Value
+    needs { deepagents.backends.BackendProtocol, deepagents.rpc.Host, FsRunner, PermissionPaths, std.sys.Fs, std.sys.Random } fails { deepagents.py.Raise } {
+    match name {
+        "run_tool" => run_fs_tool(c, p.text("name"), p.raw("args"), p.opt_text("tool_call_id"))?.to_value(),
+        "check_args" => checked_args(tool_args(p.text("tool"), c.traits.ignores_case), p.raw("args"))?,
+        "offer" => offer_reply(c, p),
+        "reword_grep" => {
+            let tools = deepagents.langchain.tools_of(p.raw("tools"))
+            if c.reword_grep(mut tools, p.flag("include_execution")) { deepagents.langchain.tools_value(tools) } else { .Null }
+        },
+        "reword_execute" => {
+            let tools = deepagents.langchain.tools_of(p.raw("tools"))
+            if c.reword_execute(mut tools, p.texts("visible")) { deepagents.langchain.tools_value(tools) } else { .Null }
+        },
+        "eviction_needed" => eviction_reply(c, deepagents.langchain.coerce_messages(p.raw("messages"))?),
+        "shorten_evicted" => {
+            let stored: Vec<(u64, str)> = []
+            for s in p.items("evicted") { stored.push((deepagents.py.i64_or(s, "at", 0).to_u64(), deepagents.py.str_or(s, "path", ""))) }
+            let (all, tagged) = shorten_evicted(deepagents.langchain.coerce_messages(p.raw("messages"))?, stored)?
+            deepagents.py.list([deepagents.langchain.messages_value(all), deepagents.langchain.messages_value(tagged)])
+        },
+        "evict_reply" => evict_reply(c, deepagents.langchain.ToolReply.from_value(p.raw("reply"))?)?.to_value(),
+        "model_call" => model_call(c, p)?,
+        "tool_call" => filesystem_tool_call(c, deepagents.langchain.ToolRequest.from_value(p.raw("request")),
+            deepagents.langchain.coerce_messages(p.raw("messages"))?, |r| next_tool(r))?.to_value(),
+        _ => fail deepagents.py.Raise.not_ported("middleware.filesystem.$name"),
+    }
+}
+
+layer FsRunner.Host: FsRunner needs { deepagents.rpc.Host } {
+    fn glob_within(pattern: str, path: Option<str>, seconds: f64) -> BoundedGlob fails { deepagents.py.Raise } {
+        let v = deepagents.backends.backend_call("glob_within", [("pattern", deepagents.py.text(pattern)), ("path", deepagents.py.opt_text(path)),
+            ("seconds", std.json.Value.from_f64(seconds))])?
+        match v.as_str() {
+            .Some("busy") => .Busy,
+            .Some(_) => .TimedOut,
+            .None => .Done(deepagents.backends.GlobResult.from_value(v)),
+        }
+    }
+    fn accepts_timeout() -> bool fails { deepagents.py.Raise } {
+        deepagents.py.truthy(deepagents.backends.backend_call("accepts_timeout", [])?)
+    }
+    fn execute(command: str, timeout: Option<i64>) -> deepagents.backends.ExecuteResponse fails { deepagents.py.Raise } {
+        deepagents.backends.execute_result(deepagents.backends.backend_call("execute", [
+            ("command", deepagents.py.text(command)), ("timeout", match timeout { .Some(t) => deepagents.py.int(t), .None => .Null }),
+        ])?)?
+    }
+    fn capture(command: str, path: str, budget: i64, timeout: Option<i64>) -> deepagents.backends.ExecuteOffloadResult fails { deepagents.py.Raise } {
+        deepagents.backends.offload_result(deepagents.backends.backend_call("capture", [
+            ("command", deepagents.py.text(command)), ("path", deepagents.py.text(path)), ("budget", deepagents.py.int(budget)),
+            ("timeout", match timeout { .Some(t) => deepagents.py.int(t), .None => .Null }),
+        ])?)?
+    }
+}
+
+const CLIENT_OPS: Vec<str> = ["run_tool", "check_args", "offer", "reword_grep", "reword_execute", "eviction_needed", "shorten_evicted", "evict_reply", "model_call", "tool_call"]
+
+pub fn filesystem_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { deepagents.rpc.Host, std.sys.Fs, std.sys.Random } fails { deepagents.py.Raise } {
+    if !CLIENT_OPS.contains(name) { return fs_text_rpc(name, p)? }
+    let c = config_param(p.raw("config"))?
+    let backend = deepagents.py.Params.of(deepagents.py.field(p.raw("config"), "backend"))
+    provide { deepagents.backends.BackendProtocol.Host, FsRunner.Host, PermissionPaths.Backend(backend) } { fs_client_rpc(name, c, p)? }
+}

@@ -1,15 +1,54 @@
-"""The permission part of `deepagents.middleware.filesystem`, answered by Blood. The middleware itself is not ported."""
+"""`deepagents.middleware.filesystem`, answered by Blood. Declarations and marshalling only."""
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
-from typing import Any, Literal
+import warnings
+from collections.abc import Awaitable, Callable, Mapping
+from copy import copy
+from dataclasses import asdict, dataclass, replace
+from typing import Annotated, Any, Literal, NotRequired
+
+from langchain.agents.middleware.types import (
+    AgentMiddleware,
+    AgentState,
+    ExtendedModelResponse,
+    ModelRequest,
+    PrivateStateAttr,
+    TracePolicy,
+    omit_payload,
+)
+from langchain.tools import ToolRuntime
+from langchain_core.exceptions import ModelInvalidRequestError
+from langchain_core.messages import AnyMessage, HumanMessage, ToolMessage
+from langchain_core.tools import BaseTool, StructuredTool
+from langgraph.channels.delta import DeltaChannel
+from langgraph.channels.untracked_value import UntrackedValue
+from langgraph.types import Command
+from pydantic import BaseModel, Field, create_model
 
 from deepagents import _blood, _stubs
-from deepagents.backends.composite import CompositeBackend
-from deepagents.backends.filesystem import FilesystemBackend
+from deepagents._api.deprecation import warn_deprecated
+from deepagents.backends.protocol import BackendProtocol, FileData
+from deepagents.backends.state import StateBackend
+from deepagents.middleware._fs_host import GLOB_WORKERS as _SYNC_GLOB_WORKERS  # noqa: F401
+from deepagents.middleware._fs_host import GlobPool, Held, answering, describe, made, operations
 
-__getattr__ = _stubs.attribute(__name__)
+
+def _call(name: str, /, **params: Any) -> Any:
+    return _blood.call(f"middleware.filesystem.{name}", **params)
+
+
+globals().update(_call("constants"))
+_missing = _stubs.attribute(__name__)
+
+
+def __getattr__(name: str) -> Any:
+    if name.startswith("TOO_LARGE_"):
+        legacy = _call("legacy_template", name=name)
+        warn_deprecated(**legacy["warning"])
+        return legacy["text"]
+    return _missing(name)
+
 
 FilesystemOperation = Literal["read", "write"]
 FsToolName = Literal["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute"]
@@ -25,24 +64,9 @@ class FilesystemPermission:
         _blood.call("middleware.permissions.check_rule", **vars(self))
 
 
-def _backend_param(backend: object) -> dict[str, Any] | None:
-    """What Blood needs to know to resolve links: which part of a backend is on this machine's disk."""
-    if backend is None:
-        return None
-    if isinstance(backend, CompositeBackend):
-        return {
-            "kind": "composite",
-            "default": _backend_param(backend.default),
-            "routes": [{"prefix": prefix, "backend": _backend_param(b)} for prefix, b in backend.sorted_routes],
-        }
-    if isinstance(backend, FilesystemBackend):
-        return {"kind": "disk", "root_dir": str(backend.cwd), "virtual_mode": backend.virtual_mode}
-    return {"kind": "virtual"}
-
-
 def _with_rules(method: str, rules: list[FilesystemPermission], backend: object = None, **params: Any) -> Any:
     return _blood.call(
-        f"middleware.{method}", rules=[vars(rule) for rule in rules], backend=_backend_param(backend), **params
+        f"middleware.{method}", rules=[vars(rule) for rule in rules], backend=None if backend is None else describe(backend), **params
     )
 
 
@@ -76,26 +100,20 @@ def _bulk_scope(rules, backend, path, pattern=None):
     return _with_rules("fs_interrupt.bulk_scope", rules, backend, path=path, pattern=pattern)
 
 
+def _descendants_params(backend, target, permissions_configured, is_async):
+    host = _blood.Host()
+    host.operations = operations(host, backend, GlobPool(), is_async=is_async)
+    return {"host": host, "path": target, "permissions_configured": permissions_configured}
+
+
 def _delete_target_may_have_descendants(backend, target, *, permissions_configured):
-    host = _blood.Host({"ls": lambda params, _next: asdict(backend.ls(params["path"]))})
-    return _blood.call(
-        "middleware.permissions.may_have_descendants",
-        host=host,
-        path=target,
-        permissions_configured=permissions_configured,
-    )
+    params = _descendants_params(backend, target, permissions_configured, is_async=False)
+    return _blood.call("middleware.permissions.may_have_descendants", **params)
 
 
 async def _adelete_target_may_have_descendants(backend, target, *, permissions_configured):
-    async def als(params, _next):
-        return asdict(await backend.als(params["path"]))
-
-    return await _blood.acall(
-        "middleware.permissions.may_have_descendants",
-        host=_blood.Host({"ls": als}),
-        path=target,
-        permissions_configured=permissions_configured,
-    )
+    params = _descendants_params(backend, target, permissions_configured, is_async=True)
+    return await _blood.acall("middleware.permissions.may_have_descendants", **params)
 
 
 def _find_delete_deny_patterns(rules, target, *, has_descendants=True):
@@ -124,3 +142,345 @@ def _apply_permissions_to_glob_results(rules, matches, *, backend=None, scope=No
 
 def _all_paths_scoped_to_routes(rules, backend):
     return _with_rules("permissions.scoped_to_routes", rules, backend)
+
+
+def supports_execution(backend: BackendProtocol) -> bool:
+    return _call("supports_execution", backend=describe(backend))
+
+
+def _route_host_path_prompt(backend: BackendProtocol) -> str:
+    return _call("route_prompt", backend=describe(backend))
+
+
+def _format_glob_tool_result(paths: list[str], *, truncated: bool, truncation_reason: str | None = None) -> str:
+    return _call("glob_text", paths=paths, truncated=truncated, truncation_reason=truncation_reason)
+
+
+def _move_media_results_after_tool_results(messages: list[AnyMessage]) -> list[AnyMessage]:
+    held = Held()
+    return held.get_all(_call("media_after_results", messages=held.put_all(messages)))
+
+
+def _build_truncated_human_message(message: HumanMessage, file_path: str) -> HumanMessage:
+    held = Held()
+    return held.get(_call("truncated_human", message=held.put(message), file_path=file_path))
+
+
+def _file_data_delta_reducer(left: dict[str, Any] | None, values: list[dict[str, Any]]) -> dict[str, Any]:
+    return _call("merge_files", old=left, writes=values)
+
+
+class FilesystemState(AgentState):
+    files: Annotated[NotRequired[dict[str, FileData]], DeltaChannel(_file_data_delta_reducer, snapshot_frequency=50)]  # ty: ignore[invalid-argument-type]
+
+
+class _BlobPayloadState(AgentState):
+    _blob_payloads: NotRequired[Annotated[dict[str, str], UntrackedValue(dict, guard=False), PrivateStateAttr]]
+
+
+class _FilesystemBlobPayloadState(FilesystemState, _BlobPayloadState):
+    pass
+
+
+_KINDS = {"string": str, "integer": int, "boolean": bool, "output_mode": Literal["files_with_matches", "content", "count"]}
+
+
+def _schema(title: str, args: list[dict[str, Any]]) -> type[BaseModel]:
+    fields: dict[str, Any] = {}
+    for arg in args:
+        kind = _KINDS[arg["kind"]] | None if arg["nullable"] else _KINDS[arg["kind"]]
+        limits = {"gt": 0} if arg["positive"] else {}
+        fields[arg["name"]] = (kind, Field(default=arg.get("default", ...), description=arg["help"], **limits))
+    return create_model(title, **fields)
+
+
+GrepSchema = _schema("GrepSchema", _call("schema", tool="grep", ignore_case=True))
+
+
+class FilesystemMiddleware(AgentMiddleware):
+    """Gives an agent the filesystem tools, and `execute` when its backend can run commands."""
+
+    trace_policy = TracePolicy(process_inputs=omit_payload)
+
+    def __init__(
+        self,
+        *,
+        backend: BackendProtocol | None = None,
+        system_prompt: str | None = None,
+        custom_tool_descriptions: Mapping[str, str] | None = None,
+        tool_token_limit_before_evict: int | None = 20000,
+        human_message_token_limit_before_evict: int | None = 50000,
+        max_execute_timeout: int = 3600,
+        grep_max_count: int | None = 1000,
+        tools: list[FsToolName] | Literal["all"] | None = None,
+        offload_binary_content: bool = False,
+        permissions: list[FilesystemPermission] | None = None,
+        _permissions: list[FilesystemPermission] | None = None,
+    ) -> None:
+        both = permissions is not None and _permissions is not None
+        if _permissions is not None and not both:
+            warn_deprecated(**_call("deprecated_permissions"))
+            permissions = _permissions
+        self.backend = backend if backend is not None else StateBackend()
+        self._permissions = list(permissions or [])
+        self._custom_system_prompt = system_prompt
+        self._custom_tool_descriptions = custom_tool_descriptions or {}
+        self._tool_token_limit_before_evict = tool_token_limit_before_evict
+        self._human_message_token_limit_before_evict = human_message_token_limit_before_evict
+        self._max_execute_timeout = max_execute_timeout
+        self._grep_max_count = grep_max_count
+        self._enabled_tools = tools
+        self._offload_binary_content = offload_binary_content
+        self._globs = GlobPool()
+        self._glob_executor = self._globs.executor
+        made = self._configure(both_permissions=both)
+        if "warning" in made:
+            warnings.warn(made["warning"], stacklevel=2)
+        self._offload_binary_content = made["offload_binary_content"]
+        self.state_schema = _FilesystemBlobPayloadState if made["uses_state"] else _BlobPayloadState
+        self._large_tool_results_prefix = made["large_tool_results"]
+        self._conversation_history_prefix = made["conversation_history"]
+        self._blobs_prefix = made["blobs"]
+
+    def _configure(self, **params: Any) -> dict[str, Any]:
+        """Let Blood check the arguments and word the tools."""
+        made = _call("configure", config=self._config(), **params)
+        self.tools = [self._tool(tool) for tool in made["tools"]]
+        return made
+
+    def _with_permissions(self, permissions: list[FilesystemPermission]) -> FilesystemMiddleware:
+        configured = copy(self)
+        configured._permissions = list(permissions)
+        configured._configure()
+        return configured
+
+    def _config(self) -> dict[str, Any]:
+        factory = callable(self.backend) and not isinstance(self.backend, BackendProtocol)
+        return {
+            "backend": {} if factory else describe(self.backend),
+            "backend_is_factory": factory,
+            "rules": [vars(rule) for rule in self._permissions],
+            "system_prompt": self._custom_system_prompt,
+            "custom_tool_descriptions": dict(self._custom_tool_descriptions),
+            "tool_token_limit_before_evict": self._tool_token_limit_before_evict,
+            "human_message_token_limit_before_evict": self._human_message_token_limit_before_evict,
+            "max_execute_timeout": self._max_execute_timeout,
+            "grep_max_count": self._grep_max_count,
+            "tools": self._enabled_tools,
+            "offload_binary_content": self._offload_binary_content,
+            "glob_timeout": GLOB_TIMEOUT,  # noqa: F821
+        }
+
+    def _request(self, name: str, /, *, is_async: bool = False, **params: Any) -> tuple[str, dict[str, Any]]:
+        host = _blood.Host()
+        host.operations = operations(host, self.backend, self._globs, is_async=is_async)
+        return f"middleware.filesystem.{name}", {"host": host, "config": self._config(), **params}
+
+    def _ask(self, name: str, /, **params: Any) -> Any:
+        method, params = self._request(name, **params)
+        return _blood.call(method, **params)
+
+    async def _aask(self, name: str, /, **params: Any) -> Any:
+        method, params = self._request(name, is_async=True, **params)
+        return await _blood.acall(method, **params)
+
+    def _tool(self, tool: dict[str, Any]) -> BaseTool:
+        def run(runtime: ToolRuntime[None, FilesystemState], **args: Any) -> ToolMessage:
+            """Run the tool."""
+            return made(
+                self._ask("run_tool", name=tool["name"], args=args, tool_call_id=runtime.tool_call_id)
+            )
+
+        async def arun(runtime: ToolRuntime[None, FilesystemState], **args: Any) -> ToolMessage:
+            """Run the tool."""
+            return made(
+                await self._aask("run_tool", name=tool["name"], args=args, tool_call_id=runtime.tool_call_id)
+            )
+
+        return StructuredTool.from_function(
+            name=tool["name"],
+            description=tool["description"],
+            func=run,
+            coroutine=arun,
+            infer_schema=False,
+            args_schema=_schema(tool["title"], tool["args"]),
+        )
+
+    # Around the model
+
+    @staticmethod
+    def _tool_name(tool: object) -> str | None:
+        if isinstance(tool, dict):
+            return tool.get("name")
+        return getattr(tool, "name", None)
+
+    def _filter_unsupported_tools_and_apply_prompt(self, request: ModelRequest) -> ModelRequest:
+        tools = list(request.tools)
+        offer = self._ask("offer", tools=_tools_value(tools))
+        changes: dict[str, Any] = {}
+        if offer["tools"] is not None:
+            changes["tools"] = _tools(tools, offer["tools"])
+        if offer["prompt"]:
+            held = Held()
+            system = None if request.system_message is None else held.put(request.system_message)
+            changes["system_message"] = held.get(_call("append_system", system=system, text=offer["prompt"]))
+        return request.override(**changes) if changes else request
+
+    def _with_filtered_grep_description(self, tools: list[Any], *, include_execution: bool) -> list[Any]:
+        changed = self._ask("reword_grep", tools=_tools_value(tools), include_execution=include_execution)
+        return tools if changed is None else _tools(tools, changed)
+
+    def _with_filtered_execute_description(self, tools: list[Any], *, visible_search_tools: set[str]) -> list[Any]:
+        changed = self._ask("reword_execute", tools=_tools_value(tools), visible=sorted(visible_search_tools))
+        return tools if changed is None else _tools(tools, changed)
+
+    def _interpret_capture_output(self, offload: Any, capture_path: str, tool_call_id: str) -> str:
+        return _call("captured_text", offload=asdict(offload), path=capture_path, tool_call_id=tool_call_id)
+
+    def _model_params(self, request: ModelRequest, held: Held) -> dict[str, Any]:
+        value = {
+            "messages": held.put_all(request.messages),
+            "system": None if request.system_message is None else held.put(request.system_message),
+            "tools": _tools_value(request.tools),
+        }
+        state = request.state if self._offload_binary_content else {}
+        return {
+            "request": value,
+            "state_messages": held.put_all(state.get("messages", [])),
+            "payloads": state.get(_BLOB_PAYLOADS_KEY),  # noqa: F821
+        }
+
+    @staticmethod
+    def _changed(request: ModelRequest, held: Held, value: dict[str, Any]) -> ModelRequest:
+        """The request Blood sends on, with everything it left alone as it was."""
+        changes: dict[str, Any] = {}
+        messages = held.get_all(value["messages"])
+        if len(messages) != len(request.messages) or any(a is not b for a, b in zip(messages, request.messages, strict=True)):
+            changes["messages"] = messages
+        system = held.get(value["system"]) if value["system"] else None
+        if system is not request.system_message:
+            changes["system_message"] = system
+        tools = _tools(request.tools, value["tools"])
+        if len(tools) != len(request.tools) or any(a is not b for a, b in zip(tools, request.tools, strict=True)):
+            changes["tools"] = tools
+        return request.override(**changes) if changes else request
+
+    @staticmethod
+    def _response(response: Any, held: Held, update: dict[str, Any] | None) -> Any:
+        if update is None:
+            return response
+        if "messages" in update:
+            update["messages"] = held.get_all(update["messages"])
+        return ExtendedModelResponse(model_response=response, command=Command(update=update))
+
+    def wrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Any]) -> Any:
+        held, responses = Held(), []
+        method, params = self._request("model_call", **self._model_params(request, held))
+        host = params["host"]
+        host.operations["next_model"] = answering(
+            host, lambda v: handler(self._changed(request, held, v)), responses.append, ModelInvalidRequestError
+        )
+        update = _blood.call(method, **params)
+        return self._response(responses[-1], held, update)
+
+    async def awrap_model_call(self, request: ModelRequest, handler: Callable[[ModelRequest], Awaitable[Any]]) -> Any:
+        held, responses = Held(), []
+        method, params = self._request("model_call", is_async=True, **self._model_params(request, held))
+        host = params["host"]
+        host.operations["next_model"] = answering(
+            host, lambda v: handler(self._changed(request, held, v)), responses.append, ModelInvalidRequestError
+        )
+        update = await _blood.acall(method, **params)
+        return self._response(responses[-1], held, update)
+
+    def _check_eviction_needed(self, messages: list[AnyMessage]) -> tuple[bool, list[int]]:
+        return tuple(self._ask("eviction_needed", messages=Held().put_all(messages)))
+
+    def _apply_eviction_and_truncate(self, messages: list[AnyMessage], evicted: dict[int, str]) -> tuple[list[AnyMessage], Command | None]:
+        held = Held()
+        stored = [{"at": at, "path": path} for at, path in evicted.items()]
+        shown, tagged = self._ask("shorten_evicted", messages=held.put_all(messages), evicted=stored)
+        return held.get_all(shown), Command(update={"messages": held.get_all(tagged)}) if tagged else None
+
+    # Around a tool
+
+    @staticmethod
+    def _result_value(result: Any, held: Held) -> dict[str, Any]:
+        if isinstance(result, ToolMessage):
+            return {"message": held.put(result)}
+        if isinstance(result, Command):
+            messages = (result.update or {}).get("messages", [])
+            return {"command": {"update": {"messages": held.put_all(messages)}}}
+        return {"unexpected": type(result).__name__}
+
+    @staticmethod
+    def _result(result: Any, held: Held, value: dict[str, Any]) -> Any:
+        """What Blood made of `result`. Only its messages crossed, so a command keeps the rest."""
+        if "message" in value:
+            return held.get(value["message"])
+        if "command" in value and result.update is not None:
+            messages = held.get_all(value["command"]["update"].get("messages", []))
+            return replace(result, update={**result.update, "messages": messages})
+        return result
+
+    def _intercept_large_tool_result(self, tool_result: ToolMessage | Command) -> ToolMessage | Command:
+        held = Held()
+        value = self._result_value(tool_result, held)
+        return self._result(tool_result, held, self._ask("evict_reply", reply=value))
+
+    async def _aintercept_large_tool_result(self, tool_result: ToolMessage | Command) -> ToolMessage | Command:
+        held = Held()
+        value = self._result_value(tool_result, held)
+        return self._result(tool_result, held, await self._aask("evict_reply", reply=value))
+
+    @staticmethod
+    def _tool_params(request: Any, held: Held) -> dict[str, Any]:
+        messages = request.state.get("messages") if isinstance(request.state, Mapping) else None
+        call = {key: request.tool_call.get(key) for key in ("name", "args", "id")}
+        return {"request": {"call": call}, "messages": held.put_all(messages or [])}
+
+    def wrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:
+        held, results = Held(), [None]
+        method, params = self._request("tool_call", **self._tool_params(request, held))
+
+        def next_tool(_params: Any, _next: Any) -> Any:
+            results.append(handler(request))
+            return self._result_value(results[-1], held)
+
+        params["host"].operations["next_tool"] = next_tool
+        value = _blood.call(method, **params)
+        return self._result(results[-1], held, value)
+
+    async def awrap_tool_call(self, request: Any, handler: Callable[[Any], Awaitable[Any]]) -> Any:
+        held, results = Held(), [None]
+        method, params = self._request("tool_call", is_async=True, **self._tool_params(request, held))
+
+        async def next_tool(_params: Any, _next: Any) -> Any:
+            results.append(await handler(request))
+            return self._result_value(results[-1], held)
+
+        params["host"].operations["next_tool"] = next_tool
+        value = await _blood.acall(method, **params)
+        return self._result(results[-1], held, value)
+
+
+def _tools_value(tools: Any) -> list[dict[str, Any]]:
+    """Names and descriptions. Only a description Blood may rewrite crosses."""
+    out = []
+    for at, tool in enumerate(tools):
+        known = isinstance(tool, (BaseTool, dict))
+        description = (tool.get("description") if isinstance(tool, dict) else tool.description) if known else None
+        out.append({"name": FilesystemMiddleware._tool_name(tool) or "", "description": description or "", "tag": at})
+    return out
+
+
+def _tools(tools: Any, value: list[dict[str, Any]]) -> list[Any]:
+    sent = _tools_value(tools)
+    out = []
+    for v in value:
+        tool = tools[v["tag"]]
+        if v["description"] != sent[v["tag"]]["description"]:
+            changed = {"description": v["description"]}
+            tool = {**tool, **changed} if isinstance(tool, dict) else tool.model_copy(update=changed)
+        out.append(tool)
+    return out

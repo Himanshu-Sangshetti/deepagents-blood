@@ -8,6 +8,7 @@ results go back as JSON.
 from __future__ import annotations
 
 import inspect
+import json
 import math
 import types
 import typing
@@ -18,7 +19,7 @@ from typing import Any
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse, OmitFromSchema, ToolCallRequest
 from langchain.tools import InjectedState, InjectedStore, ToolRuntime
 from langchain_core.messages import AIMessage, BaseMessage, BaseMessageChunk, message_chunk_to_message, messages_from_dict
-from langchain_core.tools import BaseTool, InjectedToolArg
+from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool
 from langchain_core.tools import tool as as_tool
 from langchain_core.tools.base import get_all_basemodel_annotations
 from langgraph._internal._config import ensure_config
@@ -75,6 +76,7 @@ class Wire:
         self.host = host
         self.specs = specs or {}
         self.message_keys = {"messages"}
+        self.own_tools: dict[str, BaseTool] = {}
 
     def fork(self) -> Wire:
         wire = Wire(self.host.fork(), self.specs.copy())
@@ -160,6 +162,17 @@ class Wire:
         return {str(k): self.write(k, v) for k, v in value.items()}
 
     # Specs
+
+    def load_tool(self, spec: dict[str, Any]) -> Any:
+        """The object a tool stands for. One that Blood runs has none, so middleware and models see its definition."""
+        if spec["tag"] is not None:
+            return self.decode(spec["tag"])
+        if spec["name"] not in self.own_tools:
+            function = json.loads(spec["definition"])["function"]
+            tool = StructuredTool(name=spec["name"], description=spec["description"], args_schema=function["parameters"])
+            self.own_tools[spec["name"]] = tool
+            self.specs[self.host.keep(tool)["__host__"]] = spec
+        return self.own_tools[spec["name"]]
 
     def tool(self, tool: Any) -> dict[str, Any]:
         if isinstance(tool, dict):
@@ -327,7 +340,7 @@ class Session:
         if params.get("system"):
             messages = [self.wire.load(params["system"]), *messages]
         settings = self.wire.decode(params.get("settings") or {})
-        tools = [self.wire.decode(t["tag"]) for t in params.get("tools") or []]
+        tools = [self.wire.load_tool(t) for t in params.get("tools") or []]
         if params.get("bind") == "tools":
             model = model.bind_tools(tools, tool_choice=self.wire.decode(params.get("tool_choice")), **settings)
         elif params.get("bind") == "settings":
@@ -433,7 +446,7 @@ class Session:
             model=self.wire.decode(raw["model"]),
             messages=self.wire.messages(raw["messages"]),
             system_message=self.wire.load(raw["system"]) if raw.get("system") else None,
-            tools=[self.wire.decode(t["tag"]) for t in raw.get("tools") or []],
+            tools=[self.wire.load_tool(t) for t in raw.get("tools") or []],
             tool_choice=self.wire.decode(raw.get("tool_choice")),
             model_settings=self.wire.decode(raw.get("settings") or {}),
             state=state,
@@ -496,7 +509,7 @@ class Session:
         call = {**self.wire.decode(raw["call"]), "type": "tool_call"}
         return ToolCallRequest(
             tool_call=call,
-            tool=self.wire.decode(tool["tag"]) if tool else None,
+            tool=self.wire.load_tool(tool) if tool else None,
             state=state,
             runtime=self.tool_runtime(state, call.get("id")),
         )

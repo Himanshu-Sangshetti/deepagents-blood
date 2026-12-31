@@ -1,4 +1,5 @@
 {
+ "middleware/test_tool_schemas.py::TestFilesystemToolSchemas::test_sync_async_schema_parity": "It compares the signatures of the shim's own sync and async functions; the schema from Blood is not read.",
  "test_harness_profiles.py::TestMaterializeExtraMiddleware::test_callable_factory_is_invoked": "Python resolves the middleware factory; Blood only answers the profile's construction. Remove once middleware is ported.",
  "test_harness_profiles.py::TestMaterializeExtraMiddleware::test_empty_profile_returns_empty_list": "Python resolves the middleware factory; Blood only answers the profile's construction. Remove once middleware is ported.",
  "test_harness_profiles.py::TestMaterializeExtraMiddleware::test_returns_fresh_list_each_call": "Python resolves the middleware factory; Blood only answers the profile's construction. Remove once middleware is ported.",
