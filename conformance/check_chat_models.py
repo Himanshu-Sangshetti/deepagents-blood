@@ -162,7 +162,7 @@ def request_of(case: dict) -> dict:
     return {
         "system": case["system"].model_dump() if case.get("system") else None,
         "messages": [m.model_dump() for m in case["messages"]],
-        "tools": [{"name": t["function"]["name"], "definition": json.dumps(t)} for t in case.get("tools", [])],
+        "tools": [{"name": t.get("function", t)["name"], "definition": json.dumps(t)} for t in case.get("tools", [])],
         "tool_choice": case.get("tool_choice"),
         "settings": case.get("settings"),
         "stream": case.get("stream", False),
@@ -421,6 +421,147 @@ def differential(server: Server, probe: Probe) -> None:
                       max_response_bytes=8_000_000)
 
 
+def fidelity(server: Server, probe: Probe) -> None:
+    """Cases where a reply or request was once altered, dropped or turned into something else."""
+    openai = Pair("openai", "gpt-4.1-mini", server, probe)
+    anthropic = Pair("anthropic", "claude-sonnet-4-5", server, probe)
+    ask = {"messages": [HumanMessage("go")], "tools": [tool("ls")]}
+    plain_stream = {"messages": [HumanMessage("go")], "stream": True}
+    hi = {"messages": [HumanMessage("x")]}
+    done = openai_reply({"content": "ok"})
+    said = anthropic_reply([{"type": "text", "text": "ok"}])
+    end = chunk({}, "stop")
+
+    for model in ("oé-mini", "o", "é", "o1-mini", "o1é", "ø1", "gpt-é", "o3é"):
+        system = {"system": SystemMessage("s"), **hi}
+        Pair("openai", model, server, probe).compare(f"model {model}", system, done)
+
+    piece = {"index": 0, **called("c", "{}")}
+    for name, deltas in {"a call then stop": [{"tool_calls": [piece]}], "a refusal then stop": [{"refusal": "no"}]}.items():
+        openai.compare(f"stream {name}", plain_stream, sse([*map(chunk, deltas), end], done=True))
+
+    def pieces(name: str, *calls: list[dict]) -> None:
+        openai.compare(f"stream {name}", plain_stream, sse([chunk({"tool_calls": c}) for c in calls] + [end], done=True))
+
+    def part(index: int | None, id: str | None, name: str | None = None, arguments: Any = None) -> list[dict]:
+        out: dict = {"id": id, "function": {"name": name, "arguments": arguments}}
+        return [out if index is None else {"index": index, **out}]
+
+    pieces("one index, two ids", part(0, "a", "f", "{}"), part(0, "b", "g", "{}"))
+    pieces("an empty id", part(0, "a", "f", '{"x"'), part(0, "", None, ":1}"))
+    pieces("a late id", part(0, None, "f", '{"x"'), part(0, "a", None, ":1}"))
+    pieces("no index", part(None, "a", "f", "{}"), part(None, "b", "g", "{}"))
+    for label, function in {"missing": {}, "null": {"function": None}, "a number": {"function": 2}}.items():
+        pieces(f"function {label}", [{"index": 0, "id": "c", **function}, piece])
+    for arguments in (5, {"a": 1}, {}, True):
+        pieces(f"arguments {arguments!r}", part(0, "c", "ls", arguments))
+
+    def calls(name: str, *raw: Any) -> None:
+        openai.compare(name, ask, openai_reply({"content": None, "tool_calls": list(raw)}, "tool_calls"))
+
+    long = json.dumps("é" * 60)
+    for arguments in ("1", "[1]", '"s"', "true", "1.5", "0", "[]", "null", long, json.dumps("a" + "é" * 60), 5, {"a": 1}, {}):
+        calls(f"arguments {str(arguments)[:20]!r}", called("c", arguments))
+    calls("several wrong arguments", called("a", 5), called("b", "1"), called("d", "{}"), called("e", "[2]"))
+    for label, raw in {"no function": {"id": "c"}, "null function": {"id": "c", "function": None},
+                       "number function": {"id": "c", "function": 2}, "string function": {"id": "c", "function": "f"},
+                       "list function": {"id": "c", "function": [1]}}.items():
+        calls(label, raw)
+
+    png = {"type": "image", "base64": "AAAA", "mime_type": "image/png"}
+    blocks: dict[str, dict] = {
+        "detail": {**png, "extras": {"detail": "high"}},
+        "breakpoint in extras": {**png, "extras": {"prompt_cache_breakpoint": {"mode": "explicit"}}},
+        "breakpoint": {**png, "prompt_cache_breakpoint": {"mode": "explicit"}},
+        "url with detail": {"type": "image", "url": "https://x/a.png", "extras": {"detail": "low"}},
+        "no mime type": {"type": "image", "base64": "AAAA"},
+        "source_type with base64": {"type": "image", "source_type": "base64", "base64": "AAAA", "mime_type": "image/png"},
+        "source_type with data": {"type": "image", "source_type": "base64", "data": "AAAA", "mime_type": "image/png"},
+        "empty base64 and data": {"type": "image", "base64": "", "data": "DDDD", "mime_type": "image/png"},
+        "file without data": {"type": "file", "source_type": "base64", "base64": "AAAA", "mime_type": "application/pdf"},
+        "plain text, empty mime": {"type": "text-plain", "text": "t", "mime_type": ""},
+    }
+    for name, block in blocks.items():
+        case = {"messages": [HumanMessage([block])]}
+        if name != "plain text, empty mime":
+            openai.compare(f"block {name}", case, done)
+        anthropic.compare(f"block {name}", case, said)
+
+    wrapped = {"type": "non_standard", "value": {"type": "text", "text": "wrapped"}}
+    change = {"type": "tool_addition", "tool": {"type": "tool_reference", "name": "ls"}}
+    anthropic.compare("wrapped system text", {"system": SystemMessage([wrapped]), **hi}, said)
+    anthropic.compare("hoisted tool change", {"messages": [HumanMessage("x"), SystemMessage(
+        [{"type": "text", "text": "s"}, change])]}, said)
+    anthropic.compare("leading tool change", {"system": SystemMessage([change]), **hi}, said)
+
+    text_events = sse(anthropic_events(
+        [({"type": "text", "text": ""}, [{"type": "text_delta", "text": "h"}, {"type": "text_delta", "text": "i"}])], "end_turn"))
+    for label, citations in {"uncited": {}, "cited": {"citations": {"enabled": True}}}.items():
+        document = {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "d"}, **citations}
+        anthropic.compare(f"stream with an {label} document", {"messages": [HumanMessage([document])], "stream": True},
+                          text_events)
+    for model in ("claude-fable-5", "claude-mythos-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5"):
+        pair = Pair("anthropic", model, server, probe)
+        pair.compare(f"stream {model}", plain_stream, text_events)
+        pair.compare(f"sampling settings {model}", {**hi, "settings": {"temperature": 0.5}}, said)
+    for label, settings in {
+        "thinking": {"thinking": {"type": "adaptive"}},
+        "mcp servers": {"mcp_servers": [{"type": "url", "url": "https://x/mcp", "name": "x"}]},
+        "compaction": {"betas": ["compact-2026-01-12"],
+                       "context_management": {"edits": [{"type": "compact_20260112"}]}},
+    }.items():
+        anthropic.compare(f"stream with {label}", {**plain_stream, "settings": settings}, text_events)
+
+    opus = Pair("anthropic", "claude-opus-5", server, probe)
+    fable = Pair("anthropic", "claude-fable-5", server, probe)
+    disabled = {"thinking": {"type": "disabled"}}
+    for label, settings in {
+        "top_k": {"top_k": 3}, "top_p": {"top_p": 0.5}, "temperature one": {"temperature": 1},
+        "thinking off": disabled, "a thinking budget": {"thinking": {"type": "enabled", "budget_tokens": 2000}},
+        "thinking off at xhigh": {**disabled, "output_config": {"effort": "xhigh"}},
+    }.items():
+        fable.compare(f"fable {label}", {**hi, "settings": settings}, said)
+        opus.compare(f"opus {label}", {**hi, "settings": settings}, said)
+
+    for kind, name in (("web_fetch_20250910", "web_fetch"), ("code_execution_20250522", "code_execution"),
+                       ("memory_20250818", "memory"), ("bash_20250124", "bash")):
+        anthropic.compare(f"beta for {name}", {**hi, "tools": [{"type": kind, "name": name}]}, said)
+    for label, settings in {"a task budget": {"output_config": {"task_budget": {"type": "tokens", "total": 20000}}},
+                            "thinking updates": {"thinking": {"type": "adaptive", "display": "updates"}}}.items():
+        anthropic.compare(f"beta for {label}", {**hi, "settings": settings}, said)
+    anthropic.compare("file without a mime type", {"messages": [HumanMessage([{"type": "file", "base64": "AAAA"}])]}, said)
+    for source_type in ("url", "base64", "id", "text"):
+        for kind in ("image", "file"):
+            case = {"messages": [HumanMessage([{"type": kind, "source_type": source_type}])]}
+            openai.compare(f"empty legacy {kind} {source_type}", case, done)
+            anthropic.compare(f"empty legacy {kind} {source_type}", case, said)
+
+    kinds = ("char_location", "page_location", "content_block_location", "search_result_location", "web_search_result_location")
+    cites = [{"type": kind, "cited_text": "q"} for kind in kinds]
+    anthropic.compare("citations", ask, anthropic_reply([{"type": "text", "text": "hi", "citations": cites}]))
+    for cite in cites:
+        anthropic.compare(f"streamed {cite['type']}", {**ask, "stream": True}, sse(anthropic_events([(
+            {"type": "text", "text": ""}, [{"type": "citations_delta", "citation": cite}, {"type": "text_delta", "text": "hi"}])],
+            "end_turn")))
+
+    reply = anthropic_reply([{"type": "text", "text": "ok"}])
+    del reply["body"]["usage"]
+    anthropic.compare("no usage", ask, reply)
+    events = anthropic_events([({"type": "text", "text": ""}, [{"type": "text_delta", "text": "a"}])], "end_turn")
+    del events[-2]["usage"], events[0]["message"]["usage"]
+    anthropic.compare("no usage in a stream", {**ask, "stream": True}, sse(events))
+
+    for kind in ("advisor_tool_result", "web_search_tool_result", "web_fetch_tool_result", "tool_use", "server_tool_use"):
+        block = {"type": kind, "tool_use_id": "s", "id": "s", "name": "n", "input": {}, "content": [],
+                 "caller": {"type": "direct"}}
+        anthropic.compare(f"direct caller on a streamed {kind}", {**ask, "stream": True},
+                          sse(anthropic_events([(block, [])], "end_turn")))
+    for value in ("s", [1], 1, None):
+        anthropic.compare(f"tool input {value!r}", ask, anthropic_reply(
+            [{"type": "tool_use", "id": "t", "name": "ls", "input": value}], "tool_use"))
+    anthropic.compare("no tool input", ask, anthropic_reply([{"type": "tool_use", "id": "t", "name": "ls"}], "tool_use"))
+
+
 def hostile(server: Server, probe: Probe) -> None:
     for pair in (Pair("openai", "m", server, probe), Pair("anthropic", "m", server, probe)):
         name = pair.provider
@@ -556,6 +697,7 @@ def main() -> int:
         probe = Probe(work)
         server = Server()
         differential(server, probe)
+        fidelity(server, probe)
         hostile(server, probe)
         environment(server, probe)
         tls(probe, work)
