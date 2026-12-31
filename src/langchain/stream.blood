@@ -225,6 +225,7 @@ fn emit_stopped(task: Task, record: TaskRecord, e: deepagents.py.Raise, state: S
         let error = if e.cause.get_view("__host__") is .Some(n) { deepagents.py.object("__host__", n.to_owned()) } else { deepagents.py.opt_text(record.error) }
         return emit_result(task, [], [], error, state, run)?
     }
+    if record.interrupts.len() == 0 { return }
     if Stream.wants(.Updates) {
         Stream.emit(StreamPart { ns: run.ns(), mode: .Updates, data: deepagents.py.object("__interrupt__", interrupts_value(record.interrupts)) })?
     }

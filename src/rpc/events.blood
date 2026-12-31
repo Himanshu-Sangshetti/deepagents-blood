@@ -167,7 +167,6 @@ fn one_or_more(v: std.json.Value) -> Vec<str> {
 
 /// What the arguments of `stream` mean: the modes to follow, those to print, and the form of what the reader gets.
 fn stream_plan(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
-    for option in p.texts("given") { fail deepagents.py.Raise.not_ported("stream($option)") }
     let given = p.raw("stream_mode")
     // A graph that runs as another's node shows its values unless told otherwise.
     if given.is_null() { given = .Str(if p.flag("nested") { "values" } else { "updates" }) }

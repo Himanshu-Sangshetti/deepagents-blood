@@ -205,6 +205,7 @@ fn start_of(p: deepagents.py.Params) -> deepagents.langchain.Start fails { deepa
 }
 
 fn invoke(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchain.Checkpoints, Events, Host, Kept, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    for option in p.texts("unported") { fail deepagents.py.Raise.not_ported("a run with $option") }
     let agent = deepagents.langchain.Agent.from_value(p.raw("agent"))?
     let config = p.raw("config")
     if deepagents.py.opt_i64(config, "recursion_limit") is .Some(n) {
@@ -227,6 +228,8 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchai
         metadata: p.raw("metadata"),
         tags: p.texts("tags"),
         output_keys: output_keys_of(p.raw("stream")),
+        before: deepagents.langchain.Breakpoints.of(p.raw("interrupt_before")),
+        after: deepagents.langchain.Breakpoints.of(p.raw("interrupt_after")),
     }
     let hub = hub_of(p.raw("stream"), run.ns())
     Events.open(hub)
@@ -251,7 +254,7 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchai
         }
     }
     let o = std.json.object()
-    o.push("values", outcome.state.output())
+    o.push("values", if outcome.shown { outcome.state.output() } else { .Null })
     o.push("interrupts", deepagents.langchain.interrupts_value(outcome.interrupts))
     o.finish()
 }

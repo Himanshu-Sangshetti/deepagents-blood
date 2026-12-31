@@ -8,6 +8,7 @@ namespace, its metadata, what is saved when the reader leaves, and what callback
 """
 
 import asyncio
+import difflib
 import os
 import re
 import subprocess
@@ -32,7 +33,7 @@ def worker() -> None:
     from langchain_core.language_models.chat_models import BaseChatModel
     from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage
     from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
-    from langchain_core.tools import tool
+    from langchain_core.tools import StructuredTool, tool
     from langgraph.checkpoint.memory import InMemorySaver
     from langgraph.config import get_stream_writer
     from langgraph.graph import END, START, MessagesState, StateGraph
@@ -256,6 +257,136 @@ def worker() -> None:
         else:
             streamed(graph, "sync", lambda _event: None, listening, stream_mode="messages")
 
+    stops = [
+        {"interrupt_before": ["tools"]},
+        {"interrupt_after": ["tools"]},
+        {"interrupt_before": "*"},
+        {"interrupt_after": "*"},
+        {"interrupt_before": "tools", "interrupt_after": ("model",)},
+        {"interrupt_before": ["__start__"]},
+        {"interrupt_after": ["__start__"]},
+        {"interrupt_before": ["nope"], "interrupt_after": []},
+    ]
+
+    def paused(build, options, way) -> None:
+        """Go on from each stop until the run is over."""
+        ran.clear()
+        graph = build()
+        for turn in range(12):
+            start = given() if turn == 0 else None
+            try:
+                if way == "invoke":
+                    print(show(graph.invoke(start, config(), **options)))
+                elif way == "ainvoke":
+                    print(show(asyncio.run(graph.ainvoke(start, config(), version="v2", **options))))
+                elif way == "stream":
+                    for event in graph.stream(start, config(), stream_mode=MODES, **options):
+                        print(show(event))
+                else:
+
+                    async def follow(start=start) -> None:
+                        async for event in graph.astream(start, config(), stream_mode=["values", "updates"], **options):
+                            print(show(event))
+
+                    asyncio.run(follow())
+            except Exception as error:  # noqa: BLE001
+                print("raised", type(error).__name__, show(str(error)))
+                return
+            state = graph.get_state(config())
+            print("-- stopped", sorted(ran), state.next, len(state.values.get("messages", [])), [(t.name, len(t.interrupts)) for t in state.tasks])
+            if not state.next:
+                return
+
+    for options in stops:
+        for way in ("invoke", "ainvoke", "stream", "astream"):
+            print("== breakpoints", options, way)
+            paused(adding, options, way)
+    print("== a breakpoint after a question")
+    paused(lambda: adding(interrupt_on={"add": True}), {"interrupt_before": ["model"]}, "stream")
+    for way in ("invoke", "stream"):
+        print("== a breakpoint without a checkpointer", way)
+        graph = adding(checkpointer=None)
+        print(show(graph.invoke(given(), interrupt_before=["tools"]) if way == "invoke" else list(graph.stream(given(), interrupt_before=["tools"]))))
+
+    def asking_inner(**options):
+        inner = adding(checkpointer=None)
+
+        @tool
+        def inside() -> str:
+            """Run another agent."""
+            if options:
+                print("inner", show(inner.invoke(given(), **options)))
+            for event in [] if options else inner.stream(given()):
+                print("inner", show(event))
+            return "ran it"
+
+        return agent([asks(("inside", {}, "c1"), ("add", {"a": 7, "b": 1}, "c2")), AIMessage("outer done")], tools=[inside, add])
+
+    for way in ("stream", "invoke"):
+        print("== a breakpoint inside a tool", way)
+        paused(lambda: asking_inner(interrupt_before=["tools"]), {}, way)
+    print("== a stream without a mode inside a tool")
+    paused(asking_inner, {}, "invoke")
+
+    for options in (
+        {"stream_mode": "updates"},
+        {"stream_mode": ["messages", "updates"]},
+        {"stream_mode": []},
+        {"stream_mode": "values", "output_keys": "messages"},
+        {"stream_mode": "values", "output_keys": ["messages"], "version": "v2"},
+        {"stream_mode": "updates", "version": "v2"},
+    ):
+        print("== invoke with", options)
+        print(show(adding().invoke(given(), config(), **options)), show(asyncio.run(adding().ainvoke(given(), config(), **options))))
+    case("an empty list of modes", adding, stream_mode=[])
+
+    async def told(graph, start, **options) -> None:
+        async for e in graph.astream_events(start, config(), version="v2", **options):
+            print(e["event"], e["name"], sorted(e["tags"]), {k: show(v) for k, v in e["data"].items()} if e["event"] == "on_chain_stream" else sorted(e["data"]))
+
+    for build in (adding, lambda: delegating(declared()), lambda: adding(interrupt_on={"add": True}), lambda: agent([asks(("boom", {}, "c1"))])):
+        print("== events")
+        try:
+            asyncio.run(told(build(), given()))
+        except Exception as error:  # noqa: BLE001
+            print("raised", type(error).__name__, show(str(error)))
+    print("== events up to a breakpoint")
+    asyncio.run(told(adding(), given(), interrupt_before=["tools"]))
+
+    def raising(error, is_async):
+        def fail() -> str:
+            """Fail."""
+            raise error
+
+        async def afail() -> str:
+            """Fail."""
+            raise error
+
+        return agent([asks(("fail", {}, "c1"))], tools=[StructuredTool.from_function(coroutine=afail, name="fail") if is_async else StructuredTool.from_function(fail)])
+
+    for error in (GeneratorExit(), asyncio.CancelledError(), BaseException("base")):
+        for own in (False, True):
+            for mode in (None, "messages", "updates"):
+                graph = raising(error, own)
+
+                async def limited(graph=graph, mode=mode) -> None:
+                    async with asyncio.timeout(20):
+                        if mode is None:
+                            await graph.ainvoke(given(), config())
+                        else:
+                            async for _ in graph.astream(given(), config(), stream_mode=mode):
+                                pass
+
+                try:
+                    asyncio.run(limited())
+                except BaseException as raised:  # noqa: BLE001
+                    print("== a tool raises", type(error).__name__, own, mode, "->", type(raised).__name__, raised)
+                if not own:
+                    try:
+                        raising(error, own).invoke(given(), config()) if mode is None else list(raising(error, own).stream(given(), config(), stream_mode=mode))
+                    except BaseException as raised:  # noqa: BLE001
+                        print("== a tool raises", type(error).__name__, "sync", mode, "->", type(raised).__name__, raised)
+
     for options in ({}, {"interrupt_on": {"add": True}}, {"response_format": ToolStrategy(Weather)}, {"response_format": ProviderStrategy(Weather)}):
         graph = adding(**options)
         print("== shape", graph.config, graph.name, list(graph.channels), graph.stream_channels, graph.output_channels, graph.input_channels)
@@ -276,16 +407,13 @@ def side(name: str) -> list[str]:
 
 def main() -> int:
     upstream, blood = side("upstream"), side("blood")
-    where, wrong = "", 0
-    for i in range(max(len(upstream), len(blood))):
-        want, got = (lines[i] if i < len(lines) else None for lines in (upstream, blood))
-        if want and want.startswith("=="):
-            where = want
-        if want != got:
-            wrong += 1
-            print(f"{where}\n  upstream: {want}\n  blood:    {got}")
-        if wrong == 5:
-            break
+    wrong = 0
+    for kind, i1, i2, j1, j2 in difflib.SequenceMatcher(None, upstream, blood, autojunk=False).get_opcodes():
+        if kind == "equal":
+            continue
+        wrong += 1
+        where = next((line for line in reversed(upstream[: i1 + 1]) if line.startswith("==")), "")
+        print(where, *(f"  upstream: {line}" for line in upstream[i1:i2]), *(f"  blood:    {line}" for line in blood[j1:j2]), sep="\n")
     print(f"streaming: {len(upstream)} lines, {'the same' if not wrong else 'not the same'}")
     return bool(wrong)
 

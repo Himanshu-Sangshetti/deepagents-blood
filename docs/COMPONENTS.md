@@ -74,9 +74,11 @@ Gaps:
 
 Gaps:
 
-- `stream_mode="tools"`, `interrupt_before` and `interrupt_after` raise `NotPortedError`. No upstream test uses them.
-- `astream_events` works through LangChain's own code over `astream`, but nodes send no `on_chain_stream` events, and
-  `version="v3"` is not supported.
+- `stream_mode="tools"` and `control` raise `NotPortedError`. No upstream test uses them.
+- `astream_events` works through LangChain's own code over `astream`; `version="v3"` is not supported.
+- An agent streamed inside a tool shows the last step before a breakpoint. LangGraph loses that step's events.
+- The shim holds a Blood process for each run and each `task` call, so 50 subagents at once take up to 101. It keeps 8 of
+  them afterwards. `deepagents run` is one process.
 - Checkpoint events have no `counters_since_delta_snapshot`, and those of a subagent no `checkpoint_map` or `parents`.
 - `durability` is ignored: every step is saved before the next one starts.
 - A tool Blood runs itself makes no `on_tool_start` or `on_tool_end` callback.

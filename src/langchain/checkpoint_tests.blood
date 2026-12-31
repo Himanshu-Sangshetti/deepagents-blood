@@ -178,12 +178,16 @@ test "a store that is damaged says so" {
 
 /// `agent` on a script, in `thread`. The outcome in a few words: the last message, or the questions.
 fn turn(thread: str, agent: Agent, move begin: Start, replies: Vec<Message>, mut log: Vec<str>) -> str needs { Checkpoints, std.sys.Random, std.tasks.Tasks } {
+    turn_as(Run { thread: .Some(on(thread)) }, agent, move begin, replies, mut log)
+}
+
+fn turn_as(run: Run, agent: Agent, move begin: Start, replies: Vec<Message>, mut log: Vec<str>) -> str needs { Checkpoints, std.sys.Random, std.tasks.Tasks } {
     let reel = std.sync.Shared.new_mutex(Reel { log: [], replies: replies.clone() })
     let out: Result<Outcome, deepagents.py.Raise> = provide {
         Tape.On(reel), ChatModel.Script, Tools.Script, Pace.Free, Stream.None, ReviewRules.None, Middleware.None, Middleware.HumanInTheLoop(agent.clone()),
     } {
         match try create_agent(agent.clone()) {
-            .Ok(ready) => try start(ready, move begin, Run { thread: .Some(on(thread)) }),
+            .Ok(ready) => try start(ready, move begin, run),
             .Err(e) => .Err(e.clone()),
         }
     }
@@ -208,6 +212,18 @@ fn approval_across_runs() needs { Checkpoints, std.sys.Random, std.tasks.Tasks }
     assert turn("q", gated, .Answer(value("{\"decisions\":[{\"type\":\"approve\"}]}")), [], mut log) == "done"
     assert log.any({ l => l == "tool echo(hi)" })
     assert turn("q", gated, .Continue, [], mut log) == "done"
+}
+
+/// No tool runs before the caller goes on past a breakpoint, and a run that goes on stops at the next one.
+fn breakpoints() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let log: Vec<str> = []
+    let a = agent([], ["echo"])
+    let gated = Run { thread: .Some(on("breaks")), before: Breakpoints.of(value("[\"tools\"]")), after: Breakpoints.of(value("[\"tools\"]")) }
+    let _ = turn_as(gated, a, go(), [asks([call("echo", "1", "hi")])], mut log)
+    assert !log.any({ l => l.starts_with("tool") })
+    assert turn_as(gated, a, .Continue, [], mut log) == "hi"
+    assert log.any({ l => l == "tool echo(hi)" }) && log.filter({ l => l.starts_with("model") }).len() == 1
+    assert turn_as(gated, a, .Continue, [], mut log) == "done"
 }
 
 /// A call that was done before the run failed is not made again.
@@ -272,6 +288,7 @@ fn every_check() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { 
     cut_off_before_the_step_ends()?
     cut_off_at_the_input()?
     approval_across_runs()?
+    breakpoints()?
     no_second_call()?
     lost_node()?
 }

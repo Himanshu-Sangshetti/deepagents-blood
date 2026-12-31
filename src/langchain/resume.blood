@@ -45,6 +45,32 @@ pub enum Start {
 pub struct Outcome {
     pub state: State
     pub interrupts: Vec<Interrupt> = []
+    /// False for a run that stopped before it took its input, whose `invoke` has nothing to return.
+    pub shown: bool = true
+}
+
+/// Where a run stops without a question, as LangGraph reads `interrupt_before` and `interrupt_after`.
+pub enum Breakpoints {
+    Every
+    Named { names: Vec<str> }
+    /// A bare string, which holds every name that is part of it.
+    Within { text: str }
+}
+
+pub fn Breakpoints.of(v: std.json.Value) -> Breakpoints {
+    match v {
+        .Str("*") => .Every,
+        .Str(text) => .Within { text: text.clone() },
+        _ => .Named { names: deepagents.py.str_list(deepagents.py.object("names", v.clone()), "names") },
+    }
+}
+
+fn Breakpoints.has(b: Breakpoints, node: str) -> bool {
+    match b {
+        .Every => node != START,
+        .Named { names } => names.contains(node),
+        .Within { text } => !text.is_empty() && text.contains(node),
+    }
 }
 
 fn interrupt_id(ns: str, answered: u64) -> str {

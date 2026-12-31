@@ -48,6 +48,9 @@ pub struct Run {
     pub metadata: std.json.Value = .Null
     pub tags: Vec<str> = []
     pub output_keys: OutputKeys = .All
+    /// The nodes the run stops before and after: `interrupt_before` and `interrupt_after`.
+    pub before: Breakpoints = .Named { names: [] }
+    pub after: Breakpoints = .Named { names: [] }
 }
 
 /// Which task of which run this one is part of; empty for one of its own.
@@ -344,6 +347,8 @@ struct Turn {
     writes: Vec<Option<Vec<Update>>>
     /// The questions of each call, so that they come in the order of the calls and not in the order they were asked.
     interrupts: Vec<Vec<Interrupt>>
+    /// Whether a call stopped, for a question or at a breakpoint of a graph it runs, which asks nothing.
+    stopped: bool = false
     failure: Option<deepagents.py.Raise> = .None
 }
 
@@ -368,6 +373,7 @@ fn Turn.ended(mut turn: Turn, i: u64, outcome: Result<Vec<Update>, deepagents.py
     let shown: Result<(), deepagents.py.Raise> = try emit_stopped(task, record, failure, state, run)
     if shown is .Err(e) { failure = e.clone() }
     if failure.is_a("GraphInterrupt") {
+        turn.stopped = true
         turn.interrupts[i] = record.interrupts.clone()
         return
     }
@@ -451,7 +457,7 @@ fn tools_step(agent: Agent, state: State, tasks: Vec<Task>, records: Vec<TaskRec
     for of_call in turn.interrupts { for x in of_call { interrupts.push(x.clone()) } }
     let writes: Vec<Update> = []
     for done in move turn.writes { for u in done ?? [] { writes.push(u.clone()) } }
-    if interrupts.len() > 0 { return .Asked { interrupts: move interrupts, writes: move writes } }
+    if turn.stopped { return .Asked { interrupts: move interrupts, writes: move writes } }
     .Done(move writes)
 }
 
@@ -533,15 +539,23 @@ fn keep(agent: Agent, state: State, last: Option<str>, next: Node, source: str, 
 const START: str = "__start__"
 
 /// Keep the input beside the state it comes to, and then take it in. A run that stops in between has not lost it.
-fn take_input(agent: Agent, mut state: State, input: Update, run: Run, mut place: Place) -> Node
+fn take_input(agent: Agent, mut state: State, input: Update, run: Run, mut place: Place) -> Begun
     needs { Checkpoints, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     let given = input.clone()
     give_ids(mut given.messages)?
     keep_values(with_field(state.kept(), START, given.to_value()), .None, .Some(START.clone()), "input", run, mut place)?
+    if run.before.has(START) {
+        emit_checkpoint(place, plan(START, 1, place, run, [], Answers {}, false), [], state, run)?
+        return .Stopped { shown: false }
+    }
     begin(agent, mut state, given, run, mut place)?
 }
 
-fn begin(agent: Agent, mut state: State, input: Update, run: Run, mut place: Place) -> Node
+/// Whether a run that took its input goes on. One that stopped before it did has `shown` nothing.
+@derive(Copy)
+enum Begun { At { node: Node }, Stopped { shown: bool } }
+
+fn begin(agent: Agent, mut state: State, input: Update, run: Run, mut place: Place) -> Begun
     needs { Checkpoints, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     let given = state.input(input.clone())
     let tasks = plan(START, 1, place, run, [], Answers {}, false)
@@ -551,7 +565,29 @@ fn begin(agent: Agent, mut state: State, input: Update, run: Run, mut place: Pla
     emit_step_values(state, run, written)?
     let node = first(agent, .BeforeAgent) ?? loop_entry(agent)
     keep(agent, state, .None, node, "loop", run, mut place)?
-    node
+    if run.after.has(START) {
+        emit_next(agent, node, place, state, run)?
+        return .Stopped { shown: true }
+    }
+    .At { node }
+}
+
+/// Show the checkpoint a run stops at.
+fn emit_next(agent: Agent, node: Node, place: Place, state: State, run: Run) needs { Stream } fails { deepagents.py.Raise } {
+    let tasks: Vec<Task> = match node_name(agent, node) {
+        .Some(name) => plan(name, if node == .Tools { pending_calls(state.messages).len() } else { 1 }, place, run, [], Answers {}, false),
+        .None => [],
+    }
+    emit_checkpoint(place, tasks, [], state, run)?
+}
+
+/// End a run that stopped without a question. Inside another's task it takes that one along.
+fn stopped(move state: State, run: Run, shown: bool) -> Outcome needs { Stream } fails { deepagents.py.Raise } {
+    if !run.ns().is_empty() { fail interrupted([], []) }
+    if Stream.wants(.Updates) {
+        Stream.emit(StreamPart { ns: "", mode: .Updates, data: deepagents.py.object("__interrupt__", interrupts_value([])) })?
+    }
+    Outcome { state: move state, shown }
 }
 
 fn keep_values(move values: std.json.Value, last: Option<str>, next: Option<str>, source: str, run: Run, mut place: Place)
@@ -653,6 +689,8 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
     }
     let answers = Answers { by_id: run.answers.clone() }
     let node: Node = .End
+    // A run that goes on passes the breakpoint it stopped at.
+    let passing = resuming
     if resuming {
         if saved is .Some(s) && s.checkpoint.next is .Some(name) { node = node_named(agent, name) ?? .End }
         if start is .Answer { value } { answers = answers_to(records, value)? }
@@ -660,7 +698,12 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
             records = go_back(agent, state, node, s, answered, t, run, mut place)?
         }
         if saved is .Some(s) && s.checkpoint.next == .Some(START.clone()) {
-            node = begin(agent, mut state, Update.from_value(deepagents.py.field(s.checkpoint.values, START))?, run, mut place)?
+            emit_values(state, run, .None)?
+            match begin(agent, mut state, Update.from_value(deepagents.py.field(s.checkpoint.values, START))?, run, mut place)? {
+                .At { node: next } => node = next,
+                .Stopped { shown } => return stopped(move state, run, shown)?,
+            }
+            passing = false
             records = []
         } else {
             emit_values(state, run, .None)?
@@ -672,7 +715,10 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
             .Answer { .. } => Update {},
             .Continue => fail deepagents.py.Raise.of("EmptyInputError", "Received no input for __start__"),
         }
-        node = take_input(agent, mut state, update, run, mut place)?
+        match take_input(agent, mut state, update, run, mut place)? {
+            .At { node: next } => node = next,
+            .Stopped { shown } => return stopped(move state, run, shown)?,
+        }
         records = []
     }
     let steps: u64 = 0
@@ -694,6 +740,8 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
         let count = if node == .Tools { calls.len() } else { 1 }
         let tasks = plan(name, count, place, run, records, answers, resuming)
         emit_checkpoint(place, tasks, records, state, run)?
+        if !passing && run.before.has(name) { return stopped(move state, run, true)? }
+        passing = false
         keep_answers(tasks, records, run)?
         emit_tasks(tasks, state, calls, run)?
         Stream.pause(run.ns(), false)?
@@ -706,6 +754,7 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
                     state.apply(move writes)?
                     if run.ns().is_empty() { emit_step_values(state, run, written)? }
                 }
+                if interrupts.len() == 0 { return stopped(move state, run, true)? }
                 return Outcome { state: move state, interrupts: move interrupts }
             },
             .Done { writes } => {
@@ -717,6 +766,10 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
         }
         node = next_node(agent, node, state)
         keep(agent, state, .Some(name.clone()), node, "loop", run, mut place)?
+        if run.after.has(name) {
+            emit_next(agent, node, place, state, run)?
+            return stopped(move state, run, true)?
+        }
         records = []
         answers = Answers {}
     }

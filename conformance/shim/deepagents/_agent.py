@@ -7,7 +7,9 @@ results go back as JSON.
 
 from __future__ import annotations
 
+import asyncio
 import bisect
+import collections
 import contextlib
 import copy
 import functools
@@ -37,6 +39,7 @@ from langchain.agents.structured_output import (
     ToolStrategy,
 )
 from langchain_core.exceptions import ModelRefusalError
+from langchain_core.tracers._streaming import _StreamingCallbackHandler
 from langchain.tools import InjectedState, InjectedStore, ToolRuntime
 from langchain_core.messages import AIMessage, BaseMessage, BaseMessageChunk, message_chunk_to_message, messages_from_dict
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool
@@ -73,7 +76,7 @@ from langgraph.channels.ephemeral_value import EphemeralValue
 from langgraph.channels.last_value import LastValue
 from langgraph.channels.topic import Topic
 from langgraph.channels.untracked_value import UntrackedValue
-from langgraph.errors import EmptyInputError, GraphInterrupt, GraphRecursionError, InvalidUpdateError, ParentCommand
+from langgraph.errors import EmptyInputError, GraphInterrupt, GraphRecursionError, InvalidUpdateError, NodeCancelledError, ParentCommand
 from langgraph.graph.message import _messages_delta_reducer, add_messages
 from langgraph.graph.state import _get_channel
 from langgraph.pregel._messages import StreamMessagesHandler
@@ -769,6 +772,29 @@ def _summary_config() -> dict[str, Any]:
 SPARE_SETS = 8
 
 
+def _names(given: Any) -> Any:
+    """The nodes `interrupt_before` or `interrupt_after` names: a string as it is, else a list."""
+    return given if given is None or isinstance(given, str) else list(given)
+
+
+def _gathered(chunks: list[Any], stream_mode: Any, version: str) -> Any:
+    """What `invoke` returns of a stream, as LangGraph makes it."""
+    if stream_mode != "values":
+        return chunks
+    if version == "v2":
+        values = [c for c in chunks if c["type"] == "values"]
+        return GraphOutput(value=values[-1]["data"] if values else None, interrupts=tuple(i for c in values for i in c["interrupts"]))
+    latest, interrupts = None, []
+    for *_ns, mode, payload in chunks:
+        if mode == "updates" and isinstance(payload, dict) and payload.get("__interrupt__") is not None:
+            interrupts.extend(payload["__interrupt__"])
+        elif mode == "values":
+            latest = payload
+    if interrupts:
+        return {**(latest if isinstance(latest, dict) else {}), "__interrupt__": interrupts}
+    return latest
+
+
 class Session:
     """What the operations Blood calls back into share during one run."""
 
@@ -796,6 +822,8 @@ class Session:
         self.outer = self.configurable.get(CONFIG_KEY_STREAM)
         self.events: _stream.Events | None = None
         self.follows = False
+        self.answer: Any = None
+        self.returned: Any = None
 
     # What the run tells while it goes on
 
@@ -868,8 +896,26 @@ class Session:
             pending = run.on_chain_error(_blood.exception(params["error"], self.wire.host))
         else:
             writes = [self.wire.state(w) for w in params["writes"]]
-            pending = run.on_chain_end(self.node_output(params["name"], writes, commands=params["commands"]))
+            output = self.node_output(params["name"], writes, commands=params["commands"])
+            taps = [h for h in run.handlers if isinstance(h, _StreamingCallbackHandler)]
+            if self.is_async:
+                return self._ended(run, output, taps)
+            for tap in taps:
+                collections.deque(tap.tap_output_iter(run.run_id, iter([output])), maxlen=0)
+            pending = run.on_chain_end(output)
         return self._then(pending, lambda _value: None) if self.is_async else None
+
+    @staticmethod
+    async def _ended(run: Any, output: Any, taps: list[Any]) -> None:
+        """End a node whose output is a stream of one piece, for who listens to it as `astream_events` does."""
+
+        async def pieces() -> AsyncIterator[Any]:
+            yield output
+
+        for tap in taps:
+            async for _ in tap.tap_output_aiter(run.run_id, pieces()):
+                pass
+        await run.on_chain_end(output)
 
     @staticmethod
     def node_output(name: str, writes: list[dict[str, Any]], *, commands: bool) -> Any:
@@ -962,6 +1008,10 @@ class Session:
             except GraphInterrupt as error:
                 asked(error, task)
                 raise
+            except asyncio.CancelledError as error:
+                if asyncio.current_task().cancelling():
+                    raise
+                raise NodeCancelledError(task["metadata"]["langgraph_node"]) from error
             finally:
                 var_child_runnable_config.reset(token)
 
@@ -975,6 +1025,8 @@ class Session:
             except GraphInterrupt as error:
                 asked(error, task)
                 raise
+            except asyncio.CancelledError as error:
+                raise NodeCancelledError(task["metadata"]["langgraph_node"]) from error
             finally:
                 var_child_runnable_config.reset(token)
             return awaited(result, task) if inspect.isawaitable(result) else result
@@ -1456,7 +1508,7 @@ class Session:
 
         return _video_extract(params)
 
-    def params(self, graph_input: Any, stream: dict[str, Any]) -> dict[str, Any]:
+    def params(self, graph_input: Any, stream: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
         limits = {key: self.config.get(key) for key in ("recursion_limit", "max_concurrency")}
         command = isinstance(graph_input, Command)
         return {
@@ -1472,28 +1524,39 @@ class Session:
             "follows": self.follows,
             "metadata": self.wire.encode(dict(self.config["metadata"])) if stream["modes"] or stream["outer"] else None,
             "tags": self.config.get("tags") or [],
+            **{name: _names(options.get(name)) for name in ("interrupt_before", "interrupt_after")},
+            "unported": [name for name in ("control",) if options.get(name) is not None],
         }
 
-    def finish(self, graph_input: Any, stream: dict[str, Any], version: str) -> Any:
+    def work(self, params: dict[str, Any]) -> None:
+        self.answer = _blood.call("graph.invoke", host=self.wire.host, **params)
+
+    async def awork(self, params: dict[str, Any]) -> None:
+        self.answer = await _blood.acall("graph.invoke", host=self.wire.host, **params)
+
+    @contextlib.contextmanager
+    def closing(self, version: str) -> Iterator[None]:
+        """Tell the callbacks how the run ended, once its reader has every event."""
         try:
-            result = self.result(_blood.call("graph.invoke", host=self.wire.host, **self.params(graph_input, stream)), version)
+            yield
         except BaseException as error:
             self.graph_run.on_chain_error(error)
             raise
-        self.graph_run.on_chain_end(result)
-        return result
+        self.returned = self.result(self.answer, version)
+        self.graph_run.on_chain_end(self.returned)
 
-    async def afinish(self, graph_input: Any, stream: dict[str, Any], version: str) -> Any:
+    @contextlib.asynccontextmanager
+    async def aclosing(self, version: str) -> AsyncIterator[None]:
         try:
-            result = self.result(await _blood.acall("graph.invoke", host=self.wire.host, **self.params(graph_input, stream)), version)
+            yield
         except BaseException as error:
             await self.graph_run.on_chain_error(error)
             raise
-        await self.graph_run.on_chain_end(result)
-        return result
+        self.returned = self.result(self.answer, version)
+        await self.graph_run.on_chain_end(self.returned)
 
     def result(self, answer: dict[str, Any], version: str) -> Any:
-        values = self.wire.state(answer["values"])
+        values = None if answer["values"] is None else self.wire.state(answer["values"])
         if version == "v2":
             return GraphOutput(value=values, interrupts=self.wire.interrupts(answer["interrupts"]))
         return {**values, "__interrupt__": list(self.wire.interrupts(answer["interrupts"]))} if answer["interrupts"] else values
@@ -1634,27 +1697,45 @@ class Agent(Runnable):
         finally:
             session.wire.host.operations.clear()
 
-    def invoke(self, graph_input: Any, config: dict[str, Any] | None = None, *, context: Any = None, version: str = "v1", **_kwargs: Any) -> Any:
+    def _streamed(self, stream_mode: Any, output_keys: Any, version: str, options: dict[str, Any]) -> dict[str, Any] | None:
+        """The arguments of the stream an `invoke` gathers when it asks for more than the state at the end."""
+        if stream_mode == "values" and output_keys is None and not options.get("print_mode") and not options.get("subgraphs"):
+            return None
+        modes = ["updates", "values"] if stream_mode == "values" and version != "v2" else stream_mode
+        return {**options, "stream_mode": modes, "output_keys": self.output_channels if output_keys is None else output_keys, "version": version}
+
+    def invoke(
+        self, input: Any, config: dict[str, Any] | None = None, *, context: Any = None, stream_mode: Any = "values", output_keys: Any = None, version: str = "v1", **options: Any  # noqa: A002
+    ) -> Any:
+        if (streamed := self._streamed(stream_mode, output_keys, version, options)) is not None:
+            return _gathered(list(self.stream(input, config, context=context, **streamed)), stream_mode, version)
         with self._session(config, context, is_async=False) as run:
-            run.begin(graph_input)
-            return run.finish(graph_input, run.stream_params(), version)
+            run.begin(input)
+            with run.closing(version):
+                run.work(run.params(input, run.stream_params(), options))
+            return run.returned
 
-    async def ainvoke(self, graph_input: Any, config: dict[str, Any] | None = None, *, context: Any = None, version: str = "v1", **_kwargs: Any) -> Any:
+    async def ainvoke(
+        self, input: Any, config: dict[str, Any] | None = None, *, context: Any = None, stream_mode: Any = "values", output_keys: Any = None, version: str = "v1", **options: Any  # noqa: A002
+    ) -> Any:
+        if (streamed := self._streamed(stream_mode, output_keys, version, options)) is not None:
+            return _gathered([c async for c in self.astream(input, config, context=context, **streamed)], stream_mode, version)
         with self._session(config, context, is_async=True) as run:
-            await run.begin(graph_input)
-            return await run.afinish(graph_input, run.stream_params(), version)
+            await run.begin(input)
+            async with run.aclosing(version):
+                await run.awork(run.params(input, run.stream_params(), options))
+            return run.returned
 
-    def _plan(self, run: Session, stream_mode: Any, print_mode: Any, subgraphs: bool, debug: bool | None, version: str, given: dict[str, Any]) -> None:  # noqa: FBT001
+    def _plan(self, run: Session, stream_mode: Any, print_mode: Any, subgraphs: bool, debug: bool | None, version: str, config: dict[str, Any] | None) -> None:  # noqa: FBT001
         run.plan = _blood.call(
             "graph.stream_plan",
             stream_mode=list(stream_mode) if isinstance(stream_mode, (list, tuple, set)) else stream_mode,
             listed=isinstance(stream_mode, list),
             print_mode=print_mode if isinstance(print_mode, str) else list(print_mode),
-            nested=CONFIG_KEY_TASK_ID in run.configurable,
+            nested=CONFIG_KEY_TASK_ID in ((config or {}).get("configurable") or {}),
             subgraphs=subgraphs,
             debug=bool(debug),
             version=version,
-            given=[name for name in ("interrupt_before", "interrupt_after") if given.get(name)],
         )
 
     def stream(
@@ -1672,13 +1753,14 @@ class Agent(Runnable):
         **kwargs: Any,
     ) -> Iterator[Any]:
         with self._session(config, context, is_async=False) as run:
-            self._plan(run, stream_mode, print_mode, subgraphs, debug, version, kwargs)
+            self._plan(run, stream_mode, print_mode, subgraphs, debug, version, config)
             run.begin(input, output_keys)
             reader = _stream.Reader()
-            run.events.put = reader.events.put
+            if run.events is not None:
+                run.events.put = reader.events.put
             run.wire.host.operations["stream.pause"] = reader.pause
-            params = run.stream_params(output_keys, every_key=output_keys is None, paced=True)
-            with contextlib.closing(reader.read(lambda: run.finish(input, params, version))) as events:
+            params = run.params(input, run.stream_params(output_keys, every_key=output_keys is None, paced=True), kwargs)
+            with run.closing(version), contextlib.closing(reader.read(lambda: run.work(params))) as events:
                 for event in events:
                     yield from _stream.shown(run.plan, event)
 
@@ -1697,13 +1779,14 @@ class Agent(Runnable):
         **kwargs: Any,
     ) -> AsyncIterator[Any]:
         with self._session(config, context, is_async=True) as run:
-            self._plan(run, stream_mode, print_mode, subgraphs, debug, version, kwargs)
+            self._plan(run, stream_mode, print_mode, subgraphs, debug, version, config)
             await run.begin(input, output_keys)
             reader = _stream.AsyncReader(live=run.plan["live"])
-            run.events.put = reader.put
+            if run.events is not None:
+                run.events.put = reader.put
             run.wire.host.operations["stream.pause"] = reader.pause
-            params = run.stream_params(output_keys, every_key=output_keys is None, paced=True)
-            async with contextlib.aclosing(reader.read(run.afinish(input, params, version))) as events:
+            params = run.params(input, run.stream_params(output_keys, every_key=output_keys is None, paced=True), kwargs)
+            async with run.aclosing(version), contextlib.aclosing(reader.read(run.awork(params))) as events:
                 async for event in events:
                     for item in _stream.shown(run.plan, event):
                         yield item
