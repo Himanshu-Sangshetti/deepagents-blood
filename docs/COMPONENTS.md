@@ -18,9 +18,9 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | Anthropic chat model | partial | `src/model/anthropic.blood`: `ChatAnthropic`'s Messages request, reply, stream, usage and errors; gaps under "Chat models" |
 | Model retries | ported | `src/model/retry.blood`: the SDKs' rules for what to retry and how long to wait |
 | Model replay layer | ported | `src/model/replay.blood`: a JSON lines cassette, one queue per lane; it does not record |
-| State, reducers, message merging | ported | `src/langchain/state.blood`, `reducers.blood`: LangGraph's channels, `add_messages` and the delta reducer; `invoke_after` takes another turn on a finished state, in memory; checkpoints are not kept. A fractional `recursion_limit` is ignored |
-| Checkpoints and resume | to do | `bsqlite` for the durable one |
-| Interrupts for human approval | to do | |
+| State, reducers, message merging | ported | `src/langchain/state.blood`, `reducers.blood`: LangGraph's channels, `add_messages` and the delta reducer; `invoke_after` takes another turn on a finished state, in memory. A fractional `recursion_limit` is ignored |
+| Checkpoints and resume | partial | `src/langchain/checkpoint*.blood`: the `Checkpoints` service, with layers in memory, in an SQLite file and in the client's own checkpointer. `resume.blood` and `snapshot.blood`: going on after a crash or an answer, `get_state`, `update_state`. Gaps under "Threads" |
+| Interrupts for human approval | partial | `src/langchain/human_in_the_loop.blood`: approve, edit, reject and respond, one question per turn; `per_call` mode is not ported |
 | MCP client | partial | `src/mcp`: tools over stdio and streamable HTTP as `langchain-mcp-adapters` 0.3.2 offers them, as a `Tools.Mcp` layer; `deepagents run` does not wire it yet. See "MCP" |
 | Streaming of steps and tokens | to do | |
 | Middleware hooks | ported | the six hooks, `jump_to`, middleware tools and state; Blood middleware is a `Middleware` layer. A hook may return one `Command` with an update; a list of them, `goto`, `resume` and `graph` raise `NotPortedError`. The `config` hooks and tools get lacks LangGraph's own `metadata` and `configurable` entries |
@@ -126,7 +126,7 @@ Gaps:
 
 | upstream module | lines | status | notes |
 |---|---|---|---|
-| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), fills the `SkillsMiddleware` slot for `skills`, and refuses async subagents, subagent `permissions`, `permissions`, `memory` with a `backend`, `interrupt_on`, `response_format`, `checkpointer`. It resolves model names and applies harness profiles. No `stream`, `get_state` or graph introspection |
+| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), fills the `SkillsMiddleware` slot for `skills`, and refuses async subagents, subagent `permissions`, `permissions`, `memory` with a `backend`, `response_format`. `interrupt_on` goes to the main agent and to subagents without their own. It resolves model names and applies harness profiles. No `stream` or graph introspection |
 | `_models.py` | 212 | ported | `src/_models.blood`: model resolution specs, identifiers, providers, Bedrock detection and spec matching. The client reads the model object and calls LangChain's `init_chat_model` |
 | `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer. No videos; gaps below |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | ported | `src/middleware/message_eviction.blood`, `overflow_clip.blood`, `blob_offload.blood` |
@@ -238,15 +238,31 @@ fields and Python's common parse errors; other attribute access and the rest of 
 gap. Blood also tests the comment-only and whitespace-only sources, malformed templates, zip-length and download
 errors, invalid UTF-8, and the Anthropic block tag with and without a prompt.
 
-The 4 failing upstream tests are `test_create_deep_agent_with_memory_and_filesystem_backend`,
-`test_create_deep_agent_with_memory_missing_files`, `test_create_deep_agent_wires_cache_control_for_anthropic_memory`
-(they pass `backend=`, refused until the backend wiring lands) and `test_create_deep_agent_with_memory_default_backend`
-(it passes `checkpointer=`). The memory slot itself is covered by `memory_tests.blood`.
+The 3 failing upstream tests are `test_create_deep_agent_with_memory_and_filesystem_backend`,
+`test_create_deep_agent_with_memory_missing_files` and
+`test_create_deep_agent_wires_cache_control_for_anthropic_memory` (they pass `backend=`, refused until the backend wiring
+lands). The memory slot itself is covered by `memory_tests.blood`.
 `create_deep_agent` reads memory from the backend when `Options.files` names one, as `deepagents run` does.
+
+### Threads
+
+`conformance/test_checkpoints.py` runs the same checks on upstream and on Blood. `conformance/check_threads.py` kills
+workers at random moments and goes on with their SQLite thread in another process. A tool call that finished is not run
+again; one that was cut off is.
+
+Gaps:
+
+- `invoke` with a `Command` that has `goto`, `graph` or `update` raises `NotPortedError`.
+- `HumanInTheLoopMiddleware` in `per_call` mode runs only as the caller's own Python object.
+- The SQLite file is Blood's own format, not that of LangGraph's `SqliteSaver`, and refuses values that only Python can
+  hold.
+- `Checkpoints.Memory` has no caller but its tests until `deepagents run` is wired to it; Python callers bring their own
+  `InMemorySaver`.
+- The shim's agent has no `stream`, `astream`, `with_config`, `config` or `nodes`.
 
 Gaps in subagents:
 
-- Not ported: `response_format` on a declarative spec, `interrupt_on`, async subagents, and a profile's `task` and
+- Not ported: `response_format` on a declarative spec, async subagents, and a profile's `task` and
   general-purpose overrides.
 - A summarization event keeps the reasoning blocks of the messages after its cutoff; upstream drops the ones bound to
   the earlier conversation. Summarization ports that as `drop_bound_reasoning`; the fork does not call it yet.
