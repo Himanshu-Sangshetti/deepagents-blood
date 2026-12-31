@@ -272,7 +272,8 @@ pub fn friendly(e: py.Raise, endpoint: str) -> str {
     }
     let kind = e.kind.clone()
     if kind.contains("ConnectionError") {
-        return "cannot reach the model at $url. Check --url or URL, and that a server is listening; conformance/fake_model/server.py runs a local scripted one."
+        let certificates = if url.starts_with("https://") { " and that this machine has CA certificates" } else { "" }
+        return "cannot reach the model at $url. Check --url or URL, that a server is listening$certificates; conformance/fake_model/server.py runs a local scripted one."
     }
     if kind.contains("TimeoutError") {
         return "the model at $url did not answer in time. Check --url or URL."
