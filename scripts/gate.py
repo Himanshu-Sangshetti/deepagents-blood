@@ -116,6 +116,7 @@ STEPS = [
     pytest("test_kept_messages", "test_kept_messages"),
     check("check_rpc"),
     check("check_store"),
+    check("check_hosted"),
     pytest("test_summarization", "test_summarization"),
     pytest("test_runtime", "test_runtime"),
     check("check_sandbox"),
