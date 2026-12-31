@@ -28,7 +28,7 @@ def _string(value):
 
 
 def get_model_identifier(model):
-    return call("_models.identifier", model_name=_string(getattr(model, "model_name", None)), model=_string(getattr(model, "model", None)))
+    return call("_models.identifier", model_name=_string(getattr(model, "model_name", None)), model=_string(getattr(model, "model", None)))["identifier"]
 
 
 def get_model_provider(model):

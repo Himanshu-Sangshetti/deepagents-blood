@@ -40,7 +40,7 @@ def _ensure_provider_profiles_loaded():
 
 def _register_provider_profile_impl(key, profile):
     existing = _PROVIDER_PROFILES.get(key)
-    message = _rpc("register", key=key, exists=existing is not None)
+    message = _rpc("register", key=key, exists=existing is not None)["message"]
     if existing is not None:
         logger.info("%s", message)
         profile = _merge_provider_profiles(existing, profile)

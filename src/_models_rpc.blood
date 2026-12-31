@@ -47,7 +47,10 @@ pub fn models_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { 
         "identifier" => {
             let first = p.opt_text("model_name") ?? ""
             let second = p.opt_text("model") ?? ""
-            if !first.is_empty() { deepagents.py.text(first) } else if !second.is_empty() { deepagents.py.text(second) } else { .Null }
+            // "No identifier" crosses as a named null, so that no answer at all is not taken for it.
+            let found = std.json.object()
+            found.push("identifier", if !first.is_empty() { deepagents.py.text(first) } else if !second.is_empty() { deepagents.py.text(second) } else { .Null })
+            found.finish()
         },
         "provider" => provider_reply(p),
         "is_bedrock_spec" => deepagents.py.flag(is_bedrock_spec(p.text("spec"))),

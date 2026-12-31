@@ -21,6 +21,13 @@ fn with_log(move out: std.json.ObjectBuilder, log: Option<str>) -> std.json.Valu
     out.finish()
 }
 
+/// `{key: value}`. A "nothing to say" crosses as a named null, so that no answer at all is not taken for one.
+fn named(key: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    out.push(key, value)
+    out.finish()
+}
+
 pub fn provider_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     if constant(name) is .Some(value) { return deepagents.py.text(value) }
     match name {
@@ -40,9 +47,9 @@ pub fn provider_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails 
         "register" => {
             let key = p.text("key")
             validate_profile_key(key)?
-            if p.flag("exists") {
+            named("message", if p.flag("exists") {
                 deepagents.py.text("Merging ProviderProfile under ${deepagents.py.repr(key)} on top of existing registration; init_kwargs and factory outputs merge with the new profile winning on shared keys, and pre_init callables chain.")
-            } else { .Null }
+            } else { .Null })
         },
         "merge" => {
             let base = p.raw("base")
@@ -58,7 +65,14 @@ pub fn provider_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails 
         "nvidia_kwargs" => nvidia_kwargs(),
         "openai_kwargs" => openai_kwargs(),
         "openrouter_kwargs" => openrouter_kwargs(p.raw("env")),
-        "check_openrouter_version" => deepagents.py.opt_text(check_openrouter(p.text("installed"))?),
+        "check_openrouter_version" => {
+            // Nothing is checked, and nothing said, when the package is not installed.
+            let warning: Option<str> = match p.opt_text("installed") {
+                .Some(installed) => check_openrouter(installed)?,
+                .None => .None,
+            }
+            named("warning", deepagents.py.opt_text(warning))
+        },
         _ => fail deepagents.py.Raise.not_ported("profiles.provider.$name"),
     }
 }

@@ -30,8 +30,8 @@ def check_openrouter_version():
     try:
         installed = pkg_version("langchain-openrouter")
     except PackageNotFoundError:
-        return
-    warning = call("profiles.provider.check_openrouter_version", installed=installed)
+        installed = None
+    warning = call("profiles.provider.check_openrouter_version", installed=installed)["warning"]
     if warning is not None:
         logger.warning("%s", warning)
 
