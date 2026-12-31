@@ -171,4 +171,6 @@ class LocalShellBackend(FilesystemBackend, SandboxBackendProtocol):
         return self._run("execute", command, timeout, cancellation_event)
 
 
+__all__ = ["DEFAULT_EXECUTE_TIMEOUT", "LocalShellBackend"]
+
 __getattr__ = _stubs.attribute(__name__)

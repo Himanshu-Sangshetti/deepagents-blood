@@ -6,4 +6,11 @@ from deepagents.profiles.provider.provider_profiles import (
     register_provider_profile,
 )
 
+__all__ = [
+    "ProviderProfile",
+    "apply_provider_profile",
+    "get_provider_profile",
+    "register_provider_profile",
+]
+
 __getattr__ = _stubs.attribute(__name__)

@@ -251,7 +251,15 @@ class ExecuteResponse:
     truncated: bool = False
 
 
-@dataclass
+class ExecuteArtifact(TypedDict):
+    """Machine-readable metadata attached to an `execute` tool result."""
+
+    exit_code: NotRequired[int]
+    truncated: NotRequired[bool]
+    output_file: NotRequired[str]
+
+
+@dataclass(frozen=True, slots=True)
 class ExecuteOffloadResult:
     offloaded: bool
     response: ExecuteResponse

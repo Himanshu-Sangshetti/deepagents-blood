@@ -43,4 +43,12 @@ __all__ = [
     "register_provider_profile",
 ]
 
-__getattr__ = _stubs.attribute(__name__, {"__version__": "_version.__version__"})
+_answered = _stubs.attribute(__name__, {"__version__": "_version.__version__"})
+
+
+def __getattr__(name):
+    """Every name upstream's package has is above, so any other one is a mistake, as it is there."""
+    value = _answered(name)
+    if isinstance(value, _stubs._Missing):
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return value

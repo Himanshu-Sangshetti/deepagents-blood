@@ -26,6 +26,7 @@ from deepagents.backends.protocol import (
     WriteResult,
 )
 from deepagents.backends.utils import MAX_VIDEO_INPUT_BYTES
+from deepagents.backends.protocol import FILE_NOT_FOUND, INVALID_PATH, IS_DIRECTORY, PERMISSION_DENIED  # noqa: F401
 
 _DEFAULT_GLOB_TIMEOUT = 5
 _RIPGREP_STDERR_CAPTURE_LIMIT = 500

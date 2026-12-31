@@ -1,6 +1,6 @@
 from deepagents import _stubs
 from deepagents.middleware import _fs_interrupt, permissions
-from deepagents.middleware.async_subagents import AsyncSubAgent, AsyncSubAgentMiddleware
+from deepagents.middleware.async_subagents import AsyncSubAgent, AsyncSubAgentMiddleware, TaskEvent
 from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission, FilesystemState
 from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.rubric import (

@@ -18,6 +18,10 @@ That is checked, not assumed:
   and a counting saver (integer versions), in the orders upstream-then-Blood, Blood-then-upstream, and two of each. A
   thread Blood wrote continuing on upstream and a thread upstream wrote continuing on Blood both have to give what
   upstream alone gives.
+- `conformance/check_fuzz_sdk.py` (gate step `check_fuzz_sdk`, about 30 s for 60 seeds) makes random agents and
+  conversations from a seed and runs each on both packages, comparing what `check_swap.py` compares. A few seeds also
+  move the thread between the packages on SQLite. Streamed events of tool calls that run side by side are compared in a
+  fixed order, as upstream sends them in the order they end.
 - `conformance/test_checkpoints.py` runs the same checks on both packages for the checkpointer itself.
 - `conformance/check_api.py` (gate step `check_api`, about 3 s) compares the public API of every module: names, `__all__`,
   callables' parameters and classes' public members, on both packages. Every difference is listed in
@@ -84,33 +88,30 @@ internals (`stream_channels_asis`, `stream_transformers`, `node_error_handler_ma
 ### 3. Names that are still stand-ins, raising `NotPortedError` when used
 
 They import and can be named in annotations, base classes and tuples, as upstream test files do, but using one raises
-`NotPortedError`:
+`NotPortedError`. An application is unlikely to use any of them:
 
-- `deepagents.middleware.TaskEvent`, and the same name from `deepagents.middleware.async_subagents`
-- the filesystem tools' argument schemas and constants: `LsSchema`, `ReadFileSchema`, `WriteFileSchema`, `EditFileSchema`,
-  `GlobSchema`, `DeleteSchema`, `ExecuteSchema`, `ReadVideoFileSchema`, `REMOVE_ALL_MESSAGES`,
-  `GREP_GLOB_DESCRIPTION`, `GREP_OUTPUT_MODE_DESCRIPTION`, `READ_FILE_VIDEO_TOOL_DESCRIPTION`
-- `deepagents.backends.protocol.ExecuteArtifact`, and `ExecuteOffloadResult.offloaded` / `.response`
-- `normalize_read_bounds` (in `backends.utils`, `backends.langsmith` and `backends.sandbox`), `build_grep_results_dict`
-- `MemoryStateUpdate`, `private_state_field_names`, `PosixProcessReader`, `WindowsProcessReader`
-- constants: `FILE_NOT_FOUND`, `INVALID_PATH`, `IS_DIRECTORY`, `PERMISSION_DENIED` (in `backends.filesystem` and
-  `backends.context_hub`), `MAX_BINARY_BYTES`, `MAX_OUTPUT_BYTES`, `TRUNCATION_MSG`, `EMPTY_OLD_STRING_ERROR`,
-  `TRUNCATION_MARKER_TEMPLATE`, `ASYNC_TASK_TOOL_DESCRIPTION`, `NUM_CHARS_PER_TOKEN`, `SUMMARIZATION_EVENT_KEY`,
-  `SUMMARIZATION_SESSION_ID_KEY`, `DEFAULT_SUMMARY_PROMPT`, `DEFER_LOADING`, and the fields `ContentPreview.text`,
-  `.lines_clipped`, `.lines_omitted`
-- the private modules `backends._posix_process` and `backends._windows_process` import, but their contents are stubs.
+- the filesystem tools' argument schemas, which code that inspects or subclasses a built-in tool's schema would name:
+  `LsSchema`, `ReadFileSchema`, `WriteFileSchema`, `EditFileSchema`, `GlobSchema`, `DeleteSchema`, `ExecuteSchema`,
+  `ReadVideoFileSchema`
+- default tool texts, which code that extends a built-in description would read: `GREP_GLOB_DESCRIPTION`,
+  `GREP_OUTPUT_MODE_DESCRIPTION`, `READ_FILE_VIDEO_TOOL_DESCRIPTION`, `ASYNC_TASK_TOOL_DESCRIPTION`
+- names in private modules: `private_state_field_names`, `DEFER_LOADING` from `middleware._skill_tools`,
+  `PosixProcessReader`, `WindowsProcessReader`
+
+Two signatures differ and take every call upstream's take: `MemoryMiddleware.before_agent` and `abefore_agent` do not
+require `runtime` and `config`, and `GraderResponse.model_json_schema` is declared as `(*args, **kwargs)`.
 
 The complete list, with each place, is `conformance/api_gaps.json`.
 
-### 4. Unknown names answer with a stand-in instead of failing
+### 4. Unknown names in submodules answer with a stand-in instead of failing
 
-A package root or ported module answers any name upstream does not have with a stand-in that raises `NotPortedError` when
-used: `hasattr(deepagents, "typo")` is `True` and `getattr` returns a class, where upstream raises `AttributeError`.
-Code that detects a feature by `hasattr`/`getattr(..., None)` will take the stand-in for the real thing and then fail at the
-call, not at the probe. Importing a module that does not exist raises `ModuleNotFoundError` as upstream does. The private
-modules upstream has that Blood has no file for (`_excluded_middleware`, `middleware._overflow_clip`,
-`middleware._skill_tools`, `middleware._state`, `backends._posix_process`, `backends._windows_process`) import as empty
-modules whose every name is such a stand-in.
+`import deepagents` itself raises `AttributeError` for a name upstream does not have. A ported submodule still answers one
+with a stand-in that raises `NotPortedError` when used: `hasattr(deepagents.backends, "typo")` is `True` where upstream
+says `False`. Code that detects a feature by `hasattr`/`getattr(..., None)` on a submodule will take the stand-in for the
+real thing and then fail at the call, not at the probe. Importing a module that does not exist raises
+`ModuleNotFoundError` as upstream does. The private modules upstream has that Blood has no file for
+(`_excluded_middleware`, `middleware._overflow_clip`, `middleware._skill_tools`, `middleware._state`,
+`backends._posix_process`, `backends._windows_process`) import as empty modules whose every name is such a stand-in.
 
 ### 5. `durability` is ignored
 

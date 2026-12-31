@@ -19,6 +19,8 @@ from langsmith.utils import LangSmithConflictError, LangSmithError, LangSmithNot
 
 from deepagents import _blood, _stubs
 from deepagents.backends.protocol import (
+    FILE_NOT_FOUND,  # noqa: F401
+    INVALID_PATH,  # noqa: F401
     BackendProtocol,
     DeleteResult,
     EditResult,

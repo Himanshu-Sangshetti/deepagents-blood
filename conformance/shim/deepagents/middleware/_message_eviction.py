@@ -8,13 +8,14 @@ from typing import Any
 from langchain_core.messages import BaseMessage, ToolMessage
 
 from deepagents import _stubs
+from deepagents.backends.utils import TRUNCATION_MARKER_TEMPLATE  # noqa: F401
 from deepagents.middleware._fs_host import Held
 from deepagents.middleware.filesystem import PREVIEW_LINE_CHAR_LIMIT, _call  # noqa: F401
 
 __getattr__ = _stubs.attribute(__name__)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ContentPreview:
     text: str
     lines_omitted: bool

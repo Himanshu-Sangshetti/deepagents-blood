@@ -40,6 +40,8 @@ class _Command(str):
         return _call("format", template=self, args=[(k, str(v)) for k, v in kwargs.items()])
 
 
+from deepagents.backends.utils import EMPTY_OLD_STRING_ERROR, TRUNCATION_MARKER_TEMPLATE  # noqa: E402, F401
+
 _const = _call("constants")
 _READ_COMMAND_TEMPLATE = _Command(_const["_READ_COMMAND_TEMPLATE"])
 _WRITE_CHECK_TEMPLATE = _Command(_const["_WRITE_CHECK_TEMPLATE"])

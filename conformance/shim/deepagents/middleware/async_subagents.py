@@ -21,13 +21,22 @@ from pydantic import BaseModel, Field
 
 from deepagents import _blood, _stubs
 from deepagents.middleware._utils import append_to_system_message
-from deepagents.middleware.filesystem import _BLOB_PAYLOADS_KEY, _ahydrate_tool_messages, _hydrate_tool_messages
-from deepagents.middleware.summarization import _DeepAgentsSummarizationMiddleware
+from deepagents.middleware.filesystem import NUM_CHARS_PER_TOKEN, _BLOB_PAYLOADS_KEY, _ahydrate_tool_messages, _hydrate_tool_messages
+from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY, _DeepAgentsSummarizationMiddleware  # noqa: F401
 
 _PREFIX = "middleware.async_subagents."
 _PULL_TIMEOUT_SECONDS = 5
 
 __getattr__ = _stubs.attribute(__name__)
+
+
+class TaskEvent(TypedDict):
+    """How an async subagent's task ended or paused, as reported to the agent that started it."""
+
+    task_id: str
+    agent_name: str
+    status: Literal["success", "error", "timeout", "cancelled", "waiting"]
+    run_id: NotRequired[str]
 
 
 class AsyncSubAgent(TypedDict):

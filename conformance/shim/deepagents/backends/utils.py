@@ -38,6 +38,15 @@ def _glob_can_match_in_hidden_dir(pattern: str) -> bool:
     return _call("glob_can_match_in_hidden_dir", pattern=pattern)
 
 
+def normalize_read_bounds(offset: int, limit: int) -> tuple[int, int]:
+    return tuple(_call("normalize_read_bounds", offset=int(offset), limit=int(limit)))
+
+
+def build_grep_results_dict(matches: list[GrepMatch]) -> dict[str, list[tuple[int, str]]]:
+    grouped = _call("build_grep_results_dict", matches=matches)
+    return {path: [tuple(line) for line in lines] for path, lines in grouped}
+
+
 def sanitize_tool_call_id(tool_call_id: str) -> str:
     return _call("sanitize_tool_call_id", tool_call_id=tool_call_id)
 

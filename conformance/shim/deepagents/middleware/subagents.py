@@ -21,7 +21,7 @@ from langsmith.run_helpers import get_tracing_context, tracing_context
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from deepagents import _blood, _stubs
-from deepagents.middleware.summarization import _DeepAgentsSummarizationMiddleware
+from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY, SUMMARIZATION_SESSION_ID_KEY, _DeepAgentsSummarizationMiddleware  # noqa: F401
 
 SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY = "__deepagents_subagent_response_format"
 _FORK_INSTRUCTIONS_KEY = "_deepagents_fork_instructions"

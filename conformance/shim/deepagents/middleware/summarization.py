@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 from typing import Annotated, Any, ClassVar, NotRequired, TypedDict
 
 from langchain.agents.middleware.internal_call_transformer import _internal_call_metadata
+from langchain.agents.middleware.summarization import DEFAULT_SUMMARY_PROMPT  # noqa: F401
 from langchain.agents.middleware.types import (
     AgentMiddleware,
     AgentState,

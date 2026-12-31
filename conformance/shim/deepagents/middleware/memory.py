@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, NotRequired, Optional
+from typing import Annotated, Any, NotRequired, Optional, TypedDict
 
 from langchain.agents.middleware.types import AgentMiddleware, AgentState, PrivateStateAttr, TracePolicy, omit_payload
 from langchain_core.runnables import RunnableConfig
@@ -18,6 +18,12 @@ class MemoryState(AgentState):
     """State schema for `MemoryMiddleware`."""
 
     memory_contents: NotRequired[Annotated[dict[str, str], PrivateStateAttr]]
+
+
+class MemoryStateUpdate(TypedDict):
+    """State update for `MemoryMiddleware`."""
+
+    memory_contents: dict[str, str]
 
 
 class MemoryMiddleware(AgentMiddleware[Any, Any, Any]):

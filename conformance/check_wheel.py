@@ -98,9 +98,7 @@ def main() -> int:
         for line, path in zip(lines, ("__init__.py", "backends/__init__.py", "middleware/__init__.py", "profiles/__init__.py"), strict=True):
             exported = re.search(r"__all__ = (\[.*?\])", (UPSTREAM / "deepagents" / path).read_text(), re.S)[1]
             names = sorted(re.findall(r'"(\w+)"', exported))
-            # TaskEvent, what an async subagent's notifier takes, is not ported.
-            stubs = ["TaskEvent"] if path.startswith("middleware") else []
-            if line.split(" ", 1)[1] != f"{names} {stubs}":
+            if line.split(" ", 1)[1] != f"{names} []":
                 sys.exit(f"check_wheel: the public names differ from upstream's\n{line}\n{names}")
 
         ours = json.loads(run(python, "-I", APP, env=env))
