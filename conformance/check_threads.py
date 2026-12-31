@@ -23,6 +23,7 @@ from typing import Annotated
 sys.path.insert(0, str(Path(__file__).parent / "shim"))
 
 STEPS = 12
+ANSWERS = 4
 
 
 def worker(folder: Path, thread: str, action: str) -> None:
@@ -85,6 +86,10 @@ def worker(folder: Path, thread: str, action: str) -> None:
         given = Command(resume={"decisions": [{"type": "approve"}] * 2})
     elif agent.get_state(config).values:
         given = None
+    if action == "slow answer":
+        (folder / f"ready-{os.getpid()}").touch()
+        while len(list(folder.glob("ready-*"))) < ANSWERS:
+            time.sleep(0.005)
     out = agent.invoke(given, config)
     said = [m.content.split(" x")[0] for m in out["messages"]]
     print(json.dumps({"said": said, "asked": len(out.get("__interrupt__", ()))}))
@@ -153,10 +158,10 @@ def many_processes(folder: Path) -> None:
 def answered_at_once(folder: Path) -> None:
     """One answer counts. The others were meant for the same question, so they must not pass for an answer to the next."""
     assert finish(start(folder, "once", "ask"))["asked"] == 1
-    running = [start(folder, "once", "slow answer") for _ in range(4)]
+    running = [start(folder, "once", "slow answer") for _ in range(ANSWERS)]
     ended = [(p.communicate(timeout=60), p.returncode) for p in running]
     refused = [errors for (_, errors), code in ended if code != 0]
-    assert len(refused) == 3, [errors[-500:] for errors in refused]
+    assert len(refused) == ANSWERS - 1, [errors[-500:] for errors in refused]
     assert all("another process answered thread 'once' first" in e or "is being run by another process" in e for e in refused), refused
     assert lines(folder, "once") == [0, 1], lines(folder, "once")
     assert finish(start(folder, "once", "answer"))["asked"] == 1
