@@ -212,6 +212,11 @@ Gaps in the small middleware:
   middleware has no Blood layer yet, and it has no Responses API, which LangChain picks for Codex and GPT-6 models.
 - `create_deep_agent` resolves model names through provider profiles and applies the harness profile: base prompt, suffix, tool descriptions, excluded tools and middleware, extra middleware and the general-purpose subagent. Upstream tests that patch `deepagents.graph.create_agent` or the middleware classes cannot pass, because Blood runs the agent loop itself. `conformance/check_graph.py` checks what they read.
 
+### The native store
+
+- Follow-up from review: deleting a directory of 3000 files from the SQLite store is slow (2.9 s).
+- Follow-up from review: a database refused for a foreign `store_items` table is still switched to WAL.
+
 ### `backends/composite.py`
 
 `deepagents run` wires `BackendProtocol.Composite` from `CONFIG_FILE` (`src/run_config.blood`,
