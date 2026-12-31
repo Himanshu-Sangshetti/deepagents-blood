@@ -22,6 +22,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from langchain_core.tools import InjectedToolCallId, tool
 from langgraph.channels.delta import DeltaChannel
 from langgraph.errors import EmptyInputError, GraphRecursionError, InvalidUpdateError
+from langgraph.graph.message import _messages_delta_reducer, add_messages
 from langgraph.types import Command, Overwrite
 
 from deepagents.graph import DeepAgentState, create_deep_agent
@@ -56,6 +57,10 @@ def state(**fields):
 
 def hook(function, name="before_agent"):
     return type("Hook", (AgentMiddleware,), {name: function})()
+
+
+def hook_named(name, function, on):
+    return type(name, (AgentMiddleware,), {on: function})()
 
 
 def tool_texts(result):
@@ -497,3 +502,30 @@ def test_an_overridden_state_reaches_inner_wrappers_and_the_tool():
     )
     assert tool_texts(made.invoke({**HELLO, "label": "original"})) == ["overridden"]
     assert inner.seen == ["model", "overridden", "model"]
+
+
+# Other channels of messages
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [Annotated[list, add_messages], Annotated[list, DeltaChannel(_messages_delta_reducer)]],
+    ids=["fold", "delta"],
+)
+def test_another_channel_of_messages(annotation):
+    def add(self, state):
+        return {"history": [HumanMessage("h1", id="h1")]}
+
+    seen = []
+
+    def look(self, state):
+        seen.append([m.content for m in state["history"]])
+
+    schema = state(history=NotRequired[annotation])
+    middleware = [hook(add), hook_named("Look", look, "before_model")]
+    made = agent(AIMessage("done"), middleware=middleware, state_schema=schema)
+    result = made.invoke({**HELLO, "history": [HumanMessage("h0", id="h0")]})
+    assert [(type(m), m.content) for m in result["history"]] == [(HumanMessage, "h0"), (HumanMessage, "h1")]
+    assert seen == [["h0", "h1"]]
+    assert [m.content for m in result["messages"]] == ["hello", "done"]
+    assert made.invoke(HELLO)["history"][0].content == "h1"

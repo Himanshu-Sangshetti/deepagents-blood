@@ -65,14 +65,21 @@ pub fn Update.from_value(v: std.json.Value) -> Update fails { deepagents.py.Rais
     for i in 0..keys.len() {
         if keys[i] != "messages" {
             u.values.push((keys[i].clone(), values[i].clone()))
-        } else if overwrite(values[i]) is .Some(inner) {
-            if !inner.is_null() { u.messages = coerce_messages(inner)? }
-            u.overwrite_messages = true
         } else {
-            u.messages = coerce_messages(values[i])?
+            u.add_write(values[i])?
         }
     }
     u
+}
+
+/// Reads one write to a channel of messages.
+fn Update.add_write(mut u: Update, v: std.json.Value) fails { deepagents.py.Raise } {
+    if overwrite(v) is .Some(inner) {
+        if !inner.is_null() { u.messages = coerce_messages(inner)? }
+        u.overwrite_messages = true
+    } else {
+        u.messages = coerce_messages(v)?
+    }
 }
 
 pub fn Update.to_value(u: Update) -> std.json.Value {
@@ -95,6 +102,8 @@ pub struct State {
     pub values: std.OrderedMap<str, std.json.Value> = std.OrderedMap.new()
 }
 
+fn Channel.holds_messages(c: Channel) -> bool { c.kind == .Messages || c.kind == .MessagesDelta }
+
 /// `jump_to` is every agent's own channel: a hook sets it to leave the usual order.
 fn jump_channel() -> Channel { Channel { key: "jump_to", kind: .Ephemeral, input: false, output: false } }
 
@@ -103,6 +112,7 @@ pub fn State.new(channels: Vec<Channel>) -> State {
     s.channels.push(jump_channel())
     for c in channels {
         if c.initial is .Some(v) { s.values.insert(c.key.clone(), v.clone()) }
+        if c.holds_messages() && c.key != "messages" { s.values.insert(c.key.clone(), messages_value([])) }
     }
     s
 }
@@ -122,7 +132,7 @@ pub fn State.output(s: State) -> std.json.Value {
     let o = std.json.object()
     for c in s.channels {
         if !c.output { continue }
-        if c.kind == .Messages || c.kind == .MessagesDelta {
+        if c.key == "messages" && c.holds_messages() {
             o.push(c.key, messages_value(s.messages))
         } else if s.values.get_view(c.key) is .Some(v) {
             o.push(c.key, v)
@@ -138,7 +148,8 @@ fn concurrent_error(message: str) -> deepagents.py.Raise {
 
 fn overwritten_twice() -> deepagents.py.Raise { concurrent_error("Can receive only one Overwrite value per super-step.") }
 
-fn apply_messages(mut s: State, kind: ChannelKind, move writes: Vec<Update>) needs { std.sys.Random } fails { deepagents.py.Raise } {
+fn apply_messages(move current: Vec<Message>, kind: ChannelKind, move writes: Vec<Update>) -> Vec<Message>
+    needs { std.sys.Random } fails { deepagents.py.Raise } {
     let replacing: u64 = 0
     for w in writes { if w.overwrite_messages { replacing += 1 } }
     if replacing > 1 { fail overwritten_twice() }
@@ -147,16 +158,29 @@ fn apply_messages(mut s: State, kind: ChannelKind, move writes: Vec<Update>) nee
         if replacing == 1 {
             // The other writes of the step are dropped, as LangGraph drops them.
             if !w.overwrite_messages { continue }
-            s.messages = std.mem.take(mut w.messages)
-            give_ids(mut s.messages)?
+            current = std.mem.take(mut w.messages)
+            give_ids(mut current)?
         } else if kind == .MessagesDelta {
             let more = std.mem.take(mut w.messages)
             for m in move more { delta.push(move m) }
         } else {
-            s.messages = add_messages(std.mem.take(mut s.messages), std.mem.take(mut w.messages))?
+            current = add_messages(std.mem.take(mut current), std.mem.take(mut w.messages))?
         }
     }
-    if delta.len() > 0 { s.messages = merge_delta(std.mem.take(mut s.messages), move delta)? }
+    if delta.len() > 0 { current = merge_delta(std.mem.take(mut current), move delta)? }
+    current
+}
+
+/// A channel of messages under another key than the conversation's, which is kept with the other values.
+fn message_values(mut s: State, c: Channel, values: Vec<std.json.Value>) needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let writes: Vec<Update> = []
+    for v in values {
+        let u = Update.none()
+        u.add_write(v)?
+        writes.push(move u)
+    }
+    let current = coerce_messages(s.values.get_cloned(c.key) ?? deepagents.py.list([]))?
+    s.values.insert(c.key.clone(), messages_value(apply_messages(move current, c.kind, move writes)?))
 }
 
 /// An `Overwrite` drops the other writes of its step, and one of nothing goes back to the empty value.
@@ -196,13 +220,17 @@ fn fold(mut s: State, c: Channel, writes: Vec<std.json.Value>) needs { Middlewar
 pub fn State.apply(mut s: State, move writes: Vec<Update>) needs { Middleware, std.sys.Random } fails { deepagents.py.Raise } {
     let channels = s.channels.clone()
     for c in channels {
-        if c.kind == .Messages || c.kind == .MessagesDelta { continue }
+        if c.key == "messages" && c.holds_messages() { continue }
         let values: Vec<std.json.Value> = []
         for w in writes {
             for entry in w.values { if entry.0 == c.key { values.push(entry.1.clone()) } }
         }
         if values.len() == 0 {
             if c.kind == .Ephemeral { let _ = s.values.remove(c.key) }
+            continue
+        }
+        if c.holds_messages() {
+            message_values(mut s, c, values)?
             continue
         }
         if c.kind == .Fold || c.kind == .Delta {
@@ -221,6 +249,6 @@ pub fn State.apply(mut s: State, move writes: Vec<Update>) needs { Middleware, s
         s.values.insert(c.key.clone(), values[0].clone())
     }
     let kind: ChannelKind = .Messages
-    for c in channels { if c.kind == .MessagesDelta { kind = .MessagesDelta } }
-    apply_messages(mut s, kind, move writes)?
+    for c in channels { if c.key == "messages" && c.kind == .MessagesDelta { kind = .MessagesDelta } }
+    s.messages = apply_messages(std.mem.take(mut s.messages), kind, move writes)?
 }

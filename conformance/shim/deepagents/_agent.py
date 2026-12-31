@@ -79,9 +79,12 @@ class Wire:
     def __init__(self, host: _blood.Host, specs: dict[int, dict[str, Any]] | None = None) -> None:
         self.host = host
         self.specs = specs or {}
+        self.message_keys = {"messages"}
 
     def fork(self) -> Wire:
-        return Wire(self.host.fork(), self.specs.copy())
+        wire = Wire(self.host.fork(), self.specs.copy())
+        wire.message_keys = set(self.message_keys)
+        return wire
 
     def encode(self, value: Any) -> Any:
         """JSON that `decode` turns back into an equal value of the same types. What JSON would change is kept here."""
@@ -110,7 +113,7 @@ class Wire:
 
     def write(self, key: str, value: Any) -> Any:
         """One key of an update. An `Overwrite` crosses with its value beside it, for the channels that open it."""
-        encode = self.encode_messages if key == "messages" else self.encode
+        encode = self.encode_messages if key in self.message_keys else self.encode
         if isinstance(value, Overwrite):
             return {**self.host.keep(value), "overwrite": encode(value.value)}
         return encode(value)
@@ -128,7 +131,15 @@ class Wire:
         return [load_message(m) for m in raw or []]
 
     def state(self, raw: dict[str, Any]) -> dict[str, Any]:
-        return {k: self.messages(v) if k == "messages" else self.decode(v) for k, v in raw.items()}
+        return {k: self.channel_messages(v) if k in self.message_keys else self.decode(v) for k, v in raw.items()}
+
+    def channel_messages(self, raw: Any) -> Any:
+        """The value of a channel of messages: the whole list, or what a command still has to write to one."""
+        if isinstance(raw, list):
+            return [self.channel_messages(v) for v in raw]
+        if isinstance(raw, dict) and "type" in raw:
+            return load_message(raw)
+        return self.decode(raw)
 
     def update(self, value: Any) -> Any:
         """What a node returned: the keys it writes, or the text of what is no update, which Blood refuses."""
@@ -169,6 +180,8 @@ class Wire:
                     channel["input"] = channel.get("input", True) and not meta.input
                     channel["output"] = channel.get("output", True) and not meta.output
             self._channel_type(channel, _get_channel(key, hint))
+            if channel["kind"] in ("messages", "messages_delta"):
+                self.message_keys.add(key)
             out.append(channel)
         return out
 
