@@ -102,9 +102,9 @@ fn provider_kwargs(schema: std.json.Value) -> std.json.Value {
     outer.finish()
 }
 
-/// The request the model gets, and the strategy that reads its reply. `declared` is the agent's own format.
+/// The request the model gets for the `response_format` it has, and the strategy that reads its reply. `declared` is the
+/// agent's own format.
 fn bound_request(declared: std.json.Value, request: ChatRequest) -> (ChatRequest, std.json.Value) fails { deepagents.py.Raise } {
-    if request.response_format.is_null() { return (request.clone(), .Null) }
     let format = effective_format(request)
     let bound = request.clone()
     bound.response_format = format.clone()

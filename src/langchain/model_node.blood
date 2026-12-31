@@ -70,8 +70,14 @@ fn check_offered(agent: Agent, tools: Vec<ToolSpec>) fails { deepagents.py.Raise
 
 fn call_model(agent: Agent, request: ChatRequest) -> ChatResponse needs { ChatModel, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     check_offered(agent, request.tools)?
-    let (bound, format) = bound_request(agent.response_format, request)?
-    let m = streamed_reply(bound)?
+    let format = std.json.Value.Null
+    let m = if request.response_format.is_null() {
+        streamed_reply(request)?
+    } else {
+        let (bound, chosen) = bound_request(agent.response_format, request)?
+        format = move chosen
+        streamed_reply(bound)?
+    }
     if agent.name is .Some(name) { m.name = .Some(name.clone()) }
     let (messages, structured) = handle_output(agent.response_format, format, m)?
     ChatResponse { messages: move messages, structured: move structured }
