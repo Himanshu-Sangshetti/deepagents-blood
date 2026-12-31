@@ -537,7 +537,12 @@ fn start_after(agent: Agent, move state: State, move start: Start, run: Run) -> 
             records = []
         }
     } else {
-        let .Input { update } = start else { fail deepagents.py.Raise.of("EmptyInputError", "Received no input for __start__") }
+        let update = match start {
+            .Input { update } => update.clone(),
+            // LangGraph runs a thread that holds nothing yet, though there is no question to answer.
+            .Answer { .. } => Update {},
+            .Continue => fail deepagents.py.Raise.of("EmptyInputError", "Received no input for __start__"),
+        }
         node = take_input(agent, mut state, update, run, mut place)?
         records = []
     }

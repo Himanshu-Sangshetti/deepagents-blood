@@ -624,6 +624,13 @@ def test_an_answer_to_an_older_checkpoint(go):
     assert texts(go(graph, "get_state", T1).values) == texts(done), "the branch is the thread now"
 
 
+def test_an_answer_to_an_empty_thread_runs_the_model(go):
+    graph = agent("hi", "ho")
+    assert texts(go(graph, "invoke", Command(resume="x"), T1)) == ["hi"]
+    assert [outline(s)[:4] for s in Listed(graph).history(T1)][-2:] == [((PATCH,), 0, "loop", 0), (("__start__",), -1, "input", 0)]
+    assert texts(go(graph, "invoke", HELLO, T1)) == ["hi", "hello", "ho"]
+
+
 def test_the_first_answer_to_an_older_checkpoint_stands(go):
     bench = Bench()
     graph = agent(calls(("send", {"to": "Ann"})), tools=bench.tools, interrupt_on={"send": True})
