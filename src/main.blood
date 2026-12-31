@@ -41,14 +41,18 @@ fn given(name: str) -> Option<str> needs { std.sys.Env } {
     if value.is_empty() { .None } else { .Some(value) }
 }
 
+/// Whether a permission rule has a person asked.
+fn permissions_ask(config: run.Config) -> bool {
+    for i in 0..config.permissions.len() {
+        if config.permissions.at_view(i) is .Some(rule) && py.str_or(rule.to_owned(), "mode", "") == "interrupt" { return true }
+    }
+    false
+}
+
 /// The backend and permission rules in `CONFIG_FILE`, or the files under `ROOT` without rules.
 fn configured() -> run.Config needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
     let config = match json_file("CONFIG_FILE")? { .Some(v) => run.Config.from_value(v)?, .None => run.Config {} }
-    let asks = false
-    for i in 0..config.permissions.len() {
-        if config.permissions.at_view(i) is .Some(rule) && py.str_or(rule.to_owned(), "mode", "") == "interrupt" { asks = true }
-    }
-    if asks && !env_flag("THREAD") { fail py.Raise.value_error("a permission of mode interrupt needs THREAD=1") }
+    if permissions_ask(config) && !env_flag("THREAD") { fail py.Raise.value_error("a permission of mode interrupt needs THREAD=1") }
     config
 }
 
@@ -250,7 +254,7 @@ fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings, events:
     if servers.len() > 1 { settings.given = first_of_each(settings.given) }
     let agents = settings.async_subagents.clone()
     // The thread that is saved, as `run.converse` names it.
-    let saved: Option<str> = if settings.checkpoints.is_some() || settings.interrupt_on.len() > 0 { .Some(settings.thread_id.clone()) } else { .None }
+    let saved: Option<str> = if settings.checkpoints.is_some() || settings.interrupt_on.len() > 0 || permissions_ask(settings.config) { .Some(settings.thread_id.clone()) } else { .None }
     let done: Result<(), py.Raise> = provide { langchain.Tools.Unhandled, middleware.AgentProtocol.Http(middleware.agent_protocol_key(), .None) } {
         provide { langchain.Tools.AsyncSubagents(move agents, move saved) } {
             provide { langchain.Tools.Mcp(client) } {
