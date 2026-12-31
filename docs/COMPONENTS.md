@@ -329,10 +329,6 @@ Gaps:
 - Follow-up: upstream fails a run whose gated tool call has no id. Blood goes on, and one rejection then answers every
   call without an id, so an approved one among them does not run. No rejected call runs.
 - As upstream, an `edit` decision on a call with an empty id is ignored and the model's own call runs.
-- Follow-up from review: `interrupt_before_nodes` set on the agent as an attribute is ignored.
-- Follow-up from review: a plain resume can be dropped when parallel tools run and only the second asks. The plan is in
-  `resume.blood`.
-- Follow-up from review: forking from a fork of the input checkpoint loses the input.
 - Follow-up from review: `update_state` without `as_node` can pick another next node than upstream.
 
 Gaps in subagents:
