@@ -115,7 +115,7 @@ STEPS = [
     *packages(),
     check("check_cli"),
     check("check_threads"),
-    check("check_api", needs=("setup",)),
+    check("check_api"),
     check("check_streaming"),
     check("check_stream"),
     Step("check_mcp", ["python3", "conformance/check_mcp.py"], ("build", "probes", "setup"),
