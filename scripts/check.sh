@@ -42,6 +42,6 @@ PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runti
 .venv/bin/python conformance/check_permissions.py
 .venv/bin/python conformance/check_video.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runtime.py conformance/test_agent_semantics.py \
-    conformance/test_checkpoints.py
+    conformance/test_checkpoints.py conformance/test_structured_output.py
 .venv/bin/python conformance/fuzz_glob.py
 python3 conformance/run.py

@@ -1291,7 +1291,7 @@ class Session:
             "middleware.wrap_tool_call": self.in_task(self.lent(self.wrap_tool_call, 1)),
             "state.reduce": self.reduce,
             "structured.parse": self.structured_parse,
-            "structured.error": self.in_task(self.structured_error),
+            "structured.error": self.structured_error,
             "review.when": self.in_task(self.review_when),
             "review.describe": self.in_task(self.review_describe),
             "checkpoint.load": self.checkpoint_load,
