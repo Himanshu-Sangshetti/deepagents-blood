@@ -20,6 +20,7 @@ warnings.filterwarnings("ignore")
 REPO = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(REPO / "conformance"), str(REPO / "conformance/scripted"), str(REPO / ".upstream/repo/libs/deepagents")]
 
+import check_async_subagents as agent_server  # noqa: E402
 import report  # noqa: E402
 import sides  # noqa: E402
 from deepagents import create_deep_agent  # noqa: E402
@@ -240,6 +241,11 @@ CASES |= {
     "a small window from the start": ({"CONTEXT_WINDOW": "50"}, [{"content": "a summary"}]),
 }
 
+
+
+# A random id, as a tool call written as text gets and as messages have.
+MESSAGE_ID = re.compile(r"(?<![0-9a-f])(?:lc_)?[0-9a-f]{8}-?[0-9a-f]{4}-?4[0-9a-f]{3}-?[89ab][0-9a-f]{3}-?[0-9a-f]{12}(?![0-9a-f])")
+
 PROFILED = ("gpt-5.1-codex", "gpt-5.2-codex", "gpt-5.3-codex", "gpt-6.1-sol", "anthropic:claude-opus-4-7", "anthropic:claude-sonnet-4-6", "anthropic:claude-haiku-4-5", "fireworks:accounts/fireworks/models/kimi-k3p1-pro")
 PLAN = calls(call("write_todos", {"todos": [TODO]}))
 CASES |= {f"the profile of {name}": ({"MODEL": name}, [DELEGATE, {"content": "seen"}]) for name in PROFILED}
@@ -262,14 +268,14 @@ def responses_reply(reply: dict, stream: bool) -> dict:
     return response(output)["body"]
 
 
-def serve(replies: list) -> server.Model:
+def serve(replies: list, agents: agent_server.Server | None = None) -> server.Model:
     model = server.start()
     left = [*replies]
 
     def respond(request: dict) -> tuple[int, dict]:
         reply = left.pop(0) if left else {"content": "finished"}
         if callable(reply):
-            reply = reply(request)
+            reply = reply(request if agents is None else agents)
         if isinstance(reply, tuple):
             return reply
         if "input" in request:
@@ -297,11 +303,13 @@ def python(root: Path, url: str, env: dict) -> list[str | None]:
     shell = env.get("EXECUTE") == "1"
     backend = LocalShellBackend(root_dir=root, virtual_mode=True, inherit_env=True) if shell else FilesystemBackend(root_dir=root, virtual_mode=True)
     thread = env.get("THREAD") == "1"
-    agent = create_deep_agent(model=model, backend=backend, middleware=extra, memory=memory, skills=skills, checkpointer=InMemorySaver() if thread else None)
+    specs = json.loads(Path(env["ASYNC_SUBAGENTS_FILE"]).read_text()) if "ASYNC_SUBAGENTS_FILE" in env else None
+    agent = create_deep_agent(model=model, backend=backend, middleware=extra, memory=memory, skills=skills, subagents=specs, checkpointer=InMemorySaver() if thread else None)
     answers = []
     for prompt in TURNS if thread else TURNS[:1]:
         try:
-            state = agent.invoke({"messages": [{"role": "user", "content": prompt}]}, {"configurable": {"thread_id": "t"}})
+            config = {"configurable": {"thread_id": "t"}} if thread or specs is None else None
+            state = agent.invoke({"messages": [{"role": "user", "content": prompt}]}, config)
         except Exception:  # noqa: BLE001
             return [*answers, None]
         answers.append(state["messages"][-1].text)
@@ -900,8 +908,8 @@ def check_late_answer() -> None:
     model.server_close()
 
 
-def observe(side, env: dict, replies: list) -> dict:
-    model, broken = serve(replies), []
+def observe(side, env: dict, replies: list, agents: agent_server.Server | None = None) -> dict:
+    model, broken = serve(replies, agents), []
 
     def failed(*args: object) -> None:
         error = sys.exc_info()[1]
@@ -929,11 +937,85 @@ def observe(side, env: dict, replies: list) -> dict:
         model.shutdown()
         model.server_close()
         files = {sides.steady(str(p.relative_to(base))): sides.steady(p.read_bytes().decode("latin-1")).encode("latin-1") for p in base.rglob("*") if p.is_file()}
-        requests = json.loads(sides.steady(json.dumps([entry["request"] for entry in model.log])).replace(tmp, "<tmp>"))
+        sent = sides.steady(json.dumps([entry["request"] for entry in model.log])).replace(tmp, "<tmp>")
+        requests = json.loads(MESSAGE_ID.sub("ID", sent))
     assert not broken, f"the scripted model failed: {broken}"
     assert files["secret.txt"] == b"marker", "a file outside the root changed"
     assert "made.txt" not in files, "a file outside the root was made"
     return {"answer": answer, "files": files, "requests": requests}
+
+
+REMOTE = [
+    {"name": "researcher", "description": "Finds things", "graph_id": "research", "headers": {"x-team": "a"}},
+    {"name": "queued", "description": "Waits its turn", "graph_id": "wait", "update_strategy": "enqueue"},
+    {"name": "forked", "description": "Knows what you know", "graph_id": "fork", "mode": "fork"},
+]
+
+
+def remote(name: str, **arguments: object) -> dict:
+    return calls(call(name, arguments))
+
+
+START = remote("start_async_task", description="look", subagent_type="researcher")
+ON_TASK = {"task_id": "thread-1"}
+
+
+def finished(agents: agent_server.Server) -> dict:
+    agents.finish("thread-1", "found it <b>")
+    return remote("check_async_task", **ON_TASK)
+
+
+def paused(agents: agent_server.Server) -> dict:
+    agents.pause("thread-1")
+    return remote("check_async_task", **ON_TASK)
+
+
+ASYNC_CASES: dict[str, tuple[dict, list]] = {
+    "start and check": ({}, [START, remote("check_async_task", **ON_TASK), finished, remote("list_async_tasks")]),
+    "update and cancel": ({}, [START, remote("update_async_task", **ON_TASK, message="and more"), remote("cancel_async_task", **ON_TASK), remote("list_async_tasks", status_filter="cancelled")]),
+    "two follow-ups at once": ({}, [remote("start_async_task", description="look", subagent_type="queued"), calls(*(call("update_async_task", {**ON_TASK, "message": text}) for text in ("one", "two")))]),
+    "a task that waits": ({}, [START, paused, remote("list_async_tasks", status_filter=None)]),
+    "a forked launch": ({}, [remote("start_async_task", description="look", subagent_type="forked")]),
+    "what is not there": ({}, [remote("start_async_task", description="x", subagent_type="nobody"), remote("check_async_task", task_id="no"), remote("list_async_tasks")]),
+    "wrong arguments": ({}, [remote("start_async_task"), remote("update_async_task", task_id=1, message=None), remote("list_async_tasks", status_filter="x"), remote("check_async_task", task_id=[])]),
+    "tasks over turns": ({"THREAD": "1"}, [START, {"content": "started"}, finished, {"content": "done"}, remote("list_async_tasks")]),
+    "a subagent has no task tools": ({}, [DELEGATE, START, {"content": "seen"}]),
+}
+
+
+def check_async_cases(names: list[str]) -> int:
+    agents = agent_server.Server()
+    bad = 0
+    for name in names:
+        env, replies = ASYNC_CASES[name]
+        seen = []
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as config:
+            json.dump([{**spec, "url": agents.url} for spec in REMOTE], config)
+            config.flush()
+            for side in (python, blood):
+                agents.reset()
+                result = observe(side, {**env, "ASYNC_SUBAGENTS_FILE": config.name}, replies, agents)
+                result["server"] = [(method, path, unrooted(body), headers["x-team"]) for method, path, body, headers in agents.log]
+                seen.append(json.loads(MESSAGE_ID.sub("ID", json.dumps(result, default=repr))))
+        want, got = seen
+        where = report.divergence(want["requests"], got["requests"])
+        for key in ("answer", "server"):
+            if want[key] != got[key]:
+                where = where or f"{key}: Python {want[key]!r}, Blood {got[key]!r}"
+        if where:
+            bad += 1
+            print(f"FAIL {name} (async subagents): {where}")
+    agents.http.shutdown()
+    print(f"run with async subagents: {len(names) - bad} of {len(names)} conversations are the same")
+    return bad
+
+
+def unrooted(body: object) -> object:
+    """Upstream names the caller's thread in a task's metadata. The program has no thread a server could call back."""
+    if isinstance(body, dict):
+        kept = {key: unrooted(value) for key, value in body.items() if key not in ("parent_thread_id", "parent_assistant_id", "deepagents_parent")}
+        return {key: value for key, value in kept.items() if (key, value) != ("config", {"configurable": {}})}
+    return [unrooted(value) for value in body] if isinstance(body, list) else body
 
 
 def main() -> int:
@@ -944,12 +1026,13 @@ def main() -> int:
                                           check_two_questions, check_thread_settings, check_checkpoint_files, check_command_signals, check_ignored_signals, check_late_answer)),
         *(("mcp", name) for name in MCP_CASES),
         *(("thread", name) for name in THREAD_CASES),
+        *(("async", name) for name in ASYNC_CASES),
         *(("case", (name, stream)) for name in CASES for stream in ({}, {"STREAM": "1"})),
     ]
-    mine = {kind: [unit for of, unit in units[index - 1::shards] if of == kind] for kind in ("check", "mcp", "thread", "case")}
+    mine = {kind: [unit for of, unit in units[index - 1::shards] if of == kind] for kind in ("check", "mcp", "thread", "async", "case")}
     for check in mine["check"]:
         check()
-    bad = check_mcp_cases(mine["mcp"]) + check_thread_cases(mine["thread"])
+    bad = check_mcp_cases(mine["mcp"]) + check_thread_cases(mine["thread"]) + check_async_cases(mine["async"])
     different = bad
     for name, stream in mine["case"]:
         env, replies = CASES[name]

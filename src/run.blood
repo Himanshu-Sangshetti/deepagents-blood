@@ -30,6 +30,8 @@ pub struct Settings {
     pub tools: Option<std.json.Value> = .None
     /// Where the files are and which paths the tools may touch.
     pub config: Config = Config {}
+    /// Upstream's `AsyncSubAgent` specs. The `Tools` layers `converse` is given run their five tools.
+    pub async_subagents: Vec<std.json.Value> = []
 }
 
 /// The facts the agent reads from a `ChatOpenAI`.
@@ -83,6 +85,7 @@ fn build(s: Settings, files: deepagents.middleware.FsConfig) -> Deep fails { dee
     let options = deepagents.graph.Options {
         model: deepagents.py.text(s.model),
         model_facts: openai_facts(s.url, s.model, s.window),
+        async_subagents: s.async_subagents.clone(),
         tools: s.given.clone(),
         middleware,
         channels: [deepagents.langchain.Channel { key: "messages", kind: .MessagesDelta }],
@@ -203,6 +206,7 @@ fn take_turns(s: Settings, mounted: Mounted, deep: Deep, threads: Option<deepage
         deepagents.langchain.Tools.OverState(mounted.mounts.clone(), deep.files.clone()),
         deepagents.langchain.ReviewRules.None, deepagents.langchain.ReviewRules.Permissions(deep.files.rules.clone()),
         deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.Todos,
+        deepagents.langchain.Middleware.AsyncTasks,
         deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Skills(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),
         deepagents.langchain.Middleware.OverState(mounted.mounts.clone(), deep.files.clone(), deep.agent.middleware.clone()),
         deepagents.langchain.Middleware.HumanInTheLoop(deep.agent.clone()),

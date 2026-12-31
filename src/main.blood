@@ -52,6 +52,24 @@ fn configured() -> run.Config needs { std.sys.Env, std.sys.Fs } fails { py.Raise
     config
 }
 
+/// The specs in `ASYNC_SUBAGENTS_FILE`, if it is set: a list of upstream's `AsyncSubAgent`.
+fn async_subagents() -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
+    let out: Vec<std.json.Value> = []
+    let .Some(given) = json_file("ASYNC_SUBAGENTS_FILE")? else { return out }
+    let path = std.sys.Env.var("ASYNC_SUBAGENTS_FILE") ?? ""
+    if !given.is_array() { fail py.Raise.value_error("ASYNC_SUBAGENTS_FILE $path is not a JSON list") }
+    for i in 0..given.len() {
+        let .Some(view) = given.at_view(i) else { continue }
+        let spec = view.to_owned()
+        for key in ["name", "description", "graph_id"] {
+            if py.opt_str(spec, key).is_none() { fail py.Raise.value_error("ASYNC_SUBAGENTS_FILE $path: entry $i has no text `$key`") }
+        }
+        out.push(move spec)
+    }
+    middleware.check_async_specs(out)?
+    out
+}
+
 /// The MCP servers in `MCP_FILE`, if it is set.
 fn mcp_servers() -> Vec<mcp.ServerConfig> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
     match json_file("MCP_FILE")? { .Some(v) => mcp.parse_servers(v)?, .None => [] }
@@ -107,7 +125,7 @@ fn context_window() -> Option<i64> needs { std.sys.Env } fails { py.Raise } {
     fail py.Raise.value_error("CONTEXT_WINDOW is not a number of tokens: $given")
 }
 
-fn run_command(servers: Vec<mcp.ServerConfig>) -> u8 needs { http.Client, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
+fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u8 needs { http.Client, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
     let tools = match try own_tools() {
         .Ok(t) => t,
         .Err(e) => {
@@ -167,6 +185,7 @@ fn run_command(servers: Vec<mcp.ServerConfig>) -> u8 needs { http.Client, run.St
         interrupt_on: rules.clone(),
         tools: tools,
         config,
+        async_subagents: agents.clone(),
     }
     let openai = model.OpenAIConfig {
         endpoint: model.Endpoint { base_url: base.clone(), api_key: key.clone() },
@@ -187,14 +206,14 @@ fn run_command(servers: Vec<mcp.ServerConfig>) -> u8 needs { http.Client, run.St
 }
 
 /// `run_command`, with commands that end before the program does when it is told to stop.
-fn run_stoppable(servers: Vec<mcp.ServerConfig>, signals: Vec<std.sys.Signal>) -> u8
+fn run_stoppable(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>, signals: Vec<std.sys.Signal>) -> u8
     needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.Log, std.tasks.Tasks } {
-    if signals.len() == 0 { return provide { run.Stops.None } { run_command(servers) } }
+    if signals.len() == 0 { return provide { run.Stops.None } { run_command(servers, agents) } }
     let state = std.sync.Shared.new(run.StopState.new())
     let code: u8 = 0
     scope {
         let waiting = fork { run.exit_on_signal(state, signals) }
-        code = provide { run.Stops.Signalled(state) } { run_command(servers) }
+        code = provide { run.Stops.Signalled(state) } { run_command(servers, agents) }
         run.finish(state, signals)
         // Told to stop, the other task ends the program here.
         waiting.join_ok()
@@ -218,14 +237,17 @@ fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings, events:
     let client = mcp.Client.connect(servers.clone(), servers.len() > 1)?
     settings.given = client.with(|c| c.tool_specs())
     if servers.len() > 1 { settings.given = first_of_each(settings.given) }
-    let done: Result<(), py.Raise> = provide { langchain.Tools.Unhandled } {
-        provide { langchain.Tools.Mcp(client) } {
-            let hub = run.open_hub(events)
-            let done: Result<(), py.Raise> = provide { run.EventLines.Stdout, langchain.Stream.Lines(hub) } {
-                if env_flag("THREAD") { try run_thread(settings) } else { try run_once(settings, std.sys.Env.var("PROMPT") ?? "do the task") }
+    let agents = settings.async_subagents.clone()
+    let done: Result<(), py.Raise> = provide { langchain.Tools.Unhandled, middleware.AgentProtocol.Http(middleware.agent_protocol_key(), .None) } {
+        provide { langchain.Tools.AsyncSubagents(move agents) } {
+            provide { langchain.Tools.Mcp(client) } {
+                let hub = run.open_hub(events)
+                let done: Result<(), py.Raise> = provide { run.EventLines.Stdout, langchain.Stream.Lines(hub) } {
+                    if env_flag("THREAD") { try run_thread(settings) } else { try run_once(settings, std.sys.Env.var("PROMPT") ?? "do the task") }
+                }
+                std.sync.Shared.release_mutex(move hub)
+                done
             }
-            std.sync.Shared.release_mutex(move hub)
-            done
         }
     }
     mcp.Client.close(move client)
@@ -289,21 +311,29 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     return 2
                 },
             }
+            let agents = match try async_subagents() {
+                .Ok(a) => a,
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("deepagents: ${e.message}")
+                    return 2
+                },
+            }
             // Without commands a signal just ends the program.
             let signals = if env_flag("EXECUTE") { provide { std.sys.ProcSys } { run.stops() } } else { [] }
             let watcher = open_watcher(signals)
             if watcher.is_none() { signals = [] }
             let client = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
             let remote = servers.any({ s => s.connection is .Http { url, .. } && is_https(url) })
+                || agents.any({ a => is_https(py.str_or(a, "url", "")) })
             let code = if remote || is_https(std.sys.Env.var("URL") ?? "") {
                 provide { tls.awslc.Sys } {
                     provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.awslc.Live, http.Client.Reactor(client), std.tasks.PoolTasks } {
-                        run_stoppable(servers, signals)
+                        run_stoppable(servers, agents, signals)
                     }
                 }
             } else {
                 provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client), std.tasks.PoolTasks } {
-                    run_stoppable(servers, signals)
+                    run_stoppable(servers, agents, signals)
                 }
             }
             if move watcher is .Some(w) {

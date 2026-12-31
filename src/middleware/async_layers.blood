@@ -1,0 +1,207 @@
+/// `AsyncSubAgentMiddleware` on Blood's own runtime: the five tools over `AgentProtocol`. The calls are those of
+/// upstream's `invoke`, whose hooks neither check tasks nor add a prompt.
+namespace deepagents.middleware
+
+const ASYNC_TOOLS: Vec<str> = ["start_async_task", "check_async_task", "update_async_task", "cancel_async_task", "list_async_tasks"]
+
+const TASK_ID_HELP: str = "The exact task_id string returned by start_async_task. Pass it verbatim."
+const DESCRIPTION_PARAM_HELP: str = "A detailed description of the task for the async subagent to perform."
+const SUBAGENT_TYPE_HELP: str = "The type of async subagent to use. Must be one of the available types listed in the tool description."
+const MESSAGE_HELP: str = "Follow-up instructions or context to send to the subagent."
+const STATUS_HELP: str = "Filter tasks by status. One of: 'running', 'pending', 'waiting', 'success', 'error', 'cancelled', 'all'. Defaults to 'all'."
+const STATUS_FILTERS: Vec<str> = ["running", "pending", "waiting", "success", "error", "cancelled", "all"]
+
+/// The text parameters a tool requires, in order.
+fn async_fields(tool: str) -> Vec<(str, str)> {
+    match tool {
+        "start_async_task" => [("description", DESCRIPTION_PARAM_HELP), ("subagent_type", SUBAGENT_TYPE_HELP)],
+        "update_async_task" => [("task_id", TASK_ID_HELP), ("message", MESSAGE_HELP)],
+        "check_async_task" | "cancel_async_task" => [("task_id", TASK_ID_HELP)],
+        _ => [],
+    }
+}
+
+fn status_schema() -> std.json.Value {
+    let text = std.json.object()
+    text.push("enum", deepagents.py.texts(STATUS_FILTERS.clone()))
+    text.push("type", .Str("string"))
+    let none = std.json.object()
+    none.push("type", .Str("null"))
+    let o = std.json.object()
+    o.push("anyOf", deepagents.py.list([text.finish(), none.finish()]))
+    o.push("default", .Null)
+    o.push("description", deepagents.py.text(STATUS_HELP))
+    o.finish()
+}
+
+fn async_definition(tool: str, description: str) -> str {
+    let properties = std.json.object()
+    let required: Vec<str> = []
+    for (name, help) in async_fields(tool) {
+        let p = std.json.object()
+        p.push("description", deepagents.py.text(help))
+        p.push("type", .Str("string"))
+        properties.push(name, p.finish())
+        required.push(name.clone())
+    }
+    if tool == "list_async_tasks" { properties.push("status_filter", status_schema()) }
+    let parameters = std.json.object()
+    parameters.push("properties", properties.finish())
+    if required.len() > 0 { parameters.push("required", deepagents.py.texts(required)) }
+    parameters.push("type", .Str("object"))
+    let function = std.json.object()
+    function.push("name", deepagents.py.text(tool))
+    function.push("description", deepagents.py.text(description))
+    function.push("parameters", parameters.finish())
+    let o = std.json.object()
+    o.push("type", .Str("function"))
+    o.push("function", function.finish())
+    o.finish().encode()
+}
+
+/// The middleware `create_deep_agent` adds for `specs`.
+pub fn async_middleware(specs: Vec<std.json.Value>) -> deepagents.langchain.MiddlewareSpec fails { deepagents.py.Raise } {
+    check_async_specs(specs)?
+    let tools: Vec<deepagents.langchain.ToolSpec> = []
+    for (name, description) in async_tool_descriptions(specs)? {
+        tools.push(deepagents.langchain.ToolSpec {
+            name: name.clone(), description: description.clone(), definition: async_definition(name, description),
+        })
+    }
+    deepagents.langchain.MiddlewareSpec {
+        name: ASYNC_SUBAGENT_MIDDLEWARE.clone(),
+        tools: move tools,
+        channels: [deepagents.langchain.Channel { key: "async_tasks", kind: .Fold }],
+    }
+}
+
+/// The reducer of `async_tasks`.
+pub layer deepagents.langchain.Middleware.AsyncTasks: deepagents.langchain.Middleware needs { deepagents.langchain.Middleware } {
+    fn reduce(channel: str, old: Option<std.json.Value>, write: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        if channel != "async_tasks" { return deepagents.langchain.Middleware.reduce(channel, old, write)? }
+        merge_tasks(match old { .Some(v) => v.clone(), .None => .Null }, write)
+    }
+    ..
+}
+
+/// pydantic's complaints about the arguments of `tool`, a line each.
+fn argument_errors(tool: str, args: std.json.Value) -> Vec<str> {
+    let errors: Vec<str> = []
+    for (name, _) in async_fields(tool) {
+        if args.get_view(name).is_none() {
+            errors.push("$name: Field required")
+        } else if deepagents.py.opt_str(args, name).is_none() {
+            errors.push("$name: Input should be a valid string")
+        }
+    }
+    let filter = deepagents.py.field(args, "status_filter")
+    if tool == "list_async_tasks" && !filter.is_null() && !(filter.as_str() is .Some(s) && STATUS_FILTERS.contains(s)) {
+        errors.push("status_filter: Input should be 'running', 'pending', 'waiting', 'success', 'error', 'cancelled' or 'all'")
+    }
+    errors
+}
+
+/// A message as `model_dump` sends it to the server, with the fields every message has there.
+fn dumped_message(m: deepagents.langchain.Message) -> std.json.Value {
+    let value = m.to_value()
+    let missing: Vec<(str, std.json.Value)> = []
+    for key in ["additional_kwargs", "response_metadata"] {
+        if value.get_view(key).is_none() { missing.push((key.clone(), with_keys(.Null, []))) }
+    }
+    with_keys(value, missing)
+}
+
+/// The parent's conversation as a forked launch inherits it, with the task as the last message.
+fn forked_messages(state: deepagents.langchain.State, task: str) -> Vec<std.json.Value> needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let ids: Vec<Option<str>> = []
+    for m in state.messages { ids.push(m.id.clone()) }
+    let n = state.messages.len()
+    let calling = n > 0 && state.messages[n - 1].tool_calls.len() > 0
+    let event: std.json.Value = match state.get("_summarization_event") { .Some(v) => v.to_owned(), .None => .Null }
+    if event.get_view("summary_message").is_none() { event = .Null }
+    let plan = fork_plan(ids, calling, event)
+    let out: Vec<std.json.Value> = []
+    if plan.summary {
+        out.push(dumped_message(deepagents.langchain.Message.coerce(deepagents.py.field(event, "summary_message"))?))
+    }
+    for i in plan.from..plan.to { out.push(dumped_message(state.messages[i])) }
+    let id = match try std.Uuid.v4() {
+        .Ok(u) => u.text(),
+        .Err(e) => fail deepagents.py.Raise.of("OSError", "no random bytes for a message id: $e"),
+    }
+    out.push(dumped_message(deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(task), id: .Some("lc_$id") }))
+    out
+}
+
+fn async_runtime_of(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State) -> AsyncRuntime {
+    let turn: Vec<std.json.Value> = []
+    let i = state.messages.len()
+    while i > 0 {
+        i -= 1
+        if state.messages[i].kind != .Ai { continue }
+        for call in state.messages[i].tool_calls { turn.push(call.to_value()) }
+        break
+    }
+    AsyncRuntime {
+        tasks: match state.get("async_tasks") { .Some(v) => v.to_owned(), .None => with_keys(.Null, []) },
+        forked: false,
+        call_id: request.call.id.clone(),
+        turn_calls: deepagents.py.list(move turn),
+        configurable: with_keys(.Null, []),
+        metadata: with_keys(.Null, []),
+        context: .Null,
+        trace: .Null,
+        sync: true,
+    }
+}
+
+fn async_reply(reply: std.json.Value, call: deepagents.langchain.ToolCall) -> deepagents.langchain.ToolReply {
+    let message = deepagents.langchain.Message {
+        kind: .Tool,
+        content: deepagents.py.field(reply, "text"),
+        name: .Some(call.name.clone()),
+        tool_call_id: call.id.clone(),
+    }
+    if reply.get_view("text").is_some() { return .Message(move message) }
+    message.content = deepagents.py.field(reply, "content")
+    message.name = .None
+    .Command(deepagents.langchain.Command { update: deepagents.langchain.Update {
+        messages: [move message],
+        values: [("async_tasks", deepagents.py.field(reply, "tasks"))],
+    } })
+}
+
+/// Answers the five async task tools for `specs`, and passes every other call on.
+pub layer deepagents.langchain.Tools.AsyncSubagents(move specs: Vec<std.json.Value>): deepagents.langchain.Tools
+    needs { deepagents.langchain.Tools, AgentProtocol, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        let tool = request.call.name.clone()
+        if specs.is_empty() || !ASYNC_TOOLS.contains(tool) || request.is_foreign() {
+            return deepagents.langchain.Tools.call(request, state)?
+        }
+        let args = request.call.args.clone()
+        let errors = argument_errors(tool, args)
+        if errors.len() > 0 { fail deepagents.py.Raise.of("ValidationError", std.text.join(errors, "\n")) }
+        let rt = async_runtime_of(request, state)
+        let reply = match tool {
+            "start_async_task" => start_task(specs.clone(), deepagents.py.str_or(args, "description", ""), deepagents.py.str_or(args, "subagent_type", ""), rt,
+                { task => try forked_messages(state, task) })?,
+            "check_async_task" => check_task(specs.clone(), deepagents.py.str_or(args, "task_id", ""), rt)?,
+            "update_async_task" => update_task(specs.clone(), deepagents.py.str_or(args, "task_id", ""), deepagents.py.str_or(args, "message", ""), rt)?,
+            "cancel_async_task" => cancel_task(specs.clone(), deepagents.py.str_or(args, "task_id", ""), rt)?,
+            _ => list_tasks(specs.clone(), deepagents.py.opt_str(args, "status_filter"), rt)?,
+        }
+        async_reply(reply, request.call)
+    }
+}
+
+test "wrong arguments are told as pydantic tells them" {
+    let empty = with_keys(.Null, [])
+    assert std.text.join(argument_errors("update_async_task", empty), "; ") == "task_id: Field required; message: Field required"
+    let wrong = with_keys(.Null, [("task_id", deepagents.py.int(1)), ("message", .Str("m"))])
+    assert std.text.join(argument_errors("update_async_task", wrong), "; ") == "task_id: Input should be a valid string"
+    assert argument_errors("list_async_tasks", empty).is_empty()
+    assert argument_errors("list_async_tasks", with_keys(.Null, [("status_filter", .Null)])).is_empty()
+    assert argument_errors("list_async_tasks", with_keys(.Null, [("status_filter", .Str("x"))])).len() == 1
+}

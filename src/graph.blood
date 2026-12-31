@@ -37,6 +37,8 @@ pub struct Options {
     pub interrupt_on: std.json.Value = .Null
     /// `create_deep_agent(response_format=...)`, the main agent's alone.
     pub response_format: std.json.Value = .Null
+    /// Upstream's `AsyncSubAgent` specs, the entries of `subagents` with a `graph_id`.
+    pub async_subagents: Vec<std.json.Value> = []
 }
 
 /// One place in the stack.
@@ -162,12 +164,14 @@ fn push_extras(mut stack: Vec<Slot>, harness: Harness) {
 fn main_stack(
     task: Option<deepagents.langchain.MiddlewareSpec>, files: deepagents.middleware.FsConfig, memory: Option<Vec<str>>, skills: Option<Vec<str>>,
     custom: Vec<deepagents.langchain.MiddlewareSpec>, harness: Harness, interrupt_on: std.json.Value,
+    remote: Option<deepagents.langchain.MiddlewareSpec>,
 ) -> (Vec<Slot>, Vec<str>) fails { deepagents.py.Raise } {
     let stack: Vec<Slot> = [filesystem_slot(files, harness)]
     if task is .Some(t) { stack.push(built(t)) }
     stack.push(built(deepagents.middleware.parent_notifier()))
     stack.push(built(deepagents.middleware.summarization_spec()))
     stack.push(built(deepagents.middleware.patch_tool_calls()))
+    if remote is .Some(spec) { stack.push(built(spec)) }
     let names: Vec<str> = []
     for s in stack { names.push(s.name()) }
     push_extras(mut stack, harness)
@@ -519,7 +523,12 @@ pub fn create_deep_agent_with(move options: Options, subagents: Vec<SubAgent>)
         }, mut matched)?
     }
     let slot: Option<deepagents.langchain.MiddlewareSpec> = if options.no_subagents { .None } else { .Some(task) }
-    let (stack, core) = main_stack(slot, options.files, options.memory, options.skills, options.middleware, options.harness, options.interrupt_on)?
+    let remote: Option<deepagents.langchain.MiddlewareSpec> = if options.async_subagents.is_empty() {
+        .None
+    } else {
+        .Some(deepagents.middleware.async_middleware(options.async_subagents)?)
+    }
+    let (stack, core) = main_stack(slot, options.files, options.memory, options.skills, options.middleware, options.harness, options.interrupt_on, remote)?
     let kept = without_excluded(move stack, options.harness.excluded, mut matched)?
     // The caller's `task` middleware takes the slot the client built it for.
     let custom: Vec<deepagents.langchain.MiddlewareSpec> = []
