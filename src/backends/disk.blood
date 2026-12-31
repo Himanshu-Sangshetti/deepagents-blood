@@ -57,6 +57,9 @@ pub fn Disk.locate(d: Disk, key: str) -> str needs { std.sys.Fs } fails { deepag
 /// The name a caller sees for `path`. Keeps a link's own name, but fails when the link leaves the root.
 pub fn Disk.virtual_path(d: Disk, path: str) -> str needs { std.sys.Fs } fails { deepagents.py.Raise } {
     let real = deepagents.py.resolve_path(path)?
+    if !deepagents.py.fully_resolvable(path) {
+        fail deepagents.py.Raise.value_error("${deepagents.py.repr(path)} is not in the subpath of ${deepagents.py.repr(d.root)}")
+    }
     for p in [real, path.clone()] {
         if !within(p, d.root) {
             fail deepagents.py.Raise.value_error("${deepagents.py.repr(p)} is not in the subpath of ${deepagents.py.repr(d.root)}")
