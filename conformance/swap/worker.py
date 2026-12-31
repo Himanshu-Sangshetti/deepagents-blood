@@ -68,6 +68,9 @@ class Program:
         # One loop for all turns, as a server has: the model's client keeps its connections in it.
         self.loop = asyncio.Runner()
         self.agents: dict[tuple[str, str, str], Any] = {}
+        # One model for all agents. The client of a dropped one closes itself in the loop once it is collected, when its
+        # socket is closed already, and so stops the loop from watching the new connection that has the same descriptor.
+        self.models: dict[str, ChatOpenAI] = {}
 
     def saver(self, kind: str) -> Any:
         if kind not in self.savers:
@@ -91,7 +94,10 @@ class Program:
         """The application, built once for each checkpointer as a server would. An event loop's own checkpointer needs its own."""
         key = (turn["app"], turn["saver"], turn["folder"])
         if saver is not None or key not in self.agents:
-            model = ChatOpenAI(model="gpt-4.1-mini", base_url=turn["url"], api_key="not-a-key", max_retries=0, use_responses_api=False)
+            url = turn["url"]
+            if url not in self.models:
+                self.models[url] = ChatOpenAI(model="gpt-4.1-mini", base_url=url, api_key="not-a-key", max_retries=0, use_responses_api=False)
+            model = self.models[url]
             built = apps.APPS[turn["app"]](model, saver or self.saver(turn["saver"]), Path(turn["folder"]))
             if saver is not None:
                 return built
