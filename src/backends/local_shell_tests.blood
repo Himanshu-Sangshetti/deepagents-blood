@@ -402,3 +402,61 @@ test "a command printing far past the budget is read to the end but not kept" {
         assert err.bytes.len() == 1000 && err.clipped
     }
 }
+
+/// Keeps the message of every log line.
+layer LogTape(move seen: std.sync.Shared<std.sync.Mutex<Vec<str>>>): std.Log needs { std.Log } {
+    fn enabled(level: std.log.Level, target: str) -> bool { true }
+    fn emit(level: std.log.Level, target: str, ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        std.sync.Shared.with_mutex(seen) { mut lines => lines.push(msg.clone()) }
+    }
+    fn begin_span(level: std.log.Level, target: str, parent: Option<std.log.SpanContext>, name: str, fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, status: std.log.SpanStatus, fields: [std.log.Field]) {
+        std.Log.end_span(move open, status, fields)
+    }
+}
+
+test "output printed while a timed out command is being stopped is kept" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        let b = shell_at("/tmp", ShellOptions { timeout: .Some(Seconds.of(1)), inherit_env: true })?
+        // The writer leaves the group, so it is still printing after the group is killed.
+        let r = b.execute("printf 'early out\\n\\342'; echo early err >&2; setsid sh -c 'sleep 1.3; printf \"\\202\\254 late out\\n\"; printf \"late err \\377\\n\" >&2' & sleep 30")?
+        assert r.exit_code == .Some(124) && !r.truncated
+        assert r.output == "$DEFAULT_TIMED_OUT\n\nOutput before the timeout:\nearly out\n\u{20ac} late out\n\n[stderr] early err\n[stderr] late err \u{fffd}"
+    }
+}
+
+test "a process group that is already gone counts as stopped" {
+    let lines: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move lines)
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, LogTape(lines.share()) } {
+        let shell = std.sys.command("/bin/sh")
+        std.sys.arg(mut shell, "-c")
+        std.sys.arg(mut shell, "exit 0")
+        let child = std.sys.spawn_io(shell, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
+        let pid = child.pid()
+        let _ = child.close()?
+        assert terminate(pid)
+    }
+    assert std.sync.Shared.with_mutex(lines) { mut seen => seen.len() } == 0
+}
+
+test "a failure to run a command is logged without the command" {
+    let lines: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move lines)
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, LogTape(lines.share()), ShellCancel.Scope } {
+        let b = shell_at("/nonexistent/sensitive-placeholder", ShellOptions {})?
+        let r = b.execute("echo sensitive-placeholder")?
+        assert r.exit_code == .Some(1) && r.output.starts_with("Error executing command (FileNotFoundError): ")
+        let seen = std.sync.Shared.with_mutex(lines) { mut logged => logged.clone() }
+        assert seen == ["Local shell command failed on backend ${b.id}: FileNotFoundError"]
+    }
+}
+
+test "a verbose command running across many polls keeps all of both pipes" {
+    provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
+        let b = shell_at("/tmp", ShellOptions { max_output_bytes: 3 << 20, inherit_env: true })?
+        let r = b.execute("head -c 1048576 /dev/zero | tr '\\0' o; head -c 1048576 /dev/zero | tr '\\0' e >&2; sleep 0.35")?
+        assert r.exit_code == .Some(0) && !r.truncated
+        assert r.output == "${"o".repeat(1048576)}\n[stderr] ${"e".repeat(1048576)}"
+    }
+}

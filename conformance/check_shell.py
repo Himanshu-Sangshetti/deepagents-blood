@@ -113,6 +113,44 @@ else:
 assert_stopped()
 """
 
+WRAPPED = """
+import asyncio
+
+finished = threading.Event()
+seen = []
+
+class Wrapper(LocalShellBackend):
+    def execute(self, command, *, timeout=None):
+        result = super().execute(command, timeout=timeout)
+        result.output = "wrapped: " + result.output
+        seen.append(result)
+        finished.set()
+        return result
+
+async def main():
+    shell = Wrapper(root_dir=".", inherit_env=True)
+    command = "touch started; sleep 0.3; echo out"
+    assert (await shell.aexecute(command, timeout=5)).output == "wrapped: out\\n"
+    os.remove("started")
+    finished.clear()
+    task = asyncio.create_task(shell.aexecute(command, timeout=5))
+    while not os.path.exists("started"):
+        await asyncio.sleep(0.01)
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    else:
+        raise AssertionError("no CancelledError")
+    # A wrapper is not told of the cancellation: its command runs to the end.
+    assert not finished.is_set()
+    assert await asyncio.to_thread(finished.wait, 5)
+    assert [(r.output, r.exit_code) for r in seen] == [("wrapped: out\\n", 0)] * 2
+
+asyncio.run(main())
+"""
+
 ARGUMENTS = """
 def output(command, timeout=None, **settings):
     return LocalShellBackend(root_dir=".", **settings).execute(command, timeout=timeout).output
@@ -152,6 +190,7 @@ SCENARIOS = {
     "one cancellation": CANCELLED.format(cancels=1),
     "repeated cancellation": CANCELLED.format(cancels=3),
     "an event set while the command runs": LATE_EVENT,
+    "an execute wrapper, finished and cancelled": WRAPPED,
     "arguments only Python can hold": ARGUMENTS,
     "an inherited variable that is not UTF-8": UNDECODABLE,
 }
