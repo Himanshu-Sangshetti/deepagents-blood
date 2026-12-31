@@ -114,7 +114,7 @@ pub enum Reply {
 
 /// Take turns until `next` has no step, and hand each reply to `said`. The turns are one conversation.
 pub fn converse(s: Settings, next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
-    needs { deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { Stops, deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let threads: Option<deepagents.langchain.SqliteThreads> = match s.checkpoints {
         .Some(path) => .Some(deepagents.langchain.SqliteThreads.open(path)?),
@@ -136,7 +136,7 @@ pub fn converse(s: Settings, next: () -> Result<Option<Step>, deepagents.py.Rais
 
 fn on_disk(s: Settings, threads: Option<deepagents.langchain.SqliteThreads>, next: () -> Result<Option<Step>, deepagents.py.Raise>,
     said: Reply -> Result<(), deepagents.py.Raise>)
-    needs { deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { Stops, deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let disk = deepagents.backends.Disk.at(s.root, std.sys.which("rg", .BinaryOnly))?
     let deep = build(s, disk)?
@@ -145,7 +145,7 @@ fn on_disk(s: Settings, threads: Option<deepagents.langchain.SqliteThreads>, nex
         return
     }
     let shell = deepagents.backends.LocalShell.new(disk.clone(), deepagents.backends.ShellOptions { inherit_env: true })?
-    provide { deepagents.backends.ShellCancel.Scope, deepagents.backends.LocalShellBackend(shell) } { take_turns(s, disk, deep, threads, next, said)? }
+    provide { deepagents.backends.ShellCancel.Scope, deepagents.backends.ShellCancel.Stopped, deepagents.backends.LocalShellBackend(shell), deepagents.backends.SandboxBackendProtocol.Counted } { take_turns(s, disk, deep, threads, next, said)? }
 }
 
 fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, threads: Option<deepagents.langchain.SqliteThreads>,

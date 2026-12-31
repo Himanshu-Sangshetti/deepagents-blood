@@ -704,6 +704,41 @@ def check_mcp_signals() -> None:
             model.server_close()
 
 
+def check_command_signals() -> None:
+    """Told to stop, the program exits once its commands and their children are gone, and at once when it runs none."""
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        for commands in (1, 5):
+            model = serve([calls(*[call("execute", {"command": f"sleep 60 & echo $! $$ > {i}.tmp; mv {i}.tmp {i}.pids; wait"}, str(i)) for i in range(commands)])])
+            with tempfile.TemporaryDirectory() as root:
+                env = {**os.environ, "ROOT": root, "URL": f"{model.url}/chat/completions", "EXECUTE": "1"}
+                program = subprocess.Popen([str(REPO / "deepagents"), "run"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                until = time.monotonic() + 20
+                while len(files := list(Path(root).glob("*.pids"))) < commands:
+                    assert time.monotonic() < until and program.poll() is None, "the commands never started"
+                    time.sleep(0.01)
+                pids = [int(pid) for file in files for pid in file.read_text().split()]
+                program.send_signal(sig)
+                code = program.wait(timeout=20)
+                left = [pid for pid in pids if running(pid)]
+                assert code == 128 + sig and not left, (sig, commands, code, left)
+                assert program.communicate() == ("", ""), "nothing is printed"
+            assert len(model.log) == 1, "a request after the signal"
+            model.shutdown()
+            model.server_close()
+        model = serve([{"content": "one"}])
+        with tempfile.TemporaryDirectory() as root:
+            env = {**os.environ, "ROOT": root, "URL": f"{model.url}/chat/completions", "EXECUTE": "1", "THREAD": "1"}
+            program = subprocess.Popen([str(REPO / "deepagents"), "run"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            program.stdin.write('{"say": "a"}\n')
+            program.stdin.flush()
+            assert json.loads(program.stdout.readline()) == {"answer": "one"}
+            program.send_signal(sig)
+            assert program.wait(timeout=2) == 128 + sig, "waiting for a line"
+            program.communicate()
+        model.shutdown()
+        model.server_close()
+
+
 def observe(side, env: dict, replies: list) -> dict:
     model, broken = serve(replies), []
 
@@ -748,6 +783,7 @@ def main() -> int:
     check_mcp_servers()
     check_mcp_signals()
     check_thread_settings()
+    check_command_signals()
     bad = check_mcp_cases() + check_thread_cases()
     different = bad
     for name, (env, replies) in CASES.items():

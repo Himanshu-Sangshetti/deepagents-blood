@@ -11,7 +11,7 @@ fn talking(settings: Settings, prompts: Vec<str>, replies: Vec<deepagents.langch
     defer std.sync.Shared.release_mutex(move script)
     let answers: Vec<str> = []
     let taken: u64 = 0
-    let ended: Result<(), deepagents.py.Raise> = provide { deepagents.langchain.ChatModel.Turns(script.share()), deepagents.langchain.Tools.Unhandled } {
+    let ended: Result<(), deepagents.py.Raise> = provide { deepagents.langchain.ChatModel.Turns(script.share()), deepagents.langchain.Tools.Unhandled, Stops.None } {
         try converse(settings, || {
             taken += 1
             .Ok(if taken > prompts.len() { .None } else { .Some(.Say { prompt: prompts[taken - 1].clone() }) })

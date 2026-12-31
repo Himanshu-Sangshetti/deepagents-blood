@@ -1,0 +1,78 @@
+/// Ctrl-C while commands run: they are stopped and gone before the program is, as with Python. The guard of each command
+/// is left for deaths that cannot be caught.
+namespace deepagents.run
+
+/// Whether the program was told to stop, and how many commands run.
+pub shareable service Stops {
+    fn requested() -> bool
+    fn began()
+    fn ended()
+}
+
+pub layer Stops.None: Stops {
+    fn requested() -> bool { false }
+    fn began() {}
+    fn ended() {}
+}
+
+pub struct StopState {
+    /// The signal's number, or 0.
+    pub signal: std.sync.Atomic<u64>
+    pub running: std.sync.Atomic<u64>
+    /// 1 once the run is over.
+    pub finished: std.sync.Atomic<u64>
+}
+
+pub fn StopState.new() -> StopState { StopState { signal: std.sync.Atomic.new(0u64), running: std.sync.Atomic.new(0u64), finished: std.sync.Atomic.new(0u64) } }
+
+pub layer Stops.Signalled(state: std.sync.Shared<StopState>): Stops {
+    fn requested() -> bool { state.with(|s| s.signal.load(.SeqCst)) != 0 }
+    fn began() { let _ = state.with(|s| s.running.fetch_add(1, .SeqCst)) }
+    fn ended() { let _ = state.with(|s| s.running.fetch_sub(1, .SeqCst)) }
+}
+
+/// A command stops when the program is told to.
+layer deepagents.backends.ShellCancel.Stopped: deepagents.backends.ShellCancel needs { deepagents.backends.ShellCancel, Stops } {
+    fn requested() -> bool { Stops.requested() || deepagents.backends.ShellCancel.requested() }
+    fn possible() -> bool { true }
+}
+
+/// Counts the commands that run. One that comes after the request to stop does not start.
+layer deepagents.backends.SandboxBackendProtocol.Counted: deepagents.backends.SandboxBackendProtocol needs { deepagents.backends.SandboxBackendProtocol, Stops } {
+    fn id() -> str fails { deepagents.py.Raise } { deepagents.backends.SandboxBackendProtocol.id()? }
+    fn execute(command: str, timeout: Option<i64>) -> deepagents.backends.ExecuteResponse fails { deepagents.py.Raise } {
+        Stops.began()
+        let done: Result<deepagents.backends.ExecuteResponse, deepagents.py.Raise> = try deepagents.backends.SandboxBackendProtocol.execute(command, timeout)
+        Stops.ended()
+        done?
+    }
+}
+
+/// How long commands may take to go.
+const PATIENCE_NS: u64 = 3_000_000_000
+
+pub const STOPS: Vec<std.sys.Signal> = [.Int, .Term, .Hup]
+
+/// Wait for one of `STOPS`, then for the commands to be gone, and exit as a shell reports a death by that signal. Returns
+/// after `finish`.
+pub fn exit_on_signal(state: std.sync.Shared<StopState>) needs { std.sys.Clock, std.sys.ProcSys, std.sys.Signals } {
+    let opened: Result<std.sys.SignalWatcher, std.sys.IoError> = try std.sys.Signals.open(STOPS.clone())
+    let .Ok(watcher) = move opened else { return }
+    while true {
+        let got: Result<Option<std.sys.Signal>, std.sys.IoError> = try std.sys.Signals.wait(watcher, .None)
+        let .Ok(.Some(signal)) = got else { continue }
+        if signal is .Hup && state.with(|s| s.finished.load(.SeqCst)) == 1 { break }
+        let number = signal.number()
+        state.with(|s| s.signal.store(number.to_u64(), .SeqCst))
+        let until = std.sys.Clock.now() + PATIENCE_NS
+        while state.with(|s| s.running.load(.SeqCst)) > 0 && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(2)) }
+        std.sys.ProcSys._exit(128 + number)
+    }
+    let _ = try watcher.close()
+}
+
+/// The run is over. Cancelling a task does not end its wait for a signal, so `exit_on_signal` is sent one.
+pub fn finish(state: std.sync.Shared<StopState>) needs { std.sys.ProcSys } {
+    state.with(|s| s.finished.store(1, .SeqCst))
+    let _ = std.sys.ProcSys.kill(std.os.current_pid().to_i32(), std.sys.Signal.Hup.number())
+}
