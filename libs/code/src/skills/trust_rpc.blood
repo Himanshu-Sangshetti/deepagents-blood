@@ -1,8 +1,54 @@
-/// `deepagents_code.skills.trust` over RPC.
+/// `deepagents_code.skills.trust` over RPC. Every answer is `{"value", "logs": [[level, text]]}`.
 namespace deepagents_code.skills
 
-pub fn trust_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
-    match name {
+fn place_of(p: deepagents.py.Params) -> Place {
+    Place { cwd: p.text("cwd"), home: p.text("home"), profile: p.opt_text("profile") }
+}
+
+fn store_of(p: deepagents.py.Params, place: Place) -> str {
+    if p.opt_text("store_path") is .Some(s) { return path_text(s) }
+    if p.opt_text("state_dir") is .Some(d) { return path_text("$d/skill_trust.json") }
+    default_store_path(place)
+}
+
+fn logged(move value: std.json.Value, logs: Vec<Log>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for entry in logs { out.push(deepagents.py.texts([entry.level.clone(), entry.text.clone()])) }
+    let o = std.json.object()
+    o.push("value", value)
+    o.push("logs", deepagents.py.list(move out))
+    o.finish()
+}
+
+pub fn trust_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deepagents.py.Raise } {
+    let place = place_of(p)
+    let store = store_of(p, place)
+    let target = p.text("target")
+    let logs: Vec<Log> = []
+    let value = match name {
+        "is_skill_dir_trusted" => deepagents.py.flag(is_skill_dir_trusted(target, store, place, mut logs)?),
+        "trust_skill_dir" => deepagents.py.flag(trust_skill_dir(target, store, place, mut logs)),
+        "revoke_skill_dir_trust" => deepagents.py.text(revoke_skill_dir_trust(target, store, place, mut logs)),
+        "clear_trusted_skill_dirs" => deepagents.py.flag(clear_trusted_skill_dirs(store, mut logs)),
+        "list_trusted_skill_dirs" => deepagents.py.texts(list_trusted_skill_dirs(store, p.flag("strict"), mut logs)?),
+        "list_trusted_skill_dir_entries" => {
+            let out: Vec<std.json.Value> = []
+            for pair in list_trusted_skill_dir_entries(store, p.flag("strict"), mut logs)? {
+                let (path, at) = pair
+                out.push(deepagents.py.texts([path.clone(), at.clone()]))
+            }
+            deepagents.py.list(move out)
+        },
+        "load_trusted_skill_dirs" => deepagents.py.texts(load_trusted_skill_dirs(store, mut logs)?),
+        "parse_skill_trust_request" => match parse_skill_trust_request(p.raw("payload")) {
+            .Some(found) => {
+                let (skill, directory) = found
+                deepagents.py.texts([skill, directory])
+            },
+            .None => std.json.Value.Null,
+        },
         _ => fail deepagents.py.Raise.not_ported("deepagents_code.skills.trust:$name"),
     }
+    logged(value, logs)
 }

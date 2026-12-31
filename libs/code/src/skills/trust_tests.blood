@@ -1,0 +1,67 @@
+/// What upstream tests by patching `_load_store`, `_save_store` and `Path.resolve`, done with real files.
+namespace deepagents_code.skills
+
+fn scratch(name: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let seed: Vec<u8> = std.sys.Random.bytes(8) ?? []
+    let dir = "/tmp/dcode-trust-$name-${std.enc.hex_str(seed.view_of())}"
+    std.sys.Fs.make_dir_all(dir)?
+    deepagents.py.realpath(dir)
+}
+
+fn place(dir: str) -> Place { Place { cwd: dir.clone(), home: dir.clone() } }
+
+test "a store that cannot be read is left alone by a write" {
+    provide { std.sys.Host } {
+        let dir = scratch("unreadable")?
+        let store = "$dir/skill_trust.json"
+        std.sys.Fs.write(store, std.bytes.of_str("{not json"))?
+        let logs: Vec<Log> = []
+        assert !trust_skill_dir(dir, store, place(dir), mut logs)
+        assert revoke_skill_dir_trust(dir, store, place(dir), mut logs) == "error"
+        assert std.sys.Fs.read_text(store)? == "{not json"
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "a failed save of a revocation is an error, not a removal" {
+    provide { std.sys.Host } {
+        let dir = scratch("save")?
+        let store = "$dir/sub/skill_trust.json"
+        let logs: Vec<Log> = []
+        assert trust_skill_dir(dir, store, place(dir), mut logs)
+        // A directory where the store was: it reads as an error and nothing replaces it.
+        std.sys.Fs.remove(store)?
+        std.sys.Fs.make_dir_all(store)?
+        assert revoke_skill_dir_trust(dir, store, place(dir), mut logs) == "error"
+        assert !trust_skill_dir(dir, store, place(dir), mut logs)
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "an entry that cannot be resolved is dropped and the others stay" {
+    provide { std.sys.Host } {
+        let dir = scratch("loop")?
+        let store = "$dir/skill_trust.json"
+        let good = "$dir/good"
+        let looped = "$dir/loop"
+        std.sys.Fs.make_dir_all(good)?
+        std.sys.Fs.symlink(looped, looped)?
+        std.sys.Fs.write(store, std.bytes.of_str("{\"version\": 1, \"dirs\": {\"$good\": {}, \"$looped\": {}, \"relative\": {}}}"))?
+        let logs: Vec<Log> = []
+        assert load_trusted_skill_dirs(store, mut logs)? == [good.clone()]
+        assert logs.len() == 2
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "the store is written for its owner alone" {
+    provide { std.sys.Host } {
+        let dir = scratch("mode")?
+        let store = "$dir/skill_trust.json"
+        let logs: Vec<Log> = []
+        assert trust_skill_dir(dir, store, place(dir), mut logs)
+        assert deepagents.py.stat(store)?.mode % 512 == 0o600
+        assert std.sys.Fs.list(dir)?.len() == 1
+        std.sys.Fs.remove_tree(dir)?
+    }
+}

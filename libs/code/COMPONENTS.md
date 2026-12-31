@@ -13,6 +13,7 @@ Upstream's `libs/code` (`deepagents_code`) and where it stands in Blood. Tests:
 | `diff_utils` | `src/diff_utils.blood` | ported | hunk headers take ASCII digits only; `difflib` writes no others |
 | `unicode_security` | `src/unicode_security.blood`, `src/unicode_url.blood` | ported | tables from `scripts/gen_unicode_tables.py`; lowercasing, IDNA and `urlsplit` as Python 3.14 |
 | `command_registry.py` | `src/command_registry.blood` | ported | six upstream tests read only tables loaded at import, so the scoreboard has them as vacuous |
+| `skills/trust.py` | `src/skills/trust.blood` | partial | the default store path reads `DEEPAGENTS_HOME` itself until `_paths` is ported |
 
 ## Tests out of reach
 
@@ -20,6 +21,11 @@ Tests that only patch Python internals, each with the Blood test that covers the
 
 | upstream test | Blood test |
 |---|---|
+| `skills/test_skill_trust.py::...::test_trust_does_not_clobber_on_unreadable_store` | `skills/trust_tests.blood`: a store that cannot be read is left alone by a write |
+| `skills/test_skill_trust.py::...::test_revoke_does_not_clobber_on_unreadable_store` | the same test |
+| `skills/test_skill_trust.py::...::test_revoke_save_failure_maps_to_error` | a failed save of a revocation is an error, not a removal |
+| `skills/test_skill_trust.py::...::test_load_survives_unresolvable_entry` | an entry that cannot be resolved is dropped and the others stay |
+| `skills/test_skill_trust.py::...::test_load_survives_entry_that_raises_runtime_error` | the same test |
 
 ## Follow-ups
 

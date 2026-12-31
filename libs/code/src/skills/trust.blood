@@ -1,0 +1,354 @@
+/// `deepagents_code/skills/trust.py`: the directories outside the skill roots that the user has approved.
+///
+/// A key is the canonical directory the user was shown, stored as it was and never resolved again: an entry that no
+/// longer resolves to itself has had a link put in its way since, and is not trusted.
+namespace deepagents_code.skills
+
+const STORAGE_VERSION: i64 = 1
+
+/// Where the caller stands: what `~`, a relative path and the default store are read against.
+pub struct Place {
+    pub cwd: str
+    pub home: str
+    /// `DEEPAGENTS_HOME`, the profile when it is set.
+    pub profile: Option<str> = .None
+}
+
+pub struct Log {
+    pub level: str
+    pub text: str
+}
+
+fn warn(mut logs: Vec<Log>, text: str) { logs.push(Log { level: "warning", text: text.clone() }) }
+
+fn error(mut logs: Vec<Log>, text: str) { logs.push(Log { level: "error", text: text.clone() }) }
+
+/// `str(Path(p))`: no doubled or trailing slashes and no `.` parts, with `..` kept.
+fn path_text(p: str) -> str {
+    let out = deepagents.py.join_parts(deepagents.py.path_parts(p))
+    if out == "" { "." } else { out }
+}
+
+/// `str(Path(p).expanduser())`, for `~` alone and `~/`.
+fn expanded(p: str, place: Place) -> str {
+    let shown = path_text(p)
+    if shown == "~" { return path_text(place.home) }
+    if shown.starts_with("~/") {
+        return path_text("${place.home}/${deepagents.py.cut(shown, 2, shown.len())}")
+    }
+    shown
+}
+
+/// `str(Path(p).expanduser().resolve())`.
+fn normalized(p: str, place: Place) -> str needs { std.sys.Fs } {
+    let shown = expanded(p, place)
+    let absolute = if shown.starts_with("/") { shown.clone() } else { "${place.cwd}/$shown" }
+    deepagents.py.realpath(absolute)
+}
+
+/// `~/.deepagents/.state/skill_trust.json`, or under the profile `DEEPAGENTS_HOME` names.
+pub fn default_store_path(place: Place) -> str {
+    let root = match place.profile {
+        .Some(p) => if p == "" { "${place.home}/.deepagents" } else { expanded(p, place) },
+        .None => "${place.home}/.deepagents",
+    }
+    path_text("$root/.state/skill_trust.json")
+}
+
+/// A dict as Python reads one from JSON: a repeated key keeps its first place and its last value.
+fn pairs_of(v: std.json.Value) -> Option<Vec<(str, std.json.Value)>> {
+    let .Object { keys, values } = v else { return .None }
+    let out: Vec<(str, std.json.Value)> = []
+    let at: Map<str, u64> = Map.new()
+    for i in 0..keys.len() {
+        if at.lookup(keys[i]) is .Some(j) {
+            out[j] = (keys[i].clone(), values[i].clone())
+        } else {
+            at.insert(keys[i].clone(), out.len())
+            out.push((keys[i].clone(), values[i].clone()))
+        }
+    }
+    .Some(move out)
+}
+
+fn object_of(pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for pair in pairs {
+        let (key, value) = pair
+        o.push(key, value)
+    }
+    o.finish()
+}
+
+fn member(pairs: Vec<(str, std.json.Value)>, key: str) -> Option<std.json.Value> {
+    for pair in pairs {
+        let (k, v) = pair
+        if k == key { return .Some(v.clone()) }
+    }
+    .None
+}
+
+fn set(mut pairs: Vec<(str, std.json.Value)>, key: str, move value: std.json.Value) {
+    for i in 0..pairs.len() {
+        let (k, _) = pairs[i]
+        if k == key {
+            pairs[i] = (key.clone(), move value)
+            return
+        }
+    }
+    pairs.push((key.clone(), move value))
+}
+
+/// `version is None or (isinstance(version, int) and version <= 1)`; `True` and `False` are ints.
+fn readable_version(version: std.json.Value) -> bool {
+    match version {
+        .Null => true,
+        .Bool(_) => true,
+        .Number(n) => {
+            if n.text.contains(".") || n.text.contains("e") || n.text.contains("E") { return false }
+            n.text.starts_with("-") || n.text == "0" || n.text == "1"
+        },
+        _ => false,
+    }
+}
+
+/// The store's top-level object, empty when there is none. A store that cannot be read or understood is empty too,
+/// unless `strict`: a writer must not rebuild it from nothing and lose every approval.
+fn load_store(path: str, strict: bool, mut logs: Vec<Log>) -> Vec<(str, std.json.Value)>
+    needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let empty: Vec<(str, std.json.Value)> = []
+    let found: Result<std.sys.Stat, std.sys.IoError> = try deepagents.py.stat(path)
+    if found is .Err(_) { return empty }
+    let raw: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(path)
+    let bytes = match raw {
+        .Ok(b) => b.clone(),
+        .Err(e) => {
+            if strict { fail deepagents.py.Raise.from_io(e.clone()) }
+            warn(mut logs, "Could not read skill trust store $path; treating as empty: ${deepagents.py.Raise.from_io(e.clone()).message}")
+            return empty
+        },
+    }
+    if deepagents.py.utf8_error(bytes.view_of()) is .Some(bad) {
+        fail deepagents.py.unicode_decode_error(bytes.view_of(), bad)
+    }
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    let data = match deepagents.py.json_loads(text) {
+        .Ok(v) => v.clone(),
+        .Err(fault) => {
+            let why = deepagents.py.json_fault_text(fault, text)
+            if strict { fail deepagents.py.Raise.of("JSONDecodeError", why) }
+            warn(mut logs, "Skill trust store $path is corrupt; treating as empty: $why")
+            return empty
+        },
+    }
+    let .Some(store) = pairs_of(data) else {
+        if strict { fail deepagents.py.Raise.value_error("Skill trust store $path is not a JSON object") }
+        warn(mut logs, "Skill trust store $path is not a JSON object; ignoring")
+        return empty
+    }
+    let version = member(store, "version") ?? .Null
+    if !readable_version(version) {
+        let shown = deepagents.py.repr_value(version)
+        if strict {
+            fail deepagents.py.Raise.value_error("Skill trust store $path has an unrecognized schema version $shown (this build understands <= $STORAGE_VERSION); refusing to read it")
+        }
+        warn(mut logs, "Skill trust store $path has an unrecognized schema version $shown (this build understands <= $STORAGE_VERSION); treating as empty")
+        return empty
+    }
+    move store
+}
+
+fn read_dirs(path: str, strict: bool, mut logs: Vec<Log>) -> Vec<(str, std.json.Value)>
+    needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let store = load_store(path, strict, mut logs)?
+    pairs_of(member(store, "dirs") ?? .Null) ?? []
+}
+
+/// `json.dumps(v, indent=2)`.
+fn indented(v: std.json.Value, depth: u64, mut out: std.text.Builder) {
+    let pad = "  ".repeat(depth + 1)
+    let close = "  ".repeat(depth)
+    match v {
+        .List(items) => {
+            if items.len() == 0 {
+                out.push_str("[]")
+                return
+            }
+            out.push_str("[\n")
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(",\n") }
+                out.push_str(pad)
+                indented(items[i], depth + 1, mut out)
+            }
+            out.push_str("\n$close]")
+        },
+        .Object { keys, values } => {
+            if keys.len() == 0 {
+                out.push_str("{}")
+                return
+            }
+            out.push_str("{\n")
+            for i in 0..keys.len() {
+                if i > 0 { out.push_str(",\n") }
+                out.push_str("$pad${deepagents.py.dumps(.Str(keys[i].clone()))}: ")
+                indented(values[i], depth + 1, mut out)
+            }
+            out.push_str("\n$close}")
+        },
+        _ => out.push_str(deepagents.py.dumps(v)),
+    }
+}
+
+/// A new file beside `path`, readable by its owner alone, moved over it once it is whole.
+fn replace_file(path: str, text: str) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let parts = deepagents.py.path_parts(path)
+    let _leaf = try parts.pop()
+    let parent = deepagents.py.join_parts(parts)
+    let dir = if parent == "" { "." } else { parent }
+    deepagents.py.make_parents(dir)?
+    let seed: Vec<u8> = std.sys.Random.bytes(8) ?? []
+    let temp = "$dir/tmp${std.enc.hex_str(seed.view_of())}.tmp"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), .ReadWriteCreateNew, 0o600)?
+    let written: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, text)
+    let closed: Result<(), std.sys.IoError> = try std.sys.Fs.close(move fd)
+    let moved: Result<(), std.sys.IoError> = if written is .Err(e) {
+        .Err(e.clone())
+    } else if closed is .Err(e) {
+        .Err(e.clone())
+    } else {
+        try std.sys.Fs.rename(temp, path)
+    }
+    if moved is .Err(e) {
+        std.sys.Fs.remove(temp) ?? ()
+        fail e.clone()
+    }
+}
+
+fn save_store(move store: Vec<(str, std.json.Value)>, path: str, mut logs: Vec<Log>) -> bool
+    needs { std.sys.Fs, std.sys.Random } {
+    let out = std.text.Builder.with_capacity(256)
+    indented(object_of(store), 0, mut out)
+    match try replace_file(path, out.finish()) {
+        .Ok(_) => true,
+        .Err(e) => {
+            error(mut logs, "Failed to save skill trust store to $path: ${deepagents.py.Raise.from_io(e.clone()).message}")
+            false
+        },
+    }
+}
+
+pub fn is_skill_dir_trusted(target: str, store_path: str, place: Place, mut logs: Vec<Log>) -> bool
+    needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let key = normalized(target, place)
+    member(read_dirs(store_path, false, mut logs)?, key).is_some()
+}
+
+pub fn trust_skill_dir(target: str, store_path: str, place: Place, mut logs: Vec<Log>) -> bool
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let store: Vec<(str, std.json.Value)> = match try load_store(store_path, true, mut logs) {
+        .Ok(s) => s.clone(),
+        .Err(e) => {
+            error(mut logs, "Refusing to persist skill trust: could not read existing store $store_path: ${e.message}")
+            return false
+        },
+    }
+    let key = expanded(target, place)
+    if key != normalized(target, place) {
+        warn(mut logs, "trust_skill_dir called with a non-canonical path ${deepagents.py.repr(target)}; the stored entry will be dropped at read time. Pass an already-resolved directory.")
+    }
+    let dirs = pairs_of(member(store, "dirs") ?? .Null) ?? []
+    set(mut dirs, key, deepagents.py.object("trusted_at", .Str(deepagents.py.utc_now_iso())))
+    let next: Vec<(str, std.json.Value)> = [("version", deepagents.py.int(STORAGE_VERSION)), ("dirs", object_of(dirs))]
+    save_store(move next, store_path, mut logs)
+}
+
+/// `removed`, `not_found` or `error`.
+pub fn revoke_skill_dir_trust(target: str, store_path: str, place: Place, mut logs: Vec<Log>) -> str
+    needs { std.sys.Fs, std.sys.Random } {
+    let store: Vec<(str, std.json.Value)> = match try load_store(store_path, true, mut logs) {
+        .Ok(s) => s.clone(),
+        .Err(e) => {
+            error(mut logs, "Refusing to revoke skill trust: could not read existing store $store_path: ${e.message}")
+            return "error"
+        },
+    }
+    let .Some(dirs) = pairs_of(member(store, "dirs") ?? .Null) else { return "not_found" }
+    let approved = expanded(target, place)
+    let resolved = normalized(target, place)
+    let left: Vec<(str, std.json.Value)> = []
+    for pair in dirs {
+        let (k, v) = pair
+        if k != approved && k != resolved { left.push((k.clone(), v.clone())) }
+    }
+    if left.len() == dirs.len() { return "not_found" }
+    set(mut store, "version", deepagents.py.int(STORAGE_VERSION))
+    set(mut store, "dirs", object_of(left))
+    if save_store(move store, store_path, mut logs) { "removed" } else { "error" }
+}
+
+pub fn clear_trusted_skill_dirs(store_path: str, mut logs: Vec<Log>) -> bool
+    needs { std.sys.Fs, std.sys.Random } {
+    let found: Result<std.sys.Stat, std.sys.IoError> = try deepagents.py.stat(store_path)
+    if found is .Err(_) { return true }
+    let empty: Vec<(str, std.json.Value)> = [("version", deepagents.py.int(STORAGE_VERSION)), ("dirs", std.json.object().finish())]
+    save_store(move empty, store_path, mut logs)
+}
+
+/// Each trusted directory with when it was approved (`""` when that is missing), sorted by path.
+pub fn list_trusted_skill_dir_entries(store_path: str, strict: bool, mut logs: Vec<Log>) -> Vec<(str, str)>
+    needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let dirs = read_dirs(store_path, strict, mut logs)?
+    let paths: Vec<str> = []
+    for pair in dirs {
+        let (path, _) = pair
+        paths.push(path.clone())
+    }
+    paths.sort()
+    let out: Vec<(str, str)> = []
+    for path in paths { out.push((path.clone(), deepagents.py.str_or(member(dirs, path) ?? .Null, "trusted_at", ""))) }
+    move out
+}
+
+pub fn list_trusted_skill_dirs(store_path: str, strict: bool, mut logs: Vec<Log>) -> Vec<str>
+    needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let out: Vec<str> = []
+    for pair in list_trusted_skill_dir_entries(store_path, strict, mut logs)? {
+        let (path, _) = pair
+        out.push(path.clone())
+    }
+    move out
+}
+
+/// The entries that still resolve to themselves: the ones containment may rely on.
+pub fn load_trusted_skill_dirs(store_path: str, mut logs: Vec<Log>) -> Vec<str>
+    needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let out: Vec<str> = []
+    for entry in list_trusted_skill_dirs(store_path, false, mut logs)? {
+        let stored = path_text(entry)
+        // A relative entry resolves against the working directory, so never to itself.
+        let resolved: Result<str, deepagents.py.Raise> = if stored.starts_with("/") {
+            try deepagents.py.resolve_path(stored)
+        } else {
+            .Ok("")
+        }
+        match resolved {
+            .Ok(real) => {
+                if real == stored {
+                    out.push(stored.clone())
+                } else {
+                    warn(mut logs, "Trusted skill directory $entry no longer resolves to itself (a symlink may have been introduced since approval); ignoring the stale trust entry.")
+                }
+            },
+            .Err(_) => warn(mut logs, "Trusted skill directory $entry could not be resolved; ignoring the trust entry."),
+        }
+    }
+    move out
+}
+
+/// The skill and directory of a `skill_trust` interrupt payload, or nothing.
+pub fn parse_skill_trust_request(value: std.json.Value) -> Option<(str, str)> {
+    if deepagents.py.str_or(value, "type", "") != "skill_trust" { return .None }
+    let skill = deepagents.py.opt_str(value, "skill")?
+    let directory = deepagents.py.opt_str(value, "directory")?
+    .Some((skill, directory))
+}
