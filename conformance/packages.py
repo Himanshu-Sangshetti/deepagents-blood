@@ -289,7 +289,14 @@ def run(pkg: Package, targets: list[str], record: bool) -> int:
     if not board:
         print(f"{pkg.key}: no scoreboard yet; run packages.py inventory {pkg.key}")
         return 0
-    results = run_pytest(pkg, targets, verbose=bool(targets))
+    if targets or record:
+        results = run_pytest(pkg, targets, verbose=bool(targets))
+    else:
+        # The gate only has to keep passes: it runs the test files that have one, so an unported package costs nothing.
+        kept = sorted({test.split("::", 1)[0] for test, status in board.items() if status == "pass"})
+        results = run_pytest(pkg, kept) if kept else {}
+        board_now = {test: status for test, status in board.items() if test.split("::", 1)[0] in kept}
+        board, unrun = board_now, {test: status for test, status in board.items() if test not in board_now}
     now = {test: results.get(test, "fail") for test in board if not targets or test in results}
     regressed = [test for test, status in now.items() if board[test] == "pass" and status != "pass"]
     flaky = []
@@ -299,17 +306,20 @@ def run(pkg: Package, targets: list[str], record: bool) -> int:
         flaky = [test for test in regressed if now[test] == "pass"]
         regressed = [test for test in regressed if now[test] != "pass"]
     gained = [test for test, status in now.items() if status == "pass" and board[test] != "pass"]
+    total = len(board) + (len(unrun) if not (targets or record) else 0)
     before = passed(board)
     if record:
         board.update({test: status for test, status in now.items() if board[test] != "pass"})
         save(pkg, board)
-    print(f"Scoreboard: {before} -> {before + len(gained) - len(regressed)} of {len(board)} ({pkg.key})")
+    print(f"Scoreboard: {before} -> {before + len(gained) - len(regressed)} of {total} ({pkg.key})")
     for test in flaky:
         print(f"FLAKY {test}")
     for test in regressed:
         print(f"REGRESSED {test}")
     if gained and not record and not targets:
         print(f"{len(gained)} new passes are not recorded; run conformance/packages.py run {pkg.key} --record")
+    if not (targets or record) and unrun:
+        print(f"{len(unrun)} tests in files without a pass were not run; --record runs them all")
     return int(bool(regressed))
 
 
