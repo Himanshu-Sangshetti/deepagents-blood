@@ -6,8 +6,9 @@ What upstream has that the port does not, at upstream a0d4e8c and main 8f5c0b9. 
 
 Each was reproduced by running the same Python on upstream and on the shim, unless it says otherwise.
 
-1. **`create_deep_agent` refuses options upstream takes.** `response_format` and `memory` with a `backend` raise
-   `NotPortedError`. The agent has no `stream` or `get_graph`, so both raise `AttributeError`. All are recorded in [`COMPONENTS.md`](COMPONENTS.md).
+1. **The agent lacks methods upstream's has.** It has no `stream` or `get_graph`, so both raise `AttributeError`.
+   Recorded in [`COMPONENTS.md`](COMPONENTS.md). `response_format` and `memory` with a `backend`, listed here before, are
+   ported.
 2. **`from deepagents.backends import BackendProtocol` is a stub**, though `deepagents.backends.protocol` has the real
    class. Upstream's `BackendProtocol().delete(...)` raises `NotImplementedError`; Blood's raises `NotPortedError`. None
    of the four package roots has `__all__`, so `from deepagents import *` differs.

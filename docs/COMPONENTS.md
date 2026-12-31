@@ -521,6 +521,12 @@ Deep Agents Code (`libs/code`), the terminal agent of about 255,000 lines, start
   model call as `ainvoke` does, so a finished task is learned of by `check_async_task` or `list_async_tasks`. A spec
   without a `url` is refused, the parent notifier slot passes through, and a forked launch sends evicted results as they
   are in the conversation.
+- With a saved thread, `deepagents run` sends its ID as `parent_thread_id` and `deepagents_parent`.
+- A malformed reply is reported in other words than upstream's: `null`, a list, text or an empty body where an object
+  is expected reads as a missing `'status'` or `'thread_id'`, a run status that is not text is turned into text, and a
+  lone surrogate escape in a reply is accepted as a replacement character, where upstream's tool fails.
+- A forked launch leaves out fields that upstream sends as `null` in `response_metadata`, such as
+  `completion_tokens_details`, `stop_details` and `container`.
 - `AgentProtocol.Http` has no ASGI transport. A spec without a `url` means the `deployment` address the program gives the
   layer, and is refused without one. It does not retry a failed connection (the SDK retries connecting five times).
 - The wording of a failed request follows the SDK's status errors; a transport failure says `Connection error.`.

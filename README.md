@@ -54,7 +54,7 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | `INTERRUPT_ON` | none | tools that wait for approval, as `{"delete": true}`; needs `THREAD=1`. A turn that stops prints `{"answer": null, "interrupts": [...]}`, and `{"resume": {"decisions": [{"type": "approve"}]}}` answers it, with `reject`, `edit` and `respond` as in LangChain. When several processes answer one thread, name the question, as `{"resume": {ID: {"decisions": [...]}}}`: an answer without its `id` goes to whatever the thread asks by then |
 | `MCP_FILE` | none | a JSON file of MCP servers, as `{"mcpServers": {"desk": {"command": "python3", "args": ["server.py"]}, "web": {"url": "https://host/mcp"}}}`. With several, a tool is named `<server>_<tool>`. Servers started by `command` run with your permissions |
 | `CONFIG_FILE` | none | a JSON file that chooses the backend and the permission rules; see below |
-| `ASYNC_SUBAGENTS_FILE` | none | a JSON list of async subagents, as `[{"name": "researcher", "description": "…", "graph_id": "research", "url": "https://host"}]`, run on an Agent Protocol server |
+| `ASYNC_SUBAGENTS_FILE` | none | a JSON list of async subagents, as `[{"name": "researcher", "description": "…", "graph_id": "research", "url": "https://host"}]`, run on an Agent Protocol server. **The first of `LANGGRAPH_API_KEY`, `LANGSMITH_API_KEY` and `LANGCHAIN_API_KEY` that is set is sent to every listed `url`** that is `https://` or on this machine, as the LangGraph SDK does. A saved conversation also sends its `THREAD_ID` |
 | `TOOLS_FILE` | none | a JSON list of tool definitions to send instead of the agent's own, MCP tools included |
 
 A run that fails prints the error on stderr and exits 1.
