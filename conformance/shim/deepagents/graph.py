@@ -28,8 +28,16 @@ from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
 from deepagents.middleware._parent_notifier import _ParentNotifierMiddleware
 from deepagents.middleware.async_subagents import AsyncSubAgentMiddleware
-from deepagents.middleware.subagents import _DEEP_STACK_KEY, _FORK_INSTRUCTIONS_KEY, _RULES_KEY, _SKILLS_KEY, SubAgentMiddleware
-from deepagents.middleware.summarization import create_summarization_middleware
+from deepagents.middleware.subagents import (
+    _DEEP_STACK_KEY,
+    _FORK_INSTRUCTIONS_KEY,
+    _OWN_KEY,
+    _RULES_KEY,
+    _SKILLS_KEY,
+    SubAgentMiddleware,
+    _assemble,
+)
+from deepagents.middleware.summarization import _DeepAgentsSummarizationMiddleware, create_summarization_middleware
 from deepagents.profiles.harness.harness_profiles import _apply_profile_prompt, _harness_profile_for_model, _pack
 
 _missing = _stubs.attribute(__name__)
@@ -337,6 +345,13 @@ class _Built(AgentMiddleware):
         return self._name
 
 
+class _BuiltSummarization(_DeepAgentsSummarizationMiddleware):
+    """Blood's own summarization slot, which is of this class to an exclusion."""
+
+    def __init__(self) -> None:
+        pass
+
+
 _PROMPT_CACHING = {
     cls._class_name: cls
     for cls in (
@@ -356,7 +371,18 @@ def _declared(wire: _agent.Wire, spec: dict[str, Any]) -> AgentMiddleware:
         return _ToolExclusionMiddleware(excluded=frozenset(spec["config"]["excluded"]))
     if cls := _PROMPT_CACHING.get(spec["name"]):
         return cls()
+    if spec["name"] == "SummarizationMiddleware":
+        return _BuiltSummarization()
     return _Built(spec["name"])
+
+
+def _list_stacks(specs: list[dict[str, Any]], state_schema: type | None) -> None:
+    """List on each declarative spec the stack Blood assembles for it, keeping what Blood was given."""
+    for spec in specs:
+        if _DEEP_STACK_KEY in spec:
+            wire, assembled, _ = _assemble("graph.subagent_stack", spec, state_schema)
+            spec[_OWN_KEY] = spec.get("middleware", [])
+            spec["middleware"] = [_declared(wire, m) for m in assembled["middleware"]]
 
 
 def create_agent(
@@ -431,6 +457,7 @@ def create_deep_agent(
     main = _harness(wire, profile, profile.materialize_extra_middleware())
     general_purpose = any(s.get(_DEEP_STACK_KEY, {}) and s[_DEEP_STACK_KEY]["general"] for s in specs)
     if specs:
+        _list_stacks(specs, state_schema)
         task = SubAgentMiddleware(
             backend=backend,
             subagents=specs,

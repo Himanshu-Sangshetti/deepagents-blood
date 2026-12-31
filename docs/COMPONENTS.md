@@ -478,8 +478,9 @@ Tests of the local shell and its pipe reader whose behaviour is covered are `na`
 
 In `test_graph.py`, the shim hands `graph.create_agent` the stack Blood assembled for the main agent (each caller's
 object, and a declaration for each of Blood's own middleware), so tests that read it see Blood's names, order and
-exclusions. The subagent stacks are not handed over this way. The failing tests read what upstream hands to its own
-Python, which Blood does not call:
+exclusions. Each declarative subagent's spec lists the stack Blood assembles for it (`graph.subagent_stack`, the same
+assembly as `graph.create_sub_agent`) the same way. The failing tests read what upstream hands to its own Python, which
+Blood does not call:
 
 | upstream tests | what they replace or read | covered by |
 |---|---|---|

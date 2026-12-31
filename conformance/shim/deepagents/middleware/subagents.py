@@ -28,6 +28,7 @@ _FORK_INSTRUCTIONS_KEY = "_deepagents_fork_instructions"
 _DEEP_STACK_KEY = "_deepagents_deep_stack"
 _SKILLS_KEY = "_deepagents_skills"
 _RULES_KEY = "_deepagents_rules"
+_OWN_KEY = "_deepagents_own_middleware"
 
 __getattr__ = _stubs.attribute(
     __name__,
@@ -139,8 +140,26 @@ def _subagent_tracing_context():
         yield
 
 
+def _own_middleware(spec: dict[str, Any]) -> list[AgentMiddleware]:
+    """A spec's middleware as Blood is given it; a deep agent lists the assembled stack under `middleware`."""
+    return spec.get(_OWN_KEY, spec.get("middleware", []))
+
+
 def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, response_format: Any = None) -> Any:
     """Create a runnable agent from a raw `SubAgent` spec, on Blood's runtime."""
+    import deepagents._agent as _agent
+
+    wire, agent, spec = _assemble("graph.create_sub_agent", spec, state_schema, response_format)
+    rules = spec.get(_RULES_KEY) or []
+    from deepagents.middleware import filesystem
+
+    base = state_schema if state_schema is not None else AgentState
+    schemas = (base, *(m.state_schema for m in _own_middleware(spec)))
+    return _agent.Agent(wire, agent, None, None, video=filesystem.video_dependencies_available(), rules=rules, schemas=schemas)
+
+
+def _assemble(method: str, spec: dict[str, Any], state_schema: type | None, response_format: Any = None) -> tuple[Any, Any, dict[str, Any]]:
+    """What Blood answers `method` for a declarative spec, the wire holding its objects, and the spec as resolved."""
     import deepagents._agent as _agent
 
     if "tools" in spec and isinstance(spec.get("model"), str):
@@ -158,14 +177,14 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
             "main": stack["main"],
             "general": stack["general"],
             "memory": stack["memory"],
-            "middleware_classes": [_middleware_class(m) for m in spec.get("middleware", [])],
+            "middleware_classes": [_middleware_class(m) for m in _own_middleware(spec)],
         }
     from deepagents.middleware import filesystem
 
     rules = spec.get(_RULES_KEY) or []
     video = filesystem.video_dependencies_available()
     agent = _blood.call(
-        "graph.create_sub_agent",
+        method,
         host=wire.host,
         name=spec["name"],
         has_model="model" in spec,
@@ -174,7 +193,7 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
         has_tools="tools" in spec,
         tools=[wire.tool(t) for t in spec.get("tools") or []],
         system_prompt=wire.dump(prompt) if isinstance(prompt := spec.get("system_prompt"), SystemMessage) else prompt,
-        middleware=[wire.middleware(m) for m in spec.get("middleware", [])],
+        middleware=[wire.middleware(m) for m in _own_middleware(spec)],
         channels=wire.channels(state_schema if state_schema is not None else AgentState),
         interrupt_on=wire.encode(spec.get("interrupt_on")),
         response_format=wire.response_format(response_format if response_format is not None else spec.get("response_format")),
@@ -184,9 +203,7 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
         skills=spec.get(_SKILLS_KEY),
         **profiled,
     )
-    base = state_schema if state_schema is not None else AgentState
-    schemas = (base, *(m.state_schema for m in spec.get("middleware", [])))
-    return _agent.Agent(wire, agent, None, None, video=video, rules=rules, schemas=schemas)
+    return wire, agent, spec
 
 
 _STREAM_MODES = ["values", "checkpoints"]
@@ -361,10 +378,10 @@ def _build_task_tool(
     def resolved(spec: dict[str, Any]) -> dict[str, Any]:
         if not _is_forked_subagent(spec):
             return spec
-        middleware = list(spec.get("middleware", []))
+        middleware = list(_own_middleware(spec))
         at = _blood.call("middleware.subagents.fork_position", names=[m.name for m in middleware])
         middleware.insert(at, _ForkTaskToolMiddleware(make_tool()))
-        return {**{k: v for k, v in spec.items() if k != "mode"}, "middleware": middleware}
+        return {**{k: v for k, v in spec.items() if k not in ("mode", _OWN_KEY)}, "middleware": middleware}
 
     def compile_spec(spec: dict[str, Any], config: dict[str, Any] | None, response_format: Any = None) -> Any:
         if config is not None:

@@ -25,6 +25,7 @@ REPO = HERE.parent
 UPSTREAM = REPO / ".upstream/repo/libs/deepagents"
 SHIM = HERE / "shim"
 SEEN: list[Any] = []
+RAN: list[str] = []
 BOUND: list[str] = []
 TOOLS: list[Any] = []
 CASES: dict[str, Any] = {}
@@ -33,7 +34,7 @@ SKILL = "---\nname: s-one\ndescription: Does one.\n---\nbody\n"
 warnings.filterwarnings("ignore")
 
 if len(sys.argv) > 1:
-    from langchain.agents.middleware import AgentMiddleware, TodoListMiddleware
+    from langchain.agents.middleware import AgentMiddleware, ModelFallbackMiddleware, TodoListMiddleware
     from langchain_anthropic.middleware import AnthropicPromptCachingMiddleware
     from langchain_aws.middleware.prompt_caching import BedrockPromptCachingMiddleware
     from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -49,6 +50,7 @@ if len(sys.argv) > 1:
     from deepagents.backends.filesystem import FilesystemBackend
     from deepagents.backends.state import StateBackend
     from deepagents.middleware.skills import SkillsMiddleware
+    from deepagents.middleware.summarization import SummarizationMiddleware, _DeepAgentsSummarizationMiddleware
     from deepagents.profiles.harness.harness_profiles import _HARNESS_PROFILES
 
     try:
@@ -92,7 +94,7 @@ if len(sys.argv) > 1:
             return self
 
         def _generate(self, messages, *args, **kwargs):
-            self.seen.append([m.text for m in messages if isinstance(m, SystemMessage)])
+            self.seen.append([m.content for m in messages if isinstance(m, SystemMessage)])
             return super()._generate(messages, *args, **kwargs)
 
     class Bound(AgentMiddleware):
@@ -133,8 +135,10 @@ if len(sys.argv) > 1:
     def sub(**extra):
         return {"name": "researcher", "description": "d", "system_prompt": "You research.", **extra}
 
-    def case(name, profile=None, *, replies=(), files=None, rebound=None, asynchronous=False, **kwargs):
-        CASES[name] = (profile, kwargs, {"replies": replies, "files": files, "rebound": rebound, "asynchronous": asynchronous})
+    def case(name, profile=None, *, replies=(), files=None, rebound=None, asynchronous=False, others=None, given=None, **kwargs):
+        run = {"replies": replies, "files": files, "rebound": rebound, "asynchronous": asynchronous,
+               "others": others or {}, "given": given or {}}
+        CASES[name] = (profile, kwargs, run)
 
     case("plain")
     case("tool", tools=[look])
@@ -210,17 +214,147 @@ if len(sys.argv) > 1:
     case("bind_disk", middleware=[Bound()], backend=FilesystemBackend(root_dir=tempfile.gettempdir(), virtual_mode=True))
     case("bind_fork", middleware=[Bound()], subagents=[sub(mode="fork", middleware=[Bound("Own")])])
 
+    # The system prompt: every mix of a profile's base and suffix with the caller's prompt.
+    blocks = [{"type": "text", "text": "User content.", "cache_control": {"type": "ephemeral"}}]
+    users = {"none": None, "text": "User.", "empty": "", "blocks": SystemMessage(content=blocks), "message": SystemMessage(content="M")}
+    for b, base in {"nobase": None, "emptybase": "", "base": "Base."}.items():
+        for s, suffix in {"nosuffix": None, "emptysuffix": "", "suffix": "Suffix."}.items():
+            for u, user in users.items():
+                case(f"prompt_{b}_{s}_{u}", HarnessProfile(base_system_prompt=base, system_prompt_suffix=suffix), system_prompt=user)
+
+    def running(cls, label, *args, **kwargs):
+        """An instance of `cls` under the same class name, which notes that it is the one that ran."""
+
+        def wrap_model_call(self, request, handler):
+            RAN.append(label)
+            return cls.wrap_model_call(self, request, handler)
+
+        return type(label, (cls,), {"wrap_model_call": wrap_model_call, "name": property(lambda self: cls.name.fget(self))})(*args, **kwargs)
+
+    def summarizer(label, name=None):
+        def wrap_model_call(self, request, handler):
+            RAN.append(label)
+            return SummarizationMiddleware.wrap_model_call(self, request, handler)
+
+        methods = {"wrap_model_call": wrap_model_call}
+        if name:
+            methods["name"] = property(lambda self: name)
+        made = type(label, (SummarizationMiddleware,), methods)
+        return made(model=Model(messages=iter([])), backend=StateBackend(), trigger=("tokens", 50_000))
+
+    def delegate(to):
+        call = {"name": "task", "args": {"description": "x", "subagent_type": to}, "id": "1"}
+        return [AIMessage("", tool_calls=[call]), AIMessage("sub")]
+
+    summ = "SummarizationMiddleware"
+    no_gp = GeneralPurposeSubagentProfile(enabled=False)
+    for to in ("general-purpose", "researcher"):
+        case(f"summ_main_{to}", replies=delegate(to), middleware=[summarizer("MySumm", summ)], subagents=[sub()])
+        case(f"summ_other_name_{to}", replies=delegate(to), middleware=[summarizer("CompactSumm")], subagents=[sub()])
+    case("summ_spec", replies=delegate("researcher"), subagents=[sub(middleware=[summarizer("SpecSumm", summ)])])
+    for label, gone in {"class": _DeepAgentsSummarizationMiddleware, "name": summ}.items():
+        excluded = HarnessProfile(excluded_middleware=frozenset({gone}))
+        case(f"x_summ_{label}_replaced", excluded, replies=delegate("general-purpose"), middleware=[summarizer("MySumm", summ)])
+        case(f"x_summ_{label}_sub", excluded, subagents=[sub(model="prov:m")])
+    case("x_excl_mixed", HarnessProfile(excluded_middleware=frozenset({Bound, "Other"})), middleware=[Bound(), mw("Other")])
+
+    case("todo_gp_override", subagents=[{**sub(middleware=[TodoListMiddleware()]), "name": "general-purpose"}])
+    case("todo_sub", subagents=[sub(middleware=[TodoListMiddleware()])])
+    case("todo_main_not_sub", middleware=[TodoListMiddleware()], subagents=[sub()])
+    case("x_extra_factory", HarnessProfile(extra_middleware=lambda: [TodoListMiddleware()]), subagents=[sub()])
+
+    def skills_mw(*sources):
+        return SkillsMiddleware(backend=StateBackend(), sources=list(sources))
+
+    def fallback():
+        return ModelFallbackMiddleware(Model(messages=iter([])))
+
+    class PluginSkillsMiddleware(SkillsMiddleware):
+        pass
+
+    for mode in ({}, {"mode": "fork"}):
+        label = mode.get("mode", "declared")
+        for main_skills in (None, ["/main/"]):
+            suffix = "with" if main_skills else "without"
+            own = sub(middleware=[skills_mw("/skills/"), fallback()], **mode)
+            case(f"skills_slot_{label}_{suffix}", skills=main_skills, subagents=[own])
+        case(f"skills_two_{label}", subagents=[sub(middleware=[skills_mw("/first/"), skills_mw("/last/")], **mode)])
+        plugin = PluginSkillsMiddleware(backend=StateBackend(), sources=["/plugins/"])
+        case(f"skills_plugin_{label}", subagents=[sub(middleware=[plugin, fallback()], **mode)])
+    case("skills_slot_spec_skills", subagents=[sub(skills=["/skills/"], middleware=[skills_mw("/own/"), mw("OwnMW")])])
+    case("skills_main_without", middleware=[skills_mw("/skills/")], subagents=[sub()])
+    case("x_extra_own_skills", HarnessProfile(extra_middleware=[mw("Extra")]),
+         subagents=[sub(model="prov:m", middleware=[skills_mw("/skills/")])])
+    case("search_fallback", middleware=[mw("ToolSearchMiddleware"), fallback()], skills=["/s/"])
+    case("search_two", middleware=[mw("ToolSearchMiddleware")], skills=["/s/"],
+         subagents=[sub(skills=["/s/"], middleware=[mw("ToolSearchMiddleware")])])
+    case("state_schema_custom_only", state_schema=Extra)
+
+    class Reads(AgentMiddleware):
+        state_schema = Extra
+
+        def before_agent(self, state, runtime):
+            RAN.append(f"note={state.get('note')}")
+
+    for to in ("general-purpose", "researcher"):
+        case(f"state_schema_reaches_{to}", state_schema=Extra, replies=delegate(to), given={"note": "n"},
+             middleware=[Reads()], subagents=[sub(middleware=[Reads()])])
+
+    class Peeks(AgentMiddleware):
+        """Declares no state of its own, so it sees `note` only if the subagent was built with the agent's schema."""
+
+        def before_agent(self, state, runtime):
+            RAN.append(f"peek={state.get('note')}")
+
+    case("state_schema_compiles_sub", state_schema=Extra, replies=delegate("researcher"), given={"note": "n"},
+         subagents=[sub(middleware=[Peeks()])])
+
+    def marked(name, label):
+        def wrap_model_call(self, request, handler):
+            RAN.append(label)
+            return handler(request)
+
+        return type(name, (AgentMiddleware,), {"wrap_model_call": wrap_model_call})()
+
+    for to in ("general-purpose", "researcher"):
+        case(f"instance_skills_{to}", replies=delegate(to), skills=["/s/"], subagents=[sub(skills=["/s/"])],
+             middleware=[marked("SkillsMiddleware", "parents")])
+        case(f"instance_search_{to}", replies=delegate(to), skills=["/s/"], middleware=[marked("ToolSearchMiddleware", "parents")],
+             subagents=[sub(skills=["/s/"], middleware=[marked("ToolSearchMiddleware", "own")])])
+    case("instance_skills_fork", replies=delegate("researcher"), skills=["/main/"],
+         subagents=[sub(mode="fork", middleware=[skills_mw("/fork/")])])
+
+    def real_summarizer():
+        return SummarizationMiddleware(model=Model(messages=iter([])), backend=StateBackend(), trigger=("tokens", 50_000))
+
+    case("summ_instance", middleware=[real_summarizer()], subagents=[sub()])
+    case("x_excl_summ_instance", HarnessProfile(excluded_middleware=frozenset({_DeepAgentsSummarizationMiddleware})),
+         middleware=[real_summarizer()], subagents=[sub()])
+    case("x_excl_tools_user", HarnessProfile(excluded_tools=frozenset({"look"})), tools=[look], subagents=[sub()])
+    case("x_excl_tools_sub_mw", HarnessProfile(excluded_tools=frozenset({"write_file"}), general_purpose_subagent=no_gp),
+         subagents=[sub(model="prov:m", middleware=[mw("CustomSubMW")])])
+
+    # A subagent on another model takes that model's profile, not the agent's.
+    mine = HarnessProfile(extra_middleware=[mw("ParentExtra")], excluded_tools=frozenset({"execute"}),
+                          tool_description_overrides={"ls": "parent ls"})
+    theirs = HarnessProfile(extra_middleware=[mw("ChildExtra")], excluded_tools=frozenset({"write_file"}),
+                            tool_description_overrides={"ls": "child ls"})
+    case("x_two_profiles", mine, others={"other:m": theirs}, replies=delegate("researcher"), subagents=[sub(model="other:m")])
+
 
 def main(path):
     out = {}
     for name, (profile, kwargs, run) in CASES.items():
         SEEN.clear()
         BOUND.clear()
+        RAN.clear()
         TOOLS.clear()
         original = dict(_HARNESS_PROFILES)
         model = Model(messages=iter([*run["replies"], AIMessage("ok")]))
         model.seen = []
         try:
+            for key, other in run["others"].items():
+                register_harness_profile(key, other)
             if profile is None:
                 agent = create_deep_agent(model=model, name="main", **kwargs)
             else:
@@ -236,12 +370,13 @@ def main(path):
             record["channels"] = sorted(k for k in ("files", "messages", "note") if k in agent.stream_channels)
             record["tools"] = sorted(agent.nodes["tools"].bound._tools_by_name)
             files = {"files": run["files"]} if run["files"] else {}
-            given = {"messages": ["hi"], **files}
+            given = {"messages": ["hi"], **files, **run["given"]}
             state = asyncio.run(agent.ainvoke(given)) if run["asynchronous"] else agent.invoke(given)
             record["files"] = sorted((path, data["content"]) for path, data in state.get("files", {}).items())
             # Every request: the agent's and its subagent's.
             record["system"] = model.seen
-            record["offered"] = TOOLS[:1]
+            record["offered"] = TOOLS
+            record["ran"] = sorted(RAN)
         except Exception as error:  # noqa: BLE001  # The failure is what is compared.
             record = {"error": f"{type(error).__name__}: {str(error)[:300]}"}
         finally:
@@ -260,6 +395,9 @@ def compare():
             subprocess.run([sys.executable, "-W", "ignore", __file__, str(path)], env=env, check=True)
             answers.append(json.loads(path.read_text()))
     upstream, blood = answers
+    failed = [name for name in upstream if "error" in upstream[name]]
+    if failed:
+        sys.exit(f"check_graph: upstream raised, so nothing is compared: {failed}")
     different = [name for name in upstream if upstream[name] != blood.get(name)]
     for name in different:
         print(f"{name}\n  upstream {upstream[name]}\n  blood    {blood.get(name)}")
