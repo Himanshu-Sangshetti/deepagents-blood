@@ -166,7 +166,7 @@ pub fn looks_like_regex(pattern: str) -> bool {
     if pattern.contains("|") || pattern.contains(".*") || pattern.contains(".+") { return true }
     let b: [u8] = pattern
     for i in 1..b.len() {
-        if b[i - 1] == '\\' && ".wWdDsSbB(){}[]|+*?^$$".contains(deepagents.py.ascii(b[i])) { return true }
+        if b[i - 1] == '\\' && b[i] < 128 && ".wWdDsSbB(){}[]|+*?^$$".contains(deepagents.py.ascii(b[i])) { return true }
     }
     false
 }

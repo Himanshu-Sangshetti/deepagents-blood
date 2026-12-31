@@ -99,6 +99,7 @@ CASES |= {
     "a task of the wrong types": ({}, [calls(call("task", {"description": 1.0, "subagent_type": "general-purpose"}), call("task", {"description": "look", "subagent_type": None}), call("task", {"subagent_type": []}))]),
     "a garbled call without a name": ({}, [calls(call("", "nonsense"), call("ls", {"path": "/"}))]),
     "a newline to search for": ({}, [calls(call("write_file", {"file_path": "/end.txt", "content": "a\nb\n\nc"})), calls(call("grep", {"pattern": "\n", "output_mode": "count"}), call("grep", {"pattern": "c\n", "output_mode": "content"}))]),
+    "a backslash before a letter": ({}, [calls(call("grep", {"pattern": "\\é"}), call("grep", {"pattern": "\\d"}))]),
 }
 
 TURNS = ("go", "and é\n\"then\"", "stop")
