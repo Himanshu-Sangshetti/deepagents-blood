@@ -14,9 +14,10 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | part | status | notes |
 |---|---|---|
 | Model and tool loop | partial | `src/langchain`: `create_agent`'s graph, its model node and tool node, with LangChain's error texts; no structured output. `src/agent/loop.blood` still drives `deepagents run` |
-| OpenAI-compatible chat model | partial | `src/agent/wire.blood`; fake key only, no retries, timeouts or errors |
-| Anthropic chat model | to do | |
-| Model replay layer | to do | for tests and benchmarks |
+| OpenAI-compatible chat model | partial | `src/model/openai.blood`: `ChatOpenAI`'s Chat Completions request, reply, stream, usage and errors. No Responses API or structured output. `deepagents run` still uses `src/agent/wire.blood` until it is wired to the layer |
+| Anthropic chat model | partial | `src/model/anthropic.blood`: `ChatAnthropic`'s Messages request, reply, stream, usage and errors; gaps under "Chat models" |
+| Model retries | ported | `src/model/retry.blood`: the SDKs' rules for what to retry and how long to wait |
+| Model replay layer | ported | `src/model/replay.blood`: a JSON lines cassette, one queue per lane; it does not record |
 | State, reducers, message merging | ported | `src/langchain/state.blood`, `reducers.blood`: LangGraph's channels, `add_messages` and the delta reducer; checkpoints are not kept. A fractional `recursion_limit` is ignored |
 | Checkpoints and resume | to do | `bsqlite` for the durable one |
 | Interrupts for human approval | to do | |
@@ -24,6 +25,40 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | Middleware hooks | ported | the six hooks, `jump_to`, middleware tools and state; Blood middleware is a `Middleware` layer. A hook may return one `Command` with an update; a list of them, `goto`, `resume` and `graph` raise `NotPortedError`. The `config` hooks and tools get lacks LangGraph's own `metadata` and `configurable` entries |
 | Host callbacks over RPC | ported | `src/rpc/host.blood`, `host_layers.blood`: Python models, tools, middleware and reducers answer the runtime's services. `src/rpc/lanes.blood` gives each concurrent tool call its own lane; `conformance/shim/deepagents/_agent.py` marshals |
 | Python text, time and value semantics | ported | `src/py` |
+
+### Chat models
+
+`src/model` holds layers of `deepagents.langchain.ChatModel`. A program wires them at `main`:
+
+```blood
+let config = deepagents.model.OpenAIConfig.from_env("gpt-4.1-mini")?       // or AnthropicConfig.from_env(model)
+provide { tls.awslc.Sys } {
+    provide { http.DnsLookup, tls.awslc.Live, http.Client.Reactor(http.ClientReactorConfig {}), std.tasks.PoolTasks } {
+        provide {
+            deepagents.langchain.ChatModel.OpenAI(config),                   // or .Anthropic(config)
+            deepagents.langchain.ChatModel.Retry(deepagents.model.RetryConfig {}),
+        } { ... }
+    }
+}
+```
+
+`ChatModel.Replay(std.sync.Shared.new_mutex(deepagents.model.Cassette.parse(text)?))` replaces the first two.
+`ClientReactorConfig` needs `allow_http` and `allow_private_ips` for a local server. `src/chat_probe.blood` is a working
+example, and `conformance/check_chat_models.py` runs it against `ChatOpenAI`, `ChatAnthropic` and hostile servers.
+
+A failure's `kind` is the class LangChain raises, such as `OpenAIRateLimitError`, and `Raise.is_a` answers for its
+bases, `ContextOverflowError` included. The conformance shim does not map these classes yet.
+
+Gaps:
+
+- DNS is not guarded: Blood 0.0.28 cannot abandon a blocked `getaddrinfo`, so a lost DNS reply can hang a request.
+- No Responses API, structured output, `stop` sequences argument, proxies or redirect following.
+- Anthropic: system messages in mid-conversation and `output_version="v1"` content are not converted, `betas` are not
+  inferred from tool types, tools with a top-level `oneOf`, `anyOf` or `allOf` are not dropped, and a forced tool choice
+  is kept when thinking is on.
+- A model profile only supplies Anthropic's default `max_tokens`.
+- `parse_partial_json` gives up after 1000 trimmed characters, and JSON nested past 200 levels is refused.
+- `NaN` and `Infinity` in a reply are refused; Python reads them.
 
 ## Backends
 
