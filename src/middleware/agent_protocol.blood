@@ -1,0 +1,224 @@
+/// What `deepagents` asks of an Agent Protocol server, the calls `langgraph_sdk` makes. `AgentProtocol.Http` speaks to
+/// one over HTTP; `deepagents rpc` also answers it with the client's own SDK object.
+namespace deepagents.middleware
+
+/// `server` names it (`url`, `headers`), `op` is the SDK method, such as `runs.create`, and `args` its keyword
+/// arguments. `threads.search` and `runs.list` answer a list of at most one. `budget_ms` bounds the wait.
+pub shareable service AgentProtocol {
+    fn call(server: std.json.Value, op: str, args: std.json.Value, budget_ms: Option<u64>) -> std.json.Value fails { deepagents.py.Raise }
+}
+
+/// How long one request to a server may take, as the SDK's read timeout.
+const HTTP_TIMEOUT_MS: u64 = 300_000
+const HTTP_CONNECT_MS: u64 = 5_000
+const HTTP_MAX_BYTES: u64 = 16_777_216
+
+/// The keys the SDK reads, in its order of precedence.
+pub fn agent_protocol_key() -> Option<str> needs { std.sys.Env } {
+    for name in ["LANGGRAPH_API_KEY", "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY"] {
+        if std.sys.Env.var(name) is .Some(found) && !found.is_empty() {
+            let bare = deepagents.py.strip_space(found)
+            for quote in [34u8, 39u8] { bare = deepagents.py.rstrip(deepagents.py.lstrip(bare, quote), quote) }
+            return .Some(bare)
+        }
+    }
+    .None
+}
+
+/// A key goes out over https, or to this machine, and nowhere else.
+fn keeps_secret(url: str) -> bool {
+    let read: Result<http.Url, http.BadUrl> = try http.parse_url(url)
+    let .Ok(u) = read else { return false }
+    if u.scheme == .Https { return true }
+    let bare = std.text.strip_suffix(std.text.strip_prefix(u.host, "[") ?? u.host, "]") ?? u.host
+    match http.parse_ip(bare) {
+        .Some(.V4 { addr }) => addr >> 24 == 127,
+        .Some(.V6 { hi, lo }) => hi == 0 && lo == 1,
+        .None => u.host.lower() == "localhost",
+    }
+}
+
+/// One path segment, percent-encoded as `urllib.parse.quote(value, safe="")`, except that `.` segments are encoded.
+fn segment(value: str) -> str {
+    if value == "." { return "%2E" }
+    if value == ".." { return "%2E%2E" }
+    percent_quote(value, false)
+}
+
+/// `urllib.parse.quote`: `/` stays when `keep_slash`.
+pub fn percent_quote(value: str, keep_slash: bool) -> str {
+    let out = ""
+    let bytes: [u8] = value
+    let hex = "0123456789ABCDEF"
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 46 || b == 45 || b == 126
+        if plain || (keep_slash && b == 47) {
+            out.push(deepagents.py.ascii(b))
+        } else {
+            out.push("%${deepagents.py.cut(hex, (b / 16).to_u64(), (b / 16).to_u64() + 1)}${deepagents.py.cut(hex, (b % 16).to_u64(), (b % 16).to_u64() + 1)}")
+        }
+    }
+    out
+}
+
+struct Route { method: str, path: str, body: Option<str> = .None }
+
+fn without_keys(args: std.json.Value, names: Vec<str>) -> std.json.Value {
+    let out = std.json.object()
+    if args is .Object { keys, values } {
+        for i in 0..keys.len() { if !names.contains(keys[i]) { out.push(keys[i], values[i]) } }
+    }
+    out.finish()
+}
+
+/// `runs.create`'s payload, with the streaming the SDK asks for when the caller says nothing.
+fn run_body(args: std.json.Value) -> std.json.Value {
+    let body = without_keys(args, ["thread_id", "headers"])
+    let defaults: Vec<(str, std.json.Value)> = []
+    if body.get_view("stream_mode").is_none() { defaults.push(("stream_mode", .Str("values"))) }
+    for key in ["stream_subgraphs", "stream_resumable"] {
+        if body.get_view(key).is_none() { defaults.push((key.clone(), .Bool(false))) }
+    }
+    with_keys(body, defaults)
+}
+
+fn route(op: str, args: std.json.Value) -> Route fails { deepagents.py.Raise } {
+    let thread = segment(deepagents.py.display(deepagents.py.field(args, "thread_id")))
+    let run = segment(deepagents.py.display(deepagents.py.field(args, "run_id")))
+    match op {
+        "threads.create" => Route { method: "POST", path: "/threads", body: .Some(args.encode()) },
+        "threads.get" => Route { method: "GET", path: "/threads/$thread" },
+        "threads.search" => {
+            let body = std.json.object()
+            body.push("limit", deepagents.py.field(args, "limit"))
+            body.push("offset", deepagents.py.int(0))
+            for key in ["ids", "select", "extract"] {
+                let given = deepagents.py.field(args, key)
+                if !given.is_null() { body.push(key, given) }
+            }
+            Route { method: "POST", path: "/threads/search", body: .Some(body.finish().encode()) }
+        },
+        "runs.create" => Route {
+            method: "POST",
+            path: "/threads/$thread/runs",
+            body: .Some(run_body(args).encode()),
+        },
+        "runs.get" => Route { method: "GET", path: "/threads/$thread/runs/$run" },
+        "runs.list" => Route {
+            method: "GET",
+            path: "/threads/$thread/runs?limit=${deepagents.py.i64_or(args, "limit", 10)}&offset=0",
+        },
+        "runs.cancel" => Route { method: "POST", path: "/threads/$thread/runs/$run/cancel?wait=0&action=interrupt" },
+        _ => fail deepagents.py.Raise.value_error("unknown Agent Protocol call $op"),
+    }
+}
+
+/// The message of the SDK's status error: the body's own, else the status line.
+fn status_failure(status: u16, body: str) -> deepagents.py.Raise {
+    let message = ""
+    match try std.json.Value.parse(body) {
+        .Ok(v) => {
+            for key in ["message", "detail", "error"] {
+                if message.is_empty() { message = deepagents.py.str_or(v, key, "") }
+            }
+            if message.is_empty() {
+                let inner = deepagents.py.field(v, "error")
+                for key in ["message", "detail"] { if message.is_empty() { message = deepagents.py.str_or(inner, key, "") } }
+            }
+        },
+        .Err(_) => {},
+    }
+    if message.is_empty() {
+        let reason = match status {
+            400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 409 => "Conflict",
+            422 => "Unprocessable Entity", 429 => "Too Many Requests", 500 => "Internal Server Error",
+            502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout", _ => "HTTP Error",
+        }
+        message = "$status $reason"
+    }
+    let cause = std.json.object()
+    cause.push("status_code", deepagents.py.int(status.to_i64()))
+    deepagents.py.Raise { kind: "HTTPStatusError", message, cause: cause.finish() }
+}
+
+fn http_call(server: std.json.Value, op: str, args: std.json.Value, budget_ms: Option<u64>, key: Option<str>, deployment: Option<str>)
+    -> std.json.Value needs { http.Client } fails { deepagents.py.Raise } {
+    let base = deepagents.py.str_or(server, "url", "").clone()
+    if base.is_empty() { base = (deployment ?? "").clone() }
+    if base.is_empty() {
+        fail deepagents.py.Raise.value_error("No url configured for this Agent Protocol server; ASGI transport is not available here.")
+    }
+    let wanted = route(op, args)?
+    let url = "${deepagents.py.rstrip(base, 47)}${wanted.path}"
+    let limit = std.num.min(budget_ms ?? HTTP_TIMEOUT_MS, HTTP_TIMEOUT_MS)
+    let req = if wanted.method == "GET" { http.ClientRequest.get(url) } else { http.ClientRequest.post(url) }
+    if wanted.body is .Some(body) { req = req.with_json_body(body.clone()) }
+    req = req
+        .with_timeout(http.ClientTimeout { total_ms: limit, headers_ms: limit, idle_ms: limit })
+        .with_max_response_bytes(HTTP_MAX_BYTES)
+    let headers: Vec<(str, str)> = []
+    for given in [deepagents.py.field(server, "headers"), deepagents.py.field(args, "headers")] {
+        if given is .Object { keys, values } {
+            for i in 0..keys.len() {
+                if keys[i].lower() == "x-api-key" { fail deepagents.py.Raise.value_error("Cannot set reserved header 'x-api-key'") }
+                headers.push((keys[i].clone(), deepagents.py.display(values[i])))
+            }
+        }
+    }
+    if key is .Some(found) && keeps_secret(url) { headers.push(("x-api-key", found.clone())) }
+    for (name, value) in headers {
+        req = match try req.with_header(name, value) {
+            .Ok(r) => r,
+            .Err(_) => fail deepagents.py.Raise.value_error("Illegal header for an Agent Protocol server: $name"),
+        }
+    }
+    let got: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(req)
+    let reply = match got {
+        .Ok(r) => r,
+        .Err(e) => fail match e {
+            .Request { kind: .Timeout { .. }, .. } => deepagents.py.Raise.of("APITimeoutError", "Request timed out."),
+            .Response { kind: .BodyTooLarge { max, .. }, .. } =>
+                deepagents.py.Raise.value_error("The Agent Protocol server's reply is larger than $max bytes."),
+            _ => deepagents.py.Raise.of("APIConnectionError", "Connection error."),
+        },
+    }
+    let body = std.text.from_utf8_lossy(reply.bytes().to_vec())
+    if reply.status < 200 || reply.status >= 300 { fail status_failure(reply.status, body) }
+    if op == "runs.cancel" { return .Null }
+    if body.is_empty() { return .Null }
+    let parsed = match try std.json.Value.parse(body) {
+        .Ok(v) => v.clone(),
+        .Err(_) => fail deepagents.py.Raise.of("JSONDecodeError", "The Agent Protocol server's reply to $op is not JSON."),
+    }
+    if op == "threads.search" || op == "runs.list" {
+        if !(parsed is .List(_)) { fail deepagents.py.Raise.type_error("The Agent Protocol server's reply to $op is not a list.") }
+    }
+    parsed
+}
+
+/// The servers over HTTP, under `http.Client`. `key` is `agent_protocol_key()`. `deployment` is the server a spec
+/// without a `url` means, the one the program itself runs on: there is no ASGI transport here.
+pub layer AgentProtocol.Http(move key: Option<str>, move deployment: Option<str>): AgentProtocol needs { http.Client } {
+    fn call(server: std.json.Value, op: str, args: std.json.Value, budget_ms: Option<u64>) -> std.json.Value fails { deepagents.py.Raise } {
+        http_call(server, op, args, budget_ms, key, deployment)?
+    }
+}
+
+test "a path segment cannot leave its place" {
+    assert segment("a/b?c#d") == "a%2Fb%3Fc%23d"
+    assert segment("..") == "%2E%2E"
+    assert percent_quote("{\"a\": true} é/", true) == "%7B%22a%22%3A%20true%7D%20%C3%A9/"
+}
+
+test "a key is only sent in the clear to this machine" {
+    for url in ["https://a.example", "http://127.0.0.1:8/x", "http://localhost:1", "http://[::1]:2"] { assert keeps_secret(url) }
+    for url in ["http://a.example", "http://10.0.0.1", "http://localhost@a.example", "nonsense"] { assert !keeps_secret(url) }
+}
+
+test "a status error reads the body's message" {
+    assert status_failure(404, "{\"detail\": \"Thread not found\"}").message == "Thread not found"
+    assert status_failure(500, "{\"error\": {\"message\": \"boom\"}}").message == "boom"
+    assert status_failure(409, "<html>").message == "409 Conflict"
+    assert status_failure(418, "").message == "418 HTTP Error"
+}

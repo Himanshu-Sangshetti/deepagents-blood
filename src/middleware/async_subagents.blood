@@ -1,0 +1,805 @@
+/// `deepagents/middleware/async_subagents.py`: subagents that run in the background on an Agent Protocol server. The five
+/// tools that start, check, update, cancel and list their tasks. Notifications are in `async_notify.blood`.
+///
+/// A spec and a task are the JSON of upstream's `AsyncSubAgent` and `AsyncTask`, extra keys included.
+namespace deepagents.middleware
+
+pub const ASYNC_SUBAGENT_MIDDLEWARE: str = "AsyncSubAgentMiddleware"
+
+const WAITING: str = "waiting"
+
+pub const ASYNC_TASK_TOOL_DESCRIPTION: str = "Start an async subagent on a remote server. The subagent runs in the background and returns a task ID immediately.\n\nAvailable async agent types:\n"
+
+const ASYNC_TASK_USAGE: str = "\n\n## Usage notes:\n1. This tool launches a background task and returns immediately with a task ID for internal coordination. Briefly describe the delegated work and whether you are continuing other work or waiting for results. Omit task IDs from user-facing replies unless explicitly requested or necessary for actionable troubleshooting. Do NOT immediately check status.\n2. You'll usually be told when a task finishes, fails or needs input, so don't check just to see if it's done; use `check_async_task` when the user asks or a notification says to.\n3. Use `update_async_task` to send new instructions to a running task.\n4. Multiple async subagents can run concurrently — launch several and let them run in the background.\n5. The subagent runs on a remote server, so it has its own tools and capabilities.\n6. A task with status `waiting` is waiting for a human (an approval or an answer). The user answers it directly; you can't answer or approve it for them. Keep working, and tell the user it's waiting if they ask."
+
+const CHECK_DESCRIPTION: str = "Check the status of an async subagent task. Returns the current status and, if complete, the result. If the status is `waiting`, it also returns what the subagent is asking the user. Statuses shown earlier in the conversation are always stale, so call this to get the current status rather than reporting a status from a previous tool result."
+
+const UPDATE_DESCRIPTION: str = "Send updated instructions to an async subagent. Interrupts the current run and starts a new one on the same thread, so the subagent sees the full conversation history plus your new message. The task_id remains the same."
+
+const CANCEL_DESCRIPTION: str = "Cancel a running, pending, or waiting async subagent task. Use this to stop a task that is no longer needed."
+
+const LIST_DESCRIPTION: str = "List tracked async subagent tasks with their current live statuses. By default shows all tasks. Use `status_filter` to narrow by status (e.g. 'running', 'pending', 'waiting', 'success', 'error', 'cancelled'). Use `check_async_task` to get the full result of a specific completed task, or what a `waiting` task is asking the user. Statuses shown earlier in the conversation are always stale, so call this to read current statuses rather than reporting one from a previous tool result."
+
+const ASYNC_FORK_TASK_PREAMBLE: str = "[The messages above are prior conversation inherited from the parent agent. You are the background subagent it has already invoked. Use the established context to complete the task below, not to repeat the prior delegation. You have your own tools and runtime; the parent's resources may not be available.]\n\n"
+
+const WAITING_NOTE: str = "The subagent is waiting for a human. The user answers it directly; you can't answer or approve it. Keep working; check again later for its result."
+
+const PENDING_NOTE: str = "The latest run hasn't started yet. If it is a queued follow-up, an earlier run may still be working."
+
+/// What a tool call knows of the run that made it.
+pub struct AsyncRuntime {
+    /// The agent's state: `async_tasks`, the forked mark, and whatever else the caller keeps.
+    pub tasks: std.json.Value = .Null
+    pub forked: bool = false
+    pub call_id: Option<str> = .None
+    /// The tool calls of the last AI message.
+    pub turn_calls: std.json.Value = .Null
+    pub configurable: std.json.Value = .Null
+    pub metadata: std.json.Value = .Null
+    /// The run's context as JSON data.
+    pub context: std.json.Value = .Null
+    /// `trace_id`, `dotted_order` and `session_name` of the current LangSmith span; null without tracing.
+    pub trace: std.json.Value = .Null
+    /// Called from `invoke` rather than `ainvoke`.
+    pub sync: bool = false
+}
+
+// Values
+
+/// `value` with `changes` made to its keys, new ones at the end: `{**value, **changes}`.
+pub fn with_keys(value: std.json.Value, changes: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let out = std.json.object()
+    let done: Vec<str> = []
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let found = for (name, new) in changes {
+                if name == keys[i] {
+                    out.push(name, new)
+                    done.push(name.clone())
+                    break true
+                }
+            } else { false }
+            if !found { out.push(keys[i], values[i]) }
+        }
+    }
+    for (name, new) in changes { if !done.contains(name) { out.push(name, new) } }
+    out.finish()
+}
+
+fn object_of(pairs: Vec<(str, std.json.Value)>) -> std.json.Value { with_keys(.Null, pairs) }
+
+/// `value[key]`, a `KeyError` when it is missing.
+fn key_of(value: std.json.Value, key: str) -> std.json.Value fails { deepagents.py.Raise } {
+    let .Some(found) = value.get_view(key) else { fail deepagents.py.Raise.of("KeyError", deepagents.py.repr(key)) }
+    found.to_owned()
+}
+
+fn key_text(value: std.json.Value, key: str) -> str fails { deepagents.py.Raise } {
+    deepagents.py.display(key_of(value, key)?)
+}
+
+/// `_tasks_reducer`.
+pub fn merge_tasks(existing: std.json.Value, update: std.json.Value) -> std.json.Value {
+    let changes: Vec<(str, std.json.Value)> = []
+    if update is .Object { keys, values } { for i in 0..keys.len() { changes.push((keys[i].clone(), values[i].clone())) } }
+    with_keys(existing, changes)
+}
+
+// Specs
+
+fn spec_text(spec: std.json.Value, key: str, fallback: str) -> str {
+    match spec.get_view(key) { .Some(found) => deepagents.py.display(found.to_owned()), .None => fallback.clone() }
+}
+
+fn update_strategy(spec: std.json.Value) -> str { spec_text(spec, "update_strategy", "interrupt") }
+
+fn forks(spec: std.json.Value) -> bool { deepagents.py.str_or(spec, "mode", "") == "fork" }
+
+/// A subagent on another server.
+fn remote(spec: std.json.Value) -> bool { !deepagents.py.str_or(spec, "url", "").is_empty() }
+
+pub fn check_async_specs(specs: Vec<std.json.Value>) fails { deepagents.py.Raise } {
+    if specs.len() == 0 { fail deepagents.py.Raise.value_error("At least one async subagent must be specified") }
+    let names: Vec<str> = []
+    let twice: Vec<str> = []
+    for spec in specs {
+        let name = key_text(spec, "name")?
+        if names.contains(name) && !twice.contains(name) { twice.push(name.clone()) }
+        names.push(name)
+    }
+    if twice.len() > 0 {
+        let shown: Vec<str> = []
+        for n in twice { shown.push(deepagents.py.repr(n)) }
+        fail deepagents.py.Raise.value_error("Duplicate async subagent names: {${std.text.join(shown, ", ")}}")
+    }
+    for spec in specs {
+        let name = key_text(spec, "name")?
+        let strategy = update_strategy(spec)
+        if strategy != "interrupt" && strategy != "enqueue" {
+            fail deepagents.py.Raise.value_error("AsyncSubAgent '$name' has invalid update_strategy '$strategy'; expected 'interrupt' or 'enqueue'")
+        }
+        let mode = spec_text(spec, "mode", "isolated")
+        if mode != "isolated" && mode != "fork" {
+            fail deepagents.py.Raise.value_error("AsyncSubAgent '$name' has invalid mode '$mode'; expected 'isolated' or 'fork'")
+        }
+    }
+}
+
+pub fn any_fork(specs: Vec<std.json.Value>) -> bool { specs.any({ s => forks(s) }) }
+
+fn describe_async(spec: std.json.Value) -> str fails { deepagents.py.Raise } {
+    let suffix = if forks(spec) { " (inherits your conversation at launch; uses its own system prompt and tools)" } else { "" }
+    "- ${key_text(spec, "name")?}: ${key_text(spec, "description")?}$suffix"
+}
+
+fn describe_all(specs: Vec<std.json.Value>) -> str fails { deepagents.py.Raise } {
+    let lines: Vec<str> = []
+    for spec in specs { lines.push(describe_async(spec)?) }
+    std.text.join(lines, "\n")
+}
+
+/// The system prompt the middleware appends: none, or the caller's followed by the agents.
+pub fn async_prompt(system_prompt: Option<str>, specs: Vec<std.json.Value>) -> Option<str> fails { deepagents.py.Raise } {
+    let .Some(prompt) = system_prompt else { return .None }
+    if prompt.is_empty() { return .Some("") }
+    .Some("$prompt\n\nAvailable async subagent types:\n\n${describe_all(specs)?}")
+}
+
+/// The five tools' names and descriptions, in upstream's order.
+pub fn async_tool_descriptions(specs: Vec<std.json.Value>) -> Vec<(str, str)> fails { deepagents.py.Raise } {
+    let update = UPDATE_DESCRIPTION.clone()
+    let queued: Vec<str> = []
+    for spec in specs { if update_strategy(spec) == "enqueue" { queued.push("`${key_text(spec, "name")?}`") } }
+    if queued.len() > 0 {
+        update.push("\n\nException: for ${std.text.join(queued, ", ")}, follow-ups queue behind the current run without interrupting it. A pending status means the latest follow-up is queued and earlier work may still be running. If the current run stops to ask the user something, the queued follow-up still starts and that request is dropped. Send one follow-up per task per turn; combine several into one message.")
+    }
+    [
+        ("start_async_task", "$ASYNC_TASK_TOOL_DESCRIPTION${describe_all(specs)?}$ASYNC_TASK_USAGE"),
+        ("check_async_task", CHECK_DESCRIPTION.clone()),
+        ("update_async_task", update),
+        ("cancel_async_task", CANCEL_DESCRIPTION.clone()),
+        ("list_async_tasks", LIST_DESCRIPTION.clone()),
+    ]
+}
+
+// What goes to a server
+
+/// `_resolve_headers`.
+pub fn resolve_headers(spec: std.json.Value) -> std.json.Value {
+    let headers = deepagents.py.field(spec, "headers")
+    if headers.get_view("x-auth-scheme").is_some() { return headers }
+    with_keys(headers, [("x-auth-scheme", .Str("langsmith"))])
+}
+
+/// Where a spec's requests go.
+fn server_of(spec: std.json.Value) -> std.json.Value {
+    object_of([("url", deepagents.py.field(spec, "url")), ("headers", resolve_headers(spec))])
+}
+
+/// The server of a tracked task's agent, a `ValueError` for one only `ainvoke` reaches.
+fn server_for(spec: std.json.Value, sync: bool) -> std.json.Value fails { deepagents.py.Raise } {
+    if sync && deepagents.py.field(spec, "url").is_null() {
+        fail deepagents.py.Raise.value_error("Async subagent '${key_text(spec, "name")?}' has no url configured. ASGI transport (url=None) requires async invocation.")
+    }
+    server_of(spec)
+}
+
+fn spec_named(specs: Vec<std.json.Value>, name: str) -> std.json.Value fails { deepagents.py.Raise } {
+    let found: Option<std.json.Value> = .None
+    for spec in specs { if key_text(spec, "name")? == name { found = .Some(spec.clone()) } }
+    let .Some(spec) = found else { fail deepagents.py.Raise.of("KeyError", deepagents.py.repr(name)) }
+    spec.clone()
+}
+
+fn trace_headers(spec: std.json.Value, trace: std.json.Value) -> std.json.Value {
+    let empty = object_of([])
+    if remote(spec) || !deepagents.py.truthy(deepagents.py.field(trace, "trace_id")) { return empty }
+    let baggage: Vec<str> = []
+    if deepagents.py.field(spec, "headers") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i].lower() == "baggage" && deepagents.py.truthy(values[i]) { baggage.push(deepagents.py.display(values[i])) }
+        }
+    }
+    baggage.push("langsmith-metadata=${percent_quote("{\"ls_nest_under_parent\": true}", true)}")
+    let project = deepagents.py.str_or(trace, "session_name", "")
+    if !project.is_empty() { baggage.push("langsmith-project=${percent_quote(project, true)}") }
+    object_of([("langsmith-trace", deepagents.py.field(trace, "dotted_order")), ("baggage", deepagents.py.text(std.text.join(baggage, ",")))])
+}
+
+const PARENT_KEY: str = "deepagents_parent"
+
+/// `_parent_reference`: what the launched run can find its parent by.
+fn parent_reference(configurable: std.json.Value, metadata: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    let thread = deepagents.py.field(configurable, "thread_id")
+    if deepagents.py.truthy(thread) { out.push(("thread_id", deepagents.py.text(deepagents.py.display(thread)))) }
+    let assistant = deepagents.py.field(metadata, "assistant_id")
+    if !deepagents.py.truthy(assistant) { assistant = deepagents.py.field(configurable, "assistant_id") }
+    if deepagents.py.truthy(assistant) { out.push(("assistant_id", deepagents.py.text(deepagents.py.display(assistant)))) }
+    out
+}
+
+fn reference_for(spec: std.json.Value, rt: AsyncRuntime) -> Vec<(str, std.json.Value)> {
+    let reference = parent_reference(rt.configurable, rt.metadata)
+    let quiet = deepagents.py.field(spec, "notify_parent") == .Bool(false)
+    if remote(spec) || quiet { return reference.clone().filter({ pair => pair.0 != "assistant_id" }) }
+    reference
+}
+
+/// The metadata of a task's thread.
+fn thread_metadata(spec: std.json.Value, rt: AsyncRuntime) -> std.json.Value fails { deepagents.py.Raise } {
+    let out: Vec<(str, std.json.Value)> = [("subagent_name", key_of(spec, "name")?)]
+    for (key, value) in reference_for(spec, rt) { out.push(("parent_$key", value.clone())) }
+    object_of(out)
+}
+
+/// A run context for another run, without the parent reference; null when nothing is left.
+pub fn forwarded_context(context: std.json.Value) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = []
+    if context is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] != PARENT_KEY { out.push((keys[i].clone(), values[i].clone())) } }
+    }
+    if out.len() == 0 { return .Null }
+    object_of(out)
+}
+
+/// The streaming of runs started on this deployment, so an app can join them.
+fn stream_options() -> Vec<(str, std.json.Value)> {
+    [
+        ("stream_mode", deepagents.py.texts(["values", "updates", "messages-tuple", "custom"])),
+        ("stream_subgraphs", .Bool(true)),
+        ("stream_resumable", .Bool(true)),
+    ]
+}
+
+/// `runs.create` with the arguments every run of a task has.
+fn create_run(spec: std.json.Value, rt: AsyncRuntime, server: std.json.Value, thread_id: std.json.Value, input: std.json.Value,
+    extra: Vec<(str, std.json.Value)>) -> std.json.Value needs { AgentProtocol } fails { deepagents.py.Raise } {
+    let args: Vec<(str, std.json.Value)> = [("thread_id", thread_id.clone()), ("assistant_id", key_of(spec, "graph_id")?), ("input", input.clone())]
+    for (key, value) in extra { args.push((key.clone(), value.clone())) }
+    args.push(("headers", trace_headers(spec, rt.trace)))
+    if !remote(spec) { for (key, value) in stream_options() { args.push((key.clone(), value.clone())) } }
+    let webhook = deepagents.py.field(spec, "webhook")
+    if deepagents.py.truthy(webhook) { args.push(("webhook", webhook)) }
+    let context: std.json.Value = if remote(spec) { .Null } else { forwarded_context(rt.context) }
+    if !context.is_null() {
+        args.push(("context", context))
+    } else {
+        let reference = reference_for(spec, rt)
+        if reference.len() > 0 {
+            args.push(("config", object_of([("configurable", object_of([(PARENT_KEY.clone(), object_of(reference))]))])))
+        }
+    }
+    AgentProtocol.call(server, "runs.create", object_of(args), .None)?
+}
+
+// Tool replies
+
+/// A tool's answer as plain text.
+fn told(text: str) -> std.json.Value { object_of([("text", deepagents.py.text(text))]) }
+
+/// A tool's answer with the tasks it changed.
+fn recorded(content: std.json.Value, tasks: Vec<(str, std.json.Value)>) -> std.json.Value {
+    object_of([("content", content.clone()), ("tasks", object_of(tasks))])
+}
+
+fn now_text() -> str needs { std.sys.Clock } {
+    std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y-%m-%dT%H:%M:%SZ")
+}
+
+fn user_message(content: str) -> std.json.Value {
+    object_of([("messages", deepagents.py.list([object_of([("role", .Str("user")), ("content", deepagents.py.text(content))])]))])
+}
+
+// start_async_task
+
+/// What a forked launch needs of the parent's conversation, from the client that holds it: the messages picked by the
+/// plan, serialized, with the task as the last one.
+pub struct ForkRequest { pub task: str }
+
+/// A serialized message without what only the parent can use.
+pub fn portable_message(message: std.json.Value) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = []
+    if message is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == "artifact" { continue }
+            let value = values[i].clone()
+            if keys[i] == "additional_kwargs" && value is .Object { keys: inner, values: held } {
+                let kept: Vec<(str, std.json.Value)> = []
+                for k in 0..inner.len() { if inner[k] != "lc_evicted_to" { kept.push((inner[k].clone(), held[k].clone())) } }
+                value = object_of(kept)
+            }
+            out.push((keys[i].clone(), value))
+        }
+    }
+    object_of(out)
+}
+
+pub fn start_task(specs: Vec<std.json.Value>, description: str, subagent_type: str, rt: AsyncRuntime,
+    fork: str -> Result<Vec<std.json.Value>, deepagents.py.Raise>) -> std.json.Value
+    needs { AgentProtocol, std.sys.Clock, std.Log } fails { deepagents.py.Raise } {
+    if rt.forked { return told(FORK_RECURSION_REFUSAL) }
+    let names: Vec<str> = []
+    for spec in specs { names.push(key_text(spec, "name")?) }
+    if !names.contains(subagent_type) {
+        let allowed: Vec<str> = []
+        for n in names { allowed.push("`$n`") }
+        return told("Unknown async subagent type `$subagent_type`. Available types: ${std.text.join(allowed, ", ")}")
+    }
+    let spec = spec_named(specs, subagent_type)?
+    let input = user_message(description)
+    if forks(spec) {
+        let messages: Vec<std.json.Value> = []
+        for m in fork("$ASYNC_FORK_TASK_PREAMBLE$description")? { messages.push(portable_message(m)) }
+        input = object_of([("messages", deepagents.py.list(move messages))])
+    }
+    let launched: Result<(std.json.Value, std.json.Value), deepagents.py.Raise> = try launch(spec, rt, input)
+    let (thread_id, run) = match launched {
+        .Ok(pair) => pair.clone(),
+        .Err(e) => {
+            std.Log.warn("Failed to launch async subagent '$subagent_type': ${e.message}")
+            return told("Failed to launch async subagent '$subagent_type': ${e.message}")
+        },
+    }
+    let task_id = deepagents.py.display(thread_id)
+    let now = now_text()
+    let task = object_of([
+        ("task_id", thread_id.clone()),
+        ("agent_name", deepagents.py.text(subagent_type)),
+        ("thread_id", thread_id.clone()),
+        ("run_id", key_of(run, "run_id")?),
+        ("status", .Str("running")),
+        ("created_at", deepagents.py.text(now)),
+        ("last_checked_at", deepagents.py.text(now)),
+        ("last_updated_at", deepagents.py.text(now)),
+    ])
+    recorded(deepagents.py.text("Launched async subagent. task_id: $task_id"), [(task_id, task)])
+}
+
+/// The task's new thread and its first run.
+fn launch(spec: std.json.Value, rt: AsyncRuntime, input: std.json.Value) -> (std.json.Value, std.json.Value)
+    needs { AgentProtocol } fails { deepagents.py.Raise } {
+    let server = server_for(spec, rt.sync)?
+    let thread = AgentProtocol.call(server, "threads.create", object_of([("metadata", thread_metadata(spec, rt)?)]), .None)?
+    let thread_id = key_of(thread, "thread_id")?
+    let run = create_run(spec, rt, server, thread_id, input, [])?
+    (thread_id, run)
+}
+
+// Looking at a task
+
+/// `time.monotonic` plus a budget; `.None` waits as long as the client does.
+fn deadline_after(budget_ms: Option<u64>) -> Option<u64> needs { std.sys.Clock } {
+    let .Some(ms) = budget_ms else { return .None }
+    .Some(std.sys.Clock.now() + ms * 1_000_000)
+}
+
+fn ask(server: std.json.Value, op: str, args: std.json.Value, deadline: Option<u64>) -> std.json.Value
+    needs { AgentProtocol, std.sys.Clock } fails { deepagents.py.Raise } {
+    let left: Option<u64> = .None
+    if deadline is .Some(at) {
+        let now = std.sys.Clock.now()
+        if now >= at { fail deepagents.py.Raise.of("TimeoutError", "") }
+        left = .Some(std.num.max((at - now) / 1_000_000, 1))
+    }
+    AgentProtocol.call(server, op, args, left)?
+}
+
+/// The first of a list, else `fallback`: `next(iter(found), fallback)`.
+fn first_or(found: std.json.Value, fallback: std.json.Value) -> std.json.Value {
+    match found.at_view(0) { .Some(x) => x.to_owned(), .None => fallback.clone() }
+}
+
+const LAST_MESSAGE: str = "last_message"
+
+/// Read a thread's selected fields with a search by ID, which skips its full state; `threads.get` as the fallback.
+fn read_thread(server: std.json.Value, thread_id: std.json.Value, observed: bool, deadline: Option<u64>) -> std.json.Value
+    needs { AgentProtocol, std.sys.Clock } fails { deepagents.py.Raise } {
+    let select: Vec<str> = ["thread_id", "status"]
+    if observed { select.push("interrupts") }
+    let args: Vec<(str, std.json.Value)> = [
+        ("ids", deepagents.py.list([thread_id.clone()])), ("limit", deepagents.py.int(1)), ("select", deepagents.py.texts(select)),
+    ]
+    if observed { args.push(("extract", object_of([(LAST_MESSAGE.clone(), .Str("values.messages[-1]"))]))) }
+    let thread = first_or(ask(server, "threads.search", object_of(args), deadline)?, .Null)
+    let extracted = deepagents.py.field(thread, "extracted")
+    if !thread.is_null() && (!observed || extracted is .Object { .. }) {
+        if !observed { if deepagents.py.truthy(thread) { return thread } }
+        else {
+            let last = deepagents.py.field(extracted, LAST_MESSAGE)
+            let messages: Vec<std.json.Value> = []
+            if !last.is_null() { messages.push(last) }
+            return with_keys(thread, [("values", object_of([("messages", deepagents.py.list(move messages))]))])
+        }
+    }
+    ask(server, "threads.get", object_of([("thread_id", thread_id.clone())]), deadline)?
+}
+
+/// A task's latest run and, when that run finished, its thread. A tracked run another client's run interrupted hands
+/// over to the newest run, unless the parent cancelled the task.
+pub struct Observed { pub run: std.json.Value, pub thread: std.json.Value = .Null }
+
+fn latest_run(server: std.json.Value, thread_id: std.json.Value, fallback: std.json.Value, deadline: Option<u64>) -> std.json.Value
+    needs { AgentProtocol, std.sys.Clock } fails { deepagents.py.Raise } {
+    let found = ask(server, "runs.list", object_of([("thread_id", thread_id.clone()), ("limit", deepagents.py.int(1))]), deadline)?
+    first_or(found, fallback)
+}
+
+fn observe(server: std.json.Value, task: std.json.Value, deadline: Option<u64>) -> Observed
+    needs { AgentProtocol, std.sys.Clock } fails { deepagents.py.Raise } {
+    let thread_id = key_of(task, "thread_id")?
+    let run = ask(server, "runs.get", object_of([("thread_id", thread_id.clone()), ("run_id", key_of(task, "run_id")?)]), deadline)?
+    if key_text(run, "status")? == "interrupted" && key_text(task, "status")? != "cancelled" {
+        run = latest_run(server, thread_id, run, deadline)?
+    }
+    if key_text(run, "status")? != "success" { return Observed { run } }
+    let thread = read_thread(server, thread_id, true, deadline)?
+    let moved = deepagents.py.str_or(thread, "status", "")
+    if moved == "busy" || moved == "error" { run = latest_run(server, thread_id, run, deadline)? }
+    Observed { run, thread }
+}
+
+/// `_task_status`: the latest run's status, the thread's when the run finished but the thread moved on.
+fn task_status(seen: Observed) -> str fails { deepagents.py.Raise } {
+    let status = key_text(seen.run, "status")?
+    if status == "interrupted" { return "cancelled" }
+    if status != "success" || seen.thread.is_null() { return status }
+    match deepagents.py.str_or(seen.thread, "status", "") {
+        "interrupted" => WAITING.clone(),
+        "busy" => "running",
+        "error" => "error",
+        _ => "success",
+    }
+}
+
+/// The subagent's last message as standard content blocks, the task's result.
+pub fn final_content(values: std.json.Value) -> Vec<std.json.Value> needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let messages = deepagents.py.field(values, "messages")
+    if !deepagents.py.truthy(messages) { return [text_block("(completed with no output messages)")] }
+    let last = match messages.at_view(messages.len() - 1) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+    let read: Result<deepagents.langchain.Message, deepagents.py.Raise> = try deepagents.langchain.Message.coerce(last)
+    let message = match read {
+        .Ok(m) => m.clone(),
+        .Err(e) => {
+            if e.kind != "ValueError" && !e.is_a("ValueError") { fail e.clone() }
+            let said = if last is .Object { .. } { deepagents.py.display(last.get_view("content").map({ move c => c.to_owned() }) ?? .Str("")) } else { deepagents.py.display(last) }
+            return [text_block(said)]
+        },
+    }
+    let blocks = message.content_blocks()?
+    for b in blocks { if deepagents.py.str_or(b, "type", "") == "refusal" { return [text_block(refusal_notice(b))] } }
+    blocks
+}
+
+fn pending_interrupts(thread: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if deepagents.py.field(thread, "interrupts") is .Object { values, .. } {
+        for i in 0..values.len() {
+            for k in 0..values[i].len() { if values[i].at_view(k) is .Some(item) { out.push(item.to_owned()) } }
+        }
+    }
+    out
+}
+
+/// `_build_check_result`.
+fn check_result(seen: Observed, thread_id: std.json.Value) -> std.json.Value needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let status = task_status(seen)?
+    let out: Vec<(str, std.json.Value)> = [("status", deepagents.py.text(status)), ("thread_id", thread_id.clone())]
+    if status == "pending" {
+        out.push(("note", deepagents.py.text(PENDING_NOTE)))
+    } else if status == "success" {
+        let values = deepagents.py.field(seen.thread, "values")
+        out.push(("result", deepagents.py.list(final_content(values)?)))
+    } else if status == "error" {
+        let detail = deepagents.py.field(seen.run, "error")
+        out.push(("error", deepagents.py.text(
+            if deepagents.py.truthy(detail) { deepagents.py.display(detail) } else { "The async subagent encountered an error." })))
+    } else if status == WAITING {
+        let asked: Vec<std.json.Value> = []
+        for item in pending_interrupts(seen.thread) {
+            asked.push(object_of([("id", key_of(item, "id")?), ("value", key_of(item, "value")?)]))
+        }
+        out.push(("interrupts", deepagents.py.list(move asked)))
+        out.push(("note", deepagents.py.text(WAITING_NOTE)))
+    }
+    object_of(out)
+}
+
+pub fn is_answer_media(block: std.json.Value) -> bool {
+    match deepagents.py.str_or(block, "type", "") { "image" | "audio" | "video" | "file" => true, _ => false }
+}
+
+/// A check result as tool output: JSON, with a text-only answer's text in `result`; an answer with media follows the
+/// JSON as its own blocks.
+fn check_output(result: std.json.Value) -> std.json.Value {
+    let blocks = deepagents.py.field(result, "result")
+    if !(blocks is .List(_)) { return deepagents.py.text(deepagents.py.dumps(result)) }
+    let media = false
+    let said = ""
+    for i in 0..blocks.len() {
+        let .Some(view) = blocks.at_view(i) else { continue }
+        let block = view.to_owned()
+        if is_answer_media(block) { media = true }
+        if deepagents.py.str_or(block, "type", "") == "text" { said.push(deepagents.py.str_or(block, "text", "")) }
+    }
+    if !media { return deepagents.py.text(deepagents.py.dumps(with_keys(result, [("result", deepagents.py.text(said))]))) }
+    let rest: Vec<(str, std.json.Value)> = []
+    if result is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] != "result" { rest.push((keys[i].clone(), values[i].clone())) } }
+    }
+    let answer: Vec<std.json.Value> = [text_block(deepagents.py.dumps(object_of(rest)))]
+    for i in 0..blocks.len() {
+        let .Some(view) = blocks.at_view(i) else { continue }
+        let block = view.to_owned()
+        if deepagents.py.str_or(block, "type", "") == "text" { answer.push(text_block(deepagents.py.str_or(block, "text", ""))) }
+        else if is_answer_media(block) { answer.push(block) }
+    }
+    deepagents.py.list(move answer)
+}
+
+/// The tracked task `task_id` names, or what the model is told when there is none.
+fn tracked(task_id: str, rt: AsyncRuntime) -> Result<std.json.Value, str> {
+    let found = deepagents.py.field(rt.tasks, deepagents.py.strip_space(task_id))
+    if deepagents.py.truthy(found) { return .Ok(found) }
+    let message = "No tracked task found for task_id: ${deepagents.py.repr(task_id)}"
+    if rt.forked {
+        message.push(". Tasks started before this fork belong to the agent that started you; you can't check, update, or cancel them from here.")
+    }
+    .Err(message)
+}
+
+fn observe_tracked(specs: Vec<std.json.Value>, task: std.json.Value, sync: bool) -> Observed
+    needs { AgentProtocol, std.sys.Clock } fails { deepagents.py.Raise } {
+    let server = server_for(spec_named(specs, key_text(task, "agent_name")?)?, sync)?
+    observe(server, task, .None)?
+}
+
+/// `task` with what a check found.
+fn observed_task(task: std.json.Value, status: std.json.Value, run_id: std.json.Value) -> std.json.Value needs { std.sys.Clock } {
+    let now = now_text()
+    let changed = status != deepagents.py.field(task, "status") || run_id != deepagents.py.field(task, "run_id")
+    let updated = if changed { deepagents.py.text(now) } else { deepagents.py.field(task, "last_updated_at") }
+    with_keys(task, [("run_id", run_id.clone()), ("status", status.clone()), ("last_checked_at", deepagents.py.text(now)), ("last_updated_at", updated)])
+}
+
+pub fn check_task(specs: Vec<std.json.Value>, task_id: str, rt: AsyncRuntime) -> std.json.Value
+    needs { AgentProtocol, std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
+    let task = match tracked(task_id, rt) { .Ok(t) => t.clone(), .Err(said) => return told(said) }
+    let looked: Result<Observed, deepagents.py.Raise> = try observe_tracked(specs, task, rt.sync)
+    let seen = match looked {
+        .Ok(s) => s,
+        .Err(e) => return told("Failed to get run status: ${e.message}"),
+    }
+    let result = check_result(seen, key_of(task, "thread_id")?)?
+    // A task cancelled while paused stays cancelled; its thread still shows the old pause.
+    if key_text(task, "status")? == "cancelled" && deepagents.py.str_or(result, "status", "") == WAITING {
+        result = object_of([("status", .Str("cancelled")), ("thread_id", key_of(result, "thread_id")?)])
+    }
+    let updated = observed_task(task, key_of(result, "status")?, key_of(seen.run, "run_id")?)
+    recorded(check_output(result), [(key_text(task, "task_id")?, updated)])
+}
+
+// update_async_task
+
+/// Refuses every queued follow-up to a task after the first in one model turn.
+fn parallel_update(task_id: str, rt: AsyncRuntime) -> Option<str> {
+    let ids: Vec<std.json.Value> = []
+    for i in 0..rt.turn_calls.len() {
+        let .Some(view) = rt.turn_calls.at_view(i) else { continue }
+        let call = view.to_owned()
+        if deepagents.py.str_or(call, "name", "") != "update_async_task" { continue }
+        let named = deepagents.py.field(deepagents.py.field(call, "args"), "task_id")
+        let text = if deepagents.py.field(call, "args").get_view("task_id").is_some() { deepagents.py.display(named) } else { "" }
+        if deepagents.py.strip_space(text) == task_id { ids.push(deepagents.py.field(call, "id")) }
+    }
+    let own = deepagents.py.opt_text(rt.call_id.clone())
+    for i in 1..ids.len() {
+        if ids[i] == own {
+            return .Some("Not sent: an earlier `update_async_task` call in this turn already queues a follow-up for task $task_id. Send this follow-up in a later turn, or combine the two into one message.")
+        }
+    }
+    .None
+}
+
+fn unfinished(status: str) -> bool { status == "running" || status == "pending" || status == WAITING }
+
+fn update_message(task: std.json.Value, strategy: str) -> str fails { deepagents.py.Raise } {
+    let status = key_text(task, "status")?
+    let task_id = key_text(task, "task_id")?
+    if strategy == "enqueue" && (status == "running" || status == "pending") {
+        return "Queued follow-up to async subagent without interrupting its current run. task_id: $task_id"
+    }
+    let message = "Updated async subagent. task_id: $task_id"
+    if status == WAITING { message.push(". It was waiting for a human; that request was dropped.") }
+    message
+}
+
+fn send_update(spec: std.json.Value, task: std.json.Value, message: str, strategy: str, rt: AsyncRuntime) -> std.json.Value
+    needs { AgentProtocol } fails { deepagents.py.Raise } {
+    let server = server_for(spec, rt.sync)?
+    create_run(spec, rt, server, key_of(task, "thread_id")?, user_message(message), [("multitask_strategy", deepagents.py.text(strategy))])?
+}
+
+pub fn update_task(specs: Vec<std.json.Value>, task_id: str, message: str, rt: AsyncRuntime) -> std.json.Value
+    needs { AgentProtocol, std.sys.Clock, std.Log } fails { deepagents.py.Raise } {
+    let task = match tracked(task_id, rt) { .Ok(t) => t.clone(), .Err(said) => return told(said) }
+    let name = key_text(task, "agent_name")?
+    let spec = spec_named(specs, name)?
+    let strategy = update_strategy(spec)
+    if strategy == "enqueue" && parallel_update(key_text(task, "task_id")?, rt) is .Some(refusal) { return told(refusal) }
+    let sent: Result<std.json.Value, deepagents.py.Raise> = try send_update(spec, task, message, strategy, rt)
+    let run = match sent {
+        .Ok(r) => r.clone(),
+        .Err(e) => {
+            std.Log.warn("Failed to update async subagent '$name': ${e.message}")
+            return told("Failed to update async subagent: ${e.message}")
+        },
+    }
+    let changes: Vec<(str, std.json.Value)> = [
+        ("run_id", key_of(run, "run_id")?), ("status", .Str("running")), ("last_updated_at", deepagents.py.text(now_text())),
+    ]
+    if strategy == "enqueue" {
+        changes[1] = ("status", key_of(run, "status")?)
+        // The list grows while the task is unfinished; otherwise earlier runs ended before the tracked one started.
+        let earlier: Vec<std.json.Value> = []
+        if unfinished(key_text(task, "status")?) {
+            let held = deepagents.py.field(task, "superseded_run_ids")
+            for i in 0..held.len() { if held.at_view(i) is .Some(x) { earlier.push(x.to_owned()) } }
+        }
+        earlier.push(key_of(task, "run_id")?)
+        changes.push(("superseded_run_ids", deepagents.py.list(move earlier)))
+    }
+    recorded(deepagents.py.text(update_message(task, strategy)?), [(key_text(task, "task_id")?, with_keys(task, changes))])
+}
+
+// cancel_async_task
+
+fn cancel_run(server: std.json.Value, thread_id: std.json.Value, run_id: std.json.Value) needs { AgentProtocol } fails { deepagents.py.Raise } {
+    let _ = AgentProtocol.call(server, "runs.cancel", object_of([("thread_id", thread_id.clone()), ("run_id", run_id.clone())]), .None)?
+}
+
+fn cancel_if_active(server: std.json.Value, thread_id: std.json.Value, run_id: std.json.Value) needs { AgentProtocol } fails { deepagents.py.Raise } {
+    let run = AgentProtocol.call(server, "runs.get", object_of([("thread_id", thread_id.clone()), ("run_id", run_id.clone())]), .None)?
+    let status = key_text(run, "status")?
+    if status == "running" || status == "pending" { cancel_run(server, thread_id, run_id)? }
+}
+
+fn cancel_all(specs: Vec<std.json.Value>, task: std.json.Value, sync: bool) needs { AgentProtocol, std.Log } fails { deepagents.py.Raise } {
+    let server = server_for(spec_named(specs, key_text(task, "agent_name")?)?, sync)?
+    let thread_id = key_of(task, "thread_id")?
+    cancel_run(server, thread_id, key_of(task, "run_id")?)?
+    // Newest first, so cancelling an active run doesn't let a queued run behind it start.
+    let held = deepagents.py.field(task, "superseded_run_ids")
+    let i = held.len()
+    while i > 0 {
+        i -= 1
+        let .Some(view) = held.at_view(i) else { continue }
+        let run_id = view.to_owned()
+        let done: Result<(), deepagents.py.Raise> = try cancel_if_active(server, thread_id, run_id)
+        if done is .Err(e) {
+            std.Log.warn("Failed to cancel earlier run ${deepagents.py.display(run_id)} of task ${deepagents.py.str_or(task, "task_id", "")}: ${e.message}")
+        }
+    }
+}
+
+pub fn cancel_task(specs: Vec<std.json.Value>, task_id: str, rt: AsyncRuntime) -> std.json.Value
+    needs { AgentProtocol, std.sys.Clock, std.Log } fails { deepagents.py.Raise } {
+    let task = match tracked(task_id, rt) { .Ok(t) => t.clone(), .Err(said) => return told(said) }
+    // A paused subagent has no active run to cancel; marking the task is enough.
+    if key_text(task, "status")? != WAITING {
+        let done: Result<(), deepagents.py.Raise> = try cancel_all(specs, task, rt.sync)
+        if done is .Err(e) { return told("Failed to cancel run: ${e.message}") }
+    }
+    let now = now_text()
+    let id = key_text(task, "task_id")?
+    let updated = with_keys(task, [("status", .Str("cancelled")), ("last_checked_at", deepagents.py.text(now)), ("last_updated_at", deepagents.py.text(now))])
+    recorded(deepagents.py.text("Cancelled async subagent task: $id"), [(id, updated)])
+}
+
+// list_async_tasks
+
+fn terminal(status: str) -> bool {
+    match status { "cancelled" | "success" | "error" | "timeout" | "interrupted" => true, _ => false }
+}
+
+/// A task's status and run now, the cached ones when it cannot be read.
+fn live_status(specs: Vec<std.json.Value>, task: std.json.Value, sync: bool) -> std.json.Value
+    needs { AgentProtocol, std.sys.Clock, std.Log } {
+    let cached = object_of([("status", deepagents.py.field(task, "status")), ("run_id", deepagents.py.field(task, "run_id"))])
+    if terminal(deepagents.py.str_or(task, "status", "")) { return cached }
+    let looked: Result<std.json.Value, deepagents.py.Raise> = try fresh_status(specs, task, sync)
+    match looked {
+        .Ok(found) => found.clone(),
+        .Err(e) => {
+            std.Log.warn("Failed to fetch live status for task ${deepagents.py.str_or(task, "task_id", "")} (agent=${deepagents.py.str_or(task, "agent_name", "")}), returning cached status ${deepagents.py.repr(deepagents.py.str_or(task, "status", ""))}: ${e.message}")
+            cached
+        },
+    }
+}
+
+fn fresh_status(specs: Vec<std.json.Value>, task: std.json.Value, sync: bool) -> std.json.Value
+    needs { AgentProtocol, std.sys.Clock } fails { deepagents.py.Raise } {
+    let seen = observe_tracked(specs, task, sync)?
+    object_of([("status", deepagents.py.text(task_status(seen)?)), ("run_id", key_of(seen.run, "run_id")?)])
+}
+
+pub fn list_tasks(specs: Vec<std.json.Value>, status_filter: Option<str>, rt: AsyncRuntime) -> std.json.Value
+    needs { AgentProtocol, std.sys.Clock, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let wanted = status_filter ?? ""
+    let filtered: Vec<std.json.Value> = []
+    if rt.tasks is .Object { values, .. } {
+        for i in 0..values.len() {
+            if wanted.is_empty() || wanted == "all" || key_text(values[i], "status")? == wanted { filtered.push(values[i].clone()) }
+        }
+    }
+    if filtered.len() == 0 { return told("No async subagent tasks tracked.") }
+    let live: Vec<std.json.Value> = []
+    if rt.sync {
+        for task in filtered { live.push(live_status(specs, task, true)) }
+    } else {
+        live = together(filtered, { task => live_status(specs.clone(), task, false) })
+    }
+    let now = now_text()
+    let entries: Vec<str> = []
+    let updated: Vec<(str, std.json.Value)> = []
+    for i in 0..filtered.len() {
+        let task = filtered[i].clone()
+        let id = key_text(task, "task_id")?
+        let status = key_of(live[i], "status")?
+        entries.push("- task_id: $id  agent: ${key_text(task, "agent_name")?}  status: ${deepagents.py.display(status)}")
+        let changed = status != deepagents.py.field(task, "status") || deepagents.py.field(live[i], "run_id") != deepagents.py.field(task, "run_id")
+        let stamp = if changed { deepagents.py.text(now) } else { deepagents.py.field(task, "last_updated_at") }
+        updated.push((id, with_keys(task, [
+            ("run_id", deepagents.py.field(live[i], "run_id")), ("status", status.clone()),
+            ("last_checked_at", deepagents.py.text(now)), ("last_updated_at", stamp),
+        ])))
+    }
+    recorded(deepagents.py.text("${entries.len()} tracked task(s):\n${std.text.join(entries, "\n")}"), updated)
+}
+
+/// `asyncio.gather`: `one` of every item at the same time, the answers in the items' order.
+fn together(items: Vec<std.json.Value>, one: std.json.Value -> std.json.Value) -> Vec<std.json.Value> needs { std.tasks.Tasks } {
+    let ended: std.sync.Channel<(u64, std.json.Value)> = std.sync.Channel.unbounded()
+    let out: Vec<std.json.Value> = []
+    for _ in 0..items.len() { out.push(.Null) }
+    scope {
+        let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for i in 0..items.len() {
+            running.push(fork {
+                let _ = ended.send((i, one(items[i].clone())))
+            })
+        }
+        for _ in 0..items.len() {
+            let .Ok((i, found)) = try ended.recv() else { break }
+            out[i] = found.clone()
+        }
+        for t in move running { t.join_ok() }
+    }
+    std.sync.Channel.release(move ended)
+    out
+}
+
+priv fn named_spec(name: str) -> std.json.Value {
+    object_of([("name", deepagents.py.text(name)), ("description", .Str("d")), ("graph_id", .Str("g"))])
+}
+
+test "specs are refused as upstream refuses them" {
+    assert (try check_async_specs([])) is .Err(e) && e.message == "At least one async subagent must be specified"
+    assert (try check_async_specs([named_spec("a"), named_spec("a")])) is .Err(e) && e.message == "Duplicate async subagent names: {'a'}"
+    assert (try check_async_specs([with_keys(named_spec("a"), [("mode", .Null)])])) is .Err(e)
+        && e.message == "AsyncSubAgent 'a' has invalid mode 'None'; expected 'isolated' or 'fork'"
+    assert (try check_async_specs([object_of([])])) is .Err(e) && e.kind == "KeyError"
+}
+
+test "a forwarded context never carries the parent reference" {
+    assert forwarded_context(object_of([("deepagents_parent", .Str("x"))])).is_null()
+    assert forwarded_context(.Str("not a mapping")).is_null()
+    let kept = forwarded_context(object_of([("deepagents_parent", .Str("x")), ("team", .Str("a"))]))
+    assert kept.encode() == "{\"team\":\"a\"}"
+}
+
+test "merged tasks keep their order" {
+    let merged = merge_tasks(object_of([("a", .Str("1")), ("b", .Str("2"))]), object_of([("c", .Str("3")), ("a", .Str("4"))]))
+    assert merged.encode() == "{\"a\":\"4\",\"b\":\"2\",\"c\":\"3\"}"
+    assert merge_tasks(.Null, .Null).encode() == "{}"
+}

@@ -1,6 +1,6 @@
 /// `deepagents/middleware/_parent_notifier.py`: lets a deep agent started as an async subagent wake the agent that started
-/// it. Reporting only happens on the async path inside an Agent Server run that carries a parent reference; every
-/// other run passes through, which is all this port does so far.
+/// it. Reporting only happens on the async path inside an Agent Server run that carries a parent reference. The report is
+/// `report_to_parent` in `async_notify.blood`; this slot in Blood's own stack passes through, as no Agent Server runs it.
 namespace deepagents.middleware
 
 pub const PARENT_NOTIFIER: str = "_ParentNotifierMiddleware"

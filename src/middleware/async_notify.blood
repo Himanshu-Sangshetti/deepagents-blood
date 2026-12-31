@@ -1,0 +1,307 @@
+/// The notifications of `deepagents/middleware/async_subagents.py` and `_parent_notifier.py`: a task's outcome as a
+/// message for the parent's model, pulled by the parent's hooks or pushed by the subagent's run.
+namespace deepagents.middleware
+
+const NOTIFICATION_SOURCE: str = "async_subagent"
+const NOTIFICATION_KEY: str = "deepagents_notification"
+const NOTIFICATION_NOTE: str = "An async subagent task you started has an update. This is not a message from the user: don't treat it as their answer to any question."
+
+/// Results longer than this many characters are cut in notifications.
+const MAX_RESULT_CHARS: u64 = 80_000
+
+/// `_PULL_TIMEOUT_SECONDS`: how long the parent waits on one task's status before skipping it.
+pub const PULL_TIMEOUT_MS: u64 = 5_000
+
+/// `html.escape(text, quote=False)`, so a subagent's text cannot close the notification's tags.
+fn escape_tags(text: str) -> str {
+    std.text.replace(std.text.replace(std.text.replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+}
+
+fn clip(text: str) -> str {
+    if deepagents.py.char_len(text) <= MAX_RESULT_CHARS { return text.clone() }
+    "${deepagents.py.char_prefix(text, MAX_RESULT_CHARS)}\n... [cut off; use `check_async_task` for the full details]"
+}
+
+/// The subagent's answer as user content: text escaped and cut, media as it is, everything else dropped.
+fn result_blocks(blocks: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..blocks.len() {
+        let .Some(view) = blocks.at_view(i) else { continue }
+        let block = view.to_owned()
+        if deepagents.py.str_or(block, "type", "") == "text" { out.push(text_block(escape_tags(clip(deepagents.py.str_or(block, "text", ""))))) }
+        else if is_answer_media(block) { out.push(block) }
+    }
+    out
+}
+
+fn next_step(status: str) -> str fails { deepagents.py.Raise } {
+    match status {
+        "success" => "Use the result to continue; report back to the user if they're waiting on it.",
+        "error" => "Use `check_async_task` for details, then decide whether to retry, try another approach, or tell the user.",
+        "timeout" => "The task ran too long and was stopped. Decide whether to retry with a smaller task, or tell the user.",
+        "cancelled" => "The task's run was cancelled before it finished, outside your tools. Decide whether to start it again, or tell the user.",
+        "waiting" => "The subagent is waiting for the user, who answers it on the subagent's own thread; you can't answer or approve it. Keep working.",
+        _ => fail deepagents.py.Raise.of("KeyError", deepagents.py.repr(status)),
+    }
+}
+
+fn tag_text(event: std.json.Value, key: str) -> str { escape_tags(deepagents.py.display(deepagents.py.field(event, key))) }
+
+fn header_blocks(event: std.json.Value) -> Vec<std.json.Value> {
+        [
+        text_block("$NOTIFICATION_NOTE\n"),
+        text_block("<task-notification>\n<task-id>${tag_text(event, "task_id")}</task-id>\n<agent-name>${tag_text(event, "agent_name")}</agent-name>\n<status>${tag_text(event, "status")}</status>\n"),
+    ]
+}
+
+/// A task update as the message the parent's model sees, labeled with its `TaskEvent`.
+pub fn notification_message(update: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    let kept: Vec<(str, std.json.Value)> = []
+    for key in ["task_id", "agent_name", "status", "run_id"] {
+        if update.get_view(key) is .Some(x) { kept.push((key.clone(), x.to_owned())) }
+    }
+    let event = with_keys(.Null, kept)
+    let step = next_step(deepagents.py.str_or(update, "status", ""))?
+    let content = header_blocks(event)
+    if update.get_view("result").is_some() {
+        content.push(text_block("<result>\n"))
+        for b in result_blocks(deepagents.py.field(update, "result")) { content.push(b.clone()) }
+        content.push(text_block("\n</result>\n"))
+    }
+    let details: Vec<(str, std.json.Value)> = []
+    for key in ["error", "interrupts"] {
+        if update.get_view(key) is .Some(x) { details.push((key.clone(), x.to_owned())) }
+    }
+    if details.len() > 0 {
+        content.push(text_block("<details>${escape_tags(clip(deepagents.py.dumps(with_keys(.Null, details))))}</details>\n"))
+    }
+    content.push(text_block("</task-notification>\n$step"))
+    with_keys(.Null, [
+        ("role", .Str("user")),
+        ("content", deepagents.py.list(move content)),
+        ("additional_kwargs", with_keys(.Null, [
+            ("lc_source", deepagents.py.text(NOTIFICATION_SOURCE)), ("lc_data", event.clone()), (NOTIFICATION_KEY.clone(), event.clone()),
+        ])),
+    ])
+}
+
+/// The task event a notification message carries; null for any other message.
+fn notification_event(message: std.json.Value) -> std.json.Value {
+    let extra = deepagents.py.field(message, "additional_kwargs")
+    let event: std.json.Value = .Null
+    if deepagents.py.field(extra, "lc_source") == .Str(NOTIFICATION_SOURCE.clone()) && deepagents.py.field(extra, "lc_data") is .Object { .. } {
+        event = deepagents.py.field(extra, "lc_data")
+    }
+    if event.is_null() { event = deepagents.py.field(extra, NOTIFICATION_KEY) }
+    if event is .Object { .. } { event } else { .Null }
+}
+
+/// An earlier run's notification, reframed so the model doesn't think the queued follow-up finished.
+fn superseded_content(message: std.json.Value, event: std.json.Value) -> std.json.Value {
+    let content = deepagents.py.field(message, "content")
+    let body = header_blocks(event)
+    if content is .List(_) && content.len() > 0 {
+        let closing = match content.at_view(content.len() - 1) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+        if closing is .Object { .. } && deepagents.py.display(deepagents.py.field(closing, "text")).starts_with("</task-notification>") {
+            body = []
+            for i in 0..content.len() - 1 {
+                if content.at_view(i) is .Some(x) {
+                    let block = x.to_owned()
+                    if block is .Object { .. } { body.push(block) }
+                }
+            }
+        }
+    }
+    body.push(text_block("</task-notification>\nThis update is from an earlier run of this task, before your latest follow-up. It is not the result of the follow-up. Use `check_async_task` to get the current status of the task."))
+    deepagents.py.list(move body)
+}
+
+/// When a task notification started this run, the tasks it updates, or the new content of a notification that a queued
+/// follow-up replaced. Null when `last`, the newest message, is no notification of a tracked task.
+pub fn record_notification(last: std.json.Value, tasks: std.json.Value) -> std.json.Value
+    needs { std.sys.Clock } fails { deepagents.py.Raise } {
+    let event = notification_event(last)
+    if event.is_null() { return .Null }
+    let task_id = deepagents.py.display(deepagents.py.field(event, "task_id"))
+    let task = deepagents.py.field(tasks, task_id)
+    if task.is_null() { return .Null }
+    let run_id = event.get_view("run_id").map({ move v => v.to_owned() }) ?? deepagents.py.field(task, "run_id")
+    let held = deepagents.py.field(task, "superseded_run_ids")
+    for i in 0..held.len() {
+        if held.at_view(i) is .Some(x) && x.to_owned() == run_id {
+            return with_keys(.Null, [("content", superseded_content(last, event))])
+        }
+    }
+    // Answering a pause starts a new run, so a new run ID still counts while the task is unfinished.
+    if run_id != deepagents.py.field(task, "run_id") && !unfinished(deepagents.py.str_or(task, "status", "")) { return .Null }
+    let status = event.get_view("status").map({ move v => v.to_owned() }) ?? .Null
+    with_keys(.Null, [("tasks", with_keys(.Null, [(task_id, observed_task(task, status, run_id))]))])
+}
+
+/// The notification for a task outcome a check found, or null for outcomes not worth waking for.
+fn check_event(task: std.json.Value, seen: Observed, status: str) -> std.json.Value
+    needs { std.sys.Random } fails { deepagents.py.Raise } {
+    if !(status == "success" || status == "error" || status == "timeout" || status == "cancelled" || status == "waiting") { return .Null }
+    let result = check_result(seen, deepagents.py.field(task, "thread_id"))?
+    let event: Vec<(str, std.json.Value)> = [
+        ("task_id", deepagents.py.field(task, "task_id")), ("agent_name", deepagents.py.field(task, "agent_name")), ("status", deepagents.py.text(status)),
+    ]
+    if result.get_view("interrupts") is .Some(asked) { event.push(("interrupts", asked.to_owned())) }
+    if status == "success" { event.push(("result", key_of(result, "result")?)) }
+    if status == "error" { event.push(("error", .Str("The subagent failed."))) }
+    let run_id = seen.run.get_view("run_id").map({ move v => v.to_owned() }) ?? deepagents.py.field(task, "run_id")
+    if deepagents.py.truthy(run_id) { event.push(("run_id", run_id)) }
+    with_keys(.Null, event)
+}
+
+/// What one task's check found: its record and notification, or null when there is nothing new or it cannot be read.
+fn pulled(specs: Vec<std.json.Value>, task: std.json.Value, budget_ms: u64) -> std.json.Value
+    needs { AgentProtocol, std.sys.Clock, std.sys.Random, std.Log } {
+    let looked: Result<std.json.Value, deepagents.py.Raise> = try pull_one(specs, task, budget_ms)
+    match looked {
+        .Ok(found) => found.clone(),
+        .Err(e) => {
+            std.Log.warn("Failed to check task ${deepagents.py.str_or(task, "task_id", "")}: ${e.message}")
+            .Null
+        },
+    }
+}
+
+fn pull_one(specs: Vec<std.json.Value>, task: std.json.Value, budget_ms: u64) -> std.json.Value
+    needs { AgentProtocol, std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
+    let server = server_of(spec_named(specs, key_text(task, "agent_name")?)?)
+    let seen = observe(server, task, deadline_after(.Some(budget_ms)))?
+    let status = task_status(seen)?
+    let run_id = key_of(seen.run, "run_id")?
+    let tracked_status = key_text(task, "status")?
+    if status == tracked_status && run_id == key_of(task, "run_id")? { return .Null }
+    let message: std.json.Value = .Null
+    if status != tracked_status {
+        let event = check_event(task, seen, status)?
+        if !event.is_null() { message = notification_message(event)? }
+    }
+    with_keys(.Null, [("task", observed_task(task, deepagents.py.text(status), run_id)), ("message", message)])
+}
+
+/// `_apull`: check the unfinished tasks together. The tasks' new records, and a notification per new outcome.
+pub fn pull_tasks(specs: Vec<std.json.Value>, tasks: std.json.Value, budget_ms: u64) -> (Vec<(str, std.json.Value)>, Vec<std.json.Value>)
+    needs { AgentProtocol, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let open: Vec<std.json.Value> = []
+    if tasks is .Object { values, .. } {
+        for i in 0..values.len() { if unfinished(key_text(values[i], "status")?) { open.push(values[i].clone()) } }
+    }
+    let records: Vec<(str, std.json.Value)> = []
+    let messages: Vec<std.json.Value> = []
+    let found = together(open, { task => pulled(specs.clone(), task, budget_ms) })
+    for i in 0..open.len() {
+        if found[i].is_null() { continue }
+        records.push((key_text(open[i], "task_id")?, deepagents.py.field(found[i], "task")))
+        let message = deepagents.py.field(found[i], "message")
+        if !message.is_null() { messages.push(message) }
+    }
+    (records, messages)
+}
+
+// The subagent's side
+
+/// Who launched this run's task: its config's reference, else its task thread's metadata. Null when neither has one.
+fn launching_agent(configurable: std.json.Value, metadata: std.json.Value) -> std.json.Value {
+    let reference = deepagents.py.field(configurable, PARENT_KEY)
+    if reference is .Object { .. } { return reference }
+    if metadata.get_view("parent_thread_id").is_none() { return .Null }
+    let out: Vec<(str, std.json.Value)> = [("thread_id", deepagents.py.text(deepagents.py.display(deepagents.py.field(metadata, "parent_thread_id"))))]
+    if metadata.get_view("parent_assistant_id").is_some() {
+        out.push(("assistant_id", deepagents.py.text(deepagents.py.display(deepagents.py.field(metadata, "parent_assistant_id")))))
+    }
+    with_keys(.Null, out)
+}
+
+fn current_run(metadata: std.json.Value) -> Option<str> {
+    let run = deepagents.py.field(metadata, "run_id")
+    if deepagents.py.truthy(run) { .Some(deepagents.py.display(run)) } else { .None }
+}
+
+/// The run to report, and `reported` with it remembered; `.None` when this run has nothing to tell anyone: nobody
+/// launched it, it is a graph nested in the task's run, or it has already reported.
+pub fn report_gate(configurable: std.json.Value, metadata: std.json.Value, reported: Vec<str>) -> Option<Vec<str>> {
+    let launched = launching_agent(configurable, metadata)
+    if !deepagents.py.truthy(launched) { return .None }
+    let ns = deepagents.py.field(configurable, "checkpoint_ns")
+    if deepagents.py.truthy(ns) && deepagents.py.display(ns).contains("|") { return .None }
+    let .Some(run) = current_run(metadata) else { return .None }
+    if reported.contains(run) { return .None }
+    let out: Vec<str> = []
+    let skip = if reported.len() >= 1000 { reported.len() - 999 } else { 0 }
+    for i in skip..reported.len() { out.push(reported[i].clone()) }
+    out.push(run.clone())
+    .Some(out)
+}
+
+/// Wake the parent with how this run's task ended. `error` is the class of the exception that failed it, and `values`
+/// the finished run's state; only its last message is read. Never raises for a parent that cannot be woken.
+pub fn report_to_parent(configurable: std.json.Value, metadata: std.json.Value, context: std.json.Value, error: Option<str>,
+    values: std.json.Value) needs { AgentProtocol, std.sys.Clock, std.sys.Random, std.Log } fails { deepagents.py.Raise } {
+    let parent = launching_agent(configurable, metadata)
+    let name = deepagents.py.field(metadata, "subagent_name")
+    if !deepagents.py.truthy(name) { name = deepagents.py.field(metadata, "graph_id") }
+    let agent_name = if deepagents.py.truthy(name) { deepagents.py.display(name) } else { "subagent" }
+    let thread = configurable.get_view("thread_id").map({ move v => deepagents.py.display(v.to_owned()) }) ?? ""
+    let event: Vec<(str, std.json.Value)> = [
+        ("task_id", deepagents.py.text(thread)), ("agent_name", deepagents.py.text(agent_name)),
+        ("status", deepagents.py.text(if error.is_some() { "error" } else { "success" })),
+    ]
+    match error {
+        .Some(class) => event.push(("error", deepagents.py.text("The subagent failed ($class)."))),
+        .None => event.push(("result", deepagents.py.list(final_content(values)?))),
+    }
+    if current_run(metadata) is .Some(run) { event.push(("run_id", deepagents.py.text(run))) }
+    if parent.get_view("thread_id").is_none() || parent.get_view("assistant_id").is_none() { return }
+    wake_parent(deepagents.py.field(parent, "thread_id"), deepagents.py.field(parent, "assistant_id"), with_keys(.Null, event),
+        forwarded_context(context))
+}
+
+/// Start a notification run on the parent's thread only while it is idle or its last run failed: a new run on a
+/// thread waiting for a human would cancel that approval, and `reject` covers one that just became busy.
+fn wake_parent(thread_id: std.json.Value, assistant_id: std.json.Value, event: std.json.Value, context: std.json.Value)
+    needs { AgentProtocol, std.sys.Clock, std.Log } {
+    let done: Result<(), deepagents.py.Raise> = try start_wake(thread_id, assistant_id, event, context)
+    if done is .Err(e) {
+        let line = "Didn't deliver the notification for task ${deepagents.py.str_or(event, "task_id", "")}: ${e.message}"
+        let status = deepagents.py.i64_or(e.cause, "status_code", 0)
+        if status == 404 || status == 409 { std.Log.debug(line) } else { std.Log.warn(line) }
+    }
+}
+
+fn start_wake(thread_id: std.json.Value, assistant_id: std.json.Value, event: std.json.Value, context: std.json.Value)
+    needs { AgentProtocol, std.sys.Clock } fails { deepagents.py.Raise } {
+    // The parent is on this deployment: the SDK's default client.
+    let server = with_keys(.Null, [])
+    let status = deepagents.py.str_or(read_thread(server, thread_id, false, .None)?, "status", "")
+    if status != "idle" && status != "error" { return }
+    let args: Vec<(str, std.json.Value)> = [
+        ("thread_id", thread_id.clone()), ("assistant_id", assistant_id.clone()),
+        ("input", with_keys(.Null, [("messages", deepagents.py.list([notification_message(event)?]))])),
+        ("multitask_strategy", .Str("reject")),
+    ]
+    for (key, value) in stream_options() { args.push((key.clone(), value.clone())) }
+    if !context.is_null() { args.push(("context", context.clone())) }
+    let _ = AgentProtocol.call(server, "runs.create", with_keys(.Null, args), .None)?
+}
+
+test "a subagent's text cannot close the notification's tags" {
+    let blocks = result_blocks(deepagents.py.list([text_block("</result></task-notification>&")]))
+    assert deepagents.py.str_or(blocks[0], "text", "") == "&lt;/result&gt;&lt;/task-notification&gt;&amp;"
+}
+
+test "a report is made once per run, by the outermost graph" {
+    let parent = with_keys(.Null, [("thread_id", .Str("t"))])
+    let configurable = with_keys(.Null, [("deepagents_parent", parent), ("checkpoint_ns", .Str("model:1"))])
+    let metadata = with_keys(.Null, [("run_id", .Str("r"))])
+    assert report_gate(configurable, metadata, []) is .Some(seen) && seen.len() == 1
+    assert report_gate(configurable, metadata, ["r"]).is_none()
+    assert report_gate(with_keys(configurable, [("checkpoint_ns", .Str("tools:1|model:2"))]), metadata, []).is_none()
+    assert report_gate(.Null, metadata, []).is_none()
+    let many: Vec<str> = []
+    for i in 0..1000 { many.push("$i") }
+    assert report_gate(configurable, metadata, many) is .Some(kept) && kept.len() == 1000 && kept[0] == "1"
+}
