@@ -32,6 +32,9 @@ class NotPortedError(NotImplementedError):
     """Blood does not have this part of the SDK yet."""
 
 
+# A run holds a process for as long as it lasts, so many subagents at once need many. No more than these outlive them.
+KEPT_PROCESSES = 8
+_idle_turn = threading.Lock()
 _idle: queue.SimpleQueue[subprocess.Popen[bytes]] = queue.SimpleQueue()
 _calls = 0
 _exceptions: dict[str, type[BaseException]] = {"NotPortedError": NotPortedError}
@@ -419,6 +422,11 @@ class _Connection:
                 lane.thread.join()
 
 
+def _unraisable(error: BaseException) -> BaseException:
+    """What a coroutine that awaits a function raising `error` ends with: Python takes a `GeneratorExit` for its own end."""
+    return RuntimeError("coroutine ignored GeneratorExit") if isinstance(error, GeneratorExit) else error
+
+
 class _AsyncLane:
     """`_Lane` for an event loop: a task instead of a thread, which Blood may cancel."""
 
@@ -434,7 +442,7 @@ class _AsyncLane:
             await self.connection.answer(await self.receive(), self)
         except BaseException as error:  # noqa: BLE001  # Raised again in the caller's task.
             if not self.cancelled:
-                self.connection.abort(error)
+                self.connection.abort(_unraisable(error))
 
     def cancel(self) -> None:
         self.cancelled = True
@@ -486,7 +494,9 @@ class _AsyncConnection:
         while self.awaited:
             try:
                 reply = await self.next_frame()
-            except Exception as error:  # noqa: BLE001  # Raised again where lane 0 waits.
+            except asyncio.CancelledError:
+                raise
+            except BaseException as error:  # noqa: BLE001  # Raised again where lane 0 waits.
                 self.inbox.put_nowait(error)
                 return
             self.awaited -= "callback" not in reply
@@ -587,7 +597,12 @@ def _borrowed() -> Iterator[subprocess.Popen[bytes]]:
     except BaseException:
         _close(process)
         raise
-    _idle.put(process)
+    with _idle_turn:
+        spare = _idle.qsize() >= KEPT_PROCESSES
+        if not spare:
+            _idle.put(process)
+    if spare:
+        _close(process)
 
 
 def _answered(reply: dict[str, Any], host: Host) -> Any:

@@ -54,6 +54,31 @@ async def check_cancellation() -> None:
     _blood._shutdown()
 
 
+def check_kept_processes() -> None:
+    """Many runs at once each hold a process, and most of those end with them."""
+    _blood._shutdown()
+    count = 3 * _blood.KEPT_PROCESSES
+    together, spawned, spawn = threading.Barrier(count), [], _blood._spawn
+
+    def kept():
+        spawned.append(process := spawn())
+        return process
+
+    def hold() -> None:
+        with _blood._borrowed():
+            together.wait(30)
+
+    with patch.object(_blood, "_spawn", kept):
+        threads = [threading.Thread(target=hold) for _ in range(count)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert len(spawned) == count
+    assert _blood._idle.qsize() == sum(p.poll() is None for p in spawned) == _blood.KEPT_PROCESSES
+    _blood._shutdown()
+
+
 def peer(script):
     return subprocess.Popen(
         [sys.executable, "-u", "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE
@@ -232,6 +257,7 @@ def check_death() -> None:
 
 
 if __name__ == "__main__":
+    check_kept_processes()
     check_death()
     check_surrogates()
     check_submodules()
