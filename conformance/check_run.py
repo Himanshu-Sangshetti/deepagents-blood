@@ -114,6 +114,7 @@ CASES |= {
     "long output": ({"EXECUTE": "1"}, [run("i=0; while [ $i -lt 9000 ]; do echo line-$i-xxxx; i=$((i+1)); done")]),
     "commands of one turn": ({"EXECUTE": "1"}, [calls(call("execute", {"command": "echo a"}), call("execute", {"command": "echo b"}))]),
     "commands of a subagent": ({"EXECUTE": "1"}, [calls(call("task", {"description": "look", "subagent_type": "general-purpose"})), run("echo sub"), {"content": "seen"}]),
+    "deleting a tree too deep to name": ({"EXECUTE": "1"}, [run("mkdir top && cd top && i=0 && while [ $i -lt 100 ]; do mkdir " + "d" * 50 + " && cd " + "d" * 50 + "; i=$((i+1)); done"), calls(call("delete", {"file_path": "/top"})), calls(call("ls", {"path": "/top"}))]),
     "deleting what cannot be listed": ({"EXECUTE": "1"}, [
         run("mkdir -p top/in && chmod 0 top/in"), calls(call("delete", {"file_path": "/top"})), calls(call("delete", {"file_path": "/top/in"})),
         run("chmod 700 top/in && touch top/in/f && chmod 500 top/in"), calls(call("delete", {"file_path": "/top"})), run("chmod 700 top/in"),
