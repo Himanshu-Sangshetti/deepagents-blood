@@ -94,6 +94,13 @@ fn Misfits.check(m: Misfits) fails { deepagents.py.Raise } {
     fail error
 }
 
+/// `HumanMessage(content=...)`'s check of the content.
+pub fn check_human_content(content: std.json.Value) fails { deepagents.py.Raise } {
+    let m = Misfits { class: "HumanMessage" }
+    m.content(content)
+    m.check()?
+}
+
 /// `ChatGeneration.set_text`: with a block that has text but no type, every piece of text must be a `str`.
 fn check_text(content: std.json.Value) fails { deepagents.py.Raise } {
     let items = list_items(content)

@@ -254,3 +254,28 @@ test "Nemotron's middleware repairs calls and stops a loop" {
         })?
     }
 }
+
+test "a step may say a list of texts and blocks" {
+    assert read_step("{\"say\":[\"a\",{\"type\":\"text\",\"text\":\"b\"}]}")? is .SayContent { content } && content.len() == 2
+    assert (try read_step("{\"say\":{\"type\":\"text\"}}")).is_err()
+}
+
+test "content that is neither text nor a list of texts and blocks is refused before any request" {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.Tasks.Deterministic, std.Log.Null } {
+        std.test.with_temp_dir("run-content", |dir| {
+            let script = std.sync.Shared.new_mutex(deepagents.middleware.Script { turns: [], seen: [] })
+            let asked = false
+            let ended: Result<(), deepagents.py.Raise> = provide { deepagents.langchain.ChatModel.Turns(script.share()), deepagents.langchain.Tools.Unhandled, deepagents.langchain.Stream.None, Stops.None } {
+                try converse(settings_at(dir), || {
+                    if asked { return .Ok(.None) }
+                    asked = true
+                    .Ok(.Some(.SayContent { content: deepagents.py.list([deepagents.py.int(1)]) }))
+                }, |_| .Ok(()))
+            }
+            let requests = std.sync.Shared.with_mutex(script) { mut s => s.seen.len() }
+            std.sync.Shared.release_mutex(move script)
+            assert ended is .Err(e) && e.kind == "ValidationError" && e.message.contains("HumanMessage")
+            assert requests == 0
+        })?
+    }
+}

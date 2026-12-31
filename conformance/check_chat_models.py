@@ -9,6 +9,7 @@ no network is used. The Blood side is the probe binary (`src/chat_probe.blood`).
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import random
@@ -292,6 +293,28 @@ def conversations() -> dict[str, dict]:
     }
 
 
+B64 = base64.b64encode(bytes.fromhex("89504e470d0a1a0a0000000d49484452")).decode()
+DATA = f"data:image/png;base64,{B64}"
+TEXT = {"type": "text", "text": "look at é\n\"this\""}
+# What a user may say besides one text.
+CONTENTS = {
+    "texts in a list": [TEXT, "and a bare text", ""],
+    "no blocks": [],
+    "an image by address": [TEXT, {"type": "image_url", "image_url": {"url": DATA, "detail": "low"}}, {"type": "image", "url": "https://example.com/x.png"}],
+    "an image of version 0": [{"type": "image", "source_type": "base64", "data": B64, "mime_type": "image/png"}],
+    "an image of version 1": [{"type": "image", "base64": B64, "mime_type": "image/png", "id": "b1"}],
+    "an image as Anthropic has it": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": B64}}],
+    "files": [
+        {"type": "file", "base64": B64, "mime_type": "application/pdf", "filename": "a.pdf"},
+        {"type": "file", "base64": B64, "mime_type": "application/zip"},
+        {"type": "file", "file": {"file_data": f"data:application/pdf;base64,{B64}", "filename": "b.pdf"}},
+        {"type": "text-plain", "text": "plain", "mime_type": "text/plain"},
+    ],
+    "sound": [TEXT, {"type": "audio", "base64": B64, "mime_type": "audio/wav"}],
+    "blocks no model knows": [TEXT, {"type": "resource", "resource": {"uri": "file:///a.txt", "text": "body"}}, {"type": "non_standard", "value": {"type": "text", "text": "n"}}],
+}
+
+
 def openai_reply(message: dict, finish: str = "stop", **extra: Any) -> dict:
     return {"body": {"id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "served-model",
                      "choices": [{"index": 0, "finish_reason": finish, "message": {"role": "assistant", **message}}],
@@ -395,6 +418,12 @@ def differential(server: Server, probe: Probe) -> None:
     for name, case in conversations().items():
         openai.compare(name, case, openai_reply({"content": "ok"}))
         anthropic.compare(name, case, anthropic_reply([text]))
+    codex = Pair("openai", "gpt-5.1-codex", server, probe)
+    for name, content in CONTENTS.items():
+        case = {"messages": [HumanMessage(content)]}
+        openai.compare(f"said {name}", case, openai_reply({"content": "ok"}))
+        anthropic.compare(f"said {name}", case, anthropic_reply([text]))
+        codex.compare(f"said {name}", case, response([said("ok")]))
     for model in ("gpt-5", "o3-mini"):
         Pair("openai", model, server, probe).compare(model, conversations()["plain"], openai_reply({"content": "ok"}))
     Pair("anthropic", "claude-sonnet-4-6", server, probe).compare("profile max_tokens", conversations()["plain"],

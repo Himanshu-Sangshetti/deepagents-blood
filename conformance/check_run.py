@@ -25,7 +25,7 @@ import report  # noqa: E402
 import sides  # noqa: E402
 from deepagents import create_deep_agent  # noqa: E402
 from deepagents.backends import FilesystemBackend, LocalShellBackend  # noqa: E402
-from check_chat_models import asked, response, response_stream, said  # noqa: E402
+from check_chat_models import CONTENTS, asked, response, response_stream, said  # noqa: E402
 from deepagents.middleware import filesystem  # noqa: E402
 from fake_model import server  # noqa: E402
 from deepagents.middleware.rubric import RubricMiddleware  # noqa: E402
@@ -667,13 +667,21 @@ THREAD_CASES = {
 }
 
 
+# Each is said first and sent again with the second turn, from the kept thread.
+for model in ("gpt-4.1-mini", "gpt-5.1-codex", "anthropic:claude-sonnet-4-6"):
+    THREAD_CASES |= {
+        f"{name}, to {model}": ({"MODEL": model}, [[{"say": content}], [{"say": "more"}]], [{"content": "one"}, {"content": "two"}])
+        for name, content in CONTENTS.items()
+    }
+
+
 def steps_of(env: dict) -> list[list[dict]]:
     return json.loads(env["STEPS"])
 
 
 def python_thread(root: Path, url: str, env: dict) -> list:
     """Upstream's side of a conversation that stops and goes on."""
-    settings = {"model": "gpt-4.1-mini", "url": url, "root": str(root), "shell": env.get("EXECUTE") == "1", "todos": env.get("TODOS") == "1", "threads": True}
+    settings = {"model": env.get("MODEL", "gpt-4.1-mini"), "url": url, "root": str(root), "shell": env.get("EXECUTE") == "1", "todos": env.get("TODOS") == "1", "threads": True}
     settings |= {key.lower(): env[key].split(":") for key in ("MEMORY", "SKILLS") if key in env}
     settings |= {key.lower(): json.loads(env[key]) for key in ("INTERRUPT_ON", "CONTEXT_WINDOW") if key in env}
     if "CHECKPOINTS" in env:

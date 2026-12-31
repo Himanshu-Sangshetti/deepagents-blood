@@ -49,7 +49,7 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | `TODOS=1` | off | add the `write_todos` tool |
 | `RUBRIC` | none | grade each finished answer against this text and send the agent back to work while criteria fail, as upstream's `RubricMiddleware` with the same model as grader, at most 3 gradings |
 | `EXECUTE=1` | off | add the `execute` tool. **There is no sandbox:** commands run with your permissions and environment, so they can read `API_KEY` |
-| `THREAD=1` | off | one conversation: each stdin line `{"say": TEXT}` is answered by a line `{"answer": TEXT}`; `PROMPT` is not used |
+| `THREAD=1` | off | one conversation: each stdin line `{"say": TEXT}` (or `{"say": [BLOCK, ...]}`, a message content such as text and image blocks) is answered by a line `{"answer": TEXT}`; `PROMPT` is not used |
 | `CHECKPOINTS` | none | an SQLite file that keeps the conversation after every step, messages and file contents included. A later process goes on with it, also after a crash; the line `{"continue": true}` takes up a turn that was cut off |
 | `THREAD_ID` | `main` | which conversation of that file |
 | `INTERRUPT_ON` | none | tools that wait for approval, as `{"delete": true}`; needs `THREAD=1`. A turn that stops prints `{"answer": null, "interrupts": [...]}`, and `{"resume": {"decisions": [{"type": "approve"}]}}` answers it, with `reject`, `edit` and `respond` as in LangChain. When several processes answer one thread, name the question, as `{"resume": {ID: {"decisions": [...]}}}`: an answer without its `id` goes to whatever the thread asks by then |
