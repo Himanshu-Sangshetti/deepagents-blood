@@ -488,6 +488,9 @@ fn anthropic_payload(config: AnthropicConfig, request: deepagents.langchain.Chat
     }
     if request.stream { o.push("stream", .Bool(true)) }
     let payload = o.finish()
+    if !deepagents.py.field(request.settings, "response_format").is_null() {
+        fail deepagents.py.Raise.not_ported("ChatAnthropic's provider-side structured output")
+    }
     if request.settings is .Object { .. } { payload = update(payload, request.settings) }
     check_model_settings(config.model, payload)?
     if always_thinks(model) {
