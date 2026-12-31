@@ -183,9 +183,19 @@ pub fn filter_tools(tools: Vec<(str, Option<str>)>, server_name: str, config: st
     Filtered { keep, field: if allowing { "allowedTools" } else { "disabledTools" }, missing }
 }
 
+/// The path as `pathlib` compares it: repeated slashes and `.` fold, `..` stays.
+fn pure_path(path: str) -> str {
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part != "" && part != "." { parts.push(part.clone()) }
+    }
+    let joined = std.text.join(parts, "/")
+    if path.starts_with("/") { "/$joined" } else { joined }
+}
+
 /// How two config paths relate. `UNKNOWN` when the file system would not say.
 pub fn same_config_location(first: str, second: str, mut warnings: Vec<str>) -> str needs { std.sys.Fs } {
-    if deepagents.py.normpath(first) == deepagents.py.normpath(second) { return "same" }
+    if pure_path(first) == pure_path(second) { return "same" }
     let a: Result<std.sys.Stat, std.sys.IoError> = try deepagents.py.stat(first)
     let b: Result<std.sys.Stat, std.sys.IoError> = try deepagents.py.stat(second)
     if a is .Ok(x) && b is .Ok(y) {
@@ -264,4 +274,8 @@ test "names are sanitised, hashed and made unique" {
 test "patterns match as fnmatchcase does" {
     assert fnmatchcase("read_file", "read_*") && fnmatchcase("a1", "a[0-9]") && fnmatchcase("a", "[!b]")
     assert !fnmatchcase("Read", "read") && !fnmatchcase("a", "a?") && fnmatchcase("[x", "[x")
+}
+
+test "a path with .. is not folded away" {
+    assert pure_path("/a//./b/") == "/a/b" && pure_path("/a/../b") != pure_path("/b")
 }
