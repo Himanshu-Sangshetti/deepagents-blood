@@ -123,17 +123,14 @@ fn tool_dicts(tools: Vec<deepagents.langchain.ToolSpec>) -> Vec<std.json.Value> 
 pub fn count_request(cfg: Summarization, messages: Vec<deepagents.langchain.Message>,
     system: Option<deepagents.langchain.Message>, tools: Vec<deepagents.langchain.ToolSpec>) -> i64
     needs { deepagents.langchain.TokenCounter } fails { deepagents.py.Raise } {
-    let counted: Vec<deepagents.langchain.Message> = []
-    if system is .Some(s) { counted.push(s.clone()) }
-    for m in messages { counted.push(m.clone()) }
     let with = cfg.counts_tools ?? true
     let dicts = tool_dicts(tools)
-    let first = try deepagents.langchain.TokenCounter.count(counted, if with { .Some(dicts) } else { .None })
+    let first = try deepagents.langchain.TokenCounter.count(system, messages, if with { .Some(dicts) } else { .None })
     match first {
         .Ok(n) => n.to_i64(),
         .Err(e) => {
             if cfg.counts_tools.is_some() || !e.is_a("TypeError") { fail e.clone() }
-            deepagents.langchain.TokenCounter.count(counted, .None)?.to_i64()
+            deepagents.langchain.TokenCounter.count(system, messages, .None)?.to_i64()
         },
     }
 }
@@ -211,9 +208,18 @@ pub struct Truncated {
 /// `_truncate_args`: shorten the long arguments of old `write_file` and `edit_file` calls.
 pub fn truncate_args(cfg: Summarization, messages: Vec<deepagents.langchain.Message>, total: i64) -> Truncated
     needs { deepagents.langchain.TokenCounter } fails { deepagents.py.Raise } {
-    if !should_truncate(cfg, messages, total) { return Truncated { messages: messages.clone(), modified: false } }
+    match truncated(cfg, messages, total)? {
+        .Some(shorter) => Truncated { messages: shorter, modified: true },
+        .None => Truncated { messages: messages.clone(), modified: false },
+    }
+}
+
+/// The messages with shortened arguments, or `.None` when nothing is to be shortened.
+fn truncated(cfg: Summarization, messages: Vec<deepagents.langchain.Message>, total: i64) -> Option<Vec<deepagents.langchain.Message>>
+    needs { deepagents.langchain.TokenCounter } fails { deepagents.py.Raise } {
+    if !should_truncate(cfg, messages, total) { return .None }
     let cutoff = truncate_cutoff(cfg, messages)?
-    if cutoff >= messages.len() { return Truncated { messages: messages.clone(), modified: false } }
+    if cutoff >= messages.len() { return .None }
     let out: Vec<deepagents.langchain.Message> = []
     let modified = false
     for i in 0..messages.len() {
@@ -230,7 +236,7 @@ pub fn truncate_args(cfg: Summarization, messages: Vec<deepagents.langchain.Mess
         }
         out.push(move m)
     }
-    Truncated { messages: move out, modified }
+    if modified { .Some(move out) } else { .None }
 }
 
 /// Recognize context errors without retrying unrelated bad requests.
@@ -258,9 +264,7 @@ fn recovery_exhausted(cause: deepagents.py.Raise) -> deepagents.py.Raise {
 
 fn with_history(request: deepagents.langchain.ChatRequest, messages: Vec<deepagents.langchain.Message>)
     -> deepagents.langchain.ChatRequest {
-    let out = request.clone()
-    out.messages = messages.clone()
-    out
+    request.replacing(messages.clone())
 }
 
 /// One run of the agent's model handler. `summary` marks the call that writes a summary.
@@ -457,7 +461,6 @@ pub struct Turn {
     pub facts: AgentFacts
     pub event: Option<SummaryEvent> = .None
     pub session_id: Option<str> = .None
-    pub state_messages: Vec<deepagents.langchain.Message> = []
     pub is_async: bool = false
 }
 
@@ -482,22 +485,29 @@ fn report_save(path: Option<str>, failed_media: u64) needs { CompactionSteps, st
     }
 }
 
-/// `wrap_model_call`.
-pub fn wrap_model(cfg: Summarization, turn: Turn,
+/// `wrap_model_call`. `state_messages` is the conversation in the state, which the request's may differ from.
+pub fn wrap_model(cfg: Summarization, move turn: Turn, state_messages: Vec<deepagents.langchain.Message>,
     handler: AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> Wrapped
     needs { CompactionSteps, deepagents.langchain.TokenCounter, deepagents.backends.BackendProtocol, std.Log, std.sys.Random }
     fails { deepagents.py.Raise } {
+    // A long conversation is the largest thing here, so it moves from one step to the next instead of being copied.
+    let given = std.mem.take(mut turn.request.messages)
+    let given_len = given.len()
     let request = turn.request
-    let effective = apply_event(request.messages, turn.event)
-    let total = count_request(cfg, effective, request.system, request.tools)?
-    let truncated = truncate_args(cfg, effective, total)?
-    if truncated.modified { total = count_request(cfg, truncated.messages, request.system, request.tools)? }
-    let should = deepagents.langchain.should_summarize(cfg.clauses, truncated.messages, total.to_u64(), cfg.facts)
+    let history = if turn.event.is_none() { move given } else { apply_event(given, turn.event) }
+    let total = count_request(cfg, history, request.system, request.tools)?
+    let untruncated: Option<Vec<deepagents.langchain.Message>> = .None
+    if truncated(cfg, history, total)? is .Some(shortened) {
+        total = count_request(cfg, shortened, request.system, request.tools)?
+        untruncated = .Some(std.mem.replace(mut history, shortened))
+    }
+    let should = deepagents.langchain.should_summarize(cfg.clauses, history, total.to_u64(), cfg.facts)
         || over_budget(cfg, turn.facts, request, .Some(total))?
     let overflow: Option<deepagents.py.Raise> = .None
-    let shorter = with_history(request, truncated.messages)
+    let call = AgentCall { request: request.replacing(move history) }
+    let shorter = call.request
     if !should {
-        match handler(AgentCall { request: shorter.clone() }) {
+        match handler(call) {
             .Ok(response) => return Wrapped { response: response.clone() },
             .Err(e) => {
                 if !is_context_overflow(e) { fail e.clone() }
@@ -505,14 +515,14 @@ pub fn wrap_model(cfg: Summarization, turn: Turn,
             },
         }
     }
-    let cutoff = CompactionSteps.determine_cutoff(truncated.messages)?
+    let cutoff = CompactionSteps.determine_cutoff(shorter.messages)?
     if cutoff == 0 {
         let done = call_with_budget(cfg, turn.facts, shorter, overflow, shorter, |c| handler(c))?
         return Wrapped { response: done.response.clone(), replacements: done.replacements.clone() }
     }
-    let split = CompactionSteps.partition(truncated.messages, cutoff)?
-    let older = truncated.messages.slice(0, split)
-    let preserved = truncated.messages.slice(split, truncated.messages.len())
+    let split = CompactionSteps.partition(shorter.messages, cutoff)?
+    let older = shorter.messages.slice(0, split)
+    let preserved = shorter.messages.slice(split, shorter.messages.len())
     let media = CompactionSteps.offload_media(older)?
     let failed_media: u64 = 0
     if media is .Some(found) {
@@ -521,7 +531,7 @@ pub fn wrap_model(cfg: Summarization, turn: Turn,
     }
     let session = resolve_session(turn.session_id)?
     let agent: Option<deepagents.langchain.ChatRequest> =
-        if cfg.reuse_agent_prompt && overflow.is_none() { .Some(with_history(request, effective)) } else { .None }
+        if cfg.reuse_agent_prompt && overflow.is_none() { .Some(with_history(request, untruncated ?? shorter.messages)) } else { .None }
     let saved = if turn.is_async {
         let both = CompactionSteps.offload_and_summarize(older, session.id, session.created, agent, |c| handler(c))?
         report_save(both.file_path, failed_media)?
@@ -533,14 +543,14 @@ pub fn wrap_model(cfg: Summarization, turn: Turn,
         Saved { file_path: path.clone(), summary }
     }
     let message = new_summary_message(saved.summary, saved.file_path)?
-    let ids = message_ids(turn.state_messages)
+    let ids = message_ids(state_messages)
     let state_at = state_cutoff(turn.event, cutoff.to_i64(), .Some(ids.clone()))
     let event = NewEvent {
         cutoff_index: state_at,
         cutoff_message_id: cutoff_message_id(ids, state_at),
         summary_message: message.clone(),
         file_path: saved.file_path.clone(),
-        created_at_index: request.messages.len().to_i64(),
+        created_at_index: given_len.to_i64(),
     }
     let shown: Vec<deepagents.langchain.Message> = [message.clone()]
     for m in preserved { shown.push(drop_bound_reasoning(m)) }

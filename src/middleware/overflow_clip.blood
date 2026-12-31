@@ -39,7 +39,7 @@ pub fn clip_overflow_tail(messages: Vec<deepagents.langchain.Message>, prefix: s
     while start > 0 && messages[start - 1].kind == .Tool { start -= 1 }
     if start == messages.len() { return untouched }
     let tail = messages.slice(start, messages.len())
-    if deepagents.langchain.TokenCounter.count(tail, .None)? < 1 { return untouched }
+    if deepagents.langchain.TokenCounter.count(.None, tail, .None)? < 1 { return untouched }
     let new_tail: Vec<deepagents.langchain.Message> = []
     let any = false
     for m in tail {

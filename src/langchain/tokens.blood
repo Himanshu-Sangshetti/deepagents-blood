@@ -1,8 +1,11 @@
 /// `langchain_core.messages.utils.count_tokens_approximately`.
 namespace deepagents.langchain
 
-fn repr_call(c: ToolCall) -> str {
-    deepagents.py.repr_value(c.to_value())
+/// `len(repr(call))` of the dictionary `ToolCall.to_value` makes.
+fn repr_call_len(c: ToolCall) -> u64 {
+    let frame = "{'name': , 'args': , 'id': , 'type': 'tool_call'}"
+    let id = if c.id is .Some(id) { deepagents.py.repr_len(id) } else { "None".len() }
+    frame.len() + deepagents.py.repr_len(c.name) + deepagents.py.repr_value_len(c.args) + id
 }
 
 fn role_name(m: Message) -> str {
@@ -37,35 +40,48 @@ fn measure(m: Message) -> (u64, u64) {
                 match deepagents.py.str_or(item, "type", "") {
                     "image" | "image_url" => images += 85,
                     "text" => chars += deepagents.py.char_len(deepagents.py.str_or(item, "text", "")),
-                    _ => chars += deepagents.py.char_len(deepagents.py.repr_value(item)),
+                    _ => chars += deepagents.py.repr_value_len(item),
                 }
             } else {
-                chars += deepagents.py.char_len(deepagents.py.repr_value(item))
+                chars += deepagents.py.repr_value_len(item)
             }
         },
-        _ => chars += deepagents.py.char_len(deepagents.py.repr_value(m.content)),
+        _ => chars += deepagents.py.repr_value_len(m.content),
     }
     if m.kind == .Ai && !(m.content is .List(_)) && m.tool_calls.len() > 0 {
-        let calls: Vec<str> = []
-        for c in m.tool_calls { calls.push(repr_call(c)) }
-        chars += deepagents.py.char_len("[${std.text.join(calls, ", ")}]")
+        // A list: brackets, and a comma and a space between two calls.
+        chars += 2 * m.tool_calls.len()
+        for c in m.tool_calls { chars += repr_call_len(c) }
     }
-    if m.kind == .Tool { chars += deepagents.py.char_len(m.tool_call_id.clone() ?? "") }
+    if m.kind == .Tool && m.tool_call_id is .Some(id) { chars += deepagents.py.char_len(id) }
     chars += deepagents.py.char_len(role_name(m))
     if m.name is .Some(name) { chars += deepagents.py.char_len(name) }
     (chars, images)
 }
 
 fn model_provider(m: Message) -> Option<str> {
-    deepagents.py.opt_str(deepagents.py.field(m.rest, "response_metadata"), "model_provider")
+    let .Some(metadata) = m.rest.get_view("response_metadata") else { return .None }
+    deepagents.py.opt_str(metadata, "model_provider")
 }
 
 fn total_tokens(m: Message) -> Option<i64> {
-    deepagents.py.opt_i64(deepagents.py.field(m.rest, "usage_metadata"), "total_tokens")
+    let .Some(usage) = m.rest.get_view("usage_metadata") else { return .None }
+    deepagents.py.opt_i64(usage, "total_tokens")
+}
+
+fn message_tokens(m: Message, chars_per_token: f64) -> f64 {
+    let (chars, images) = measure(m)
+    std.u64.to_f64(images) + std.f64.ceil(std.u64.to_f64(chars) / chars_per_token) + 3.0
 }
 
 /// `tools` are the dictionaries whose JSON the model is sent.
 pub fn count_tokens_approximately(messages: Vec<Message>, tools: Vec<std.json.Value>, chars_per_token: f64, scaling: bool) -> u64 {
+    count_with_system(.None, messages, tools, chars_per_token, scaling)
+}
+
+/// `count_tokens_approximately` of the messages with a system message in front of them. That one has no part in the
+/// scaling, which only looks at AI messages, but it counts as a message.
+pub fn count_with_system(system: Option<Message>, messages: Vec<Message>, tools: Vec<std.json.Value>, chars_per_token: f64, scaling: bool) -> u64 {
     let count = 0.0
     let provider: Option<str> = .None
     let mixed = false
@@ -76,11 +92,9 @@ pub fn count_tokens_approximately(messages: Vec<Message>, tools: Vec<std.json.Va
         for tool in tools { chars += deepagents.py.dumps(tool).len() }
         count += std.f64.ceil(std.u64.to_f64(chars) / chars_per_token)
     }
+    if system is .Some(s) { count += message_tokens(s, chars_per_token) }
     for m in messages {
-        let (chars, images) = measure(m)
-        count += std.u64.to_f64(images)
-        count += std.f64.ceil(std.u64.to_f64(chars) / chars_per_token)
-        count += 3.0
+        count += message_tokens(m, chars_per_token)
         if scaling && m.kind == .Ai {
             let own = model_provider(m)
             if provider.is_none() { provider = own.clone() } else if own != provider { mixed = true }
@@ -90,7 +104,8 @@ pub fn count_tokens_approximately(messages: Vec<Message>, tools: Vec<std.json.Va
             }
         }
     }
-    if scaling && messages.len() > 1 && !mixed && provider.is_some() && at_last > 0.0 {
+    let length = messages.len() + (if system.is_some() { 1 } else { 0 })
+    if scaling && length > 1 && !mixed && provider.is_some() && at_last > 0.0 {
         if last_total is .Some(total) {
             let factor = std.i64.to_f64(total) / at_last
             let bounded = if factor < 1.0 { 1.0 } else if factor > 1.25 { 1.25 } else { factor }
@@ -98,4 +113,21 @@ pub fn count_tokens_approximately(messages: Vec<Message>, tools: Vec<std.json.Va
         }
     }
     ceil_of(count)
+}
+
+test "the length of a tool call's repr is that of the text" {
+    let texts: Vec<str> = ["", "plain", "it's", "say \"it's\"", "a\\b\n\r\t", "\u{0}\u{7f}\u{ad}\u{e9}", "\u{200b}\u{4e2d}\u{1f600}\u{e0001}"]
+    for t in texts {
+        assert deepagents.py.repr_len(t) == deepagents.py.char_len(deepagents.py.repr(t))
+        let args = std.json.object()
+        args.push(t, deepagents.py.list([.Str(t.clone()), .Null, .Bool(true), deepagents.py.int(-12)]))
+        args.push("empty", deepagents.py.list([]))
+        args.push("none", std.json.object().finish())
+        let given = args.finish()
+        let ids: Vec<Option<str>> = [.Some(t.clone()), .None]
+        for id in ids {
+            let call = ToolCall { id: id.clone(), name: t.clone(), args: given.clone() }
+            assert repr_call_len(call) == deepagents.py.char_len(deepagents.py.repr_value(call.to_value()))
+        }
+    }
 }

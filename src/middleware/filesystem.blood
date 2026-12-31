@@ -183,7 +183,7 @@ fn is_media_result(m: deepagents.langchain.Message) -> bool { m.kind == .Human &
 /// Media that `read_file` attached goes after all the tool results of its turn, since a provider takes no other message
 /// between those.
 fn media_after_results(messages: Vec<deepagents.langchain.Message>) -> Vec<deepagents.langchain.Message> {
-    let out: Vec<deepagents.langchain.Message> = []
+    let out: Vec<deepagents.langchain.Message> = Vec.with_capacity(messages.len())
     let i: u64 = 0
     while i < messages.len() {
         let m = messages[i]
@@ -229,9 +229,8 @@ fn truncated_human(m: deepagents.langchain.Message, path: str) -> deepagents.lan
 
 /// Tags the messages stored just now with their paths, and shortens every tagged one. The second list is the tagged
 /// messages for the state.
-fn shorten_evicted(messages: Vec<deepagents.langchain.Message>, stored: Vec<(u64, str)>)
+fn shorten_evicted(move all: Vec<deepagents.langchain.Message>, stored: Vec<(u64, str)>)
     -> (Vec<deepagents.langchain.Message>, Vec<deepagents.langchain.Message>) needs { std.sys.Random } fails { deepagents.py.Raise } {
-    let all = messages.clone()
     let tagged: Vec<deepagents.langchain.Message> = []
     for s in stored {
         let m = all[s.0].clone()
@@ -250,17 +249,17 @@ fn shorten_evicted(messages: Vec<deepagents.langchain.Message>, stored: Vec<(u64
 }
 
 /// Stores human messages that are too long. A message that cannot be written stays whole.
-fn evict_human(c: FsConfig, messages: Vec<deepagents.langchain.Message>) -> (Vec<deepagents.langchain.Message>, Vec<deepagents.langchain.Message>)
+fn evict_human(c: FsConfig, move messages: Vec<deepagents.langchain.Message>) -> (Vec<deepagents.langchain.Message>, Vec<deepagents.langchain.Message>)
     needs { deepagents.backends.BackendProtocol, std.sys.Random } fails { deepagents.py.Raise } {
     let (tagged, long) = eviction_needed(c, messages)
-    if !tagged && long.is_empty() { return (messages.clone(), []) }
+    if !tagged && long.is_empty() { return (move messages, []) }
     let stored: Vec<(u64, str)> = []
     for i in long {
         let path = "${c.folder("conversation_history")}/${deepagents.langchain.new_id()?}.md"
         let r = deepagents.backends.BackendProtocol.write(path, message_text(messages[i]))?
         if failure_text(r.error).is_none() { stored.push((i, path)) }
     }
-    shorten_evicted(messages, stored)?
+    shorten_evicted(move messages, stored)?
 }
 
 fn is_media(block: std.json.Value) -> bool {
@@ -297,11 +296,11 @@ fn without_media(messages: Vec<deepagents.langchain.Message>) -> Vec<(u64, deepa
 fn filesystem_model_call(c: FsConfig, given: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
     next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> deepagents.langchain.ChatResponse
     needs { deepagents.backends.BackendProtocol, std.sys.Random } fails { deepagents.py.Raise } {
-    let request = given.clone()
+    let request = given.replacing(media_after_results(given.messages))
     let offer = c.offer(request.tools)
     if offer.tools is .Some(tools) { request.tools = tools.clone() }
     if offer.prompt != "" { request.system = .Some(append_to_system_message(request.system, offer.prompt)?) }
-    let (messages, changed) = evict_human(c, media_after_results(request.messages))?
+    let (messages, changed) = evict_human(c, std.mem.take(mut request.messages))?
     request.messages = messages
     let update = deepagents.langchain.Update.messages(changed)
     if c.offload_binary {

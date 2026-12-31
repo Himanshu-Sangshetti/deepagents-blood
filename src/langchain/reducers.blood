@@ -25,6 +25,13 @@ fn last_remove_all(messages: Vec<Message>) -> Option<u64> {
 
 fn id_of(m: Message) -> str { m.id.clone() ?? "" }
 
+/// The only messages a merge has to find: a long conversation has few that are written again.
+fn ids_of(writes: Vec<Message>) -> Set<str> {
+    let ids: Set<str> = Set.new()
+    for m in writes { let _ = ids.insert(id_of(m)) }
+    ids
+}
+
 /// Merge `right` into `left` by message id: new ids append, known ones replace in place, and a `Remove` deletes.
 pub fn add_messages(move left: Vec<Message>, move right: Vec<Message>) -> Vec<Message>
     needs { std.sys.Random } fails { deepagents.py.Raise } {
@@ -41,7 +48,8 @@ pub fn add_messages(move left: Vec<Message>, move right: Vec<Message>) -> Vec<Me
         return left
     }
     let index: Map<str, u64> = Map.new()
-    for i in 0..left.len() { index.insert(id_of(left[i]), i) }
+    let written = ids_of(right)
+    for i in 0..left.len() { if left[i].id is .Some(id) && written.contains(id) { index.insert(id.clone(), i) } }
     let removed: Set<str> = Set.new()
     for m in move right {
         let id = id_of(m)
@@ -83,10 +91,11 @@ pub fn merge_delta(move state: Vec<Message>, move writes: Vec<Message>) -> Vec<M
         state.clear()
         from = at + 1
     }
-    let slots: Vec<Option<Message>> = []
+    let written = ids_of(writes)
+    let slots: Vec<Option<Message>> = Vec.with_capacity(state.len() + writes.len())
     let index: Map<str, u64> = Map.new()
     for m in move state {
-        index.insert(id_of(m), slots.len())
+        if m.id is .Some(id) && written.contains(id) { index.insert(id.clone(), slots.len()) }
         slots.push(.Some(move m))
     }
     let i: u64 = 0
@@ -103,7 +112,7 @@ pub fn merge_delta(move state: Vec<Message>, move writes: Vec<Message>) -> Vec<M
             slots.push(.Some(move m))
         }
     }
-    let out: Vec<Message> = []
+    let out: Vec<Message> = Vec.with_capacity(slots.len())
     for slot in move slots {
         if move slot is .Some(m) { out.push(move m) }
     }

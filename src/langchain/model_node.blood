@@ -3,6 +3,7 @@ namespace deepagents.langchain
 
 /// Answers for the calls whose arguments the model garbled. Providers refuse a call nobody answered.
 fn answered_invalid_calls(messages: Vec<Message>) -> Option<Vec<Message>> {
+    if !messages.any({ m => m.invalid_tool_calls.len() > 0 }) { return .None }
     let known: Set<str> = Set.new()
     for m in messages { if m.kind == .Tool && m.tool_call_id is .Some(id) { let _ = known.insert(id.clone()) } }
     let missing = false

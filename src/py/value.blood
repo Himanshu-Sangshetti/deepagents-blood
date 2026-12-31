@@ -191,6 +191,24 @@ pub fn repr_value(v: std.json.Value) -> str {
     }
 }
 
+/// `len(repr(v))`, without writing it.
+pub fn repr_value_len(v: std.json.Value) -> u64 {
+    match v {
+        .Null | .Bool(_) | .Number(_) => char_len(repr_value(v)),
+        .Str(s) => repr_len(s),
+        .List(items) => {
+            let n: u64 = 2
+            for i in 0..items.len() { n += repr_value_len(items[i]) + (if i > 0 { 2 } else { 0 }) }
+            n
+        },
+        .Object { keys, values } => {
+            let n: u64 = 2
+            for i in 0..keys.len() { n += repr_len(keys[i]) + 2 + repr_value_len(values[i]) + (if i > 0 { 2 } else { 0 }) }
+            n
+        },
+    }
+}
+
 fn dumps_text(s: str) -> str { quoted(s, true) }
 
 fn quoted(s: str, ascii: bool) -> str {

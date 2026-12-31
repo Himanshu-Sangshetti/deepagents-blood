@@ -57,6 +57,23 @@ pub struct ChatRequest {
     pub summary: bool = false
 }
 
+/// The request with another conversation. Copying the one it replaces would be wasted.
+pub fn ChatRequest.replacing(r: ChatRequest, move messages: Vec<Message>) -> ChatRequest {
+    ChatRequest {
+        model: r.model.clone(),
+        system: r.system.clone(),
+        messages: move messages,
+        tools: r.tools.clone(),
+        tool_choice: r.tool_choice.clone(),
+        settings: r.settings.clone(),
+        stream: r.stream,
+        lane: r.lane.clone(),
+        state: r.state.clone(),
+        model_facts: r.model_facts.clone(),
+        summary: r.summary,
+    }
+}
+
 /// `langgraph.types.Command`.
 pub struct Command {
     pub update: Update = Update.none()

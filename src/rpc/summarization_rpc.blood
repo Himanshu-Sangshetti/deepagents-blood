@@ -95,11 +95,15 @@ fn facts_of(v: std.json.Value) -> deepagents.middleware.AgentFacts {
 
 /// The client's counter, or `count_tokens_approximately` in Blood when the client kept the default.
 layer deepagents.langchain.TokenCounter.Client(pool: Pool, custom: bool, per_token: f64): deepagents.langchain.TokenCounter needs { Host } {
-    fn count(messages: Vec<deepagents.langchain.Message>, tools: Option<Vec<std.json.Value>>) -> u64 fails { deepagents.py.Raise } {
+    fn count(system: Option<deepagents.langchain.Message>, messages: Vec<deepagents.langchain.Message>, tools: Option<Vec<std.json.Value>>) -> u64
+        fails { deepagents.py.Raise } {
         if !custom {
-            return deepagents.langchain.count_tokens_approximately(messages, tools ?? [], per_token, true)
+            return deepagents.langchain.count_with_system(system, messages, tools ?? [], per_token, true)
         }
-        client_count(pool, messages, tools.is_some(), false)?
+        let all: Vec<deepagents.langchain.Message> = []
+        if system is .Some(s) { all.push(s.clone()) }
+        for m in messages { all.push(m.clone()) }
+        client_count(pool, all, tools.is_some(), false)?
     }
     fn partial(messages: Vec<deepagents.langchain.Message>) -> u64 fails { deepagents.py.Raise } {
         if !custom { return deepagents.langchain.count_tokens_approximately(messages, [], per_token, false) }
@@ -299,7 +303,6 @@ fn wrap(p: deepagents.py.Params) -> std.json.Value needs { Host, std.Log, std.sy
         facts: facts_of(p.raw("facts")),
         event: deepagents.middleware.SummaryEvent.from_value(p.raw("event"))?,
         session_id: p.opt_text("session_id"),
-        state_messages: move state_messages,
         is_async: p.flag("is_async"),
     }
     let wrapped = provide {
@@ -307,7 +310,7 @@ fn wrap(p: deepagents.py.Params) -> std.json.Value needs { Host, std.Log, std.sy
         deepagents.backends.BackendProtocol.Client,
         deepagents.middleware.CompactionSteps.Client(pool_of(turn.request.messages), deepagents.py.bool_or(cfg_value, "custom_partition", false)),
     } {
-        deepagents.middleware.wrap_model(cfg, turn, |c| run_handler(pool, c, sent))?
+        deepagents.middleware.wrap_model(cfg, move turn, state_messages, |c| run_handler(pool, c, sent))?
     }
     let o = std.json.object()
     let id: std.json.Value = if wrapped.response.commands.len() > 0 { wrapped.response.commands[0].tag.clone() } else { .Null }

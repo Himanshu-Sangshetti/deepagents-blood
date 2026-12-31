@@ -412,6 +412,11 @@ fn node_named(agent: Agent, name: str) -> Option<Node> {
 /// Keep `state` as the newest checkpoint of the run's thread, one step after `place`.
 fn keep(agent: Agent, state: State, last: Option<str>, next: Node, source: str, run: Run, mut place: Place)
     needs { Checkpoints } fails { deepagents.py.Raise } {
+    if run.thread.is_none() {
+        // Without a thread only the step counts, and copying the state for nobody is the most expensive part of it.
+        place.step += 1
+        return
+    }
     keep_values(state.kept(), last, node_name(agent, next), source, run, mut place)?
 }
 

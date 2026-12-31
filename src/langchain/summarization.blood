@@ -4,15 +4,15 @@ namespace deepagents.langchain
 
 /// Counts tokens. A custom counter is one layer; `count_tokens_approximately` is another.
 pub shareable service TokenCounter {
-    /// The configured counter. `tools` is `.None` when the call passes none.
-    fn count(messages: Vec<Message>, tools: Option<Vec<std.json.Value>>) -> u64 fails { deepagents.py.Raise }
+    /// The configured counter, for the messages after `system` if there is one. `tools` is `.None` when the call passes none.
+    fn count(system: Option<Message>, messages: Vec<Message>, tools: Option<Vec<std.json.Value>>) -> u64 fails { deepagents.py.Raise }
     /// The counter used on parts of a conversation: no scaling by the usage a model reported.
     fn partial(messages: Vec<Message>) -> u64 fails { deepagents.py.Raise }
 }
 
 pub layer TokenCounter.Approximate(chars_per_token: f64): TokenCounter {
-    fn count(messages: Vec<Message>, tools: Option<Vec<std.json.Value>>) -> u64 {
-        count_tokens_approximately(messages, tools ?? [], chars_per_token, true)
+    fn count(system: Option<Message>, messages: Vec<Message>, tools: Option<Vec<std.json.Value>>) -> u64 {
+        count_with_system(system, messages, tools ?? [], chars_per_token, true)
     }
     fn partial(messages: Vec<Message>) -> u64 { count_tokens_approximately(messages, [], chars_per_token, false) }
 }
@@ -260,7 +260,7 @@ pub fn determine_cutoff(messages: Vec<Message>, keep: ContextSize, facts: ModelF
         std.f64.to_i64(std.i64.to_f64(max) * keep.value)
     }
     if target <= 0 { target = 1 }
-    if TokenCounter.count(messages, .None)?.to_i64() <= target { return 0 }
+    if TokenCounter.count(.None, messages, .None)?.to_i64() <= target { return 0 }
     let left: u64 = 0
     let right = messages.len()
     let candidate = messages.len()
@@ -314,7 +314,7 @@ pub fn format_prompt(template: str, messages: str) -> str fails { deepagents.py.
 pub fn trim_for_summary(messages: Vec<Message>, trim_tokens: Option<i64>) -> Vec<Message> needs { TokenCounter } {
     let .Some(max) = trim_tokens else { return messages.clone() }
     match try trim_last(messages, max, |m| {
-        match try TokenCounter.count(m, .None) {
+        match try TokenCounter.count(.None, m, .None) {
             .Ok(n) => .Ok(n),
             .Err(e) => .Err(e.clone()),
         }

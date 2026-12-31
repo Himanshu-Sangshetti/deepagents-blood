@@ -111,13 +111,12 @@ fn summarized_call(request: deepagents.langchain.ChatRequest, state: deepagents.
         facts: agent_facts(facts),
         event: SummaryEvent.from_value(state_value(state, SUMMARIZATION_EVENT_KEY))?,
         session_id: state_value(state, SUMMARIZATION_SESSION_ID_KEY).as_str(),
-        state_messages: state.messages.clone(),
     }
     let wrapped = provide {
         deepagents.langchain.TokenCounter.Approximate(deepagents.langchain.chars_per_token(deepagents.py.str_or(facts, "llm_type", ""))),
         CompactionSteps.Native(standard_summarization(request_facts(facts)), request.model.clone(), agent_facts(facts)),
     } {
-        wrap_model(cfg, turn, { c => next(marked(c)) })?
+        wrap_model(cfg, move turn, state.messages, { c => if c.summary { next(summary_request_of(c.request)) } else { next(c.request) } })?
     }
     let response = wrapped.response.clone()
     if wrapped.event is .Some(event) {
@@ -172,12 +171,10 @@ pub layer deepagents.langchain.Middleware.SummarizationOnBackend: deepagents.lan
     ..
 }
 
-/// The request of a call, marked when it writes a summary rather than the agent's reply.
-fn marked(call: AgentCall) -> deepagents.langchain.ChatRequest {
-    let request = call.request.clone()
-    if call.summary {
-        request.summary = true
-        request.stream = false
-    }
-    request
+/// The request of a call that writes a summary rather than the agent's reply.
+fn summary_request_of(request: deepagents.langchain.ChatRequest) -> deepagents.langchain.ChatRequest {
+    let marked = request.clone()
+    marked.summary = true
+    marked.stream = false
+    marked
 }

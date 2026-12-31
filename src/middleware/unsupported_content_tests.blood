@@ -23,6 +23,15 @@ fn uc_first_text(out: Vec<deepagents.langchain.Message>, index: u64) -> str {
     }
 }
 
+/// The messages as the active model accepts them, and whether any changed.
+fn filter_messages(messages: Vec<deepagents.langchain.Message>, facts: std.json.Value)
+    -> (bool, Vec<deepagents.langchain.Message>) fails { deepagents.py.Raise } {
+    match filtered_messages(messages, facts)? {
+        .Some(filtered) => (true, filtered),
+        .None => (false, messages.clone()),
+    }
+}
+
 test "profile fields reject only an explicit false and tool messages have their own gates" {
     let blocks = uc_json(r#"[{"type":"text","text":"see"},{"type":"image","base64":"AAAA","mime_type":"image/png"}]"#)
     let f = uc_json(r#"{"profile": {"image_inputs": true, "image_tool_message": false}}"#)

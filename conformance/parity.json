@@ -1871,7 +1871,7 @@
     "_DeepAgentsSummarizationMiddleware.awrap_model_call": "src/middleware/summarization.blood:wrap_model",
     "_same_model": "src/rpc/summarization_rpc.blood:same_model",
     "_constrains_reply": "src/middleware/summarization.blood:reply_limit",
-    "_summary_call_config": "src/middleware/summarization_layer.blood:marked",
+    "_summary_call_config": "src/middleware/summarization_layer.blood:summary_request_of",
     "_reply_limit": "src/middleware/summarization.blood:reply_limit",
     "_summary_text": "src/middleware/summarization.blood:summary_text",
     "SummarizationMiddleware": "src/middleware/summarization.blood:SUMMARIZATION",
@@ -1948,7 +1948,7 @@
     "UnsupportedContentMiddleware._is_supported": "src/middleware/unsupported_content.blood:block_supported",
     "UnsupportedContentMiddleware._replace": "src/middleware/unsupported_content.blood:placeholder",
     "UnsupportedContentMiddleware._filter_message": "src/middleware/unsupported_content.blood:filter_message",
-    "UnsupportedContentMiddleware._filter_request": "src/middleware/unsupported_content.blood:filter_messages",
+    "UnsupportedContentMiddleware._filter_request": "src/middleware/unsupported_content.blood:filtered_messages",
     "UnsupportedContentMiddleware.wrap_model_call": "src/middleware/unsupported_content.blood:unsupported_content_hook",
     "UnsupportedContentMiddleware.awrap_model_call": "src/middleware/unsupported_content.blood:unsupported_content_hook"
    },

@@ -80,6 +80,8 @@ fn placeholder(block: std.json.Value, message: deepagents.langchain.Message) -> 
 }
 
 pub fn filter_message(message: deepagents.langchain.Message, facts: std.json.Value) -> Option<deepagents.langchain.Message> fails { deepagents.py.Raise } {
+    // Plain text is a text block, which every model accepts.
+    if message.content is .Str(_) { return .None }
     let in_tool = message.kind == .Tool
     let blocks = content_blocks(message.content)?
     let changed = false
@@ -98,30 +100,24 @@ pub fn filter_message(message: deepagents.langchain.Message, facts: std.json.Val
     .Some(m)
 }
 
-/// The messages as the active model accepts them, and whether any changed.
-pub fn filter_messages(messages: Vec<deepagents.langchain.Message>, facts: std.json.Value)
-    -> (bool, Vec<deepagents.langchain.Message>) fails { deepagents.py.Raise } {
-    let changed = false
-    let out: Vec<deepagents.langchain.Message> = []
-    for message in messages {
-        if message.kind == .Human || message.kind == .Tool {
-            match filter_message(message, facts)? {
-                .Some(filtered) => { changed = true; out.push(filtered) },
-                .None => out.push(message.clone()),
-            }
-        } else {
-            out.push(message.clone())
-        }
+/// The messages as the active model accepts them, or `.None` when it accepts them as they are.
+fn filtered_messages(messages: Vec<deepagents.langchain.Message>, facts: std.json.Value)
+    -> Option<Vec<deepagents.langchain.Message>> fails { deepagents.py.Raise } {
+    let changes: Vec<(u64, deepagents.langchain.Message)> = []
+    for i in 0..messages.len() {
+        let message = messages[i]
+        if message.kind != .Human && message.kind != .Tool { continue }
+        if filter_message(message, facts)? is .Some(filtered) { changes.push((i, filtered)) }
     }
-    (changed, move out)
+    if changes.len() == 0 { return .None }
+    let out = messages.clone()
+    for change in changes { out[change.0] = change.1.clone() }
+    .Some(out)
 }
 
 pub fn unsupported_content_hook(request: deepagents.langchain.ChatRequest,
     next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
     -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-    let (changed, messages) = filter_messages(request.messages, request.model_facts)?
-    if !changed { return next(request)? }
-    let r = request.clone()
-    r.messages = messages
-    next(r)?
+    let .Some(messages) = filtered_messages(request.messages, request.model_facts)? else { return next(request)? }
+    next(request.replacing(messages))?
 }
