@@ -121,6 +121,27 @@ test "the cap ends the run, and a grader that fails or contradicts itself is a g
     }
 }
 
+test "the grader is a name to resolve unless a model is given, and is given every setting" {
+    let named = grader_spec(false)
+    assert deepagents.py.field(named, "resolve_model") == .Bool(true)
+    assert deepagents.py.field(grader_spec(true), "resolve_model") == .Bool(false)
+    assert deepagents.py.field(named, "arguments").len() == 7
+}
+
+test "the grader's schema gains its descriptions and keeps what it had" {
+    let bare = rubric_json("{\"$$defs\": {\"CriterionPass\": {\"properties\": {\"name\": {\"type\": \"string\"}}}, \"CriterionFail\": {\"properties\": {\"gap\": {\"type\": \"string\"}}}}, \"properties\": {\"result\": {\"title\": \"Result\"}, \"other\": {\"title\": \"Other\"}}, \"required\": [], \"title\": \"GraderResponse\"}")
+    let shown = grader_schema(bare)
+    let properties = deepagents.py.field(shown, "properties")
+    assert deepagents.py.str_or(deepagents.py.field(properties, "result"), "description", "") == RESULT_DESCRIPTION
+    assert deepagents.py.str_or(deepagents.py.field(properties, "result"), "title", "") == "Result"
+    assert deepagents.py.field(deepagents.py.field(properties, "other"), "description") == .Null
+    let failed = deepagents.py.field(deepagents.py.field(shown, "$$defs"), "CriterionFail")
+    let gap = deepagents.py.field(deepagents.py.field(failed, "properties"), "gap")
+    assert deepagents.py.str_or(gap, "description", "") == CRITERION_GAP_DESCRIPTION
+    assert deepagents.py.field(shown, "required").len() == 3
+    assert deepagents.py.str_or(shown, "title", "") == "GraderResponse"
+}
+
 test "no rubric, no grading" {
     provide { std.sys.Random.Live, std.tasks.Tasks.Deterministic } {
         let seen = graded_run([], "", 3)

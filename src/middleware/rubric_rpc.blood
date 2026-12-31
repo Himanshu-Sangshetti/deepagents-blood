@@ -37,22 +37,20 @@ pub fn rubric_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { 
                 let out = std.json.object()
                 out.push("RUBRIC_GRADER_MESSAGE_SOURCE", deepagents.py.text(RUBRIC_GRADER_MESSAGE_SOURCE))
                 out.push("GRADER_SYSTEM_PROMPT", deepagents.py.text(RUBRIC_GRADER_SYSTEM_PROMPT))
-                out.push("NAME", deepagents.py.text(CRITERION_NAME_DESCRIPTION))
-                out.push("GAP", deepagents.py.text(CRITERION_GAP_DESCRIPTION))
-                out.push("RESULT", deepagents.py.text(RESULT_DESCRIPTION))
-                out.push("EXPLANATION", deepagents.py.text(EXPLANATION_DESCRIPTION))
-                out.push("CRITERIA", deepagents.py.text(CRITERIA_DESCRIPTION))
                 let keys: Vec<str> = []
                 for channel in rubric_middleware().channels { keys.push(channel.key.clone()) }
                 out.push("STATE_KEYS", deepagents.py.texts(keys))
                 out.finish()
             },
-            "configure" => {
-                check_rubric_config(p)?
-                .Null
-            },
+            "configure" => rubric_configuration(p)?,
+            "grader_spec" => grader_spec(p.flag("is_model")),
+            "grader_schema" => grader_schema(p.raw("schema")),
             "model_label" => deepagents.py.text(model_label(p.text("class_name"), p.texts("attrs"))),
-            "before_agent" => rubric_reset(p.raw("state"))? ?? .Null,
+            "before_agent" => {
+                let out = std.json.object()
+                out.push("update", rubric_reset(p.raw("state"))? ?? .Null)
+                out.finish()
+            },
             "prepare" => match rubric_prepare(p.raw("state"))? {
                 .Some(opened) => {
                     let out = std.json.object()
@@ -63,7 +61,11 @@ pub fn rubric_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { 
                 .None => .Null,
             },
             "grade" => rubric_grade(p.raw("state"), p.int("iteration", 0), |correction| try { ask_grader(correction)? })?,
-            "correction" => deepagents.py.opt_text(usability_correction(p.raw("state"), p.raw("graded"))),
+            "correction" => {
+                let out = std.json.object()
+                out.push("correction", deepagents.py.opt_text(usability_correction(p.raw("state"), p.raw("graded"))))
+                out.finish()
+            },
             "transcript" => deepagents.py.text(grader_transcript(p.raw("entries"))),
             "sanitize" => deepagents.py.text(sanitize_for_payload(p.text("content"))),
             "payload" => deepagents.py.text(grader_payload(p.raw("state"), p.raw("entries"), p.int("iteration", 0), p.opt_text("correction"))?),
@@ -77,11 +79,15 @@ pub fn rubric_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { 
             },
             "check_graded" => {
                 check_graded(p.text("kind"), p.text("type_name"))?
-                .Null
+                let out = std.json.object()
+                out.push("validate", .Bool(p.text("kind") == "dict"))
+                out.finish()
             },
             "check_verdict" => {
                 check_verdict(p.text("result"), verdicts(p))?
-                .Null
+                let out = std.json.object()
+                out.push("consistent", .Bool(true))
+                out.finish()
             },
             "strategy_from_result" => deepagents.py.opt_text(strategy_from_result(p.flag("has_response"), p.raw("names"))),
             "strategy_from_exception" => deepagents.py.opt_text(strategy_from_exception(p.raw("nodes"))),

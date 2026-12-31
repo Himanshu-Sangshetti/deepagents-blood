@@ -40,16 +40,16 @@ RubricResult = GraderVerdict | Literal["max_iterations_reached", "grader_error"]
 class CriterionPass(TypedDict):
     """Per-criterion grader verdict when the criterion passes."""
 
-    name: Annotated[str, Field(description=_CONSTANTS["NAME"])]
+    name: str
     passed: Literal[True]
 
 
 class CriterionFail(TypedDict):
     """Per-criterion grader verdict when the criterion fails."""
 
-    name: Annotated[str, Field(description=_CONSTANTS["NAME"])]
+    name: str
     passed: Literal[False]
-    gap: Annotated[str, Field(description=_CONSTANTS["GAP"])]
+    gap: str
 
 
 CriterionEval = Annotated[CriterionPass | CriterionFail, Discriminator("passed")]
@@ -85,14 +85,20 @@ class GraderResponse(BaseModel):
     underlying provider's structured output strategy is auto-selected.
     """
 
-    result: GraderVerdict = Field(description=_CONSTANTS["RESULT"])
-    explanation: str = Field(description=_CONSTANTS["EXPLANATION"])
-    criteria: list[CriterionEval] = Field(description=_CONSTANTS["CRITERIA"])
+    result: GraderVerdict
+    explanation: str
+    criteria: list[CriterionEval]
 
     @model_validator(mode="after")
     def _check_result_consistency(self) -> GraderResponse:
-        _ask("check_verdict", result=self.result, passed=[c["passed"] for c in self.criteria])
+        answer = _ask("check_verdict", result=self.result, passed=[c["passed"] for c in self.criteria])
+        if not answer["consistent"]:
+            raise ValueError
         return self
+
+    @classmethod
+    def model_json_schema(cls, *args: Any, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return _ask("grader_schema", schema=super().model_json_schema(*args, **kwargs))
 
 
 def _ask(method: str, host: _blood.Host | None = None, **params: Any) -> Any:  # noqa: ANN401
@@ -241,8 +247,10 @@ class RubricMiddleware(AgentMiddleware[RubricState, Any, Any]):
     ) -> None:
         is_int = isinstance(max_iterations, int) and not isinstance(max_iterations, bool)
         callbacks = {"prepare_messages_for_grader": prepare_messages_for_grader, "build_grader_state": build_grader_state}
-        _ask(
+        config = _ask(
             "configure",
+            own_prompt=bool(system_prompt),
+            own_tools=bool(tools),
             has_model=bool(model),
             is_int=is_int,
             type_name=type(max_iterations).__name__,
@@ -251,11 +259,11 @@ class RubricMiddleware(AgentMiddleware[RubricState, Any, Any]):
             has_build=build_grader_state is not None,
             not_callable=[name for name, callback in callbacks.items() if callback is not None and not callable(callback)],
         )
-        self.max_iterations = max_iterations
+        self.max_iterations = config["max_iterations"]
         self._model = model
         self._model_label = _configured_model_label(model)
-        self._system_prompt = system_prompt or GRADER_SYSTEM_PROMPT
-        self._tools = list(tools) if tools else []
+        self._system_prompt = system_prompt if config["system_prompt"] == "caller" else GRADER_SYSTEM_PROMPT
+        self._tools = list(tools) if config["tools"] == "caller" else []
         self._grader_middleware = grader_middleware or ()
         self._grader_context_schema = grader_context_schema
         self._grader_state_schema = grader_state_schema
@@ -266,7 +274,7 @@ class RubricMiddleware(AgentMiddleware[RubricState, Any, Any]):
         self._resolved_model: BaseChatModel | None = None
 
     def before_agent(self, state: RubricState, runtime: Any) -> dict[str, Any] | None:  # noqa: ANN401, ARG002
-        return _ask("before_agent", state=_state_values(state))
+        return _ask("before_agent", state=_state_values(state))["update"]
 
     async def abefore_agent(self, state: RubricState, runtime: Any) -> dict[str, Any] | None:  # noqa: ANN401
         return self.before_agent(state, runtime)
@@ -355,19 +363,20 @@ class RubricMiddleware(AgentMiddleware[RubricState, Any, Any]):
             return self._grader
         # `resolve_model` is not ported; upstream's returns a model object unchanged, so only a name needs it.
         resolved = self._model
-        if not isinstance(resolved, BaseChatModel):
+        spec = _ask("grader_spec", is_model=isinstance(resolved, BaseChatModel))
+        if spec["resolve_model"]:
             resolved = deepagents._models.resolve_model(resolved)
         self._resolved_model = resolved
-        self._grader = create_agent(
-            model=resolved,
-            system_prompt=self._system_prompt,
-            tools=self._tools,
-            middleware=self._grader_middleware,
-            name=RUBRIC_GRADER_MESSAGE_SOURCE,
-            response_format=GraderResponse,
-            state_schema=self._grader_state_schema,
-            context_schema=self._grader_context_schema,
-        )
+        available = {
+            "model": resolved,
+            "system_prompt": self._system_prompt,
+            "tools": self._tools,
+            "middleware": self._grader_middleware,
+            "response_format": GraderResponse,
+            "state_schema": self._grader_state_schema,
+            "context_schema": self._grader_context_schema,
+        }
+        self._grader = create_agent(name=spec["name"], **{argument: available[argument] for argument in spec["arguments"]})
         return self._grader
 
     def _grader_trace_metadata(self, *, effective_strategy: str | None = None) -> dict[str, str]:
@@ -408,7 +417,7 @@ class RubricMiddleware(AgentMiddleware[RubricState, Any, Any]):
 
     @staticmethod
     def _usability_correction(state: RubricState, graded: GraderResponse) -> str | None:
-        return _ask("correction", state=_state_values(state), graded=_verdict(graded))
+        return _ask("correction", state=_state_values(state), graded=_verdict(graded))["correction"]
 
     def _grade(self, state: RubricState, iteration: int, *, context: object | None = None) -> GraderResponse:
         sink = _Sink()
@@ -510,8 +519,8 @@ class RubricMiddleware(AgentMiddleware[RubricState, Any, Any]):
             kind = "instance"
         else:
             kind = "dict" if isinstance(graded, dict) else "other"
-        _ask("check_graded", kind=kind, type_name=type(graded).__name__)
-        return GraderResponse.model_validate(graded) if kind == "dict" else graded
+        answer = _ask("check_graded", kind=kind, type_name=type(graded).__name__)
+        return GraderResponse.model_validate(graded) if answer["validate"] else graded
 
     def _build_grader_payload(self, state: RubricState, iteration: int, correction: str | None = None) -> str:
         return _ask(

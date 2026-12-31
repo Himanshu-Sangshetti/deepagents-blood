@@ -38,6 +38,60 @@ pub layer RubricSink.Logged: RubricSink needs { std.Log } {
     }
 }
 
+/// What the middleware keeps of its arguments. `p` is as for `check_rubric_config`, with `own_prompt` and `own_tools`
+/// for whether the caller gave either.
+pub fn rubric_configuration(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    check_rubric_config(p)?
+    let o = std.json.object()
+    o.push("max_iterations", p.raw("max_iterations").clone())
+    o.push("system_prompt", deepagents.py.text(if p.flag("own_prompt") { "caller" } else { "default" }))
+    o.push("tools", deepagents.py.text(if p.flag("own_tools") { "caller" } else { "none" }))
+    o.finish()
+}
+
+/// How the grader agent is built: its name, whether the model is a name to resolve, and which settings it is given.
+pub fn grader_spec(is_model: bool) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", deepagents.py.text(RUBRIC_GRADER_MESSAGE_SOURCE))
+    o.push("resolve_model", .Bool(!is_model))
+    o.push("arguments", deepagents.py.texts(["model", "system_prompt", "tools", "middleware", "response_format", "state_schema", "context_schema"]))
+    o.finish()
+}
+
+fn with_descriptions(schema: std.json.Value, fields: Vec<(str, str)>) -> std.json.Value {
+    let properties = std.json.object()
+    if deepagents.py.field(schema, "properties") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let text: Option<str> = .None
+            for f in fields { if f.0 == keys[i] { text = .Some(f.1.clone()) } }
+            match text {
+                .Some(words) => {
+                    let property = std.json.object()
+                    property.push("description", deepagents.py.text(words))
+                    if values[i] is .Object { keys: names, values: held } {
+                        for j in 0..names.len() { property.push(names[j], held[j]) }
+                    }
+                    properties.push(keys[i], property.finish())
+                },
+                .None => properties.push(keys[i], values[i]),
+            }
+        }
+    }
+    with_fields(schema, [("properties", properties.finish())])
+}
+
+/// The JSON schema the grader's model is shown, from the bare one of the client's classes.
+pub fn grader_schema(bare: std.json.Value) -> std.json.Value {
+    let defs = deepagents.py.field(bare, "$$defs")
+    let pass = with_descriptions(deepagents.py.field(defs, "CriterionPass"), [("name", CRITERION_NAME_DESCRIPTION)])
+    let failed = with_descriptions(deepagents.py.field(defs, "CriterionFail"), [("name", CRITERION_NAME_DESCRIPTION), ("gap", CRITERION_GAP_DESCRIPTION)])
+    let shown = with_descriptions(bare, [("result", RESULT_DESCRIPTION), ("explanation", EXPLANATION_DESCRIPTION), ("criteria", CRITERIA_DESCRIPTION)])
+    with_fields(shown, [
+        ("$$defs", with_fields(defs, [("CriterionPass", pass), ("CriterionFail", failed)])),
+        ("required", deepagents.py.texts(["result", "explanation", "criteria"])),
+    ])
+}
+
 /// The constructor's checks. `p` says what Python knows of the arguments: their truth, types and callability.
 pub fn check_rubric_config(p: deepagents.py.Params) fails { deepagents.py.Raise } {
     if !p.flag("has_model") { fail deepagents.py.Raise.value_error("RubricMiddleware: `model` is required.") }
