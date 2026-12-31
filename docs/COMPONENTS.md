@@ -53,9 +53,10 @@ Gaps:
 
 - DNS is not guarded: Blood 0.0.28 cannot abandon a blocked `getaddrinfo`, so a lost DNS reply can hang a request.
 - No Responses API, structured output, `stop` sequences argument, proxies or redirect following.
-- Anthropic: system messages in mid-conversation and `output_version="v1"` content are not converted, `betas` are not
-  inferred from tool types, tools with a top-level `oneOf`, `anyOf` or `allOf` are not dropped, and a forced tool choice
-  is kept when thinking is on.
+- Anthropic: system messages in mid-conversation and `output_version="v1"` content are not converted, tools with a
+  top-level `oneOf`, `anyOf` or `allOf` are not dropped, and a forced tool choice is kept when thinking is on.
+- Anthropic: `user_profile_id` is sent in the body without its beta header. Settings the Python SDK refuses with a
+  `TypeError`, such as an empty `mcp_servers` or `context_management` without `betas`, are sent and left to the API.
 - A model profile only supplies Anthropic's default `max_tokens`.
 - `parse_partial_json` gives up after 1000 trimmed characters, and JSON nested past 200 levels is refused.
 - `NaN` and `Infinity` in a reply are refused; Python reads them.
