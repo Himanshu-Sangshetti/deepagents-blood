@@ -1,0 +1,127 @@
+/// `deepagents/middleware/_message_eviction.py`: stands a short preview in for a message too long for the model, and
+/// keeps the whole text in a file.
+namespace deepagents.middleware
+
+/// Characters of one line a preview shows.
+const PREVIEW_LINE_CHAR_LIMIT: u64 = 1000
+const PREVIEW_LINES: u64 = 5
+const VISIBLE_CALL_ID: u64 = 32
+
+/// What a preview leaves out is recorded by what built it, since the text itself may hold a line like the marker.
+struct ContentPreview { text: str, lines_omitted: bool, lines_clipped: bool }
+
+fn omitted_marker(lines: str) -> str { "... [$lines lines truncated] ..." }
+
+fn clipped_lines(lines: Vec<str>, mut clipped: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines {
+        let short = deepagents.py.char_prefix(line, PREVIEW_LINE_CHAR_LIMIT)
+        if short.len() < line.len() { clipped = true }
+        out.push(move short)
+    }
+    out
+}
+
+/// The numbered lines, or the first and last ones around a marker.
+fn content_preview(content: str, head: u64, tail: u64) -> ContentPreview {
+    let lines = deepagents.py.splitlines(content)
+    let clipped = false
+    if lines.len() <= head + tail {
+        let text = deepagents.backends.number_lines(clipped_lines(lines, mut clipped), 1)
+        return ContentPreview { text, lines_omitted: false, lines_clipped: clipped }
+    }
+    let rest = lines.len() - tail
+    let first = deepagents.backends.number_lines(clipped_lines(lines.slice(0, head), mut clipped), 1)
+    let last = deepagents.backends.number_lines(clipped_lines(lines.slice(rest, lines.len()), mut clipped), rest.to_i64() + 1)
+    ContentPreview { text: "$first\n${omitted_marker("${rest - head}")}\n$last", lines_omitted: true, lines_clipped: clipped }
+}
+
+/// Introduces a preview, and says only of what it really left out.
+fn preview_note(preview: ContentPreview, subject: str) -> str {
+    let caveats: Vec<str> = []
+    if preview.lines_omitted {
+        caveats.push("lines of the form `${omitted_marker("N")}` indicate omitted lines in the middle of the content")
+    }
+    if preview.lines_clipped {
+        caveats.push("the output contains lines longer than $PREVIEW_LINE_CHAR_LIMIT characters; this preview shows only their first $PREVIEW_LINE_CHAR_LIMIT characters")
+    }
+    let what = if preview.lines_omitted { "a preview showing the head and tail" } else { "a preview" }
+    let why = if caveats.is_empty() { "" } else { " (${std.text.join(caveats, "; ")})" }
+    "Here is $what of the $subject$why:"
+}
+
+/// Fills a template once, so that a `{name}` inside a value stays as it is.
+fn filled(template: str, values: Vec<(str, str)>) -> str {
+    let out = std.text.Builder.new()
+    let rest = template.clone()
+    while deepagents.py.partition(rest, "{") is .Some(at) {
+        out.push_str(at.0)
+        let (name, after) = deepagents.py.partition(at.1, "}") ?? (at.1.clone(), "")
+        for v in values { if v.0 == name { out.push_str(v.1) } }
+        rest = after
+    }
+    out.push_str(rest)
+    out.finish()
+}
+
+fn preview_stub(template: str, preview: ContentPreview, subject: str, path: str, call_id: str) -> str {
+    filled(template, [
+        ("preview_note", preview_note(preview, subject)),
+        ("content_sample", preview.text.clone()), ("file_path", path.clone()), ("tool_call_id", call_id.clone()),
+    ])
+}
+
+/// Long ids are cut in what the model reads, never in the message.
+fn visible_call_id(id: str) -> str {
+    if deepagents.py.char_len(id) > VISIBLE_CALL_ID { "${deepagents.py.char_prefix(id, VISIBLE_CALL_ID)}..." } else { id.clone() }
+}
+
+fn too_large_tool_text(call_id: str, path: str, content: str) -> str {
+    preview_stub(TOO_LARGE_TOOL_MSG, content_preview(content, PREVIEW_LINES, PREVIEW_LINES), "result", path, visible_call_id(call_id))
+}
+
+fn text_block(text: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", .Str("text"))
+    o.push("text", deepagents.py.text(text))
+    o.finish()
+}
+
+/// The text of a message without its media.
+fn message_text(m: deepagents.langchain.Message) -> str {
+    let texts: Vec<str> = []
+    for b in m.blocks_without_ids() {
+        if deepagents.py.str_or(b, "type", "") == "text" { texts.push(deepagents.py.str_or(b, "text", "")) }
+    }
+    std.text.join(texts, "\n")
+}
+
+/// `replacement` in place of a message's text, next to the media it holds.
+fn evicted_content(m: deepagents.langchain.Message, replacement: str) -> std.json.Value needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let blocks: Vec<std.json.Value> = [text_block(replacement)]
+    if !m.content.is_str() {
+        for b in m.content_blocks()? { if deepagents.py.str_or(b, "type", "") != "text" { blocks.push(b.clone()) } }
+    }
+    if blocks.len() == 1 { deepagents.py.text(replacement) } else { deepagents.py.list(move blocks) }
+}
+
+/// Stores a tool message's text when it is over `limit` tokens, and answers the message to send instead. `.None` leaves
+/// the message as it is, also when the file cannot be written.
+fn evicted_tool_message(m: deepagents.langchain.Message, limit: Option<i64>, folder: str) -> Option<deepagents.langchain.Message>
+    needs { deepagents.backends.BackendProtocol, std.sys.Random } fails { deepagents.py.Raise } {
+    let .Some(tokens) = limit else { return .None }
+    let text = message_text(m)
+    if deepagents.py.char_len(text).to_i64() <= tokens * CHARS_PER_TOKEN { return .None }
+    let id = m.tool_call_id.clone() ?? ""
+    let name = if id == "" { "unknown-${deepagents.py.cut(deepagents.langchain.new_id()?, 0, 8)}" } else { deepagents.backends.sanitize_tool_call_id(id) }
+    let path = "$folder/$name"
+    let stored = deepagents.backends.BackendProtocol.write(path, text)?
+    if failure_text(stored.error).is_some() { return .None }
+    let shown = match stored.path { .Some(p) if p != "" => p.clone(), _ => path }
+    let out = m.clone()
+    out.content = evicted_content(m, too_large_tool_text(id, shown, text))?
+    .Some(out)
+}
+
+/// A result's error, unless it is empty, which Python counts as none.
+fn failure_text(error: Option<str>) -> Option<str> { match error { .Some(e) if e != "" => .Some(e.clone()), _ => .None } }

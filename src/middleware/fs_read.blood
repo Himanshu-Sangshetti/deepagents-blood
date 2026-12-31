@@ -1,0 +1,88 @@
+/// How `read_file` shows a text file: a status header that says which lines follow, then the lines as they are.
+namespace deepagents.middleware
+
+const CHARS_PER_TOKEN: i64 = 4
+
+/// The lines a header speaks of.
+@derive(Copy)
+struct Window { start: u64, end: u64, total: Option<u64>, next: Option<u64> }
+
+fn Window.fields(w: Window) -> Vec<str> {
+    let of = match w.total { .Some(n) => " of $n", .None => "" }
+    let out: Vec<str> = ["lines ${w.start}-${w.end}$of"]
+    if w.next is .Some(next) && (w.total is .None || w.end < (w.total ?? 0)) { out.push("next offset $next") }
+    out
+}
+
+/// Notices sit above the header, so that everything below it is file content.
+fn read_head(fields: Vec<str>, notices: Vec<str>) -> str {
+    let lines = notices.clone()
+    lines.push("@@ ${std.text.join(fields, " | ")} @@")
+    std.text.join(lines, "\n")
+}
+
+/// A page's rows. A blank last row looks like the end of the row before it, so a page that says it holds more rows than
+/// it seems to gets them back. Rows are never removed: a backend may add a notice below its page.
+fn page_rows(content: str, start: u64, end: u64) -> Vec<str> {
+    let rows = content.split("\n")
+    if rows[rows.len() - 1] == "" { rows.truncate(rows.len() - 1) }
+    for _ in rows.len()..std.num.max(rows.len(), end + 1 - start) { rows.push("") }
+    rows
+}
+
+/// The page under a header, cut to `limit` characters at the end of a line, so that reading on from the header's
+/// `next offset` skips nothing. When not even one line fits, that line is cut and there is no offset to go on from.
+fn show_page(path: str, content: str, page: Option<deepagents.backends.Page>, offset: i64, token_limit: Option<i64>) -> str {
+    let start: u64 = std.num.max(offset, 0).to_u64() + 1
+    let (total, next): (Option<u64>, Option<u64>) = (.None, .None)
+    let rows: Vec<str> = []
+    if page is .Some(p) {
+        start = p.start_line
+        rows = page_rows(content, start, p.end_line)
+        total = p.total_lines
+        next = p.next_offset
+    } else {
+        rows = deepagents.backends.source_block(content).split("\n")
+    }
+    let end = match page { .Some(p) => p.end_line, .None => start + rows.len() - 1 }
+    let notices: Vec<str> = []
+    if offset < 0 { notices.push("[Requested offset $offset is before the start of the file; read from line 1 instead.]") }
+    let body = std.text.join(rows, "\n")
+    let head = read_head(Window { start, end, total, next }.fields(), notices)
+    let .Some(tokens) = token_limit else { return "$head\n$body" }
+    let limit = tokens * CHARS_PER_TOKEN
+    if (deepagents.py.char_len(head) + 1 + deepagents.py.char_len(body)).to_i64() < limit { return "$head\n$body" }
+
+    notices.push(deepagents.py.strip_space(READ_FILE_TRUNCATION_MSG.replace("{file_path}", path)))
+    let ends: Vec<u64> = []
+    let length: u64 = 0
+    for i in 0..rows.len() {
+        // Rows past the page's last line are a notice of the backend's, not lines to resume from.
+        if start + i > end { break }
+        length += deepagents.py.char_len(rows[i])
+        ends.push(length)
+        length += 1
+    }
+    let i = ends.len()
+    while i > 0 {
+        i -= 1
+        let last = start + i
+        let fields = Window { start, end: last, total, next: .Some(last) }.fields()
+        fields.push("truncated due to size")
+        let cut = read_head(fields, notices)
+        if (deepagents.py.char_len(cut) + 1 + ends[i]).to_i64() <= limit {
+            return "$cut\n${std.text.join(rows.slice(0, i + 1), "\n")}"
+        }
+    }
+    let whole = deepagents.py.char_len(rows[0])
+    let reserved = deepagents.py.char_len(midline_head(start, total, whole, whole, notices)).to_i64() + 1
+    let shown = std.num.clamp(limit - reserved, 0, whole.to_i64()).to_u64()
+    "${midline_head(start, total, shown, whole, notices)}\n${deepagents.py.char_prefix(rows[0], shown)}"
+}
+
+fn midline_head(line: u64, total: Option<u64>, shown: u64, whole: u64, notices: Vec<str>) -> str {
+    let fields = Window { start: line, end: line, total, next: .None }.fields()
+    fields.push("truncated mid-line")
+    fields.push("$shown of $whole chars")
+    read_head(fields, notices)
+}

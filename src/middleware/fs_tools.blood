@@ -1,0 +1,348 @@
+/// The filesystem tools: `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep` and `execute`.
+///
+/// A tool checks its path against the permission rules, asks the backend, and words the answer for the model. Whatever
+/// the model can act on comes back as an error message; a backend that breaks ends the run, as upstream.
+namespace deepagents.middleware
+
+/// Characters of a found line shown around the match.
+const GREP_LINE_CHAR_LIMIT: u64 = 2000
+
+struct FsConfig {
+    traits: BackendTraits
+    rules: Vec<Rule> = []
+    /// Zero, like `.None`, turns a limit off.
+    token_limit: Option<i64> = .Some(20_000)
+    human_token_limit: Option<i64> = .Some(50_000)
+    max_execute_timeout: i64 = 3600
+    grep_max_count: Option<u64> = .Some(1000)
+    /// `.None` enables every tool.
+    enabled: Option<Vec<str>> = .None
+    system_prompt: str = ""
+    descriptions: Map<str, str> = Map.new()
+    offload_binary: bool = false
+    glob_seconds: f64 = 10.0
+    /// `glob_seconds` as the caller spells it.
+    glob_shown: str = "10.0"
+}
+
+/// A folder of the middleware's own, such as `large_tool_results`.
+fn FsConfig.folder(c: FsConfig, name: str) -> str { "${deepagents.py.rstrip(c.traits.artifacts_root, '/')}/$name" }
+
+/// What a tool answers: the text, or why it failed.
+fn tool_said(result: Result<str, str>, name: str, call_id: Option<str>) -> deepagents.langchain.Message {
+    match result {
+        .Ok(text) => deepagents.langchain.Message {
+            kind: .Tool, content: .Str(text.clone()), name: .Some(name.clone()), tool_call_id: call_id.clone(),
+        },
+        .Err(text) => deepagents.langchain.Message.tool_error(text, name, call_id),
+    }
+}
+
+fn valid_path(path: str) -> Result<str, str> {
+    match try deepagents.backends.validate_path(path, .None) {
+        .Ok(p) => .Ok(p),
+        .Err(e) => .Err("Error: ${e.message}"),
+    }
+}
+
+/// The path to use, or why the call may not use it.
+fn allowed_path(cfg: FsConfig, op: str, given: str) -> Result<str, str> needs { PermissionPaths } fails { deepagents.py.Raise } {
+    let path = match valid_path(given) { .Ok(p) => p.clone(), .Err(e) => return .Err(e.clone()) }
+    if permission_error(cfg.rules, Check.Access(op.clone()), path)? is .Some(why) { return .Err(why.clone()) }
+    .Ok(path)
+}
+
+/// The results that may be shown, in order. A path that comes up again is not checked again.
+fn shown_paths(cfg: FsConfig, paths: Vec<str>, scope: Option<Vec<str>>) -> Vec<bool> needs { PermissionPaths } fails { deepagents.py.Raise } {
+    let known: Map<str, bool> = Map.new()
+    let out: Vec<bool> = []
+    for path in paths {
+        if cfg.rules.is_empty() { out.push(true); continue }
+        if known.lookup(path) is .Some(v) { out.push(v); continue }
+        let v = !hidden(cfg.rules, "read", path, true, scope)?
+        known.insert(path.clone(), v)
+        out.push(v)
+    }
+    out
+}
+
+fn list_paths(cfg: FsConfig, found: Option<Vec<deepagents.backends.FileInfo>>, scope: Option<Vec<str>>) -> str
+    needs { PermissionPaths } fails { deepagents.py.Raise } {
+    let paths: Vec<str> = []
+    for f in found ?? [] { paths.push(f.path.clone()) }
+    let show = shown_paths(cfg, paths, scope)?
+    let kept: Vec<str> = []
+    for i in 0..paths.len() { if show[i] { kept.push(paths[i].clone()) } }
+    path_list(kept)
+}
+
+fn path_list(paths: Vec<str>) -> str {
+    if paths.is_empty() { "No files found" } else { deepagents.py.repr_list(deepagents.backends.truncate_items(paths)) }
+}
+
+/// Upstream answers an error alone. Our backends name what they could not list next to the entries they could, and one
+/// such name must not hide a directory, so the entries are shown with the error below them.
+fn ls_tool(cfg: FsConfig, given: str) -> Result<str, str>
+    needs { deepagents.backends.BackendProtocol, PermissionPaths } fails { deepagents.py.Raise } {
+    let path = match allowed_path(cfg, "read", given)? { .Ok(p) => p.clone(), .Err(e) => return .Err(e.clone()) }
+    let found = deepagents.backends.BackendProtocol.ls(path)?
+    let listed = found.entries is .Some(entries) && !entries.is_empty()
+    let error = failure_text(found.error)
+    if error is .Some(e) && !listed { return .Err("Error: $e") }
+    let text = list_paths(cfg, found.entries, bulk_scope(cfg.rules, path, .None))?
+    .Ok(match error { .Some(e) => "$text\n\nError: $e", .None => text })
+}
+
+fn media_message(path: str, kind: str, content: str) -> deepagents.langchain.Message needs { std.sys.Fs } {
+    let mime = media_type(path)
+    let block = std.json.object()
+    block.push("type", .Str(if kind == "text" { "file" } else { kind.clone() }))
+    block.push("base64", deepagents.py.text(content))
+    block.push("mime_type", deepagents.py.text(mime))
+    let kwargs = std.json.object()
+    kwargs.push("read_file_path", deepagents.py.text(path))
+    kwargs.push("read_file_media_type", deepagents.py.text(mime))
+    let rest = std.json.object()
+    rest.push("additional_kwargs", kwargs.finish())
+    deepagents.langchain.Message { kind: .Tool, content: deepagents.py.list([block.finish()]), rest: rest.finish() }
+}
+
+fn read_tool(cfg: FsConfig, given: str, offset: i64, limit: i64) -> Result<deepagents.langchain.Message, str>
+    needs { deepagents.backends.BackendProtocol, PermissionPaths, std.sys.Fs } fails { deepagents.py.Raise } {
+    let path = match allowed_path(cfg, "read", given)? { .Ok(p) => p.clone(), .Err(e) => return .Err(e.clone()) }
+    let r = deepagents.backends.BackendProtocol.read(path, offset, limit)?
+    if failure_text(r.error) is .Some(e) { return .Err("Error: $e") }
+    let .Some(file) = r.file else { return .Err("Error: no data returned for '$path'") }
+    // A blank window is an empty file only when it is known to be all of the file.
+    let whole = match r.page { .Some(p) => p.start_line == 1 && p.total_lines == .Some(p.end_line), .None => true }
+    if deepagents.backends.check_empty_content(file.content) is .Some(warning) && whole {
+        if file.content == "" && r.no_lines_requested { warning = NO_LINES_REQUESTED_WARNING.replace("{limit}", "$limit") }
+        return .Ok(tool_said(.Ok(warning), "read_file", .None))
+    }
+    let kind = deepagents.backends.file_type(path)
+    if file.encoding == "base64" || kind != "text" { return .Ok(media_message(path, kind, file.content)) }
+    .Ok(tool_said(.Ok(show_page(path, file.content, r.page, offset, cfg.token_limit)), "read_file", .None))
+}
+
+fn or_none(s: Option<str>) -> str { s.clone() ?? "None" }
+
+fn write_tool(cfg: FsConfig, given: str, content: str) -> Result<str, str>
+    needs { deepagents.backends.BackendProtocol, PermissionPaths } fails { deepagents.py.Raise } {
+    let path = match allowed_path(cfg, "write", given)? { .Ok(p) => p.clone(), .Err(e) => return .Err(e.clone()) }
+    let r = deepagents.backends.BackendProtocol.write(path, content)?
+    if failure_text(r.error) is .Some(e) { .Err(e.clone()) } else { .Ok("Updated file ${or_none(r.path)}") }
+}
+
+fn edit_tool(cfg: FsConfig, given: str, old: str, new: str, all: bool) -> Result<str, str>
+    needs { deepagents.backends.BackendProtocol, PermissionPaths } fails { deepagents.py.Raise } {
+    let path = match allowed_path(cfg, "write", given)? { .Ok(p) => p.clone(), .Err(e) => return .Err(e.clone()) }
+    let r = deepagents.backends.BackendProtocol.edit(path, old, new, all)?
+    if failure_text(r.error) is .Some(e) { return .Err(e.clone()) }
+    let count = match r.occurrences { .Some(n) => "$n", .None => "None" }
+    .Ok("Successfully replaced $count instance(s) of the string in '${or_none(r.path)}'")
+}
+
+fn delete_tool(cfg: FsConfig, given: str) -> Result<str, str>
+    needs { deepagents.backends.BackendProtocol, PermissionPaths } fails { deepagents.py.Raise } {
+    let path = match valid_path(given) { .Ok(p) => p.clone(), .Err(e) => return .Err(e.clone()) }
+    if !cfg.rules.is_empty() {
+        let recursive = may_have_descendants(path)?
+        if permission_error(cfg.rules, Check.Delete { recursive }, path)? is .Some(why) { return .Err(why.clone()) }
+    }
+    let r = deepagents.backends.BackendProtocol.delete(path)?
+    if failure_text(r.error) is .Some(e) { .Err(e.clone()) } else { .Ok("Deleted ${or_none(r.path)}") }
+}
+
+/// Narrowing a search does not help against a directory that cannot be read, so that note says so.
+fn glob_text(listed: str, truncated: bool, reason: Option<str>) -> str {
+    if !truncated { return listed.clone() }
+    "$listed\n\n${if reason == .Some("unreadable") { GLOB_UNREADABLE_NOTE } else { GLOB_TRUNCATION_NOTE }}"
+}
+
+fn glob_tool(cfg: FsConfig, pattern: str, given: Option<str>) -> Result<str, str>
+    needs { FsRunner, PermissionPaths } fails { deepagents.py.Raise } {
+    let path = match valid_path(given ?? "/") { .Ok(p) => p.clone(), .Err(e) => return .Err(e.clone()) }
+    if decision(cfg.rules, "read", path)? == .Deny {
+        return .Err("Error: permission denied for read on $path${if given.is_none() { GLOB_PATHLESS_DENIED_HINT } else { "" }}")
+    }
+    if permission_error(cfg.rules, Check.Resolved("read"), path)? is .Some(why) { return .Err(why.clone()) }
+    let root: Option<str> = if given.is_some() { .Some(path.clone()) } else { .None }
+    let r = match try FsRunner.glob_within(pattern, root, cfg.glob_seconds) {
+        .Ok(.Done(found)) => found.clone(),
+        .Ok(.TimedOut) => return .Err("Error: glob timed out after ${cfg.glob_shown}s. Try a more specific pattern or a narrower path."),
+        .Ok(.Busy) => return .Err("Error: too many glob calls are already running. Try again later with a more specific pattern or a narrower path."),
+        .Err(e) => {
+            // An interrupt or a command to a parent graph passes through a tool. A gap of this port is no search result.
+            if e.kind == "GraphBubbleUp" || e.kind == "NotPortedError" { fail e.clone() }
+            return .Err("Error: glob failed: ${e.message}")
+        },
+    }
+    if failure_text(r.error) is .Some(e) { return .Err("Error: $e") }
+    .Ok(glob_text(list_paths(cfg, r.matches, bulk_scope(cfg.rules, path, .Some(pattern.clone())))?, r.truncation.is_some(), r.truncation))
+}
+
+/// A window of a long line around the first match, or its start when the match is not in it.
+fn clipped_line(text: str, pattern: str, ignore_case: bool) -> str {
+    let length = deepagents.py.char_len(text)
+    if length <= GREP_LINE_CHAR_LIMIT { return text.clone() }
+    let hay = if ignore_case { std.text.lower(text) } else { text.clone() }
+    let needle = if ignore_case { std.text.lower(pattern) } else { pattern.clone() }
+    let at: u64 = match try std.text.find(hay, needle) { .Ok(i) => deepagents.py.char_len(deepagents.py.cut(hay, 0, i)), .Err(_) => 0 }
+    let center = at + deepagents.py.char_len(pattern) / 2
+    let start = if center > GREP_LINE_CHAR_LIMIT / 2 { center - GREP_LINE_CHAR_LIMIT / 2 } else { 0 }
+    start = std.num.min(start, length - GREP_LINE_CHAR_LIMIT)
+    let end = start + GREP_LINE_CHAR_LIMIT
+    let before = if start > 0 { "[$start chars clipped] " } else { "" }
+    let after = if end < length { " [${length - end} chars clipped]" } else { "" }
+    "$before${deepagents.py.char_slice(text, start, end)}$after"
+}
+
+fn clipped_context(lines: Option<Vec<deepagents.backends.Line>>, pattern: str, ignore_case: bool) -> Option<Vec<deepagents.backends.Line>> {
+    let .Some(found) = lines else { return .None }
+    let out: Vec<deepagents.backends.Line> = []
+    for l in found { out.push(deepagents.backends.Line { line: l.line, text: clipped_line(l.text, pattern, ignore_case) }) }
+    .Some(out)
+}
+
+struct GrepQuery { pattern: str, path: Option<str>, glob: Option<str>, mode: str, max_count: Option<u64>, ignore_case: bool }
+
+fn grep_tool(cfg: FsConfig, move q: GrepQuery) -> Result<str, str>
+    needs { deepagents.backends.BackendProtocol, PermissionPaths } fails { deepagents.py.Raise } {
+    if q.path is .Some(given) {
+        q.path = match allowed_path(cfg, "read", given)? { .Ok(p) => .Some(p.clone()), .Err(e) => return .Err(e.clone()) }
+    }
+    let cap = if q.max_count.is_some() { q.max_count } else { cfg.grep_max_count }
+    let r = deepagents.backends.apply_grep_max_count(
+        deepagents.backends.BackendProtocol.grep(q.pattern, q.path, q.glob, cap, q.ignore_case)?, cap)
+    let found = r.matches.clone() ?? []
+    let root = match q.path { .Some(p) if p != "" => p.clone(), _ => "/" }
+    let paths: Vec<str> = []
+    for m in found { paths.push(m.path.clone()) }
+    let show = shown_paths(cfg, paths, bulk_scope(cfg.rules, root, .None))?
+    let kept: Vec<deepagents.backends.GrepMatch> = []
+    for i in 0..found.len() {
+        if !show[i] { continue }
+        let m = found[i]
+        kept.push(deepagents.backends.GrepMatch {
+            path: m.path.clone(), line: m.line, text: clipped_line(m.text, q.pattern, q.ignore_case),
+            before: clipped_context(m.before, q.pattern, q.ignore_case), after: clipped_context(m.after, q.pattern, q.ignore_case),
+        })
+    }
+    let error = failure_text(r.error)
+    if error is .Some(e) && kept.is_empty() { return .Err(e.clone()) }
+    // Cut before anything is added, so that a note or an error is never what gets cut off.
+    let text = deepagents.backends.truncate_text(deepagents.backends.format_grep_matches(kept, q.mode))
+    if error is .Some(e) { return .Err("${deepagents.backends.truncate_text(e)}\n\nPartial matches:\n$text") }
+    if r.truncated { return .Ok("$text\n\n$GREP_TRUNCATION_NOTE") }
+    // Matches the rules hide are no sign of a pattern gone wrong.
+    if found.is_empty() && deepagents.backends.regex_literal_hint(q.pattern) is .Some(hint) { return .Ok("$text\n\n$hint") }
+    .Ok(text)
+}
+
+fn command_status(exit_code: Option<i64>) -> str {
+    let verb = if exit_code == .Some(0) { "succeeded" } else { "failed" }
+    "[Command $verb with exit code ${match exit_code { .Some(n) => "$n", .None => "None" }}]"
+}
+
+fn command_text(r: deepagents.backends.ExecuteResponse) -> str {
+    let out = r.output.clone()
+    if r.exit_code.is_some() { out.push("\n${command_status(r.exit_code)}") }
+    if r.truncated { out.push("\n[Output was truncated due to size limits]") }
+    out
+}
+
+/// The same for a command whose output may already lie in the file at `path`.
+fn captured_text(r: deepagents.backends.ExecuteOffloadResult, path: str, call_id: str) -> str {
+    if !r.offloaded { return command_text(r.response) }
+    let status = command_status(r.response.exit_code)
+    if r.response.truncated { status.push("\n[Output exceeded the capture size limit and was truncated; the saved file is incomplete]") }
+    // The wrapper on the sandbox says itself where it cut a line.
+    let preview = ContentPreview { text: "$status\n${r.response.output}", lines_omitted: r.preview_has_truncation_marker, lines_clipped: false }
+    preview_stub(TOO_LARGE_TOOL_MSG, preview, "result", path, visible_call_id(call_id))
+}
+
+/// What a program can read of a command's result without the output itself.
+fn command_artifact(r: deepagents.backends.ExecuteResponse, output_file: Option<str>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("truncated", .Bool(r.truncated))
+    if r.exit_code is .Some(n) { o.push("exit_code", deepagents.py.int(n)) }
+    if output_file is .Some(path) { o.push("output_file", deepagents.py.text(path)) }
+    let rest = std.json.object()
+    rest.push("artifact", o.finish())
+    rest.finish()
+}
+
+fn run_command(cfg: FsConfig, command: str, timeout: Option<i64>, call_id: str) -> deepagents.langchain.Message
+    needs { FsRunner } fails { deepagents.py.Raise } {
+    let path = "${cfg.folder("large_tool_results")}/${deepagents.backends.sanitize_tool_call_id(call_id)}"
+    if cfg.token_limit is .Some(tokens) && call_id != "" && cfg.traits.captures_at(path) {
+        let r = FsRunner.capture(command, path, tokens * CHARS_PER_TOKEN, timeout)?
+        let m = tool_said(.Ok(captured_text(r, path, call_id)), "execute", .None)
+        m.rest = command_artifact(r.response, if r.offloaded { .Some(path) } else { .None })
+        return m
+    }
+    let r = FsRunner.execute(command, timeout)?
+    let m = tool_said(.Ok(command_text(r)), "execute", .None)
+    m.rest = command_artifact(r, .None)
+    m
+}
+
+fn execute_tool(cfg: FsConfig, command: str, timeout: Option<i64>, call_id: str) -> Result<deepagents.langchain.Message, str>
+    needs { FsRunner } fails { deepagents.py.Raise } {
+    if timeout is .Some(t) {
+        if t < 0 { return .Err("Error: timeout must be non-negative, got $t.") }
+        if t > cfg.max_execute_timeout { return .Err("Error: timeout ${t}s exceeds maximum allowed (${cfg.max_execute_timeout}s).") }
+    }
+    if !cfg.traits.can_execute() {
+        return .Err("Error: Execution not available. This agent's backend does not support command execution (SandboxBackendProtocol). To use the execute tool, provide a backend that implements SandboxBackendProtocol.")
+    }
+    if timeout.is_some() && !FsRunner.accepts_timeout()? {
+        return .Err("Error: This sandbox backend does not support per-command timeout overrides. Update your sandbox package to the latest version, or omit the timeout parameter.")
+    }
+    match try run_command(cfg, command, timeout, call_id) {
+        .Ok(m) => .Ok(m.clone()),
+        .Err(e) => match e.kind {
+            "NotImplementedError" => .Err("Error: Execution not available. ${e.message}"),
+            "ValueError" => .Err("Error: Invalid parameter. ${e.message}"),
+            _ => fail e.clone(),
+        },
+    }
+}
+
+/// Runs one filesystem tool. Arguments that do not fit its schema fail as `ValidationError`.
+fn run_fs_tool(cfg: FsConfig, name: str, given: std.json.Value, call_id: Option<str>) -> deepagents.langchain.Message
+    needs { deepagents.backends.BackendProtocol, FsRunner, PermissionPaths, std.sys.Fs } fails { deepagents.py.Raise } {
+    let a = deepagents.py.Params.of(checked_args(tool_args(name, true), given)?)
+    let path = a.text("file_path")
+    let done: Result<deepagents.langchain.Message, str> = match name {
+        "read_file" => read_tool(cfg, path, deepagents.py.to_int(a.raw("offset"))?, deepagents.py.to_int(a.raw("limit"))?)?,
+        "execute" => {
+            let timeout: Option<i64> = if a.is_null("timeout") { .None } else { .Some(deepagents.py.to_int(a.raw("timeout"))?) }
+            execute_tool(cfg, a.text("command"), timeout, call_id ?? "")?
+        },
+        _ => {
+            let text = match name {
+                "ls" => ls_tool(cfg, a.text("path"))?,
+                "write_file" => write_tool(cfg, path, a.text("content"))?,
+                "edit_file" => edit_tool(cfg, path, a.text("old_string"), a.text("new_string"), a.flag("replace_all"))?,
+                "delete" => delete_tool(cfg, path)?,
+                "glob" => glob_tool(cfg, a.text("pattern"), a.opt_text("path"))?,
+                "grep" => grep_tool(cfg, GrepQuery {
+                    pattern: a.text("pattern"), path: a.opt_text("path"), glob: a.opt_text("glob"), mode: a.text("output_mode"),
+                    max_count: a.opt_uint("max_count"), ignore_case: a.flag("ignore_case"),
+                })?,
+                _ => fail deepagents.py.Raise.value_error("no filesystem tool named '$name'"),
+            }
+            return tool_said(text, name, call_id)
+        },
+    }
+    match done {
+        .Ok(m) => {
+            let out = m.clone()
+            out.name = .Some(name.clone())
+            out.tool_call_id = call_id.clone()
+            out
+        },
+        .Err(e) => tool_said(.Err(e), name, call_id),
+    }
+}
