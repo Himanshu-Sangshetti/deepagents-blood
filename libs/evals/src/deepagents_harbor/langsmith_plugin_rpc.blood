@@ -1,0 +1,8 @@
+/// `deepagents_harbor.langsmith_plugin` over RPC.
+namespace deepagents_harbor
+
+pub fn langsmith_plugin_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_harbor.langsmith_plugin:$name"),
+    }
+}

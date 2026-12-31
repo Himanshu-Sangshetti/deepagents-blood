@@ -1,0 +1,8 @@
+/// `deepagents_evals.trial_summary` over RPC.
+namespace deepagents_evals
+
+pub fn trial_summary_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_evals.trial_summary:$name"),
+    }
+}

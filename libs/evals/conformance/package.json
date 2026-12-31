@@ -1,0 +1,15 @@
+{
+ "blood": "deepagents_evals",
+ "imports": [
+  "deepagents_evals",
+  "deepagents_harbor"
+ ],
+ "python": "3.14",
+ "tests": [
+  "tests/unit_tests"
+ ],
+ "pytest_args": [
+  "--disable-socket",
+  "--allow-unix-socket"
+ ]
+}

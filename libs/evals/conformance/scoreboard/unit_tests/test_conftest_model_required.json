@@ -1,0 +1,5 @@
+{
+ "test_missing_model_aborts_session": "fail",
+ "test_present_model_does_not_abort_for_model_reason": "fail",
+ "test_report_not_written_when_session_aborted": "fail"
+}

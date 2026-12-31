@@ -1,0 +1,9 @@
+{
+ "test_batches_split_by_size_and_keep_order": "fail",
+ "test_build_runs_carries_per_call_usage_and_groups_subagents": "fail",
+ "test_llm_runs_use_the_step_model": "fail",
+ "test_plugin_keeps_usage_run_without_trajectory": "fail",
+ "test_plugin_leaves_self_traced_agents_alone": "fail",
+ "test_plugin_uploads_calls_and_skips_usage_run": "fail",
+ "test_tool_end_comes_from_session_log": "fail"
+}

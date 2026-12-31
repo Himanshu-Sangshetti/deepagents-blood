@@ -1,0 +1,4 @@
+{
+ "test_empty_summary_clears_stale_outputs": "fail",
+ "test_too_few_categories_clears_stale_outputs": "fail"
+}

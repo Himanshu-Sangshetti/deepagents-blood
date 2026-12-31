@@ -1,0 +1,22 @@
+{
+ "TestAnalyzeTrial::test_completed_trial_counts_tools": "fail",
+ "TestAnalyzeTrial::test_corrupt_trajectory_preserves_exit_code_classification": "fail",
+ "TestAnalyzeTrial::test_pending_trial_when_no_reward_or_exception": "fail",
+ "TestAnalyzeTrial::test_uses_solution_mapping": "fail",
+ "TestCountToolUsage::test_counts_by_function_name": "fail",
+ "TestCountToolUsage::test_empty_trajectory": "fail",
+ "TestExtractTaskInstructions::test_no_user_step_returns_none": "fail",
+ "TestExtractTaskInstructions::test_returns_first_user_message": "fail",
+ "TestExtractTaskInstructions::test_user_step_without_message_returns_empty_string": "fail",
+ "TestReadJson::test_corrupt_json_warns_and_returns_none": "fail",
+ "TestReadJson::test_missing_file_is_silent_none": "fail",
+ "TestReadJson::test_non_object_json_returns_none": "fail",
+ "TestReadJson::test_valid_object": "fail",
+ "TestScanJobsDirectory::test_missing_jobs_directory_returns_empty": "fail",
+ "TestScanJobsDirectory::test_scans_all_trials_concurrently": "fail",
+ "TestTaskDirIndex::test_duplicate_task_name_keeps_single_first_match": "fail",
+ "TestTaskDirIndex::test_find_task_directory": "fail",
+ "TestTaskDirIndex::test_find_task_directory_absent": "fail",
+ "TestTaskDirIndex::test_indexes_all_tasks": "fail",
+ "TestTaskDirIndex::test_missing_source_returns_empty": "fail"
+}

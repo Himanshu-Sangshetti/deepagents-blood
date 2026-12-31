@@ -1,0 +1,3 @@
+{
+ "test_threaded_judge_preserves_caller_contextvars": "fail"
+}

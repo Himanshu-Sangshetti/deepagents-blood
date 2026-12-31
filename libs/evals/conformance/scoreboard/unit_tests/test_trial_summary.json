@@ -1,0 +1,13 @@
+{
+ "TestRenderPerTrialCategoryMatrix::test_columns_render_in_provided_order": "fail",
+ "TestRenderPerTrialCategoryMatrix::test_escapes_backslash_in_label": "fail",
+ "TestRenderPerTrialCategoryMatrix::test_escapes_newline_in_label": "fail",
+ "TestRenderPerTrialCategoryMatrix::test_escapes_pipe_in_label": "fail",
+ "TestRenderPerTrialCategoryMatrix::test_falls_back_to_raw_key_when_label_missing": "fail",
+ "TestRenderPerTrialCategoryMatrix::test_places_parameter_controls_precision": "fail",
+ "TestRenderPerTrialCategoryMatrix::test_renders_dash_for_missing_score": "fail",
+ "TestRenderPerTrialCategoryMatrix::test_renders_dash_when_category_scores_is_none": "fail",
+ "TestRenderPerTrialCategoryMatrix::test_renders_header_separator_and_rows": "fail",
+ "TestRenderPerTrialCategoryMatrix::test_returns_empty_when_no_categories": "fail",
+ "TestRenderPerTrialCategoryMatrix::test_returns_empty_when_no_trials": "fail"
+}

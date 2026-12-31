@@ -1,0 +1,14 @@
+{
+ "test_all_categories_have_labels": "fail",
+ "test_all_eval_modules_have_eval_tier": "fail",
+ "test_all_labeled_categories_are_registered": "fail",
+ "test_category_scores_computation": "fail",
+ "test_eval_category_is_valid_mark_name": "fail",
+ "test_expected_categories_match_all_categories": "fail",
+ "test_expected_modules_match_filesystem": "fail",
+ "test_load_results_empty_category_scores": "fail",
+ "test_load_results_missing_category_scores_raises": "fail",
+ "test_load_results_with_category_scores": "fail",
+ "test_radar_categories_are_subset_of_all": "fail",
+ "test_unit_test_excluded_from_radar": "fail"
+}

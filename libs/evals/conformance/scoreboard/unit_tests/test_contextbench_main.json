@@ -1,0 +1,8 @@
+{
+ "test_checked_in_contextbench_dataset_matches_representative_calibration": "fail",
+ "test_generate_task_is_idempotent": "fail",
+ "test_main_generates_task_by_id": "fail",
+ "test_populate_restores_corpus_from_vendor": "fail",
+ "test_stamp_calibrated_tiers_overwrites_difficulty": "fail",
+ "test_task_toml_records_source_difficulty_and_provider_allowlist": "fail"
+}

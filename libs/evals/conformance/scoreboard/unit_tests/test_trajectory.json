@@ -1,0 +1,8 @@
+{
+ "TestPrettyMixed::test_both_tool_call_and_text_present": "fail",
+ "TestPrettyMultiStep::test_read_edit_text_all_visible": "fail",
+ "TestPrettyTextOnly::test_multiline_text_escaped": "fail",
+ "TestPrettyTextOnly::test_single_text_step": "fail",
+ "TestPrettyToolCallsOnly::test_empty_text_not_shown": "fail",
+ "TestPrettyToolCallsOnly::test_tool_call_visible": "fail"
+}

@@ -1,0 +1,29 @@
+// Written by conformance/packages.py stubs from upstream's module list. Do not edit.
+/// Each upstream module of evals to its `*_rpc` function. A module answers in its own file.
+namespace deepagents_evals
+
+pub fn rpc_table(module: str, name: str, p: deepagents.py.Params) -> std.json.Value needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    match module {
+        "deepagents_evals" => deepagents_evals.init_rpc(name, p)?,
+        "deepagents_evals.cli" => deepagents_evals.cli_rpc(name, p)?,
+        "deepagents_evals.radar" => deepagents_evals.radar_rpc(name, p)?,
+        "deepagents_evals.tau3_subset" => deepagents_evals.tau3_subset_rpc(name, p)?,
+        "deepagents_evals.trial_summary" => deepagents_evals.trial_summary_rpc(name, p)?,
+        "deepagents_harbor" => deepagents_harbor.init_rpc(name, p)?,
+        "deepagents_harbor.atif_runs" => deepagents_harbor.atif_runs_rpc(name, p)?,
+        "deepagents_harbor.failure" => deepagents_harbor.failure_rpc(name, p)?,
+        "deepagents_harbor.langgraph_project" => deepagents_harbor.langgraph_project.init_rpc(name, p)?,
+        "deepagents_harbor.langgraph_project.langgraph_agent" => deepagents_harbor.langgraph_project.langgraph_agent_rpc(name, p)?,
+        "deepagents_harbor.langsmith" => deepagents_harbor.langsmith_rpc(name, p)?,
+        "deepagents_harbor.langsmith_plugin" => deepagents_harbor.langsmith_plugin_rpc(name, p)?,
+        "deepagents_harbor.stats" => deepagents_harbor.stats_rpc(name, p)?,
+        _ => fail deepagents.py.Raise.not_ported("$module:$name"),
+    }
+}
+
+/// What `deepagents_evals_rpc` serves.
+pub layer bridge.Dispatch.DeepagentsEvals: bridge.Dispatch needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } {
+    fn call(module: str, name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+        rpc_table(module, name, p)?
+    }
+}

@@ -1,0 +1,13 @@
+{
+ "unit_tests/test_eval_catalog.py::test_eval_catalog_up_to_date": "fails under upstream's own code here",
+ "unit_tests/test_harbor_langgraph_agent.py::test_langgraph_config_declares_tavily_for_web_search": "fails under upstream's own code here",
+ "unit_tests/test_harbor_langgraph_agent.py::test_langgraph_config_points_to_deepagent_factory": "fails under upstream's own code here",
+ "unit_tests/test_harbor_langgraph_agent.py::test_langgraph_config_uses_harbor_env_for_fireworks_prereleases": "fails under upstream's own code here",
+ "unit_tests/test_harbor_langsmith_integration.py::test_eval_workflow_scopes_secrets_away_from_dependency_install": "fails under upstream's own code here",
+ "unit_tests/test_harbor_langsmith_integration.py::test_harbor_run_step_validates_dispatch_inputs_before_use": "fails under upstream's own code here",
+ "unit_tests/test_harbor_langsmith_integration.py::test_harbor_workflow_only_exposes_docker_and_langsmith_sandboxes": "fails under upstream's own code here",
+ "unit_tests/test_harbor_langsmith_integration.py::test_harbor_workflow_scopes_secrets_to_runtime_steps": "fails under upstream's own code here",
+ "unit_tests/test_harbor_langsmith_integration.py::test_harbor_workflow_uses_plugin_instead_of_manual_experiment_steps": "fails under upstream's own code here",
+ "unit_tests/test_harbor_langsmith_integration.py::test_harbor_workflow_wires_tau3_subset": "fails under upstream's own code here",
+ "unit_tests/test_model_groups.py::test_model_groups_up_to_date": "fails under upstream's own code here"
+}

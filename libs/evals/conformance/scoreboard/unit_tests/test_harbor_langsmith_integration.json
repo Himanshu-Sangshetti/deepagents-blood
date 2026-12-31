@@ -1,0 +1,7 @@
+{
+ "test_contributing_docs_use_langsmith_sandbox_example": "fail",
+ "test_evals_uses_published_harbor_langsmith_dependency": "fail",
+ "test_langsmith_make_target_uses_harbor_plugin_and_langgraph_agent": "fail",
+ "test_makefile_no_longer_uses_custom_harbor_wrapper": "fail",
+ "test_tau3_subset_constant_is_well_formed": "fail"
+}
