@@ -639,7 +639,13 @@ fn go_back(agent: Agent, state: State, node: Node, saved: Saved, answered: bool,
     if answered && !passed { return saved.tasks.clone() }
     let source = saved.checkpoint.source.clone()
     if !answered && (passed || (source != "update" && source != "fork")) {
-        keep(agent, state, saved.checkpoint.last.clone(), node, "fork", run, mut place)?
+        let last = saved.checkpoint.last.clone()
+        // The fork of an input checkpoint holds the input too, so that it can be run from again.
+        if saved.checkpoint.next == .Some(START.clone()) {
+            keep_values(saved.checkpoint.values.clone(), last, .Some(START.clone()), "fork", run, mut place)?
+        } else {
+            keep(agent, state, last, node, "fork", run, mut place)?
+        }
         return []
     }
     let records: Vec<TaskRecord> = []

@@ -465,6 +465,21 @@ def test_update_state(go):
     assert texts(go(graph, "invoke", None, T1))[-2:] == ["sent to Ann", "done 1"]
 
 
+def test_a_fork_of_the_input_keeps_the_input(go):
+    graph = agent()
+    go(graph, "invoke", HELLO, T1)
+    at = go(graph, "get_state", T1).config
+    while (state := go(graph, "get_state", at)).metadata["source"] != "input":
+        at = state.parent_config
+    assert texts(go(graph, "invoke", None, at)) == ["hello", "done 1"]
+    for n in (2, 3):
+        newest = go(graph, "get_state", T1).config
+        while (state := go(graph, "get_state", newest)).metadata["source"] != "fork":
+            newest = state.parent_config
+        assert state.next == ("__start__",)
+        assert texts(go(graph, "invoke", None, newest)) == ["hello", f"done {n}"]
+
+
 def test_question_without_a_checkpointer(go):
     bench = Bench()
     graph = agent(calls(("quiz", {"topic": "art"})), tools=bench.tools, checkpointer=None)
