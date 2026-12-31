@@ -9,7 +9,7 @@ the memory. It does not make a model answer faster.
 **Early work, not an official LangChain project.** It has only been run against a scripted model, never a real one.
 4,055 of 4,351 upstream SDK unit tests pass.
 
-![Standalone binary against Python](docs/benchmarks.png)
+![Standalone binary against Python](docs/benchmarks.svg)
 
 ## Try it (Linux x86-64)
 
@@ -74,7 +74,41 @@ items for the run only, or in the SQLite file `store.path`. Permissions are upst
 mode `interrupt` needs `THREAD=1`. `EXECUTE=1` needs a disk backend by default. A file with an unknown key, or with a key given twice, is refused.
 
 
-BENCH
+## Benchmarks
+
+Both sides run the same scripted conversation against the same local model server. No real model was called, so this
+is the agent's own overhead. Medians on a 16 vCPU Linux x86-64 machine at `0182c23`; raw samples are in
+[bench/results/2026-12-31-release.json](bench/results/2026-12-31-release.json). Run them with
+`conformance/setup.sh && bench/run.py`.
+
+**Standalone binary**
+
+| case | Python: wall / CPU / peak RSS | Blood: wall / CPU / peak RSS |
+|---|---|---|
+| 1 agent | 2.47 s / 3.74 s / 114 MB | 16 ms / 13 ms / 16 MB |
+| 10 processes | 3.20 s / 32.64 s / 1141 MB | 38 ms / 129 ms / 159 MB |
+| 50 processes | 10.03 s / 157.70 s / 5707 MB | 199 ms / 623 ms / 794 MB |
+| 50 subagents in 1 process | 3.35 s / 4.65 s / 120 MB | 86 ms / 229 ms / 46 MB |
+| 50 tool turns | 3.03 s / 4.20 s / 115 MB | 74 ms / 52 ms / 16 MB |
+| 200 tool turns | 9.99 s / 11.17 s / 117 MB | 502 ms / 430 ms / 19 MB |
+| 800 tool turns | 102.32 s / 103.16 s / 121 MB | 7.35 s / 6.92 s / 33 MB |
+| 1 agent, 500 ms model | 4.43 s / 3.07 s / 114 MB | 2.52 s / 17 ms / 16 MB |
+| 50 processes, 500 ms model | 10.73 s / 140.03 s / 5707 MB | 2.56 s / 779 ms / 796 MB |
+
+- With a model that takes 500 ms per call, one agent goes from 4.43 s to 2.52 s, nearly all of the latter the model wait.
+- The 800-turn Blood samples vary widely (5.3 to 8.0 s).
+- The same Python agent with an in-process model takes 9 s at 800 turns (below), so much of the 102 s is probably its HTTP model client.
+
+**Python SDK over Blood (preview, where we lose)**
+
+| case | Python: wall / CPU / peak RSS | Blood: wall / CPU / peak RSS |
+|---|---|---|
+| SDK, 50 tool turns | 233 ms / 236 ms / 93 MB | 234 ms / 150 ms / 106 MB |
+| SDK, 200 tool turns | 1.05 s / 1.05 s / 94 MB | 1.51 s / 938 ms / 111 MB |
+| SDK, 800 tool turns | 8.89 s / 8.93 s / 96 MB | 12.88 s / 6.28 s / 131 MB |
+| SDK, 200 tool turns in a thread | 1.15 s / 1.18 s / 98 MB | 2.38 s / 1.46 s / 139 MB |
+| SDK, 1000 tool turns | 11.70 s / 11.75 s / 97 MB | 19.05 s / 8.85 s / 138 MB |
+| SDK, 600 tool turns, values stream | 6.15 s / 6.18 s / 96 MB | 9.30 s / 4.60 s / 128 MB |
 
 ## Coverage and limits
 
