@@ -1,0 +1,292 @@
+/// `deepagents/middleware/subagents.py`, as far as it is plain data: the checks on subagent specs, the `task` tool's
+/// texts, what of the parent's state a subagent gets, and what of a subagent's result goes back.
+namespace deepagents.middleware
+
+pub const FORKED_CONTEXT_KEY: str = "_deepagents_forked_context"
+
+pub const FORK_RECURSION_REFUSAL: str = "You are a subagent and cannot delegate to another subagent. Complete this task yourself instead of calling this tool again."
+
+pub const FORK_TASK_PREAMBLE: str = "[The messages above are a prior conversation you are continuing as the subagent that was just invoked. Any mention in them of delegating to a subagent already happened — you are that subagent, not the one being asked to delegate further. If you try to delegate to another subagent yourself, it will be refused — complete this task directly. Use the specific facts, figures, and identifiers already established in that conversation when completing the task below — do not answer generically when exact details are already available above. Your actual task is below.]\n\n"
+
+pub const DEFAULT_SUBAGENT_PROMPT: str = "In order to complete the objective that the user asks of you, you have access to a number of standard tools.\n\nThe calling agent only sees your final assistant message, not your intermediate work, tool results, or status tracking. Ensure your final\nresponse contains the complete answer."
+
+pub const DEFAULT_GENERAL_PURPOSE_DESCRIPTION: str = "General-purpose agent for researching complex questions, searching for files and content, and executing multi-step tasks. When you are searching for a keyword or file and are not confident that you will find the right match in the first few tries use this agent to perform the search for you. This agent has access to all tools as the main agent."
+
+pub const TASK_TOOL_DESCRIPTION: str = "Launch an ephemeral subagent to handle a complex, multi-step task.\n\nAvailable agent types and the tools they have access to:\n{available_agents}\n\nSpecify subagent_type to select the agent. Usage notes:\n- Launch multiple agents concurrently when their tasks are independent, using a single message with multiple tool calls.\n- Each invocation is stateless by default: the agent sees only the prompt you give it and returns a single final report. Put full detail in the prompt and state exactly what it should return — unless an agent type below says it inherits your conversation instead.\n- The agent's report is not shown to the user; relay a summary yourself.\n- Tell the agent whether to create content, analyze, or only research, since it can't necessarily see the user's intent unless it inherits your conversation, as noted per agent type below.\n- If an agent's description says to use it proactively, do so without waiting to be asked.\n- When only general-purpose is available, use it for any complex, context-heavy task; it has the same capabilities as the main agent."
+
+const FORKED_NOTE: str = " (inherits your full conversation and system prompt — no need to restate context here)"
+
+const DESCRIPTION_HELP: str = "A detailed description of the task for the subagent to perform autonomously. Include all necessary context and specify the expected output format."
+
+const TYPE_HELP: str = "The type of subagent to use. Must be one of the available agent types listed in the tool description."
+
+/// What the checks and texts need to know of one subagent spec.
+pub struct SubagentSpec {
+    pub name: str
+    pub description: str = ""
+    /// The `mode` the caller wrote, or null.
+    pub mode: std.json.Value = .Null
+    /// Given as a ready `runnable`.
+    pub compiled: bool = false
+    pub skills: bool = false
+}
+
+pub fn SubagentSpec.forked(s: SubagentSpec) -> bool { s.mode.as_str() == .Some("fork") }
+
+/// `SubAgentMiddleware` and `_build_task_tool`: at least one spec, unique names, known modes.
+pub fn check_subagents(specs: Vec<SubagentSpec>) fails { deepagents.py.Raise } {
+    if specs.len() == 0 { fail deepagents.py.Raise.value_error("At least one subagent must be specified") }
+    let seen: Set<str> = Set.new()
+    for s in specs {
+        if !seen.insert(s.name.clone()) {
+            fail deepagents.py.Raise.value_error("Duplicate subagent name '${s.name}'; each subagent must have a unique name.")
+        }
+    }
+    for s in specs {
+        if !s.mode.is_null() && s.mode.as_str() != .Some("isolated") && !s.forked() {
+            fail deepagents.py.Raise.value_error("SubAgent '${s.name}' has invalid mode '${deepagents.py.display(s.mode)}'; expected 'isolated' or 'fork'")
+        }
+        if s.forked() && s.skills {
+            fail deepagents.py.Raise.value_error("SubAgent '${s.name}' cannot set skills under mode='fork'; the parent's skills are inherited instead.")
+        }
+    }
+}
+
+/// `create_sub_agent`'s required keys.
+pub fn check_declared(name: str, has_model: bool, has_tools: bool) fails { deepagents.py.Raise } {
+    if !has_model { fail deepagents.py.Raise.value_error("SubAgent '$name' must specify 'model'") }
+    if !has_tools { fail deepagents.py.Raise.value_error("SubAgent '$name' must specify 'tools'") }
+}
+
+fn agent_list(specs: Vec<SubagentSpec>) -> str {
+    let lines: Vec<str> = []
+    for s in specs {
+        let note = if s.forked() { FORKED_NOTE } else { "" }
+        lines.push("- ${s.name}: ${s.description}$note")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Python's `str.format(available_agents=...)`, for a caller's own tool description.
+fn format_agents(template: str, agents: str) -> str fails { deepagents.py.Raise } {
+    let out = std.text.Builder.with_capacity(template.len() + agents.len())
+    let field = std.text.Builder.with_capacity(16)
+    let open = false
+    let pending: Option<u32> = .None
+    for c in template.chars() {
+        let u: u32 = c
+        if pending is .Some(brace) {
+            pending = .None
+            if u == brace {
+                out.push_char(c)
+                continue
+            }
+            if brace == 125 { fail deepagents.py.Raise.value_error("Single '}' encountered in format string") }
+            open = true
+        }
+        if open {
+            if u != 125 {
+                field.push_char(c)
+                continue
+            }
+            open = false
+            let name = field.finish()
+            field = std.text.Builder.with_capacity(16)
+            if name.is_empty() || std.bytes.of_str(name).all({ b => b >= 48 && b <= 57 }) {
+                let at = if name.is_empty() { "0" } else { name.clone() }
+                fail deepagents.py.Raise.of("IndexError", "Replacement index $at out of range for positional args tuple")
+            }
+            if name != "available_agents" { fail deepagents.py.Raise.of("KeyError", deepagents.py.repr(name)) }
+            out.push_str(agents)
+            continue
+        }
+        if u == 123 || u == 125 { pending = .Some(u) } else { out.push_char(c) }
+    }
+    if pending is .Some(brace) && brace == 125 { fail deepagents.py.Raise.value_error("Single '}' encountered in format string") }
+    if open || pending.is_some() { fail deepagents.py.Raise.value_error("Single '{' encountered in format string") }
+    out.finish()
+}
+
+/// The `task` tool's description: the default template or the caller's, which only lists the agents if it asks to.
+pub fn task_description(specs: Vec<SubagentSpec>, custom: Option<str>) -> str fails { deepagents.py.Raise } {
+    let template = TASK_TOOL_DESCRIPTION.clone()
+    if custom is .Some(own) { template = own.clone() }
+    if !template.contains("{available_agents}") { return template }
+    format_agents(template, agent_list(specs))?
+}
+
+/// What the middleware appends to the system message: nothing without a prompt of the caller's.
+pub fn subagent_prompt(prompt: Option<str>, specs: Vec<SubagentSpec>) -> Option<str> {
+    let .Some(text) = prompt else { return .None }
+    if text.is_empty() { return .Some("") }
+    .Some("$text\n\nAvailable subagent types:\n\n${agent_list(specs)}")
+}
+
+/// The JSON a model API is given for the `task` tool.
+pub fn task_definition(description: str) -> str {
+    let properties = std.json.object()
+    for (name, help) in [("description", DESCRIPTION_HELP), ("subagent_type", TYPE_HELP)] {
+        let p = std.json.object()
+        p.push("description", deepagents.py.text(help))
+        p.push("type", .Str("string"))
+        properties.push(name, p.finish())
+    }
+    let parameters = std.json.object()
+    parameters.push("properties", properties.finish())
+    parameters.push("required", deepagents.py.texts(["description", "subagent_type"]))
+    parameters.push("type", .Str("object"))
+    let function = std.json.object()
+    function.push("name", .Str("task"))
+    function.push("description", deepagents.py.text(description))
+    function.push("parameters", parameters.finish())
+    let o = std.json.object()
+    o.push("type", .Str("function"))
+    o.push("function", function.finish())
+    o.finish().encode()
+}
+
+/// The keys of a `task` call that nothing reads, sorted, each with what the model is told. `runtime` is injected.
+pub fn unknown_task_args(keys: Vec<str>) -> Vec<(str, str)> {
+    let unknown: Vec<str> = []
+    for k in keys { if k != "description" && k != "subagent_type" && k != "runtime" { unknown.push(k.clone()) } }
+    unknown.sort()
+    let out: Vec<(str, str)> = []
+    for k in unknown {
+        out.push((k.clone(), "Unexpected argument ${deepagents.py.repr(k)}; put all instructions for the subagent in `description`."))
+    }
+    out
+}
+
+/// The answer of a `task` call that starts nothing.
+pub fn task_refusal(forked: bool, names: Vec<str>, subagent_type: str, call_id: Option<str>) -> Option<str> fails { deepagents.py.Raise } {
+    if forked { return .Some(FORK_RECURSION_REFUSAL.clone()) }
+    if !names.contains(subagent_type) {
+        let allowed: Vec<str> = []
+        for n in names { allowed.push("`$n`") }
+        return .Some("We cannot invoke subagent $subagent_type because it does not exist, the only allowed types are ${std.text.join(allowed, ", ")}")
+    }
+    if (call_id ?? "").is_empty() { fail deepagents.py.Raise.value_error("Tool call ID is required for subagent invocation") }
+    .None
+}
+
+/// Keys that neither go into a subagent nor come back from it.
+fn excluded(key: str) -> bool {
+    match key {
+        "messages" | "todos" | "structured_response" | "skills_metadata" | "pinned_skills" | "_skill_tools_disclosed" | "rubric" => true,
+        _ => key == FORKED_CONTEXT_KEY,
+    }
+}
+
+/// Keys a declarative fork must not resume.
+fn fork_excluded(key: str) -> bool {
+    match key {
+        "structured_response" | "async_tasks" | "pinned_skills" | "rubric" => true,
+        "_summarization_event" | "_summarization_session_id" | "_skill_tools_disclosed" => true,
+        _ => false,
+    }
+}
+
+/// The keys of the parent's state a subagent starts with, besides the messages. A declarative fork runs the parent's
+/// shape of graph, so private keys carry over to it.
+pub fn inherited_keys(keys: Vec<str>, spec: SubagentSpec, private_keys: Vec<str>) -> Vec<str> {
+    let declared_fork = spec.forked() && !spec.compiled
+    let out: Vec<str> = []
+    for k in keys {
+        if k == "messages" { continue }
+        let drop = if declared_fork { fork_excluded(k) } else { excluded(k) || private_keys.contains(k) }
+        if !drop { out.push(k.clone()) }
+    }
+    out
+}
+
+/// The keys of a subagent's final state that update the parent's. `unchanged` came back exactly as they went in: without
+/// a reducer they would make parallel calls conflict, and with an additive one they would be added twice.
+pub fn returned_keys(keys: Vec<str>, unchanged: Vec<str>, private_keys: Vec<str>, forked_input: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys {
+        if excluded(k) || private_keys.contains(k) || unchanged.contains(k) { continue }
+        if k == "async_tasks" && forked_input { continue }
+        out.push(k.clone())
+    }
+    out
+}
+
+/// A fork's history, as positions in the parent's: the summary message if there was a summary, then
+/// `messages[from..to]`, then the task.
+@derive(Copy)
+pub struct ForkPlan {
+    pub summary: bool = false
+    pub from: u64 = 0
+    pub to: u64
+}
+
+/// `_fork_messages`. `calling` says the last message is the AI message that made the calls, which the fork does not see.
+/// `event` is the parent's summarization event without its summary message, and null when there is none.
+pub fn fork_plan(ids: Vec<Option<str>>, calling: bool, event: std.json.Value) -> ForkPlan {
+    let to = if calling && ids.len() > 0 { ids.len() - 1 } else { ids.len() }
+    let .Some(stored) = deepagents.py.opt_i64(event, "cutoff_index") else { return ForkPlan { to } }
+    let cutoff = stored
+    if deepagents.py.opt_str(event, "cutoff_message_id") is .Some(wanted) && !wanted.is_empty() {
+        for i in 0..to {
+            if ids[i] == .Some(wanted.clone()) {
+                cutoff = i.to_i64()
+                break
+            }
+        }
+    }
+    if cutoff > to.to_i64() { return ForkPlan { summary: true, from: to, to } }
+    let from = if cutoff < 0 { cutoff + to.to_i64() } else { cutoff }
+    ForkPlan { summary: true, from: std.num.clamp(from, 0, to.to_i64()).to_u64(), to }
+}
+
+/// The last message of a fork's history. Its own instructions go here, after the inherited conversation, so the request
+/// keeps the parent's prefix.
+pub fn fork_task(description: str, instructions: Option<str>) -> str {
+    if instructions is .Some(own) && !own.is_empty() { return "$FORK_TASK_PREAMBLE$own\n\n$description" }
+    "$FORK_TASK_PREAMBLE$description"
+}
+
+/// The task result for a model that refused, from the refusal content block.
+pub fn refusal_notice(block: std.json.Value) -> str {
+    let notice = "The subagent stopped because a model refused the request."
+    let category = deepagents.py.field(deepagents.py.field(block, "extras"), "category")
+    if deepagents.py.truthy(category) { notice.push(" Category: ${deepagents.py.display(category)}.") }
+    let text = deepagents.py.field(block, "refusal")
+    if deepagents.py.truthy(text) { notice.push(" Explanation: \"${deepagents.py.display(text)}\"") }
+    notice.push(" Retrying the same request is unlikely to succeed; rephrase it or continue without it.")
+    notice
+}
+
+/// `AIMessage.text`.
+fn ai_text(content: std.json.Value) -> str {
+    if content is .Str(s) { return s.clone() }
+    let out = ""
+    for i in 0..content.len() {
+        let .Some(block) = content.at_view(i) else { continue }
+        if block is .Str(s) {
+            out.push(s)
+        } else if deepagents.py.str_or(block, "type", "") == "text" {
+            out.push(deepagents.py.str_or(block, "text", ""))
+        }
+    }
+    out
+}
+
+/// What the parent reads: the structured response as JSON, else a refusal of the last message, else the last AI text
+/// that is not empty. Anthropic sometimes ends on an empty message after a tool call.
+pub fn task_result(structured: Option<str>, refusal: std.json.Value, messages: Vec<deepagents.langchain.Message>) -> str {
+    if structured is .Some(json) { return json.clone() }
+    if !refusal.is_null() { return refusal_notice(refusal) }
+    let i = messages.len()
+    while i > 0 {
+        i -= 1
+        if messages[i].kind != .Ai { continue }
+        let text = deepagents.py.rstrip_space(ai_text(messages[i].content))
+        if !text.is_empty() { return text }
+    }
+    ""
+}
+
+pub fn missing_messages() -> deepagents.py.Raise {
+    deepagents.py.Raise.value_error("CompiledSubAgent must return a state containing a 'messages' key. Custom StateGraphs used with CompiledSubAgent should include 'messages' in their state schema to communicate results back to the main agent.")
+}

@@ -1,0 +1,184 @@
+/// The `task` tool on Blood's own runtime: subagents are agents, and no client is needed.
+namespace deepagents.middleware
+
+pub struct Subagent {
+    pub spec: SubagentSpec
+    pub agent: deepagents.langchain.Agent
+    /// A declarative fork's own system prompt, delivered with its task.
+    pub instructions: Option<str> = .None
+}
+
+pub struct Subagents {
+    pub list: Vec<Subagent> = []
+    pub private_keys: Vec<str> = []
+}
+
+fn specs_of(subagents: Vec<Subagent>) -> Vec<SubagentSpec> {
+    let out: Vec<SubagentSpec> = []
+    for s in subagents { out.push(s.spec.clone()) }
+    out
+}
+
+pub fn task_tool_spec(description: str) -> deepagents.langchain.ToolSpec {
+    deepagents.langchain.ToolSpec {
+        name: "task",
+        description: description.clone(),
+        definition: task_definition(description),
+        params: [deepagents.langchain.HiddenParam { name: "runtime", runtime: true }],
+    }
+}
+
+/// `SubAgentMiddleware` with a `task` tool that lists `specs`.
+pub fn subagent_middleware(specs: Vec<SubagentSpec>, custom: Option<str>) -> deepagents.langchain.MiddlewareSpec
+    fails { deepagents.py.Raise } {
+    check_subagents(specs)?
+    deepagents.langchain.MiddlewareSpec {
+        name: "SubAgentMiddleware",
+        tools: [task_tool_spec(task_description(specs, custom)?)],
+    }
+}
+
+/// Gives a declarative fork the parent's `task` tool, so its requests keep the parent's prefix. Calls are refused.
+pub fn fork_task_middleware(task: deepagents.langchain.ToolSpec) -> deepagents.langchain.MiddlewareSpec {
+    deepagents.langchain.MiddlewareSpec {
+        name: "_ForkTaskToolMiddleware",
+        tools: [task.clone()],
+        channels: [deepagents.langchain.Channel { key: FORKED_CONTEXT_KEY.clone(), kind: .Last, output: false }],
+    }
+}
+
+/// A summary that is no message is taken as its text.
+priv fn summary_message(event: std.json.Value) -> deepagents.langchain.Message {
+    let v = deepagents.py.field(event, "summary_message")
+    match try deepagents.langchain.Message.coerce(v) {
+        .Ok(m) => m.clone(),
+        .Err(_) => deepagents.langchain.Message { kind: .Human, content: .Str(deepagents.py.display(v)) },
+    }
+}
+
+/// The state a subagent starts with.
+priv fn start_state(sub: Subagent, state: deepagents.langchain.State, description: str, private_keys: Vec<str>)
+    -> deepagents.langchain.Update {
+    let input = deepagents.langchain.Update.none()
+    let whole = state.to_value()
+    let keys: Vec<str> = []
+    if whole is .Object { keys: names, .. } { for i in 0..names.len() { keys.push(names[i].clone()) } }
+    for k in inherited_keys(keys, sub.spec, private_keys) {
+        if state.get(k) is .Some(v) { input.values.push((k.clone(), v.to_owned())) }
+    }
+    if !sub.spec.forked() {
+        input.messages = [deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(description) }]
+        return input
+    }
+    if !sub.spec.compiled { input.values.push((FORKED_CONTEXT_KEY.clone(), .Bool(true))) }
+    let ids: Vec<Option<str>> = []
+    for m in state.messages { ids.push(m.id.clone()) }
+    let n = state.messages.len()
+    let calling = n > 0 && state.messages[n - 1].kind == .Ai && state.messages[n - 1].tool_calls.len() > 0
+    let event: std.json.Value = match state.get("_summarization_event") { .Some(v) => v.to_owned(), .None => .Null }
+    if event.get_view("summary_message").is_none() { event = .Null }
+    let plan = fork_plan(ids, calling, event)
+    if plan.summary { input.messages.push(summary_message(event)) }
+    for i in plan.from..plan.to { input.messages.push(state.messages[i].clone()) }
+    input.messages.push(deepagents.langchain.Message {
+        kind: .Human,
+        content: .Str(fork_task(description, sub.instructions.clone())),
+    })
+    input
+}
+
+/// What a finished subagent writes to the parent.
+priv fn finished(sub: Subagent, input: std.json.Value, result: std.json.Value, messages: Vec<deepagents.langchain.Message>,
+    private_keys: Vec<str>, call: deepagents.langchain.ToolCall) -> deepagents.langchain.ToolReply {
+    let keys: Vec<str> = []
+    let unchanged: Vec<str> = []
+    if result is .Object { keys: names, values } {
+        for i in 0..names.len() {
+            keys.push(names[i].clone())
+            if input.get_view(names[i]) is .Some(v) && v.to_owned().encode() == values[i].encode() {
+                unchanged.push(names[i].clone())
+            }
+        }
+    }
+    let update = deepagents.langchain.Update.none()
+    for k in returned_keys(keys, unchanged, private_keys, sub.spec.forked() && !sub.spec.compiled) {
+        update.values.push((k.clone(), deepagents.py.field(result, k)))
+    }
+    let structured = deepagents.py.field(result, "structured_response")
+    let n = messages.len()
+    let refusal: std.json.Value = .Null
+    if n > 0 {
+        for i in 0..messages[n - 1].content.len() {
+            let .Some(block) = messages[n - 1].content.at_view(i) else { continue }
+            if deepagents.py.str_or(block, "type", "") == "refusal" && refusal.is_null() { refusal = block.to_owned() }
+        }
+    }
+    let json: Option<str> = if structured.is_null() { .None } else { .Some(deepagents.py.dumps(structured)) }
+    update.messages = [deepagents.langchain.Message {
+        kind: .Tool,
+        content: .Str(task_result(json, refusal, messages)),
+        tool_call_id: call.id.clone(),
+    }]
+    .Command(deepagents.langchain.Command { update: move update })
+}
+
+priv fn task_said(content: str, call: deepagents.langchain.ToolCall) -> deepagents.langchain.ToolReply {
+    .Message(deepagents.langchain.Message {
+        kind: .Tool,
+        content: deepagents.py.text(content),
+        name: .Some(call.name.clone()),
+        tool_call_id: call.id.clone(),
+    })
+}
+
+/// The tools of a subagent. A fork has the `task` tool only to keep its parent's prefix.
+layer deepagents.langchain.Tools.Fork: deepagents.langchain.Tools needs { deepagents.langchain.Tools } {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        if request.call.name == "task" && state.get(FORKED_CONTEXT_KEY).is_some() {
+            return task_said(FORK_RECURSION_REFUSAL, request.call)
+        }
+        deepagents.langchain.Tools.call(request, state)?
+    }
+}
+
+/// Answers `task` calls by running one of `subagents`, and passes every other call on.
+pub layer deepagents.langchain.Tools.Task(subagents: Subagents): deepagents.langchain.Tools
+    needs { deepagents.langchain.ChatModel, deepagents.langchain.Middleware, deepagents.langchain.Pace, deepagents.langchain.Tools,
+        std.sys.Random, std.tasks.Tasks } {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        let call = request.call
+        if call.name != "task" { return deepagents.langchain.Tools.call(request, state)? }
+        let keys: Vec<str> = []
+        if call.args is .Object { keys: names, .. } { for i in 0..names.len() { keys.push(names[i].clone()) } }
+        let unknown = unknown_task_args(keys)
+        let errors: Vec<str> = []
+        for (key, message) in unknown { errors.push("$key: Value error, $message") }
+        for required in ["description", "subagent_type"] {
+            if deepagents.py.opt_str(call.args, required).is_none() { errors.push("$required: Field required") }
+        }
+        if errors.len() > 0 { fail deepagents.py.Raise.of("ValidationError", std.text.join(errors, "\n")) }
+        let wanted = deepagents.py.str_or(call.args, "subagent_type", "")
+        let names: Vec<str> = []
+        for s in subagents.list { names.push(s.spec.name.clone()) }
+        if task_refusal(state.get(FORKED_CONTEXT_KEY).is_some(), names, wanted, call.id.clone())? is .Some(answer) {
+            return task_said(answer, call)
+        }
+        let at: u64 = 0
+        for i in 0..subagents.list.len() { if subagents.list[i].spec.name == wanted { at = i } }
+        let sub = subagents.list[at]
+        let input = start_state(sub, state, deepagents.py.str_or(call.args, "description", ""), subagents.private_keys)
+        let given = input.to_value()
+        let lane = ""
+        if call.id is .Some(id) { lane = id.clone() }
+        let run = deepagents.langchain.Run { lane: move lane }
+        let done = provide { deepagents.langchain.Tools.Fork } {
+            try deepagents.langchain.invoke(sub.agent, move input, run)
+        }
+        match done {
+            .Ok(end) => finished(sub, given, end.output(), end.messages, subagents.private_keys, call),
+            .Err(e) => fail e.clone(),
+        }
+    }
+}

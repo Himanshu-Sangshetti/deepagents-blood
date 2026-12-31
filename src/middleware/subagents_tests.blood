@@ -1,0 +1,165 @@
+namespace deepagents.middleware
+
+fn spec(name: str, mode: str) -> SubagentSpec {
+    SubagentSpec { name: name.clone(), description: "does $name", mode: if mode.is_empty() { .Null } else { .Str(mode.clone()) } }
+}
+
+fn refused(specs: Vec<SubagentSpec>) -> str {
+    match try check_subagents(specs) { .Ok(_) => "", .Err(e) => e.message.clone() }
+}
+
+test "subagent specs are refused in upstream's words and order" {
+    let none: Vec<SubagentSpec> = []
+    assert refused(none) == "At least one subagent must be specified"
+    assert refused([spec("a", "dynamic"), spec("a", "")]) == "Duplicate subagent name 'a'; each subagent must have a unique name."
+    assert refused([spec("a", "dynamic")]) == "SubAgent 'a' has invalid mode 'dynamic'; expected 'isolated' or 'fork'"
+    let skilled = spec("a", "fork")
+    skilled.skills = true
+    assert refused([skilled]) == "SubAgent 'a' cannot set skills under mode='fork'; the parent's skills are inherited instead."
+    assert refused([spec("a", "isolated"), spec("b", "fork")]) == ""
+}
+
+fn described(template: str) -> str {
+    match try task_description([spec("a", "")], .Some(template.clone())) { .Ok(s) => s.clone(), .Err(e) => "${e.kind}: ${e.message}" }
+}
+
+test "a custom task description formats like str.format, only when it asks for the agents" {
+    assert described("{x} and {") == "{x} and {"
+    assert described("{{{available_agents}}}") == "{- a: does a}"
+    assert described("{available_agents} {x}") == "KeyError: 'x'"
+    assert described("{available_agents} {0}") == "IndexError: Replacement index 0 out of range for positional args tuple"
+    assert described("{available_agents} }") == "ValueError: Single '}' encountered in format string"
+    assert described("{available_agents} {") == "ValueError: Single '{' encountered in format string"
+}
+
+fn plan(ids: u64, calling: bool, event: str) -> str {
+    let all: Vec<Option<str>> = []
+    for i in 0..ids { all.push(.Some("m$i")) }
+    let value: std.json.Value = .Null
+    match try std.json.Value.parse(event) { .Ok(v) => value = v.clone(), .Err(_) => () }
+    let p = fork_plan(all, calling, value)
+    "${p.summary} ${p.from}..${p.to}"
+}
+
+test "a fork's history drops the calling message and applies the summary" {
+    assert plan(3, true, "null") == "false 0..2"
+    assert plan(0, true, "null") == "false 0..0"
+    assert plan(3, false, "{\"cutoff_index\": 1}") == "true 1..3"
+    assert plan(3, false, "{\"cutoff_index\": 9}") == "true 3..3"
+    assert plan(3, false, "{\"cutoff_index\": -1}") == "true 2..3"
+    assert plan(3, false, "{\"cutoff_index\": 0, \"cutoff_message_id\": \"m2\"}") == "true 2..3"
+    assert plan(3, false, "{\"cutoff_index\": \"x\"}") == "false 0..3"
+}
+
+fn ai(content: str) -> deepagents.langchain.Message { deepagents.langchain.Message { kind: .Ai, content: .Str(content.clone()) } }
+
+test "the result is the structured response, else a refusal, else the last AI text" {
+    assert task_result(.None, .Null, [ai("first  \n"), ai(""), ai("  ")]) == "first"
+    assert task_result(.Some("{}"), .Null, [ai("text")]) == "{}"
+    let none: Vec<deepagents.langchain.Message> = []
+    assert task_result(.None, .Null, none) == ""
+    let .Ok(block) = try std.json.Value.parse("{\"type\": \"refusal\", \"extras\": {\"category\": \"cyber\"}}") else { assert false; return }
+    assert task_result(.None, block, [ai("text")]) == "The subagent stopped because a model refused the request. Category: cyber. Retrying the same request is unlikely to succeed; rephrase it or continue without it."
+}
+
+test "which keys of the state cross into a subagent and back" {
+    let keys: Vec<str> = ["messages", "todos", "secret", "memory_contents", "_summarization_session_id", "files"]
+    let isolated = inherited_keys(keys, spec("a", ""), ["secret"])
+    assert std.text.join(isolated, " ") == "memory_contents _summarization_session_id files"
+    assert std.text.join(inherited_keys(keys, spec("a", "fork"), ["secret"]), " ") == "todos secret memory_contents files"
+    assert std.text.join(returned_keys(keys, ["files"], ["secret"], false), " ") == "memory_contents _summarization_session_id"
+}
+
+/// A model that answers by lane: the parent delegates twice at once, each subagent reports, and a fork tries to
+/// delegate again first.
+layer deepagents.langchain.ChatModel.Delegating: deepagents.langchain.ChatModel {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+        -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        let n = request.messages.len()
+        let last = request.messages[n - 1]
+        let said = if last.content is .Str(s) { s.clone() } else { "" }
+        let reply = deepagents.langchain.Message { kind: .Ai, content: .Str("") }
+        if request.lane.is_empty() {
+            if last.kind == .Tool {
+                reply.content = .Str("parent done")
+                return reply
+            }
+            reply.tool_calls = [task_call("one", "plain"), task_call("two", "forked"), task_call("three", "nobody")]
+            return reply
+        }
+        if request.lane == "two" && last.kind == .Human {
+            reply.tool_calls = [task_call("again", "forked")]
+            return reply
+        }
+        reply.content = .Str("${request.lane} saw $n: $said")
+        reply
+    }
+}
+
+fn declared(name: str, mode: str) -> deepagents.graph.SubAgent {
+    deepagents.graph.SubAgent {
+        name: name.clone(),
+        description: "d",
+        mode: if mode.is_empty() { .Null } else { .Str(mode.clone()) },
+        middleware: stand_ins(),
+    }
+}
+
+fn task_call(id: str, to: str) -> deepagents.langchain.ToolCall {
+    let args = std.json.object()
+    args.push("description", deepagents.py.text("job $id"))
+    args.push("subagent_type", deepagents.py.text(to))
+    deepagents.langchain.ToolCall { id: .Some(id.clone()), name: "task", args: args.finish() }
+}
+
+layer deepagents.langchain.Tools.NoTools: deepagents.langchain.Tools {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.of("RuntimeError", "no tool ${request.call.name}")
+    }
+}
+
+fn stand_ins() -> Vec<deepagents.langchain.MiddlewareSpec> {
+    let out: Vec<deepagents.langchain.MiddlewareSpec> = []
+    for name in ["SummarizationMiddleware", "AnthropicPromptCachingMiddleware",
+        "BedrockPromptCachingMiddleware", "FireworksPromptCachingMiddleware", "OpenAIPromptCachingMiddleware",
+        "UnsupportedContentMiddleware", "ModelRefusalMiddleware"] {
+        out.push(deepagents.langchain.MiddlewareSpec { name: name.clone() })
+    }
+    out
+}
+
+test "parallel task calls run on Blood alone, and a fork cannot delegate again" {
+    let options = deepagents.graph.Options { middleware: stand_ins() }
+    let .Ok((agent, subagents)) = try deepagents.graph.create_deep_agent_with(move options,
+        [declared("plain", ""), declared("forked", "fork"), declared("general-purpose", "")]) else { assert false; return }
+    assert agent.missing_middleware.is_none()
+    let input = deepagents.langchain.Update.messages([deepagents.langchain.Message { kind: .Human, content: .Str("go") }])
+    let files = FsConfig.in_state()
+    provide { std.sys.Random.Live, std.sys.Clock.Live, std.tasks.Tasks.Deterministic, std.Log.Null } {
+        provide {
+            deepagents.backends.BackendProtocol.Bare, deepagents.backends.SandboxBackendProtocol.Bare,
+            deepagents.backends.SandboxLog.Logged, PermissionPaths.Plain, FsRunner.Native(false),
+        } {
+        provide {
+            deepagents.langchain.ChatModel.Delegating, deepagents.langchain.Tools.NoTools, deepagents.langchain.Middleware.None,
+            deepagents.langchain.Middleware.Filesystem(files.clone()), deepagents.langchain.Middleware.Deep, deepagents.langchain.Pace.Free,
+        } {
+            provide { deepagents.langchain.Tools.Task(subagents) } {
+                match try deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run {}) {
+                    .Ok(state) => {
+                        let seen: Vec<str> = []
+                        for m in state.messages { if m.content is .Str(s) && !s.is_empty() { seen.push(s.clone()) } }
+                        let got = std.text.join(seen, " / ")
+                        assert got.contains("one saw 1: job one")
+                        assert got.contains("two saw 4: ")
+                        assert got.contains("We cannot invoke subagent nobody because it does not exist, the only allowed types are `plain`, `forked`, `general-purpose`")
+                        assert got.contains("parent done")
+                    },
+                    .Err(e) => assert e.message == "",
+                }
+            }
+        }
+        }
+    }
+}

@@ -38,14 +38,14 @@ fn names(agent: deepagents.langchain.Agent) -> str {
 
 test "the deep agent's stack: the ported core, then the caller's middleware" {
     let plain = create_deep_agent(Options {})?
-    assert plain.missing_middleware == .Some("SubAgentMiddleware")
-    assert names(plain) == "FilesystemMiddleware _ParentNotifierMiddleware PatchToolCallsMiddleware"
+    assert plain.missing_middleware == .Some("SummarizationMiddleware")
+    assert names(plain) == "FilesystemMiddleware SubAgentMiddleware _ParentNotifierMiddleware PatchToolCallsMiddleware"
     assert plain.recursion_limit == 9_999
     let mine = deepagents.langchain.MiddlewareSpec { name: "Mine", hooks: [.BeforeModel] }
     let own_patch = deepagents.langchain.MiddlewareSpec { name: "PatchToolCallsMiddleware", hooks: [.BeforeAgent], tag: .Str("ref") }
     let custom = create_deep_agent(Options { middleware: [mine, own_patch] })?
-    assert names(custom) == "FilesystemMiddleware _ParentNotifierMiddleware PatchToolCallsMiddleware Mine"
-    assert custom.middleware[2].tag.as_str() == .Some("ref")
+    assert names(custom) == "FilesystemMiddleware SubAgentMiddleware _ParentNotifierMiddleware PatchToolCallsMiddleware Mine"
+    assert custom.middleware[3].tag.as_str() == .Some("ref")
 }
 
 test "an empty system prompt is dropped, but not an empty system message" {

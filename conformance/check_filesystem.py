@@ -246,7 +246,7 @@ def definitions():
         from deepagents import _blood
 
         agent = _blood.call("graph.create_deep_agent", model=None, tools=[], middleware=[], channels=[])
-        return [json.loads(t["definition"]) for t in agent["tools"]]
+        return [json.loads(t["definition"]) for t in agent["tools"] if t["name"] != "task"]
     from langchain_core.utils.function_calling import convert_to_openai_tool
 
     from deepagents.middleware.filesystem import FilesystemMiddleware
