@@ -14,9 +14,9 @@ import types
 import typing
 from collections.abc import Callable
 from dataclasses import is_dataclass
-from typing import Any
+from typing import Annotated, Any
 
-from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse, OmitFromSchema, ToolCallRequest
+from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse, OmitFromSchema, PrivateStateAttr, ToolCallRequest
 from langchain.tools import InjectedState, InjectedStore, ToolRuntime
 from langchain_core.messages import AIMessage, BaseMessage, BaseMessageChunk, message_chunk_to_message, messages_from_dict
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool
@@ -193,9 +193,10 @@ class Wire:
     def channels(self, schema: type) -> list[dict[str, Any]]:
         out = []
         for key, hint in typing.get_type_hints(schema, include_extras=True).items():
+            private = _is_private(hint)
             while typing.get_origin(hint) in (typing.Required, typing.NotRequired):
                 hint = typing.get_args(hint)[0]
-            channel: dict[str, Any] = {"key": key, "kind": "last"}
+            channel: dict[str, Any] = {"key": key, "kind": "last", "private": private}
             for meta in getattr(hint, "__metadata__", ()):
                 if isinstance(meta, OmitFromSchema):
                     channel["input"] = channel.get("input", True) and not meta.input
@@ -259,6 +260,13 @@ def _can_jump(middleware: AgentMiddleware, hook: str) -> bool:
         if _overrides(middleware, method) and getattr(getattr(type(middleware), method), "__can_jump_to__", None):
             return True
     return False
+
+
+def _is_private(hint: Any) -> bool:
+    origin = typing.get_origin(hint)
+    if origin is Annotated:
+        return any(meta is PrivateStateAttr for meta in typing.get_args(hint)[1:])
+    return origin is not None and any(_is_private(arg) for arg in typing.get_args(hint))
 
 
 def _markers(hint: Any) -> list[Any]:

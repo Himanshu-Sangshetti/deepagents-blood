@@ -149,6 +149,12 @@ def create_deep_agent(
     )
     middleware = [task, *middleware]
     wire = _agent.Wire(_blood.Host())
+    schemas = [{"name": None, "channels": wire.channels(state_schema)}] if state_schema is not None else []
+    schemas += [{"name": m.name, "channels": wire.channels(m.state_schema)} for m in middleware]
+    private = frozenset(_blood.call("graph.private_state_keys", schemas=schemas))
+    for m in middleware:
+        if isinstance(m, SubAgentMiddleware):
+            m.private_state_keys = m.private_state_keys | private
     agent = _blood.call(
         "graph.create_deep_agent",
         host=wire.host,

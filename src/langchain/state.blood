@@ -30,6 +30,8 @@ pub struct Channel {
     pub input: bool = true
     /// Callers get it back.
     pub output: bool = true
+    /// `PrivateStateAttr`: it never crosses between an agent and its subagents.
+    pub private: bool = false
     /// For whoever answers `Middleware.reduce`. The runtime only carries it.
     pub tag: std.json.Value = .Null
 }

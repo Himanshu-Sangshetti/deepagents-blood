@@ -53,6 +53,7 @@ fn put_channel(mut channels: Vec<Channel>, channel: Channel) {
             let merged = channel.clone()
             merged.input = merged.input || channels[i].input
             merged.output = merged.output || channels[i].output
+            merged.private = merged.private || channels[i].private
             channels[i] = move merged
             return
         }

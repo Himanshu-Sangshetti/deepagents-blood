@@ -8,14 +8,18 @@ from threading import Barrier
 from typing import Annotated, NotRequired
 
 import pytest
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, AgentState
+from langchain.agents.middleware.types import PrivateStateAttr
 from langchain.tools import ToolRuntime
 from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.runnables import RunnableLambda
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 from deepagents._blood import NotPortedError
+from deepagents.backends.state import StateBackend
 from deepagents.graph import DeepAgentState, create_deep_agent
+from deepagents.middleware.subagents import SubAgentMiddleware
 
 
 @dataclass
@@ -169,3 +173,48 @@ def test_subagents_and_forks(use_async):
     assert [m.content for m in forked.seen[0][:-1]] == ["P", "go"]
     assert forked.seen[0][-1].content.endswith("EXTRA\n\njob b")
     assert "cannot delegate" in forked.seen[1][-1].content
+
+
+@pytest.mark.parametrize("supplied", [False, True], ids=["default", "caller-middleware"])
+@pytest.mark.parametrize("from_schema", [False, True], ids=["middleware-schema", "state-schema"])
+def test_private_state_stays_with_the_parent(supplied, from_schema):
+    class Private(DeepAgentState):
+        secret: NotRequired[Annotated[str, PrivateStateAttr]]
+
+    seen = {}
+
+    class Keeper(AgentMiddleware):
+        state_schema = Private if not from_schema else AgentState
+
+        def before_agent(self, state, runtime):
+            return {"secret": "PARENT"}
+
+        def after_agent(self, state, runtime):
+            seen["parent"] = state["secret"]
+
+    def child(state):
+        seen["child"] = state.get("secret")
+        return {"messages": [AIMessage(content="done")], "secret": "CHILD"}
+
+    class Parent(Model):
+        def invoke(self, messages):
+            if isinstance(messages[-1], ToolMessage):
+                return AIMessage(content="over")
+            args = {"description": "job", "subagent_type": "child"}
+            return AIMessage(content="", tool_calls=[{"name": "task", "args": args, "id": "1", "type": "tool_call"}])
+
+    subagents = [{"name": "child", "description": "d", "runnable": RunnableLambda(child)}]
+    names = [
+        "SummarizationMiddleware", "AnthropicPromptCachingMiddleware",
+        "BedrockPromptCachingMiddleware", "FireworksPromptCachingMiddleware", "OpenAIPromptCachingMiddleware",
+        "UnsupportedContentMiddleware", "ModelRefusalMiddleware",
+    ]
+    middleware = [*(type(name, (AgentMiddleware,), {})() for name in names), Keeper()]
+    if supplied:
+        middleware.append(SubAgentMiddleware(backend=StateBackend(), subagents=subagents))
+    agent = create_deep_agent(
+        model=Parent(), middleware=middleware, subagents=subagents, state_schema=Private if from_schema else None
+    )
+    agent.invoke({"messages": ["go"]})
+
+    assert seen == {"child": None, "parent": "PARENT"}

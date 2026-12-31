@@ -145,6 +145,13 @@ pub fn subagent_slot_names() -> Vec<str> {
     out
 }
 
+/// `private_state_field_names`: the keys any of the schemas marks private.
+pub fn private_keys(channels: Vec<deepagents.langchain.Channel>) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in channels { if c.private && !out.contains(c.key) { out.push(c.key.clone()) } }
+    out
+}
+
 /// What `create_sub_agent` reads of a declarative spec.
 pub struct SubAgentOptions {
     pub name: str
@@ -300,5 +307,6 @@ pub fn create_deep_agent_with(move options: Options, subagents: Vec<SubAgent>)
         recursion_limit: 9_999,
         has_store: options.has_store,
     })?
-    (move agent, deepagents.middleware.Subagents { list: move list })
+    let keys = private_keys(agent.channels)
+    (move agent, deepagents.middleware.Subagents { list: move list, private_keys: move keys })
 }

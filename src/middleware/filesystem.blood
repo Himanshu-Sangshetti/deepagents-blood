@@ -63,7 +63,7 @@ fn files_channel() -> deepagents.langchain.Channel {
 
 /// Binary content loaded in this run. It is never saved with the state.
 fn payloads_channel() -> deepagents.langchain.Channel {
-    deepagents.langchain.Channel { key: BLOB_PAYLOADS, kind: .Untracked, input: false, output: false }
+    deepagents.langchain.Channel { key: BLOB_PAYLOADS, kind: .Untracked, input: false, output: false, private: true }
 }
 
 /// The middleware over Blood's own backends.

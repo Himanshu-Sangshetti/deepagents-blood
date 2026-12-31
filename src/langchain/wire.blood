@@ -158,6 +158,7 @@ pub fn Channel.to_value(c: Channel) -> std.json.Value {
     o.push("guard", .Bool(c.guard))
     o.push("input", .Bool(c.input))
     o.push("output", .Bool(c.output))
+    o.push("private", .Bool(c.private))
     o.push("tag", c.tag)
     o.finish()
 }
@@ -172,6 +173,7 @@ pub fn Channel.from_value(v: std.json.Value) -> Channel fails { deepagents.py.Ra
         guard: deepagents.py.bool_or(v, "guard", true),
         input: deepagents.py.bool_or(v, "input", true),
         output: deepagents.py.bool_or(v, "output", true),
+        private: deepagents.py.bool_or(v, "private", false),
         tag: deepagents.py.field(v, "tag"),
     }
 }
