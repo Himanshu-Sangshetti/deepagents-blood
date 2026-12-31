@@ -339,11 +339,9 @@ Gaps:
 
 Gaps in subagents:
 
-- Not ported: a profile's `task` and
-  general-purpose overrides.
-- A summarization event keeps the reasoning blocks of the messages after its cutoff; upstream drops the ones bound to
-  the earlier conversation. Summarization ports that as `drop_bound_reasoning`; the fork does not call it yet.
-- A declarative subagent does not get the parent's `store`.
+- A Blood program applies a harness profile with `graph.with_builtin`, which reads the `task` description and the
+  general-purpose subagent's description and prompt, not its `enabled: false`. No built-in profile sets that; a
+  caller's own profile is the RPC client's, where all of it applies.
 - The shim still does what needs the Python objects: it invokes or streams a caller's runnable inside a LangSmith
   tracing context, compares state values for unchanged keys, serializes a structured response, reads a message's
   `content_blocks` for a refusal, declares the `task` tool and the middleware hooks, and builds the spec dicts from

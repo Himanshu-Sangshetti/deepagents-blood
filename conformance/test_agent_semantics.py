@@ -27,6 +27,7 @@ from langgraph.channels.ephemeral_value import EphemeralValue
 from langgraph.channels.untracked_value import UntrackedValue
 from langgraph.errors import EmptyInputError, GraphRecursionError, InvalidUpdateError
 from langgraph.graph.message import _messages_delta_reducer, add_messages
+from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command, Overwrite
 
 from deepagents import GeneralPurposeSubagentProfile, HarnessProfile, register_harness_profile
@@ -770,6 +771,34 @@ class Seeing(Model):
     def _generate(self, messages, *args, **kwargs):
         self.seen.append(messages)
         return super()._generate(messages, *args, **kwargs)
+
+
+@tool
+def peek(store: Annotated[Any, InjectedStore()]) -> str:
+    """Read the store."""
+    return store.get(("n",), "k").value["v"]
+
+
+@pytest.mark.parametrize("mode", ["isolated", "fork", "general-purpose"])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_subagent_reads_its_parents_store(mode, asynchronous):
+    store = InMemoryStore()
+    store.put(("n",), "k", {"v": "kept"})
+    name = mode if mode == "general-purpose" else "worker"
+    task = calls("task", {"description": "look", "subagent_type": name})
+    replies = [calls("peek", {}), AIMessage("seen"), AIMessage("done")]
+    own = Seeing(messages=iter(replies), seen=[])
+    if mode == "general-purpose":
+        own = Seeing(messages=iter([task, *replies]), seen=[])
+        graph = create_deep_agent(model=own, tools=[peek], store=store)
+    else:
+        spec = {"name": "worker", "description": "w", "system_prompt": "p", "model": own, "tools": [peek]}
+        if mode == "fork":
+            spec["mode"] = "fork"
+        main = Model(messages=iter([task, AIMessage("done")]))
+        graph = create_deep_agent(model=main, tools=[peek], subagents=[spec], store=store)
+    asyncio.run(graph.ainvoke(HELLO)) if asynchronous else graph.invoke(HELLO)
+    assert any(m.content == "kept" for sent in own.seen for m in sent if isinstance(m, ToolMessage))
 
 
 def thought(text, key):

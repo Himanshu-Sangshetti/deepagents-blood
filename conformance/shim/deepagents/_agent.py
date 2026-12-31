@@ -813,6 +813,11 @@ class Session:
         self.spare: list[_Copies] = []
         self.turn = threading.Lock()
         self.configurable = self.config.get("configurable") or {}
+        parent = self.configurable.get(CONFIG_KEY_RUNTIME)
+        if agent.store is None and parent is not None and parent.store is not None:
+            self.agent = copy.copy(agent)
+            self.agent.store = parent.store
+            self.agent.agent = {**agent.agent, "has_store": True}
         own = agent.checkpointer
         self.saver = self.configurable.get(CONFIG_KEY_CHECKPOINTER) if own is None or own is True else own or None
         self.pads: dict[str, PregelScratchpad] = {}
