@@ -27,7 +27,9 @@ if TYPE_CHECKING:
 
 _E = TypeVar("_E", bound="type[BaseException]")
 
-BINARY = Path(os.environ.get("DEEPAGENTS_BLOOD", Path(__file__).parents[3] / "deepagents"))
+# A wheel carries the binary beside this file; the source tree has it at the repository root.
+_BUNDLED = Path(__file__).parent / "_bin" / "deepagents"
+BINARY = _BUNDLED if _BUNDLED.is_file() else Path(os.environ.get("DEEPAGENTS_BLOOD", Path(__file__).parents[3] / "deepagents"))
 
 
 class NotPortedError(NotImplementedError):
