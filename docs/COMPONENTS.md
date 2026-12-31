@@ -87,6 +87,10 @@ Gaps in subagents:
 - A summarization event keeps the reasoning blocks of the messages after its cutoff; upstream drops the ones bound to
   the earlier conversation. It comes with summarization.
 - A declarative subagent does not get the parent's `store`.
+- The shim still does what needs the Python objects: it invokes or streams a caller's runnable inside a LangSmith
+  tracing context, compares state values for unchanged keys, serializes a structured response, reads a message's
+  `content_blocks` for a refusal, declares the `task` tool and the middleware hooks, and builds the spec dicts from
+  Blood's plan.
 - `test_create_sub_agent_defaults_to_no_system_prompt` patches LangChain's `create_agent`, which Blood replaces; the
   Blood test of `create_deep_agent_with` in `subagents_tests.blood` covers the standalone path.
 
