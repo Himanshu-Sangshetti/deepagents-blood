@@ -185,13 +185,13 @@ class Pair:
         return {"provider": self.provider, "model": self.model, "base_url": self.url, "api_key": KEY,
                 "request": request_of(case), **extra}
 
-    def compare(self, name: str, case: dict, *replies: dict, retries: int = 0) -> None:
+    def compare(self, name: str, case: dict, *replies: dict, retries: int = 0, **options: Any) -> None:
         name = f"{self.provider} {name}"
         self.server.script(*replies)
         theirs = upstream(self.client(retries), case)
         their_requests = self.server.requests
         self.server.script(*replies)
-        ours = self.probe.run(self.blood_case(case, retries=retries))
+        ours = self.probe.run(self.blood_case(case, retries=retries, **options))
         our_requests = self.server.requests
         check(f"{name}: number of requests", len(our_requests) == len(their_requests),
               f"{len(our_requests)} != {len(their_requests)} {ours}")
@@ -407,6 +407,18 @@ def differential(server: Server, probe: Probe) -> None:
         pair.compare("no retry on a long wait", ask, {"status": 429, "body": "x", "headers": {"retry-after": "3600"}}, good,
                      retries=2)
         pair.compare("connection dropped", ask, {"raw": b""}, retries=1)
+        pair.compare("a wait over two minutes", ask, {"status": 429, "body": "x", "headers": {"retry-after": "121"}}, good,
+                     retries=1)
+
+    # One event far over the 1 MiB line limit of Blood's own SSE parser.
+    big = "x" * 1_500_000
+    openai.compare("a 1.5 MB delta", plain_stream, sse([chunk({"content": big}, "stop")], done=True),
+                   max_response_bytes=8_000_000)
+    openai.compare("1.5 MB of arguments", streamed, openai_stream(json.dumps({"path": big})), max_response_bytes=8_000_000)
+    anthropic.compare("a 1.5 MB delta", plain_stream, sse(anthropic_events(
+        [({"type": "text", "text": ""}, [{"type": "text_delta", "text": big}])], "end_turn")), max_response_bytes=8_000_000)
+    anthropic.compare("1.5 MB of arguments", streamed, anthropic_stream(json.dumps({"path": big})),
+                      max_response_bytes=8_000_000)
 
 
 def hostile(server: Server, probe: Probe) -> None:
@@ -449,6 +461,25 @@ def hostile(server: Server, probe: Probe) -> None:
         for label, body in {"noise": b"\xff\x00data: \n\n:::\n", "bad json": "data: {\n\n", "shapes": "data: []\n\ndata: 1\n\n",
                             "cut": "data: {\"type\": \"content_block_delta\"", "huge index": 'data: {"choices": [{"delta": {"tool_calls": [{"index": 999999999999, "function": {}}]}}]}\n\n'}.items():
             kind(streamed, {"type": "text/event-stream", "body": body})
+
+        most = 2**63 - 1
+        usage = {"prompt_tokens": most, "completion_tokens": most, "total_tokens": 1, "input_tokens": most,
+                 "output_tokens": most, "cache_read_input_tokens": most, "cache_creation_input_tokens": most,
+                 "prompt_tokens_details": {"cached_tokens": -most}, "completion_tokens_details": {"reasoning_tokens": -most}}
+        expect("huge token counts", kind(ask, {"body": {"choices": [{"message": {}}], "content": [], "usage": usage,
+                                                        "service_tier": "flex"}}), "message")
+        stream_usage = sse([{"choices": [], "usage": usage}], done=True) if name == "openai" else sse(
+            [anthropic_events([])[0], {"type": "message_delta", "delta": {}, "usage": usage}])
+        expect("huge token counts in a stream", kind(streamed, stream_usage), "message")
+        for date in ("Fri, 31 Dec 9999 23:59:59 GMT", "Fri, 31 Dec 99999999999999999999 23:59:59 GMT"):
+            expect(f"retry-after {date}", kind(ask, {"status": 429, "headers": {"retry-after": date}}), f"{prefix}RateLimitError")
+
+        echo = f"Incorrect API key provided: {KEY}"
+        for label, body in {"error text": {"error": echo}, "error object": {"error": {"message": echo}},
+                            "a bare string": json.dumps(echo), "a list": [echo], "key names": {KEY: 1},
+                            "a long string": json.dumps("x" * 190 + KEY), "no choices": {"choices": None, KEY: KEY}}.items():
+            kind(ask, {"body": body})
+            check(f"{name}: no part of the key from {label}", KEY[:8] not in probe.output, probe.output[:300])
 
         good = openai_stream('{}', finish="stop") if name == "openai" else anthropic_stream("{}")
         server.script(good)
