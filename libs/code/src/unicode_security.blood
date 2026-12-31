@@ -1,0 +1,249 @@
+/// `deepagents_code.unicode_security`: hidden and deceptive characters in text, paths and URLs.
+namespace deepagents_code
+
+/// The name of a character treated as deceptive or invisible, or `None` for any other.
+fn dangerous_name(u: u32) -> Option<str> {
+    let name = match u {
+        0x00AD => "SOFT HYPHEN",
+        0x034F => "COMBINING GRAPHEME JOINER",
+        0x115F => "HANGUL CHOSEONG FILLER",
+        0x1160 => "HANGUL JUNGSEONG FILLER",
+        0x200B => "ZERO WIDTH SPACE",
+        0x200C => "ZERO WIDTH NON-JOINER",
+        0x200D => "ZERO WIDTH JOINER",
+        0x200E => "LEFT-TO-RIGHT MARK",
+        0x200F => "RIGHT-TO-LEFT MARK",
+        0x202A => "LEFT-TO-RIGHT EMBEDDING",
+        0x202B => "RIGHT-TO-LEFT EMBEDDING",
+        0x202C => "POP DIRECTIONAL FORMATTING",
+        0x202D => "LEFT-TO-RIGHT OVERRIDE",
+        0x202E => "RIGHT-TO-LEFT OVERRIDE",
+        0x2060 => "WORD JOINER",
+        0x2066 => "LEFT-TO-RIGHT ISOLATE",
+        0x2067 => "RIGHT-TO-LEFT ISOLATE",
+        0x2068 => "FIRST STRONG ISOLATE",
+        0x2069 => "POP DIRECTIONAL ISOLATE",
+        0xFEFF => "ZERO WIDTH NO-BREAK SPACE",
+        _ => return .None,
+    }
+    .Some(name)
+}
+
+/// The confusable characters and what each passes for.
+pub fn confusables() -> Vec<(str, str)> {
+    [
+        ("а", "a"), ("е", "e"), ("о", "o"), ("р", "p"), ("с", "c"), ("у", "y"), ("х", "x"), ("н", "h"),
+        ("і", "i"), ("ј", "j"), ("к", "k"), ("ѕ", "s"),
+        ("α", "a"), ("ε", "e"), ("ο", "o"), ("ρ", "p"), ("χ", "x"), ("κ", "k"), ("ν", "v"), ("τ", "t"),
+        ("հ", "h"), ("ո", "n"), ("ս", "u"),
+        ("ａ", "a"), ("ｅ", "e"), ("ｏ", "o"),
+    ]
+}
+
+fn is_confusable(u: u32) -> bool {
+    for (character, _) in confusables() {
+        for c in character.chars() {
+            let listed: u32 = c
+            if listed == u { return true }
+        }
+    }
+    false
+}
+
+pub struct UnicodeIssue {
+    pub position: u64
+    pub character: str
+    pub codepoint: str
+    pub name: str
+}
+
+fn codepoint_label(u: u32) -> str {
+    let hex = std.text.fmt_hex_u64(u.to_u64(), 4).upper()
+    "U+$hex"
+}
+
+fn one_char(c: std.text.Char) -> str {
+    let out = std.text.Builder.with_capacity(4)
+    out.push_char(c)
+    out.finish()
+}
+
+/// Every deceptive character of `text`, at its position in characters.
+pub fn detect_dangerous_unicode(text: str) -> Vec<UnicodeIssue> {
+    let issues: Vec<UnicodeIssue> = []
+    let position: u64 = 0
+    for c in text.chars() {
+        let u: u32 = c
+        if dangerous_name(u) is .Some(name) {
+            issues.push(UnicodeIssue { position: position, character: one_char(c), codepoint: codepoint_label(u), name: name })
+        }
+        position += 1
+    }
+    issues
+}
+
+pub fn strip_dangerous_unicode(text: str) -> str {
+    let out = std.text.Builder.with_capacity(text.len())
+    for c in text.chars() {
+        let u: u32 = c
+        if dangerous_name(u) is .None { out.push_char(c) }
+    }
+    out.finish()
+}
+
+/// Whether `u` falls in one of the sorted runs, given as first and last of each.
+fn in_runs(runs: [u32], u: u32) -> bool {
+    let low: u64 = 0
+    let high: u64 = runs.len() / 2
+    while low < high {
+        let mid = (low + high) / 2
+        if u > runs[2 * mid + 1] { low = mid + 1 } else { high = mid }
+    }
+    low < runs.len() / 2 && u >= runs[2 * low]
+}
+
+/// `text[:end]` by character, where a negative `end` counts from the back.
+fn slice_to(text: str, end: i64) -> str {
+    let n = deepagents.py.char_len(text).to_i64()
+    let keep = if end < 0 { std.num.max(n + end, 0) } else { std.num.min(end, n) }
+    deepagents.py.char_prefix(text, keep.to_u64())
+}
+
+/// `" ".join(text.split())`.
+fn collapse_spaces(text: str) -> str {
+    let out = std.text.Builder.with_capacity(text.len())
+    let pending = false
+    let written = false
+    for c in text.chars() {
+        let u: u32 = c
+        if deepagents.py.is_space(u) {
+            pending = written
+        } else {
+            if pending { out.push_str(" ") }
+            pending = false
+            written = true
+            out.push_char(c)
+        }
+    }
+    out.finish()
+}
+
+/// Untrusted text with the deceptive characters dropped and every other control character made a space.
+pub fn sanitize_control_chars(text: str, keep_newlines: bool, collapse_whitespace: bool, max_length: Option<i64>) -> str {
+    let out = std.text.Builder.with_capacity(text.len())
+    for c in text.chars() {
+        let u: u32 = c
+        if dangerous_name(u) is .Some(_) { continue }
+        if u == 32 || (keep_newlines && u == 10) || !in_runs(OTHER_CATEGORY, u) { out.push_char(c) } else { out.push_str(" ") }
+    }
+    let cleaned = out.finish()
+    if collapse_whitespace {
+        cleaned = if keep_newlines {
+            let lines: Vec<str> = []
+            for line in cleaned.split("\n") { lines.push(collapse_spaces(line)) }
+            std.text.join(lines, "\n")
+        } else { collapse_spaces(cleaned) }
+    }
+    if max_length is .Some(limit) && deepagents.py.char_len(cleaned).to_i64() > limit {
+        cleaned = "${deepagents.py.rstrip_space(slice_to(cleaned, std.num.max(limit, -9223372036854775807) - 1))}…"
+    }
+    cleaned
+}
+
+/// Whether a path can be shown and inserted as it stands.
+pub fn is_safe_file_path(path: str) -> bool {
+    let ascii = true
+    let printable = true
+    for c in path.chars() {
+        let u: u32 = c
+        if u > 127 { ascii = false }
+        if u < 32 || u == 127 { printable = false }
+    }
+    if ascii { return printable }
+    sanitize_control_chars(path, false, false, .None) == path && !path.contains("\u{2028}") && !path.contains("\u{2029}")
+}
+
+pub fn render_with_unicode_markers(text: str) -> str {
+    let out = std.text.Builder.with_capacity(text.len())
+    for c in text.chars() {
+        let u: u32 = c
+        if dangerous_name(u) is .Some(name) { out.push_str("<${codepoint_label(u)} $name>") } else { out.push_char(c) }
+    }
+    out.finish()
+}
+
+/// How many of `len` items `items[:end]` keeps.
+fn slice_count(len: u64, end: i64) -> u64 {
+    let n = len.to_i64()
+    let keep = if end < 0 { std.num.max(n + end, 0) } else { std.num.min(end, n) }
+    keep.to_u64()
+}
+
+/// The distinct `U+XXXX NAME` entries, at most `max_items` of them.
+pub fn summarize_issues(entries: Vec<str>, max_items: i64) -> str {
+    let unique: Vec<str> = []
+    let seen: Set<str> = []
+    for entry in entries {
+        if seen.contains(entry) { continue }
+        seen.insert(entry.clone())
+        unique.push(entry.clone())
+    }
+    if unique.len().to_i64() <= max_items { return std.text.join(unique, ", ") }
+    let remainder = unique.len().to_i64() - std.num.max(max_items, -9223372036854775000)
+    unique.truncate(slice_count(unique.len(), max_items))
+    "${std.text.join(unique, ", ")}, +$remainder more ${if remainder == 1 { "entry" } else { "entries" }}"
+}
+
+pub fn format_warning_detail(warnings: Vec<str>, max_shown: i64) -> str {
+    let shown: Vec<str> = []
+    for i in 0..slice_count(warnings.len(), max_shown) { shown.push(warnings[i].clone()) }
+    let detail = std.text.join(shown, "; ")
+    let remaining = warnings.len().to_i64() - std.num.max(max_shown, -9223372036854775000)
+    if remaining > 0 { "$detail; +$remaining more" } else { detail }
+}
+
+pub fn check_unicode_issue(character: str, codepoint: str) fails { deepagents.py.Raise } {
+    let n = deepagents.py.char_len(character)
+    if n != 1 { fail deepagents.py.Raise.value_error("character must be a single code point, got length $n") }
+    for c in character.chars() {
+        let u: u32 = c
+        let expected = codepoint_label(u)
+        if codepoint != expected {
+            fail deepagents.py.Raise.value_error("codepoint ${deepagents.py.repr(codepoint)} does not match character (expected $expected)")
+        }
+    }
+}
+
+/// The string leaves of a JSON object, each with its key path.
+pub fn iter_string_values(data: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    collect_strings(data, "", mut out)
+    out
+}
+
+fn collect_strings(value: std.json.Value, path: str, mut out: Vec<(str, str)>) {
+    match value {
+        .Str(s) => out.push((path.clone(), s.clone())),
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let at = if path.is_empty() { keys[i].clone() } else { "$path.${keys[i]}" }
+                collect_strings(values[i], at, mut out)
+            }
+        },
+        .List(items) => {
+            for i in 0..items.len() { collect_strings(items[i], "$path[$i]", mut out) }
+        },
+        _ => (),
+    }
+}
+
+/// Argument names that likely hold URLs.
+pub fn url_arg_keys() -> Vec<str> { ["url", "uri", "href", "link", "base_url", "endpoint"] }
+
+pub fn looks_like_url_key(arg_path: str) -> bool {
+    let parts: Vec<str> = []
+    for part in arg_path.split(".") { parts.push(part.clone()) }
+    let last = parts[parts.len() - 1].clone()
+    let key = if deepagents.py.partition(last, "[") is .Some((head, _)) { head } else { last }
+    url_arg_keys().contains(key.lower())
+}

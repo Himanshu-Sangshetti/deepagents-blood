@@ -1,8 +1,54 @@
 /// `deepagents_code.unicode_security` over RPC.
 namespace deepagents_code
 
+fn unicode_issues_json(issues: Vec<UnicodeIssue>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for issue in issues {
+        let o = std.json.object()
+        o.push("position", deepagents.py.uint(issue.position))
+        o.push("character", deepagents.py.text(issue.character))
+        o.push("codepoint", deepagents.py.text(issue.codepoint))
+        o.push("name", deepagents.py.text(issue.name))
+        out.push(o.finish())
+    }
+    deepagents.py.list(out)
+}
+
+fn url_safety_json(result: UrlSafety) -> std.json.Value {
+    let o = std.json.object()
+    o.push("safe", deepagents.py.flag(result.safe))
+    o.push("decoded_domain", deepagents.py.opt_text(result.decoded_domain))
+    o.push("warnings", deepagents.py.texts(result.warnings))
+    o.push("issues", unicode_issues_json(result.issues))
+    o.finish()
+}
+
+fn pairs_json(pairs: Vec<(str, str)>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for (a, b) in pairs { out.push(deepagents.py.texts([a.clone(), b.clone()])) }
+    deepagents.py.list(out)
+}
+
 pub fn unicode_security_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     match name {
+        "confusables" => pairs_json(confusables()),
+        "url_arg_keys" => deepagents.py.texts(url_arg_keys()),
+        "detect_dangerous_unicode" => unicode_issues_json(detect_dangerous_unicode(p.text("text"))),
+        "strip_dangerous_unicode" => deepagents.py.text(strip_dangerous_unicode(p.text("text"))),
+        "sanitize_control_chars" => deepagents.py.text(sanitize_control_chars(
+            p.text("text"), p.flag("keep_newlines"), p.flag("collapse_whitespace"), p.whole("max_length")?,
+        )),
+        "is_safe_file_path" => deepagents.py.flag(is_safe_file_path(p.text("path"))),
+        "render_with_unicode_markers" => deepagents.py.text(render_with_unicode_markers(p.text("text"))),
+        "summarize_issues" => deepagents.py.text(summarize_issues(p.texts("entries"), p.int("max_items", 3))),
+        "format_warning_detail" => deepagents.py.text(format_warning_detail(p.texts("warnings"), p.int("max_shown", 2))),
+        "check_url_safety" => url_safety_json(check_url_safety(p.text("url"))),
+        "check_unicode_issue" => {
+            check_unicode_issue(p.text("character"), p.text("codepoint"))?
+            .Null
+        },
+        "iter_string_values" => pairs_json(iter_string_values(p.raw("data"))),
+        "looks_like_url_key" => deepagents.py.flag(looks_like_url_key(p.text("arg_path"))),
         _ => fail deepagents.py.Raise.not_ported("deepagents_code.unicode_security:$name"),
     }
 }

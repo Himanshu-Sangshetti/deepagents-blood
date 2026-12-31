@@ -1,0 +1,451 @@
+/// `check_url_safety` of `deepagents_code.unicode_security`, with what it takes from `urllib`, `ipaddress` and `idna`.
+namespace deepagents_code
+
+pub struct UrlSafety {
+    pub safe: bool
+    pub decoded_domain: Option<str>
+    pub warnings: Vec<str>
+    pub issues: Vec<UnicodeIssue>
+}
+
+/// The first byte of `s` among `stops`, or its length.
+fn first_of(s: str, stops: str) -> u64 {
+    for i in 0..s.len() {
+        for j in 0..stops.len() { if s.byte(i) == stops.byte(j) { return i } }
+    }
+    s.len()
+}
+
+/// What follows the last `@`.
+fn after_userinfo(netloc: str) -> str {
+    let at: u64 = 0
+    for i in 0..netloc.len() { if netloc.byte(i) == '@' { at = i + 1 } }
+    deepagents.py.cut(netloc, at, netloc.len())
+}
+
+fn head_until(s: str, stop: str) -> str {
+    if deepagents.py.partition(s, stop) is .Some((head, _)) { head } else { s.clone() }
+}
+
+fn tail_after(s: str, stop: str) -> str {
+    if deepagents.py.partition(s, stop) is .Some((_, tail)) { tail } else { "" }
+}
+
+fn is_hex_digit(u: u8) -> bool { std.text.is_ascii_hexdigit(u) }
+
+fn is_ipv4(s: str) -> bool {
+    let parts: u64 = 0
+    for part in s.split(".") {
+        parts += 1
+        if part.is_empty() || part.len() > 3 { return false }
+        let n: u64 = 0
+        for i in 0..part.len() {
+            if !std.text.is_ascii_digit(part.byte(i)) { return false }
+            n = n * 10 + (part.byte(i) - '0').to_u64()
+        }
+        if n > 255 || (part.len() > 1 && part.byte(0) == '0') { return false }
+    }
+    parts == 4
+}
+
+fn is_hextet(s: str) -> bool {
+    if s.is_empty() || s.len() > 4 { return false }
+    for i in 0..s.len() { if !is_hex_digit(s.byte(i)) { return false } }
+    true
+}
+
+/// `ipaddress.IPv6Address(s)` accepts `s`.
+fn is_ipv6(s: str) -> bool {
+    let address = s.clone()
+    if deepagents.py.partition(s, "%") is .Some((head, zone)) {
+        if zone.is_empty() || zone.contains("%") { return false }
+        address = head
+    }
+    let parts: Vec<str> = []
+    for part in address.split(":") { parts.push(part.clone()) }
+    if parts.len() < 3 { return false }
+    if parts[parts.len() - 1].contains(".") {
+        if !is_ipv4(parts[parts.len() - 1]) { return false }
+        parts.truncate(parts.len() - 1)
+        parts.push("0")
+        parts.push("0")
+    }
+    if parts.len() > 9 { return false }
+    let skip: Option<u64> = .None
+    for i in 1..parts.len() - 1 {
+        if parts[i].is_empty() {
+            if skip is .Some(_) { return false }
+            skip = .Some(i)
+        }
+    }
+    let n = parts.len()
+    let from: u64 = 0
+    let to: u64 = n
+    if skip is .Some(at) {
+        let high = at
+        let low = n - at - 1
+        if parts[0].is_empty() {
+            high -= 1
+            if high > 0 { return false }
+        }
+        if parts[n - 1].is_empty() {
+            low -= 1
+            if low > 0 { return false }
+        }
+        if 8 < high + low + 1 { return false }
+        for i in 0..high { if !is_hextet(parts[i]) { return false } }
+        for i in n - low..n { if !is_hextet(parts[i]) { return false } }
+        return true
+    }
+    if n != 8 || parts[0].is_empty() || parts[n - 1].is_empty() { return false }
+    for i in from..to { if !is_hextet(parts[i]) { return false } }
+    true
+}
+
+/// What `urlsplit` accepts between brackets.
+fn is_bracket_host(host: str) -> bool {
+    if host.starts_with("v") || host.starts_with("V") {
+        let i: u64 = 1
+        while i < host.len() && is_hex_digit(host.byte(i)) { i += 1 }
+        return i > 1 && i + 1 < host.len() && host.byte(i) == '.'
+    }
+    is_ipv6(host)
+}
+
+fn in_list(items: [u32], u: u32) -> bool {
+    for item in items { if item == u { return true } }
+    false
+}
+
+/// Whether the sigma at `at` ends a word: a cased letter before it and none after.
+fn is_final_sigma(chars: Vec<u32>, at: u64) -> bool {
+    let i = at
+    while i > 0 && in_runs(CASE_IGNORABLE, chars[i - 1]) { i -= 1 }
+    if i == 0 || !in_runs(CASED, chars[i - 1]) { return false }
+    let j = at + 1
+    while j < chars.len() && in_runs(CASE_IGNORABLE, chars[j]) { j += 1 }
+    j >= chars.len() || !in_runs(CASED, chars[j])
+}
+
+/// `str.lower`, with its two full mappings: dotted capital I and final sigma.
+fn lower_as_python(text: str) -> str {
+    let chars: Vec<u32> = []
+    for c in text.chars() {
+        let u: u32 = c
+        chars.push(u)
+    }
+    let out = std.text.Builder.with_capacity(text.len())
+    let at: u64 = 0
+    for c in text.chars() {
+        if chars[at] == 0x130 { out.push_str("i̇") }
+        else if chars[at] == 0x3A3 { out.push_str(if is_final_sigma(chars, at) { "ς" } else { "σ" }) }
+        // A character Python's Unicode does not assign has no lowercase there.
+        else if in_runs(OTHER_CATEGORY, chars[at]) { out.push_char(c) }
+        else { out.push_char(std.text.lower_char(c)) }
+        at += 1
+    }
+    out.finish()
+}
+
+/// `urlsplit(url).hostname`, or `.Err` where it raises `ValueError`.
+fn url_hostname(url: str) -> Option<str> fails { std.Malformed } {
+    let start: u64 = 0
+    while start < url.len() && url.byte(start) <= 32 { start += 1 }
+    let rest = deepagents.py.cut(url, start, url.len()).replace("\t", "").replace("\r", "").replace("\n", "")
+    let colon = first_of(rest, ":")
+    if colon > 0 && colon < rest.len() && std.text.is_ascii_alpha(rest.byte(0)) {
+        let scheme = true
+        for i in 0..colon {
+            let b = rest.byte(i)
+            if !(std.text.is_ascii_alnum(b) || b == '+' || b == '-' || b == '.') { scheme = false }
+        }
+        if scheme { rest = deepagents.py.cut(rest, colon + 1, rest.len()) }
+    }
+    if !rest.starts_with("//") { return .None }
+    let after = deepagents.py.cut(rest, 2, rest.len())
+    let netloc = deepagents.py.cut(after, 0, first_of(after, "/?#"))
+    if netloc.contains("[") != netloc.contains("]") { fail std.Malformed { at: 0 } }
+    let hostport = after_userinfo(netloc)
+    if netloc.contains("[") {
+        let host = if hostport.contains("[") {
+            if !hostport.starts_with("[") { fail std.Malformed { at: 0 } }
+            let bracketed = tail_after(hostport, "[")
+            let port = tail_after(bracketed, "]")
+            if !port.is_empty() && !port.starts_with(":") { fail std.Malformed { at: 0 } }
+            head_until(bracketed, "]")
+        } else { head_until(hostport, ":") }
+        if !is_bracket_host(host) { fail std.Malformed { at: 0 } }
+    }
+    for c in netloc.chars() {
+        let u: u32 = c
+        if u > 127 && in_list(NETLOC_DELIMITER_LOOKALIKES, u) { fail std.Malformed { at: 0 } }
+    }
+    let host = if hostport.contains("[") { head_until(tail_after(hostport, "["), "]") } else { head_until(hostport, ":") }
+    if host.is_empty() { return .None }
+    if deepagents.py.partition(host, "%") is .Some((head, zone)) { return .Some("${lower_as_python(head)}%$zone") }
+    .Some(lower_as_python(host))
+}
+
+fn combining_class(u: u32) -> u32 {
+    let low: u64 = 0
+    let high: u64 = COMBINING_CLASSES.len() / 3
+    while low < high {
+        let mid = (low + high) / 2
+        if u > COMBINING_CLASSES[3 * mid + 1] { low = mid + 1 } else { high = mid }
+    }
+    if low < COMBINING_CLASSES.len() / 3 && u >= COMBINING_CLASSES[3 * low] { COMBINING_CLASSES[3 * low + 2] } else { 0 }
+}
+
+/// What NFC joins `first` and `second` into.
+fn composition(first: u32, second: u32) -> Option<u32> {
+    if first >= 0x1100 && first <= 0x1112 && second >= 0x1161 && second <= 0x1175 {
+        return .Some(0xAC00 + ((first - 0x1100) * 21 + second - 0x1161) * 28)
+    }
+    if first >= 0xAC00 && first <= 0xD7A3 && (first - 0xAC00) % 28 == 0 && second >= 0x11A8 && second <= 0x11C2 {
+        return .Some(first + second - 0x11A7)
+    }
+    let low: u64 = 0
+    let high: u64 = COMPOSITIONS.len() / 3
+    while low < high {
+        let mid = (low + high) / 2
+        let a = COMPOSITIONS[3 * mid]
+        let b = COMPOSITIONS[3 * mid + 1]
+        if a == first && b == second { return .Some(COMPOSITIONS[3 * mid + 2]) }
+        if a < first || (a == first && b < second) { low = mid + 1 } else { high = mid }
+    }
+    .None
+}
+
+/// Appends the canonical decomposition of `u`.
+fn decompose(u: u32, mut out: Vec<u32>) {
+    if u >= 0xAC00 && u <= 0xD7A3 {
+        let index = u - 0xAC00
+        out.push(0x1100 + index / 588)
+        out.push(0x1161 + index % 588 / 28)
+        if index % 28 != 0 { out.push(0x11A7 + index % 28) }
+        return
+    }
+    let low: u64 = 0
+    let high: u64 = DECOMPOSITIONS.len() / 5
+    while low < high {
+        let mid = (low + high) / 2
+        if DECOMPOSITIONS[5 * mid] < u { low = mid + 1 } else { high = mid }
+    }
+    if low < DECOMPOSITIONS.len() / 5 && DECOMPOSITIONS[5 * low] == u {
+        for i in 1..5 { if DECOMPOSITIONS[5 * low + i] != 0 { out.push(DECOMPOSITIONS[5 * low + i]) } }
+        return
+    }
+    out.push(u)
+}
+
+/// NFC of characters that have no compatibility decomposition: decompose, order the marks, compose.
+fn nfc(chars: Vec<u32>) -> Vec<u32> {
+    let parts: Vec<u32> = []
+    for u in chars { decompose(u, mut parts) }
+    let marks: Vec<(u32, u32)> = []
+    let ordered: Vec<(u32, u32)> = []
+    for u in parts {
+        let class = combining_class(u)
+        if class == 0 {
+            flush_marks(mut marks, mut ordered)
+            ordered.push((0, u))
+        } else {
+            marks.push((class, u))
+        }
+    }
+    flush_marks(mut marks, mut ordered)
+    let out: Vec<u32> = []
+    let starter: Option<u64> = .None
+    let last: u32 = 0
+    let adjacent = true
+    for (class, u) in ordered {
+        if starter is .Some(at) && (adjacent || (last != 0 && last < class)) && composition(out[at], u) is .Some(joined) {
+            out[at] = joined
+            continue
+        }
+        out.push(u)
+        if class == 0 {
+            starter = .Some(out.len() - 1)
+            adjacent = true
+        } else {
+            adjacent = false
+        }
+        last = class
+    }
+    out
+}
+
+/// Moves a run of marks to `ordered`, sorted by combining class and otherwise as they came.
+fn flush_marks(mut marks: Vec<(u32, u32)>, mut ordered: Vec<(u32, u32)>) {
+    for class in 1..256u32 {
+        if marks.len() == 0 { return }
+        let rest: Vec<(u32, u32)> = []
+        for (c, u) in marks {
+            if c == class { ordered.push((c, u)) } else { rest.push((c, u)) }
+        }
+        marks = rest
+    }
+}
+
+/// Whether IDNA's nameprep accepts `label` and returns it unchanged.
+fn nameprep_keeps(label: str) -> bool {
+    let chars: Vec<u32> = []
+    let any_right = false
+    let any_left = false
+    for c in label.chars() {
+        let u: u32 = c
+        if in_runs(IDNA_UNSTABLE, u) || in_runs(IDNA_PROHIBITED, u) { return false }
+        any_right = any_right || in_runs(IDNA_RIGHT_TO_LEFT, u)
+        any_left = any_left || in_runs(IDNA_LEFT_TO_RIGHT, u)
+        chars.push(u)
+    }
+    if chars.len() == 0 || nfc(chars.clone()) != chars { return false }
+    !any_right || (!any_left && in_runs(IDNA_RIGHT_TO_LEFT, chars[0]) && in_runs(IDNA_RIGHT_TO_LEFT, chars[chars.len() - 1]))
+}
+
+/// `label.encode("ascii").decode("idna")` of an `xn--` label, or `.None` where it raises. The label must be the one
+/// encoding of a name that nameprep keeps, as RFC 3490's round trip asks.
+fn idna_decode(label: str) -> Option<str> {
+    if label.len() >= 64 { return .None }
+    for i in 0..label.len() { if label.byte(i) > 127 { return .None } }
+    let decoded: Result<str, std.Malformed> = try std.url.punycode_decode(deepagents.py.cut(label, 4, label.len()))
+    let .Ok(name) = decoded else { return .None }
+    let ascii = true
+    for i in 0..name.len() { if name.byte(i) > 127 { ascii = false } }
+    let prepared = std.text.ascii_lower_str(name)
+    if ascii || !nameprep_keeps(prepared) || prepared.starts_with("xn--") { return .None }
+    let encoded: Result<str, std.Malformed> = try std.url.punycode_encode(prepared)
+    let .Ok(tail) = encoded else { return .None }
+    let again = "xn--$tail"
+    if again.len() >= 64 || again != label.lower() { return .None }
+    .Some(name)
+}
+
+fn hostname_labels(hostname: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for label in hostname.split(".") { if !label.is_empty() { out.push(label.clone()) } }
+    out
+}
+
+const SCRIPT_NAMES: [str; 8] = ["Fullwidth", "Latin", "Cyrillic", "Greek", "Armenian", "EastAsian", "Inherited", "Common"]
+
+fn char_script(u: u32) -> str {
+    let low: u64 = 0
+    let high: u64 = SCRIPT_RUNS.len() / 3
+    while low < high {
+        let mid = (low + high) / 2
+        if u > SCRIPT_RUNS[3 * mid + 1] { low = mid + 1 } else { high = mid }
+    }
+    if low < SCRIPT_RUNS.len() / 3 && u >= SCRIPT_RUNS[3 * low] { SCRIPT_NAMES[SCRIPT_RUNS[3 * low + 2].to_u64()] } else { "Other" }
+}
+
+/// The scripts a label uses, sorted, without the common and inherited ones.
+fn label_scripts(label: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for c in label.chars() {
+        let u: u32 = c
+        let script = char_script(u)
+        if script != "Common" && script != "Inherited" && !found.contains(script) { found.push(script) }
+    }
+    let sorted: Vec<str> = []
+    for name in ["Armenian", "Cyrillic", "EastAsian", "Fullwidth", "Greek", "Latin", "Other"] {
+        if found.contains(name) { sorted.push(name.clone()) }
+    }
+    sorted
+}
+
+fn has_confusable(label: str) -> bool {
+    for c in label.chars() {
+        let u: u32 = c
+        if is_confusable(u) { return true }
+    }
+    false
+}
+
+fn is_local_or_ip(hostname: str) -> bool {
+    let host = deepagents.py.strip_space(hostname)
+    while host.ends_with(".") { host = deepagents.py.cut(host, 0, host.len() - 1) }
+    !host.is_empty() && (host.lower() == "localhost" || is_ipv4(host) || is_ipv6(host))
+}
+
+/// Suspicious characters and spoofed domains in a URL.
+pub fn check_url_safety(url: str) -> UrlSafety {
+    let warnings: Vec<str> = []
+    let suspicious = false
+    let issues = detect_dangerous_unicode(url)
+    if issues.len() > 0 {
+        suspicious = true
+        let entries: Vec<str> = []
+        for issue in issues { entries.push("${issue.codepoint} ${issue.name}") }
+        warnings.push("URL contains hidden Unicode characters (${summarize_issues(entries, 3)})")
+    }
+    let parsed: Result<Option<str>, std.Malformed> = try url_hostname(url)
+    let .Ok(found) = parsed else {
+        warnings.push("URL could not be parsed")
+        return UrlSafety { safe: false, decoded_domain: .None, warnings: move warnings, issues: move issues }
+    }
+    let .Some(hostname) = found else {
+        return UrlSafety { safe: !suspicious, decoded_domain: .None, warnings: move warnings, issues: move issues }
+    }
+    let decoded: Vec<str> = []
+    let failed: Vec<str> = []
+    for label in hostname_labels(hostname) {
+        if !label.starts_with("xn--") {
+            decoded.push(label.clone())
+        } else if idna_decode(label) is .Some(name) {
+            decoded.push(name)
+        } else {
+            decoded.push(label.clone())
+            failed.push(label.clone())
+        }
+    }
+    let domain = std.text.join(decoded, ".")
+    let decoded_domain: Option<str> = if domain != hostname { .Some(domain.clone()) } else { .None }
+    if decoded_domain is .Some(d) && !d.is_empty() { warnings.push("Punycode domain decodes to '$d'") }
+    if failed.len() > 0 {
+        suspicious = true
+        warnings.push("Punycode label(s) could not be decoded: ${std.text.join(failed, ", ")}")
+    }
+    if !is_local_or_ip(domain) {
+        for label in hostname_labels(domain) {
+            let scripts = label_scripts(label)
+            if scripts.len() > 1 {
+                suspicious = true
+                warnings.push("Domain label '$label' mixes scripts (${std.text.join(scripts, ", ")})")
+                if has_confusable(label) { warnings.push("Domain label '$label' contains confusable Unicode characters") }
+            }
+        }
+    }
+    UrlSafety { safe: !suspicious, decoded_domain: move decoded_domain, warnings: move warnings, issues: move issues }
+}
+
+fn safe(url: str) -> bool { check_url_safety(url).safe }
+
+test "a punycode label must be the one encoding of a name nameprep keeps" {
+    assert idna_decode("xn--bcher-kva") == .Some("bücher")
+    assert idna_decode("xn--Bcher-kva") == .Some("Bücher")
+    assert idna_decode("xn--zz") == .None
+    assert idna_decode("xn--abc-") == .None
+    let upper: Result<str, std.Malformed> = try std.url.punycode_encode("Bücher")
+    assert idna_decode("xn--${upper.ok() ?? ""}") == .Some("Bücher")
+    let accented: Result<str, std.Malformed> = try std.url.punycode_encode("Éa")
+    assert idna_decode("xn--${accented.ok() ?? ""}") == .None
+}
+
+test "a label that only full normalization changes does not decode" {
+    for label in ["xn--9ca45i", "xn--uuas", "xn--z0bd"] { assert idna_decode(label) == .None }
+}
+
+test "hosts are lowercased as str.lower does it" {
+    assert lower_as_python("AΣ İ Σ aΣ'b AΣ.") == "aς i̇ σ aσ'b aς."
+}
+
+test "hosts are read as urllib reads them" {
+    assert url_hostname("https://User:pw@Example.COM:80/x")? == .Some("example.com")
+    assert url_hostname("http://[::1]:8080/")? == .Some("::1")
+    assert url_hostname("mailto:a@b.com")? == .None
+    assert !safe("http://[1.2.3.4]/")
+    assert !safe("http://[::1/")
+    assert !safe("http://a／b.com/")
+    assert safe("http://[fe80::1%eth0]/") && safe("http://192.168.0.1/") && !safe("http://exаmple.com/")
+}
