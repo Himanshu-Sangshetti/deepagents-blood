@@ -11,16 +11,16 @@ It starts in milliseconds and uses about 20 times less memory per agent. It does
 Working today:
 
 - `deepagents run`: the ported `create_deep_agent` with file tools, subagents, summarization, optional planning, memory,
-  skills, MCP tools and shell commands, human approval, and conversations that go on in a later process, against an OpenAI-compatible model
+  skills, MCP tools, async subagents and shell commands, human approval, and conversations that go on in a later process,
+  against an OpenAI-compatible or an Anthropic model
 - the filesystem, state, store, sandbox and local shell backends, permission rules, and the glob, grep, path and pagination code all backends share
 
 Not ported yet:
 
 - the hosted backends
-- async subagents and the rubric
+- the rubric in `deepagents run`
 - streaming to the caller
-- the Anthropic model in `deepagents run`: its layer is in `src/model`, but the program only wires the OpenAI-compatible one
-- model profiles, but for the context windows of OpenAI models
+- context windows of models other than OpenAI's and Anthropic's
 
 [docs/COMPONENTS.md](docs/COMPONENTS.md) has the full list.
 
@@ -37,9 +37,9 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | variable | default | meaning |
 |---|---|---|
 | `ROOT` | `.` | the directory the file tools see as `/` |
-| `URL` | `http://127.0.0.1:8765/v1/chat/completions` | the chat completions endpoint; a failed request is retried twice, as `ChatOpenAI` does. An `https://` address turns TLS on |
-| `API_KEY` | `fake` | the key to send. `OPENAI_API_KEY` is not read, so a run never spends money by accident. It is only sent over `https://` or to this machine; any other address is refused |
-| `MODEL` | `gpt-4.1-mini` | the model's name. The built-in harness profile of that model applies, as in Python; Nemotron 3 Ultra's is refused |
+| `URL` | `http://127.0.0.1:8765/v1/chat/completions` | the chat completions endpoint, or `…/v1/messages` for an `anthropic:` model; a failed request is retried twice, as `ChatOpenAI` does. An `https://` address turns TLS on |
+| `API_KEY` | `fake` | the key to send. `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` are not read, so a run never spends money by accident. It is only sent over `https://` or to this machine; any other address is refused |
+| `MODEL` | `gpt-4.1-mini` | the model's name. `anthropic:NAME` speaks the Messages API, `nvidia:NAME` is `NAME` on an NVIDIA endpoint, and any other is sent as it is to an OpenAI-compatible one. The model's built-in harness profile applies, as in Python |
 | `PROMPT` | `do the task` | what to ask |
 | `STREAM=1` | off | ask the model for streamed replies |
 | `EVENTS` | none | print the run's events as they happen, before the answer: any of `messages` (tokens; turns `STREAM` on), `updates`, `values`, `tasks`, `custom`, `checkpoints` and `debug`, with commas between them. Each is a line `{"event": "messages", "ns": [...], "data": {...}}`; `ns` names the subagent it comes from |
@@ -54,6 +54,7 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | `INTERRUPT_ON` | none | tools that wait for approval, as `{"delete": true}`; needs `THREAD=1`. A turn that stops prints `{"answer": null, "interrupts": [...]}`, and `{"resume": {"decisions": [{"type": "approve"}]}}` answers it, with `reject`, `edit` and `respond` as in LangChain. When several processes answer one thread, name the question, as `{"resume": {ID: {"decisions": [...]}}}`: an answer without its `id` goes to whatever the thread asks by then |
 | `MCP_FILE` | none | a JSON file of MCP servers, as `{"mcpServers": {"desk": {"command": "python3", "args": ["server.py"]}, "web": {"url": "https://host/mcp"}}}`. With several, a tool is named `<server>_<tool>`. Servers started by `command` run with your permissions |
 | `CONFIG_FILE` | none | a JSON file that chooses the backend and the permission rules; see below |
+| `ASYNC_SUBAGENTS_FILE` | none | a JSON list of async subagents, as `[{"name": "researcher", "description": "…", "graph_id": "research", "url": "https://host"}]`, run on an Agent Protocol server |
 | `TOOLS_FILE` | none | a JSON list of tool definitions to send instead of the agent's own, MCP tools included |
 
 A run that fails prints the error on stderr and exits 1.

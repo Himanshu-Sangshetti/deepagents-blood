@@ -223,8 +223,12 @@ Gaps in the small middleware:
 - Fireworks prompt caching is intentionally a no-op. Upstream sets a prompt-cache affinity from the run's thread id; Blood's runtime does not carry a thread id yet. Anthropic, Bedrock and OpenAI caching are applied by `src/middleware/prompt_caching.blood`; the Fireworks slot stays in the stack so a caller can replace it by name.
 - `ModelRefusalMiddleware` is ported in `src/middleware/model_refusal.blood` and in the default stack. It catches Anthropic refusal blocks and `stop_details`, OpenAI refusal blocks and `additional_kwargs.refusal`, and Google GenAI finish/block metadata, with the exact upstream error text and the refusing message attached as `ModelRefusalError.raw_message`. Structured-output refusal handling is unchecked while `create_agent` structured output is unported.
 - Tool disclosure schema conversion uses the host's provider converters in the shim; Blood decides placement, binding, rejected root combinators and inline block shape. 
-- `deepagents run` applies the built-in harness profile of `MODEL` (`graph.with_builtin`). It refuses Nemotron 3 Ultra's, whose
-  middleware has no Blood layer yet, and it has no Responses API, which LangChain picks for Codex and GPT-6 models.
+- `deepagents run` applies the built-in harness profile of `MODEL` (`graph.with_builtin`), Nemotron 3 Ultra's middleware
+  included (`src/middleware/nemotron_layers.blood`). It has no Responses API, which LangChain picks for Codex and GPT-6
+  models. `nvidia:` models go over the OpenAI layer: `check_run.py` compares them with a `ChatOpenAI` that answers to the
+  `nvidia` provider, not with `ChatNVIDIA`, so what only `ChatNVIDIA` puts on the wire is unchecked. A profile for an
+  `openrouter:`, `together:`, `nebius:` or `fireworks:` spec of the same model is found, but the whole spec is sent as
+  the model's name.
 - `create_deep_agent` resolves model names through provider profiles and applies the harness profile: base prompt, suffix, tool descriptions, excluded tools and middleware, extra middleware and the general-purpose subagent. Upstream tests that patch `deepagents.graph.create_agent` or the middleware classes cannot pass, because Blood runs the agent loop itself. `conformance/check_graph.py` checks what they read.
 
 ### The native store
@@ -326,7 +330,7 @@ Gaps:
 
 Gaps in subagents:
 
-- Not ported: async subagents on Blood's own graph (below), and a profile's `task` and
+- Not ported: a profile's `task` and
   general-purpose overrides.
 - A summarization event keeps the reasoning blocks of the messages after its cutoff; upstream drops the ones bound to
   the earlier conversation. Summarization ports that as `drop_bound_reasoning`; the fork does not call it yet.
@@ -511,9 +515,12 @@ Deep Agents Code (`libs/code`), the terminal agent of about 255,000 lines, start
 
 ## `middleware/async_subagents.py`
 
-- No Blood `Middleware` or `Tools` layer yet: the tools and hooks are functions over the `AgentProtocol` service, wired
-  for the conformance shim. `src/graph.blood`'s `create_deep_agent` and `deepagents run` take no async subagents, and its
-  parent notifier slot passes through.
+- `graph.Options.async_subagents` adds the five tools to `create_deep_agent`, run by `Tools.AsyncSubagents`
+  (`async_layers.blood`); `deepagents run` takes them from `ASYNC_SUBAGENTS_FILE`, and `check_run.py` compares both
+  sides' model and server requests. These are `invoke`'s calls: Blood's runtime does not check tasks before or after a
+  model call as `ainvoke` does, so a finished task is learned of by `check_async_task` or `list_async_tasks`. A spec
+  without a `url` is refused, the parent notifier slot passes through, and a forked launch sends evicted results as they
+  are in the conversation.
 - `AgentProtocol.Http` has no ASGI transport. A spec without a `url` means the `deployment` address the program gives the
   layer, and is refused without one. It does not retry a failed connection (the SDK retries connecting five times).
 - The wording of a failed request follows the SDK's status errors; a transport failure says `Connection error.`.

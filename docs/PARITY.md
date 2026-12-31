@@ -7,24 +7,21 @@ What upstream has that the port does not, at upstream a0d4e8c and main 8f5c0b9. 
 Each was reproduced by running the same Python on upstream and on the shim, unless it says otherwise.
 
 1. **`create_deep_agent` refuses options upstream takes.** `response_format` and `memory` with a `backend` raise
-   `NotPortedError`. The agent has no `stream` or `get_graph`, so both raise `AttributeError`. Async subagents work
-   under the shim; Blood's own `create_deep_agent` takes none. All are recorded in [`COMPONENTS.md`](COMPONENTS.md).
+   `NotPortedError`. The agent has no `stream` or `get_graph`, so both raise `AttributeError`. All are recorded in [`COMPONENTS.md`](COMPONENTS.md).
 2. **`from deepagents.backends import BackendProtocol` is a stub**, though `deepagents.backends.protocol` has the real
    class. Upstream's `BackendProtocol().delete(...)` raises `NotImplementedError`; Blood's raises `NotPortedError`. None
    of the four package roots has `__all__`, so `from deepagents import *` differs.
 3. **Behaviour in Python.** The surrogate repair of `backends/utils.py::_encodable_text` is `_well_formed` in
    `conformance/shim/deepagents/_blood.py`. `graph.py` in the shim also assembles each subagent's spec. By inspection;
    it breaks the rule that the shim only marshals.
-4. **The Nemotron middleware has no Blood `Middleware` layer.** Its decisions are Blood functions and the classes that
-   call them are declared in the shim, so an agent with no Python cannot run them. By inspection.
-5. **The async eviction path reports the sync method.** For a tool that returns a `str`, upstream's `awrap_tool_call`
+4. **The async eviction path reports the sync method.** For a tool that returns a `str`, upstream's `awrap_tool_call`
    raises `... in _aintercept_large_tool_result ...`, Blood `... in _intercept_large_tool_result ...`.
-6. **No mid-walk abort.** Upstream turns an exception during the walk of `FilesystemBackend.grep` and `glob` into
+5. **No mid-walk abort.** Upstream turns an exception during the walk of `FilesystemBackend.grep` and `glob` into
    `Grep of '…' aborted after N matching file(s)` or `Glob of '…' aborted partway`, with the matches so far. Blood has
    neither text. By inspection: no upstream test reaches that branch.
-7. **No cap on concurrent glob workers.** Upstream's filesystem middleware holds `_SYNC_GLOB_WORKERS = 4` slots so
+6. **No cap on concurrent glob workers.** Upstream's filesystem middleware holds `_SYNC_GLOB_WORKERS = 4` slots so
    timed-out globs cannot pile up; Blood has no such limit. By inspection.
-8. **Private methods that are static or class methods upstream need an instance in the shim**:
+7. **Private methods that are static or class methods upstream need an instance in the shim**:
    `FilesystemMiddleware._apply_eviction_and_truncate`, `NemotronTextToolCallParser._repair` (which also takes other
    parameters) and the `_nudge` of three Nemotron guards.
 

@@ -1260,11 +1260,6 @@
     }
    },
    "absent": {
-    "The exact task_id string returned by start_async_task. Pass it verbatim.": "a field of a tool's pydantic schema, which the shim declares",
-    "The type of async subagent to use. Must be one of the available types listed in the tool description.": "a field of a tool's pydantic schema, which the shim declares",
-    "A detailed description of the task for the async subagent to perform.": "a field of a tool's pydantic schema, which the shim declares",
-    "Filter tasks by status. One of: 'running', 'pending', 'waiting', 'success', 'error', 'cancelled', 'all'. Defaults to 'all'.": "a field of a tool's pydantic schema, which the shim declares",
-    "Follow-up instructions or context to send to the subagent.": "a field of a tool's pydantic schema, which the shim declares",
     "forked subagents": "the name in LangChain's beta warning, which the shim raises"
    }
   },
