@@ -306,7 +306,7 @@ fn filesystem_model_call(c: FsConfig, given: deepagents.langchain.ChatRequest, s
     let response = match next(request) {
         .Ok(r) => r.clone(),
         .Err(e) => {
-            if e.kind != "ModelInvalidRequestError" { fail e.clone() }
+            if !e.is_a("ModelInvalidRequestError") { fail e.clone() }
             let clean = without_media(request.messages)?
             if clean.is_empty() { fail e.clone() }
             for x in clean {
