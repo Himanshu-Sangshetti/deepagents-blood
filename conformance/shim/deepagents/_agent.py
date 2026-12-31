@@ -7,6 +7,7 @@ results go back as JSON.
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import json
 import math
@@ -14,7 +15,7 @@ import sys
 import types
 import typing
 from collections.abc import Callable
-from dataclasses import is_dataclass
+from dataclasses import is_dataclass, replace
 from typing import Annotated, Any
 
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse, OmitFromSchema, PrivateStateAttr, ToolCallRequest
@@ -22,10 +23,12 @@ from langchain_core.exceptions import ModelRefusalError
 from langchain.tools import InjectedState, InjectedStore, ToolRuntime
 from langchain_core.messages import AIMessage, BaseMessage, BaseMessageChunk, message_chunk_to_message, messages_from_dict
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool
+from langchain_core.runnables.config import var_child_runnable_config
 from langchain_core.tools import tool as as_tool
 from langchain_core.tools.base import get_all_basemodel_annotations
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph._internal._config import ensure_config
+from langgraph._internal._constants import CONFIG_KEY_READ, CONFIG_KEY_SEND
 from langgraph._internal._fields import get_cached_annotated_keys, get_update_as_tuples
 from langgraph._internal._runnable import ANY_TYPE, KWARGS_CONFIG_KEYS, VALID_KINDS
 from langgraph._internal._typing import MISSING
@@ -60,6 +63,9 @@ def _overrides(middleware: AgentMiddleware, method: str) -> bool:
     return getattr(type(middleware), method, None) is not getattr(AgentMiddleware, method, None)
 
 
+SUMMARIZATION_EVENT = "_summarization_event"
+
+
 def _is_utf8(text: str) -> bool:
     """Whether Blood can hold the text: Python also has lone surrogates."""
     try:
@@ -85,6 +91,31 @@ def _attribute(model: Any, name: str, default: Any = None) -> Any:
         return getattr(model, name, default)
     except Exception:  # noqa: BLE001  # A model property that fails says nothing.
         return default
+
+
+class _StateAccess:
+    """What `StateBackend` reaches in a run of LangGraph, over the state a host object was given."""
+
+    def __init__(self, state: dict[str, Any]) -> None:
+        self.state = state
+        self.sent: dict[str, dict[str, Any]] = {}
+
+    def read(self, channel: str, _fresh: bool) -> Any:  # noqa: FBT001
+        value = {**(self.state.get(channel) or {}), **self.sent.get(channel, {})}
+        return {k: v for k, v in value.items() if v is not None}
+
+    def send(self, writes: list[tuple[str, Any]]) -> None:
+        for channel, update in writes:
+            self.sent.setdefault(channel, {}).update(update)
+
+    @contextlib.contextmanager
+    def within(self, config: dict[str, Any]) -> Any:
+        configurable = {**config.get("configurable", {}), CONFIG_KEY_READ: self.read, CONFIG_KEY_SEND: self.send}
+        token = var_child_runnable_config.set({**config, "configurable": configurable})
+        try:
+            yield {**config, "configurable": configurable}
+        finally:
+            var_child_runnable_config.reset(token)
 
 
 class Wire:
@@ -141,6 +172,9 @@ class Wire:
 
     def write(self, key: str, value: Any) -> Any:
         """One key of an update. An `Overwrite` crosses with its value beside it, for the channels that open it."""
+        if key == SUMMARIZATION_EVENT and isinstance(value, dict) and isinstance(value.get("summary_message"), BaseMessage):
+            # Blood reads the message inside the event, so it crosses as a message does.
+            return {**self.encode({k: v for k, v in value.items() if k != "summary_message"}), "summary_message": self.dump(value["summary_message"])}
         encode = self.encode_messages if key in self.message_keys else self.encode
         if isinstance(value, Overwrite):
             return {**self.host.keep(value), "overwrite": encode(value.value)}
@@ -159,7 +193,11 @@ class Wire:
         return [self.load(m) for m in raw or []]
 
     def state(self, raw: dict[str, Any]) -> dict[str, Any]:
-        return {k: self.channel_messages(v) if k in self.message_keys else self.decode(v) for k, v in raw.items()}
+        state = {k: self.channel_messages(v) if k in self.message_keys else self.decode(v) for k, v in raw.items()}
+        event = state.get(SUMMARIZATION_EVENT)
+        if isinstance(event, dict) and isinstance(event.get("summary_message"), dict):
+            state[SUMMARIZATION_EVENT] = {**event, "summary_message": load_message(event["summary_message"])}
+        return state
 
     def channel_messages(self, raw: Any) -> Any:
         """The value of a channel of messages: the whole list, or what a command still has to write to one."""
@@ -238,6 +276,13 @@ class Wire:
             "use_responses_api": responses if isinstance(responses, bool) else None,
             "use_responses_bool": bool(responses),
             "profile": self.encode(profile),
+            "ls_provider": value if isinstance(value := _ls_params(model).get("ls_provider"), str) else None,
+            "llm_type": value if isinstance(value := _attribute(model, "_llm_type", ""), str) else "",
+            "attributes": {
+                key: value
+                for key in ("max_tokens", "max_completion_tokens", "max_output_tokens", "thinking")
+                if isinstance(value := _attribute(model, key, None), (bool, int, dict))
+            },
             "model_name": value if isinstance(value := _attribute(model, "model_name", None), str) else None,
             "model_kwargs_has_model": "model" in kwargs,
             "model_kwargs_model": value if isinstance(value := kwargs.get("model"), str) else None,
@@ -416,9 +461,20 @@ def _hidden_params(tool: BaseTool) -> list[dict[str, Any]]:
     return out
 
 
+def _ls_params(model: Any) -> dict[str, Any]:
+    params = model._get_ls_params() if hasattr(model, "_get_ls_params") else {}  # noqa: SLF001
+    return params if isinstance(params, dict) else {}
+
+
 def model_facts(model: Any) -> dict[str, Any] | None:
     """The facts Blood reads about a host model, without importing its provider package."""
     return Wire(_blood.Host()).model_facts(model)
+
+
+def _summary_config() -> dict[str, Any]:
+    from deepagents.middleware.summarization import _SUMMARY_CONFIG
+
+    return _SUMMARY_CONFIG
 
 
 class Session:
@@ -453,9 +509,11 @@ class Session:
 
     def model_invoke(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
         model, messages = self._bound(params)
+        # A middleware's own summary is not part of the conversation, so its call is tagged as upstream tags it.
+        tagged = (_summary_config(),) if params.get("summary") else ()
         if self.is_async:
-            return self._then(model.ainvoke(messages), self.wire.dump)
-        return self.wire.dump(model.invoke(messages))
+            return self._then(model.ainvoke(messages, *tagged), self.wire.dump)
+        return self.wire.dump(model.invoke(messages, *tagged))
 
     def _bound(self, params: dict[str, Any]) -> tuple[Any, list[BaseMessage]]:
         model = self.wire.decode(params["model"])
@@ -484,18 +542,35 @@ class Session:
             if param["runtime"]:
                 args[param["name"]] = self.tool_runtime(state, call.get("id"))
         call_args = {**call, "args": args, "type": "tool_call"}
+        access = _StateAccess(state)
         if self.is_async:
-            return self._guard(tool.ainvoke(call_args, self.config))
+            return self._guard(tool, call_args, access)
         try:
-            return self.reply(tool.invoke(call_args, self.config))
+            with access.within(self.config) as config:
+                value = tool.invoke(call_args, config)
         except ValidationError as error:
             return self.invalid(error)
+        return self.reply(self._with_sent(value, access))
 
-    async def _guard(self, pending: Any) -> Any:
+    async def _guard(self, tool: Any, call_args: dict[str, Any], access: _StateAccess) -> Any:
         try:
-            return self.reply(await pending)
+            with access.within(self.config) as config:
+                value = await tool.ainvoke(call_args, config)
         except ValidationError as error:
             return self.invalid(error)
+        return self.reply(self._with_sent(value, access))
+
+    def _with_sent(self, value: Any, access: _StateAccess) -> Any:
+        """A tool's result, with what it wrote to the state besides."""
+        if not access.sent:
+            return value
+        if isinstance(value, BaseMessage):
+            return Command(update={**access.sent, "messages": [value]})
+        if isinstance(value, list):
+            return [*value, Command(update=access.sent)]
+        if isinstance(value, Command) and isinstance(value.update, dict):
+            return replace(value, update={**access.sent, **value.update})
+        return value
 
     def invalid(self, error: ValidationError) -> dict[str, Any]:
         details = [{"loc": [str(part) for part in e["loc"]], "msg": e.get("msg", "Unknown error")} for e in error.errors()]
@@ -608,17 +683,32 @@ class Session:
         def passed(req: ModelRequest) -> dict[str, Any]:
             return self.model_request_value(req) | self.replaced_state(req, state, before)
 
+        access = _StateAccess(state)
+
+        def answered(response: Any) -> dict[str, Any]:
+            value = self.model_response_value(response)
+            if access.sent:
+                value.setdefault("commands", []).append(self.command(Command(update=access.sent)))
+            return value
+
         if self.is_async:
 
             async def ahandler(req: ModelRequest) -> ModelResponse:
                 return self.model_response(await next_(passed(req)))
 
-            return self._then(middleware.awrap_model_call(request, ahandler), self.model_response_value)
+            async def wrapped() -> dict[str, Any]:
+                with access.within(self.config):
+                    response = await middleware.awrap_model_call(request, ahandler)
+                return answered(response)
+
+            return wrapped()
 
         def handler(req: ModelRequest) -> ModelResponse:
             return self.model_response(next_(passed(req)))
 
-        return self.model_response_value(middleware.wrap_model_call(request, handler))
+        with access.within(self.config):
+            response = middleware.wrap_model_call(request, handler)
+        return answered(response)
 
     def tool_request(self, raw: dict[str, Any], state: dict[str, Any]) -> ToolCallRequest:
         tool = raw.get("tool")

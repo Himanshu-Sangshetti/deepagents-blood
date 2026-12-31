@@ -92,6 +92,17 @@ def _storable(params: dict[str, Any]) -> dict[str, Any]:
     return fixed | {"arguments": _storable(fixed["arguments"])} if "arguments" in fixed else fixed
 
 
+def _deeply_well_formed(value: Any) -> Any:
+    match value:
+        case str():
+            return _well_formed(value)
+        case dict():
+            return {key: _deeply_well_formed(item) for key, item in value.items()}
+        case list() | tuple():
+            return [_deeply_well_formed(item) for item in value]
+    return value
+
+
 def _refuse_surrogates(value: Any) -> None:
     """Raise the `UnicodeEncodeError` of the first string in `value` that UTF-8 cannot carry."""
     match value:
@@ -112,6 +123,9 @@ def _encode(request: dict[str, Any]) -> bytes:
     except UnicodeEncodeError:
         if request.get("method", "").startswith(_STORING):
             request = {**request, "params": _storable(request["params"])}
+        elif request.get("method", "").startswith("middleware.summarization."):
+            # Upstream summarizes such a history. Blood reads it repaired; the client keeps its own messages.
+            request = _deeply_well_formed(request)
         _refuse_surrogates(request)
         return json.dumps(request, ensure_ascii=False).encode() + b"\n"
 
@@ -151,6 +165,11 @@ class Host:
     def failure(self, error: Exception) -> dict[str, Any]:
         """`is` names the classes `error` derives from, so Blood can tell what an `except` would catch."""
         cause = {**self.keep(error), "is": [base.__name__ for base in type(error).__mro__]}
+        status = getattr(error, "status_code", None)
+        if isinstance(status, int):
+            cause["status_code"] = status
+        if getattr(error, "is_retryable", None) is False:
+            cause["no_retry"] = True
         return {"error": {"type": type(error).__name__, "message": _well_formed(str(error)), "cause": cause}}
 
 
