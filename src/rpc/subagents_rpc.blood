@@ -168,7 +168,7 @@ fn plan_subagents(p: deepagents.py.Params) -> std.json.Value fails { deepagents.
     let at: u64 = 0
     for v in p.items("specs") {
         let spec = spec_of(v)
-        for unported in ["graph_id", "permissions", "skills"] {
+        for unported in ["graph_id", "permissions"] {
             if deepagents.py.bool_or(v, unported, false) {
                 fail deepagents.py.Raise.not_ported("create_deep_agent(subagents) with `$unported`")
             }

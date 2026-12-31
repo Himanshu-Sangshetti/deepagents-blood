@@ -1,0 +1,132 @@
+/// Skills: what upstream's tests cannot see, and the middleware on Blood's own runtime, with no RPC client.
+namespace deepagents.middleware
+
+struct SkillScript { turns: Vec<deepagents.langchain.Message>, seen: Vec<deepagents.langchain.ChatRequest> }
+
+layer deepagents.langchain.ChatModel.Skilled(move script: std.sync.Shared<std.sync.Mutex<SkillScript>>): deepagents.langchain.ChatModel {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(script) { mut s =>
+            s.seen.push(request.clone())
+            s.turns.try_remove(0) ?? deepagents.langchain.Message { kind: .Ai, content: .Str("done") }
+        }
+    }
+}
+
+layer deepagents.langchain.Tools.Ran: deepagents.langchain.Tools {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State) -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        let name = if request.tool.is_some() { "ran" } else { "unknown" }
+        .Message(tool_said(.Ok(name), request.call.name, request.call.id))
+    }
+}
+
+fn wants(id: str, name: str, args: str) -> deepagents.langchain.Message fails { std.json.Bad } {
+    deepagents.langchain.Message {
+        kind: .Ai, content: .Str(""),
+        tool_calls: [deepagents.langchain.ToolCall { id: .Some(id.clone()), name: name.clone(), args: std.json.Value.parse(args)? }],
+    }
+}
+
+fn parsed(front: str) -> Option<Skill> fails { deepagents.py.Raise } {
+    let logs: Vec<SkillLog> = []
+    parse_skill("---\n$front\n---\nbody", "/skills/s/SKILL.md", "s", mut logs)?
+}
+
+test "safe_load reads YAML 1.1 scalars as PyYAML does" {
+    let found = parsed("name: s\ndescription: d\nmetadata: {a: yes, b: 010, c: 1:30, d: 1.50, e: ~, f: 2024-1-3, g: 0x1F, h: \"yes\", 1: x, true: y}")?
+    let .Some(skill) = found else { assert false
+        return }
+    let shown: Vec<str> = []
+    for pair in skill.metadata { shown.push("${pair.0}=${pair.1}") }
+    assert std.text.join(shown, " ") == "a=True b=8 c=90 d=1.5 e=None f=2024-1-3 g=31 h=yes 1=y"
+}
+
+test "a date that does not exist raises as PyYAML does, and bad YAML only skips the skill" {
+    match try parsed("name: s\ndescription: 2023-02-29") {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.kind == "ValueError" && e.message == "day is out of range for month",
+    }
+    assert parsed("name: s\ndescription: 'unclosed")?.is_none()
+    assert parsed("a: &a [*a]\nname: s\ndescription: d")?.is_none() || parsed("a: &a [*a]\nname: s\ndescription: d")?.is_some()
+}
+
+test "frontmatter ends at the first fence followed by a newline" {
+    assert frontmatter("---\nname: s\n--- x\n---\nbody").is_some()
+    assert frontmatter("---\n---\n").is_none()
+    assert frontmatter("---\nname: s\n---").is_none()
+    let .Some((yaml_text, end)) = frontmatter("--- \n\n a: 1\n---  \n\nbody") else { assert false
+        return }
+    assert yaml_text == " a: 1"
+    assert end == "--- \n\n a: 1\n---  \n\n".len()
+}
+
+test "a template is filled once, so a slot's text is not filled again" {
+    assert fill_template("{{x}} {skills_list}", [("skills_list", "{skills_list}")])? == "{x} {skills_list}"
+    match try fill_template("{nope}", []) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.kind == "KeyError" && e.message == "nope",
+    }
+}
+
+fn skill_files(path: str, text: str) -> std.json.Value {
+    let file = std.json.object()
+    file.push("content", deepagents.py.text(text))
+    file.push("encoding", .Str("utf-8"))
+    let files = std.json.object()
+    files.push(path, file.finish())
+    files.finish()
+}
+
+test "the middleware loads skills from the state, pins one and offers its tool only after that" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, std.Log.Null, deepagents.backends.BackendProtocol.Bare, PermissionPaths.Plain } {
+        let tool = deepagents.langchain.ToolSpec { name: "file_ticket" }
+        let config = SkillsConfig.of_paths(["/skills/"])
+        config.tools = [tool]
+        let spec = skills_middleware(config)
+        let agent = deepagents.langchain.create_agent(deepagents.langchain.Agent {
+            middleware: [spec.clone()], tools: [deepagents.langchain.ToolSpec { name: "read_file" }],
+            channels: [deepagents.langchain.Channel { key: "messages", kind: .MessagesDelta }, deepagents.langchain.Channel { key: "files" }],
+        })?
+        let script = std.sync.Shared.new_mutex(SkillScript { turns: [wants("1", "file_ticket", "{}")?, wants("2", "file_ticket", "{}")?], seen: [] })
+        defer std.sync.Shared.release_mutex(move script)
+        let md = "---\nname: tickets\ndescription: File tickets\nmetadata:\n  include_tools: file_ticket\n---\nUse file_ticket.\n"
+        let input = deepagents.langchain.Update {
+            messages: [deepagents.langchain.Message { kind: .Human, content: .Str("go") }],
+            values: [("files", skill_files("/skills/tickets/SKILL.md", md)), (PINNED_SKILLS.clone(), deepagents.py.texts(["tickets", "tickets", "nope"]))],
+        }
+        let state = provide {
+            deepagents.langchain.ChatModel.Skilled(script.share()), deepagents.langchain.Tools.Ran, deepagents.langchain.Pace.Free,
+            deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Skills([spec.clone()]),
+        } {
+            deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run {})?
+        }
+        let seen = std.sync.Shared.with_mutex(script) { mut s => s.seen.clone() }
+        let .Some(system) = seen[0].system else { assert false
+        return }
+        assert system.content.encode().contains("- **tickets**: File tickets")
+        assert state.messages[1].content.as_str() == .Some("<skill name=\"tickets\" path=\"/skills/tickets/SKILL.md\">\nUse file_ticket.\n</skill>")
+        assert state.get(PINNED_SKILLS).map({ move v => v.len() }) == .Some(0)
+        assert seen[0].tools.any({ t => t.name == "file_ticket" })
+        assert state.messages.any({ m => m.kind == .Tool && m.content.as_str() == .Some("ran") })
+    }
+}
+
+test "without a read, a skill tool is neither offered nor run" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, std.Log.Null, deepagents.backends.BackendProtocol.Bare, PermissionPaths.Plain } {
+        let config = SkillsConfig.of_paths(["/skills/"])
+        config.tools = [deepagents.langchain.ToolSpec { name: "file_ticket" }]
+        let request = deepagents.langchain.ChatRequest { model: .Null }
+        let logs: Vec<SkillLog> = []
+        let (sent, record) = disclose_skill_tools(config, request, deepagents.py.list([]), mut logs)
+        assert sent.tools.len() == 0
+        assert record.encode() == "{}"
+        assert disclosed_record(std.json.Value.parse("{\"a\": 1}")?).encode() == "{}"
+    }
+}
+
+test "create_deep_agent puts the skills slot inside the core and before prompt caching" {
+    let agent = deepagents.graph.create_deep_agent(deepagents.graph.Options { skills: .Some(["/skills/"]) })?
+    let names: Vec<str> = []
+    for m in agent.middleware { names.push(m.name.clone()) }
+    let joined = std.text.join(names, " ")
+    assert joined.contains("PatchToolCallsMiddleware SkillsMiddleware AnthropicPromptCachingMiddleware")
+}

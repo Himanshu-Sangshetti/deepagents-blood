@@ -19,6 +19,8 @@ pub struct Options {
     pub excluded_tools: Vec<str> = []
     /// The memory sources `create_deep_agent(memory=...)` loads with `MemoryMiddleware`.
     pub memory: Option<Vec<str>> = .None
+    /// Skill source paths. `SkillsMiddleware` reads them from the files in the state; a caller's replaces it.
+    pub skills: Option<Vec<str>> = .None
 }
 
 /// One place in the stack.
@@ -96,8 +98,18 @@ fn built(spec: deepagents.langchain.MiddlewareSpec) -> Slot { .Built { spec: spe
 
 fn missing(name: str) -> Slot { .Missing { name: name.clone() } }
 
+/// The skills slot: there when `skills` is given, or when a `SkillsMiddleware` of the caller's takes it.
+fn skills_slot(mut stack: Vec<Slot>, skills: Option<Vec<str>>, custom: Vec<deepagents.langchain.MiddlewareSpec>) {
+    let paths: Vec<str> = []
+    if skills is .Some(given) { paths = given.clone() }
+    if skills.is_none() && !custom.any({ m => m.name == deepagents.middleware.SKILLS }) { return }
+    stack.push(built(deepagents.middleware.skills_middleware(deepagents.middleware.SkillsConfig.of_paths(paths))))
+}
+
 /// The main agent's stack, before the caller's middleware: the core, then the tail.
-fn main_stack(task: deepagents.langchain.MiddlewareSpec, memory: Option<Vec<str>>) -> (Vec<Slot>, Vec<str>) {
+fn main_stack(
+    task: deepagents.langchain.MiddlewareSpec, memory: Option<Vec<str>>, skills: Option<Vec<str>>, custom: Vec<deepagents.langchain.MiddlewareSpec>,
+) -> (Vec<Slot>, Vec<str>) {
     let core: Vec<Slot> = [
         built(deepagents.middleware.filesystem(deepagents.middleware.FsConfig.in_state())),
         built(task),
@@ -108,6 +120,7 @@ fn main_stack(task: deepagents.langchain.MiddlewareSpec, memory: Option<Vec<str>
     let names: Vec<str> = []
     for s in core { names.push(s.name()) }
     let stack = move core
+    skills_slot(mut stack, skills, custom)
     stack.push(built(deepagents.middleware.prompt_caching_anthropic()))
     stack.push(built(deepagents.middleware.prompt_caching_bedrock()))
     stack.push(built(deepagents.middleware.prompt_caching_fireworks()))
@@ -119,7 +132,7 @@ fn main_stack(task: deepagents.langchain.MiddlewareSpec, memory: Option<Vec<str>
 }
 
 /// The stack of a declarative subagent of a deep agent, merged with `custom`.
-fn subagent_stack(custom: Vec<deepagents.langchain.MiddlewareSpec>, memory: Option<Vec<str>>) -> Vec<Slot> {
+fn subagent_stack(custom: Vec<deepagents.langchain.MiddlewareSpec>, memory: Option<Vec<str>>, skills: Option<Vec<str>>) -> Vec<Slot> {
     let fork_task: Option<deepagents.langchain.MiddlewareSpec> = .None
     let own: Vec<deepagents.langchain.MiddlewareSpec> = []
     for m in custom {
@@ -132,6 +145,7 @@ fn subagent_stack(custom: Vec<deepagents.langchain.MiddlewareSpec>, memory: Opti
     ]
     let core: Vec<str> = []
     for s in stack { core.push(s.name()) }
+    skills_slot(mut stack, skills, own)
     stack.push(built(deepagents.middleware.prompt_caching_anthropic()))
     stack.push(built(deepagents.middleware.prompt_caching_bedrock()))
     stack.push(built(deepagents.middleware.prompt_caching_fireworks()))
@@ -162,7 +176,7 @@ fn filled(move slots: Vec<Slot>) -> (Vec<deepagents.langchain.MiddlewareSpec>, O
 /// The middleware a declarative subagent's stack has: the general-purpose subagent takes a caller's middleware of these.
 pub fn subagent_slot_names() -> Vec<str> {
     let out: Vec<str> = []
-    for s in subagent_stack([], .None) { out.push(s.name()) }
+    for s in subagent_stack([], .None, .Some([])) { out.push(s.name()) }
     out
 }
 
@@ -189,6 +203,7 @@ pub struct SubAgentOptions {
     pub has_store: bool = false
     /// A forked subagent mirrors its parent's memory sources.
     pub memory: Option<Vec<str>> = .None
+    pub skills: Option<Vec<str>> = .None
 }
 
 /// `create_sub_agent`: the agent of a declarative spec.
@@ -196,7 +211,7 @@ pub fn create_sub_agent(options: SubAgentOptions) -> deepagents.langchain.Agent 
     deepagents.middleware.check_declared(options.name, options.model.is_some(), options.tools.is_some())?
     let slots: Vec<Slot> = []
     if options.deep {
-        slots = subagent_stack(options.middleware, options.memory)
+        slots = subagent_stack(options.middleware, options.memory, options.skills)
     } else {
         for m in options.middleware { slots.push(built(m)) }
     }
@@ -234,6 +249,8 @@ pub struct SubAgent {
     pub tools: Option<Vec<deepagents.langchain.ToolSpec>> = .None
     pub middleware: Vec<deepagents.langchain.MiddlewareSpec> = []
     pub agent: Option<deepagents.langchain.Agent> = .None
+    /// Its own skill sources; a fork has the parent's.
+    pub skills: Option<Vec<str>> = .None
 }
 
 fn SubAgent.spec(s: SubAgent) -> deepagents.middleware.SubagentSpec {
@@ -242,6 +259,7 @@ fn SubAgent.spec(s: SubAgent) -> deepagents.middleware.SubagentSpec {
         description: s.description.clone(),
         mode: s.mode.clone(),
         compiled: s.agent.is_some(),
+        skills: s.skills.is_some(),
     }
 }
 
@@ -268,6 +286,8 @@ fn build_subagent(s: SubAgent, options: Options, task: deepagents.langchain.Tool
     let general = s.name == "general-purpose" && s.model.is_none() && s.tools.is_none()
     let forked = spec.forked()
     let custom: Vec<deepagents.langchain.MiddlewareSpec> = []
+    // The general-purpose subagent and a fork load the agent's skills.
+    let skills = if general || forked { options.skills.clone() } else { s.skills.clone() }
     if forked {
         let names: Vec<str> = []
         for m in options.middleware { names.push(m.name.clone()) }
@@ -278,7 +298,7 @@ fn build_subagent(s: SubAgent, options: Options, task: deepagents.langchain.Tool
         }
         custom.push(deepagents.middleware.fork_task_middleware(task))
     } else if general {
-        let stock = subagent_stack([], .None)
+        let stock = subagent_stack([], .None, if options.middleware.any({ m => m.name == deepagents.middleware.SKILLS }) { .Some([]) } else { skills.clone() })
         for m in options.middleware { if stock.any({ slot => slot.name() == m.name }) { custom.push(m.clone()) } }
     } else {
         for m in s.middleware { custom.push(m.clone()) }
@@ -299,6 +319,7 @@ fn build_subagent(s: SubAgent, options: Options, task: deepagents.langchain.Tool
         deep: true,
         has_store: options.has_store,
         memory: if forked { options.memory.clone() } else { .None },
+        skills: move skills,
     })?
     if forked { agent.system = options.system_prompt.clone() }
     let instructions: Option<str> = if forked { .Some(s.system_prompt.clone()) } else { .None }
@@ -326,7 +347,7 @@ pub fn create_deep_agent_with(move options: Options, subagents: Vec<SubAgent>)
     let task = deepagents.middleware.subagent_middleware(specs, .None)?
     let list: Vec<deepagents.middleware.Subagent> = []
     for s in all { list.push(build_subagent(s, options, task.tools[0])?) }
-    let (stack, core) = main_stack(task, options.memory)
+    let (stack, core) = main_stack(task, options.memory, options.skills, options.middleware)
     let slots = merge(move stack, options.middleware, core)
     if options.excluded_tools.len() > 0 {
         slots.push(built(deepagents.middleware.tool_exclusion_spec(options.excluded_tools)))

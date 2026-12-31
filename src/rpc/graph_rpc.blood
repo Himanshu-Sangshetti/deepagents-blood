@@ -28,6 +28,10 @@ fn system_prompt(v: std.json.Value) -> Option<deepagents.langchain.Message> fail
     }
 }
 
+fn skill_paths(p: deepagents.py.Params) -> Option<Vec<str>> {
+    if p.is_list("skills") { .Some(p.texts("skills")) } else { .None }
+}
+
 fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     let options = deepagents.graph.Options {
         model: p.raw("model"),
@@ -40,6 +44,7 @@ fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagen
         has_store: p.flag("has_store"),
         excluded_tools: p.texts("excluded_tools"),
         memory: if p.raw("memory").is_null() { .None } else { .Some(p.texts("memory")) },
+        skills: skill_paths(p),
     }
     deepagents.graph.create_deep_agent(move options)?.to_value()
 }
@@ -60,6 +65,7 @@ fn create_sub_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagent
         channels: channel_specs(p)?,
         interrupt_on: p.flag("interrupt_on"),
         deep: p.flag("deep"),
+        skills: skill_paths(p),
     })?.to_value()
 }
 
@@ -110,7 +116,8 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sy
         deepagents.backends.BackendProtocol.Bare, deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged,
         deepagents.middleware.PermissionPaths.Plain, deepagents.middleware.FsRunner.Native(false),
         deepagents.langchain.Tools.Filesystem(files.clone()), deepagents.langchain.Middleware.Filesystem(files.clone()),
-        deepagents.langchain.Middleware.DeepConfigured(agent.middleware.clone()), deepagents.langchain.Middleware.Host(hosted),
+        deepagents.langchain.Middleware.DeepConfigured(agent.middleware.clone()), deepagents.langchain.Middleware.Skills(agent.middleware.clone()),
+        deepagents.langchain.Middleware.Host(hosted),
     } {
         deepagents.langchain.invoke(agent, move input, run)?
     }
