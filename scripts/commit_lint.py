@@ -13,6 +13,7 @@ import sys
 TYPES = ("feat", "fix", "perf", "refactor", "test", "bench", "ci", "docs", "chore", "revert")
 SUBJECT = re.compile(rf"^({'|'.join(TYPES)})\([a-z0-9][a-z0-9_./-]*\)!?: \S.*[^.]$")
 SCOREBOARD = "conformance/scoreboard.json"
+PACKAGE_SCOREBOARD = re.compile(r"^libs/.+/conformance/scoreboard/.+\.json$")
 SCOREBOARD_LINE = re.compile(r"^Scoreboard: \d+ -> \d+ of \d+", re.M)
 MAX_SUBJECT = 72
 MAX_CHANGED_LINES = 1500
@@ -56,7 +57,7 @@ def lint_commit(sha: str) -> list[str]:
             problems.append(f"generated file: {path}")
         if not GENERATED.search(path):
             changed += int(added) + int(removed)
-        if path == SCOREBOARD and not SCOREBOARD_LINE.search(git("log", "-1", "--format=%b", sha)):
+        if (path == SCOREBOARD or PACKAGE_SCOREBOARD.match(path)) and not SCOREBOARD_LINE.search(git("log", "-1", "--format=%b", sha)):
             problems.append("changes the scoreboard but has no `Scoreboard: OLD -> NEW of TOTAL` line")
     for row in git("diff-tree", "-r", "--root", "--no-commit-id", "--diff-filter=AM", sha).splitlines():
         meta, path = row.split("\t", 1)

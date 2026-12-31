@@ -16,12 +16,16 @@ from pathlib import Path
 
 import pytest
 
-PREFIX = "tests/unit_tests/"
+# A package under libs/ sets both: its ids start at tests/, and only its own client's answers count.
+PREFIX = os.environ.get("CONFORMANCE_PREFIX", "tests/unit_tests/")
+CLIENTS = os.environ.get("CONFORMANCE_CLIENT")
 _status: dict[str, str] = {}
 
 
 def _blood_calls() -> int | None:
     """`None` when real upstream is under test, which is how the inventory is made."""
+    if CLIENTS:
+        return sum(module.calls() for name in CLIENTS.split(",") if (module := sys.modules.get(name)))
     module = sys.modules.get("deepagents._blood")
     return module.calls() if module else None
 

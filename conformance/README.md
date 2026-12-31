@@ -43,6 +43,11 @@ as failures instead of disappearing. Tests upstream skips on Linux are left out.
 Some tests patch Python internals (`subprocess.Popen` inside a module, say) that do not exist in a Blood process.
 They stay `fail` here; `docs/COMPONENTS.md` names the Blood test that covers the behaviour.
 
+## The other packages
+
+`packages.py` does the same for every package under `libs/`, each with its own suite, venv (under upstream's Python
+for that package), scoreboard and shim. See [`libs/README.md`](../libs/README.md).
+
 ## Other checks here
 
 - `check_profiles.py` checks that harness profiles keep the caller's own objects on their way through Blood.
