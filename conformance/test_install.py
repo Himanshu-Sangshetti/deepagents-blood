@@ -161,6 +161,30 @@ def main() -> int:
             check(refused.returncode != 0 and not Path(bad, "prefix", "bin", "deepagents").exists(),
                   "tampered tarball is refused")
 
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            target = source / "prefix" / "bin" / "deepagents"
+            shutil.copy(tarball, source / tarball.name)
+            other = source / f"other {tarball.name}"
+            other.write_bytes(b"not the archive")
+            unrelated = hashlib.sha256(other.read_bytes()).hexdigest()
+            command = ["sh", str(REPO / "install.sh"), "--release-dir", tmp, "--version", ver,
+                       "--prefix", str(source / "prefix")]
+            entry = f"{digest}  {tarball.name}\n"
+            for manifest, reason in [
+                (f"{unrelated}  {other}\n", "a different path ending in the archive name"),
+                (entry * 2, "duplicate archive entries"),
+            ]:
+                (source / "SHA256SUMS").write_text(manifest)
+                refused = subprocess.run(command, capture_output=True, text=True)
+                check(refused.returncode != 0 and not target.exists(), f"installer refuses {reason}")
+
+            (source / "SHA256SUMS").write_text(entry)
+            target.mkdir(parents=True)
+            refused = subprocess.run(command, capture_output=True, text=True)
+            check(refused.returncode != 0 and target.is_dir() and not list(target.iterdir())
+                  and list(target.parent.iterdir()) == [target], "directory destination is refused without leftovers")
+
         # The URL path, served over HTTP by a local server.
         class Files(http.server.SimpleHTTPRequestHandler):
             def __init__(self, *a: object, **kw: object) -> None:

@@ -78,10 +78,18 @@ if [ -z "$version" ]; then
     fi
 fi
 
+case "$version" in
+    ''|*[!a-zA-Z0-9._+-]*) echo "install.sh: invalid version" >&2; exit 1 ;;
+esac
 name="deepagents-$version-$platform"
 file="$name.tar.gz"
-line=$(grep " $file\$" "$work/SHA256SUMS" || true)
-[ -n "$line" ] || { echo "install.sh: SHA256SUMS has no $file" >&2; exit 1; }
+expected=$(awk -v file="$file" '
+    substr($0, 65) == "  " file { count++; digest = substr($0, 1, 64) }
+    END {
+        if (count != 1 || digest !~ /^[0-9a-fA-F]+$/) exit 1
+        print tolower(digest)
+    }
+' "$work/SHA256SUMS") || { echo "install.sh: expected one SHA256SUMS entry for $file" >&2; exit 1; }
 
 if [ "$use_url" = 1 ]; then
     fetch "$release_url/$file" "$work/$file" || exit 1
@@ -90,17 +98,15 @@ else
     cp "$src_dir/$file" "$work/$file"
 fi
 
-(
-    cd "$work"
-    if command -v sha256sum >/dev/null 2>&1; then
-        printf '%s\n' "$line" | sha256sum -c - >/dev/null
-    elif command -v shasum >/dev/null 2>&1; then
-        printf '%s\n' "$line" | shasum -a 256 -c - >/dev/null
-    else
-        echo "install.sh: need sha256sum or shasum to verify the download" >&2
-        exit 1
-    fi
-) || { echo "install.sh: checksum mismatch for $file" >&2; exit 1; }
+if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum < "$work/$file")
+elif command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 < "$work/$file")
+else
+    echo "install.sh: need sha256sum or shasum to verify the download" >&2
+    exit 1
+fi
+[ "${actual%% *}" = "$expected" ] || { echo "install.sh: checksum mismatch for $file" >&2; exit 1; }
 
 mkdir -p "$work/unpack"
 tar -xzf "$work/$file" -C "$work/unpack"
@@ -109,8 +115,11 @@ binary=$(find "$work/unpack" -type f -name deepagents | head -1)
 
 bindir="$prefix/bin"
 mkdir -p "$bindir"
-install -m 755 "$binary" "$bindir/deepagents.tmp.$$"
-mv "$bindir/deepagents.tmp.$$" "$bindir/deepagents"
+[ ! -d "$bindir/deepagents" ] || { echo "install.sh: $bindir/deepagents is a directory" >&2; exit 1; }
+staged=$(mktemp "$bindir/deepagents.tmp.XXXXXXXX")
+trap 'rm -f "$staged"; rm -rf "$work"' EXIT
+install -m 755 "$binary" "$staged"
+mv "$staged" "$bindir/deepagents"
 
 echo "Installed deepagents $version ($platform) to $bindir/deepagents"
 case ":${PATH:-}:" in
