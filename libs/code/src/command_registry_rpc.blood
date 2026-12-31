@@ -6,14 +6,14 @@ fn command_value(c: SlashCommand) -> std.json.Value {
     o.push("name", deepagents.py.text(c.name))
     o.push("description", deepagents.py.text(c.description))
     o.push("bypass_tier", deepagents.py.text(c.tier.value()))
-    o.push("immediate_args", deepagents.py.texts(c.immediate_args.clone()))
+    o.push("immediate_args", deepagents.py.texts(c.immediate_args))
     o.push("hidden_keywords", deepagents.py.text(c.hidden_keywords))
     o.push("argument_hint", deepagents.py.text(c.argument_hint))
-    o.push("aliases", deepagents.py.texts(c.aliases.clone()))
+    o.push("aliases", deepagents.py.texts(c.aliases))
     o.push("experimental", deepagents.py.flag(c.experimental))
     o.push("session", deepagents.py.text(c.session))
     o.push("hosted_description", deepagents.py.text(c.hosted_description))
-    o.push("hosted_argument_hint", deepagents.py.opt_text(c.hosted_argument_hint.clone()))
+    o.push("hosted_argument_hint", deepagents.py.opt_text(c.hosted_argument_hint))
     o.finish()
 }
 
@@ -40,7 +40,7 @@ fn entry_value(e: CommandEntry) -> std.json.Value {
     o.push("hidden_keywords", deepagents.py.text(e.hidden_keywords))
     o.push("argument_hint", deepagents.py.text(e.argument_hint))
     o.push("display_name", deepagents.py.text(e.display_name))
-    o.push("aliases", deepagents.py.texts(e.aliases.clone()))
+    o.push("aliases", deepagents.py.texts(e.aliases))
     o.finish()
 }
 

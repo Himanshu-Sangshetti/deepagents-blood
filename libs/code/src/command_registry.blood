@@ -166,7 +166,7 @@ pub fn get_slash_commands(hosted: Option<str>, experimental: bool) -> Vec<Comman
     let out: Vec<CommandEntry> = []
     for c in commands() {
         if (experimental || !c.experimental) && (c.session == "any" || c.session == kind) {
-            out.push(c.to_entry(hosted.clone()))
+            out.push(c.to_entry(hosted))
         }
     }
     out
