@@ -224,6 +224,7 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchai
         thread: thread_of(p)?,
         resuming: nested && deepagents.py.bool_or(thread, "resuming", false),
         answers: deepagents.py.field(thread, "answers"),
+        loose: deepagents.py.field(thread, "loose"),
         within: if nested { nested_ns(thread) } else { "" },
         metadata: p.raw("metadata"),
         tags: p.texts("tags"),

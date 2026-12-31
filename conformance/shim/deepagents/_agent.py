@@ -957,7 +957,15 @@ class Session:
             "nth": self.configurable[CONFIG_KEY_SCRATCHPAD].subgraph_counter() if nested and self.saver is not None else 0,
             "resuming": bool(self.configurable.get(CONFIG_KEY_RESUMING)),
             "answers": self.wire.encode(self.configurable.get(CONFIG_KEY_RESUME_MAP)),
+            "loose": self.wire.encode(self._loose_answer(nested)),
         }
+
+    def _loose_answer(self, nested: bool) -> Any:
+        """LangGraph's answer for a task that named no question, given to the first one that asks."""
+        pad = self.configurable.get(CONFIG_KEY_SCRATCHPAD)
+        if not nested or pad is None or not self.configurable.get(CONFIG_KEY_RESUMING):
+            return None
+        return pad.get_null_resume(True)
 
     def scratchpad(self, task: dict[str, Any]) -> PregelScratchpad:
         """What `interrupt()` and a graph inside the task count with. One per task, whichever of its callbacks asks."""

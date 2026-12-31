@@ -42,6 +42,8 @@ pub struct Run {
     /// the caller answered.
     pub resuming: bool = false
     pub answers: std.json.Value = .Null
+    /// The caller's answer to a task that named no question, which LangGraph hands down through the scratchpad.
+    pub loose: std.json.Value = .Null
     /// The namespace of a run inside another's task, for one without a thread.
     pub within: str = ""
     /// The config's metadata and tags, for events.
@@ -739,6 +741,7 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
     if resuming {
         if saved is .Some(s) && s.checkpoint.next is .Some(name) { node = node_named(agent, name) ?? .End }
         if start is .Answer { value } { answers = answers_to(records, value)? }
+        if start is .Input { .. } && !run.loose.is_null() { answers = answers_to(records, run.loose.clone())? }
         if run.thread is .Some(t) && t.at.is_some() && !run.resuming && saved is .Some(s) {
             records = go_back(agent, state, node, s, answered, t, run, mut place)?
         }
