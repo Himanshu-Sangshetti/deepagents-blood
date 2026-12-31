@@ -1,0 +1,123 @@
+/// langchain-core's `merge_dicts`, `merge_lists` and `merge_content`, which add up the pieces of a streamed reply.
+namespace deepagents.model
+
+fn merge_dicts(left: std.json.Value, right: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    let merged = left.clone()
+    if right is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let have = deepagents.py.field(merged, keys[i])
+            if has(merged, keys[i]) && values[i].is_null() { continue }
+            let value = if have.is_null() { values[i].clone() } else { merged_value(keys[i], have, values[i])? }
+            merged = update(merged, obj([(keys[i].clone(), move value)]))
+        }
+    }
+    merged
+}
+
+fn merged_value(key: str, left: std.json.Value, right: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    let kind = deepagents.py.type_name(left)
+    if kind != deepagents.py.type_name(right) {
+        fail deepagents.py.Raise.type_error("additional_kwargs[\"$key\"] already exists in this message, but with a different type.")
+    }
+    match (left, right) {
+        (.Str(a), .Str(b)) => {
+            let fixed = key == "id" || key == "output_version" || key == "model_provider"
+            if (key == "index" && a.starts_with("lc_")) || (fixed && a == b) { return left.clone() }
+            return .Str("$a$b")
+        },
+        (.Object { .. }, _) => return merge_dicts(left, right)?,
+        (.List(_), _) => return merge_lists(left, right)?,
+        _ => (),
+    }
+    if left == right { return left.clone() }
+    if kind == "int" && left.as_i64() is .Some(a) && right.as_i64() is .Some(b) {
+        if key == "index" || key == "created" || key == "timestamp" { return right.clone() }
+        return deepagents.py.int(a.saturating_add(b))
+    }
+    fail deepagents.py.Raise.type_error(
+        "Additional kwargs key $key already exists in left dict and value has unsupported type <class '$kind'>.")
+}
+
+fn mergeable(item: std.json.Value) -> bool {
+    match deepagents.py.field(item, "index") {
+        .Str(s) => s.starts_with("lc_"),
+        .Bool(_) => true,
+        v => deepagents.py.type_name(v) == "int",
+    }
+}
+
+fn no_id(id: std.json.Value) -> bool { id.is_null() || (id is .Str(s) && s.is_empty()) }
+
+fn same_item(left: std.json.Value, right: std.json.Value) -> bool {
+    let a = deepagents.py.field(left, "id")
+    let b = deepagents.py.field(right, "id")
+    has(left, "index") && deepagents.py.field(left, "index") == deepagents.py.field(right, "index")
+        && (no_id(a) || no_id(b) || a == b)
+}
+
+fn without_type(v: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    if v is .Object { keys, values } { for i in 0..keys.len() { if keys[i] != "type" { o.push(keys[i], values[i]) } } }
+    o.finish()
+}
+
+/// `_merge_payload`: what to merge into `left` for `item`.
+fn merge_payload(left: std.json.Value, item: std.json.Value) -> std.json.Value {
+    let kind = str_of(left, "type")
+    if kind.is_empty() || str_of(item, "type") != "non_standard" || !has(item, "value") { return without_type(item) }
+    let value = without_type(deepagents.py.field(item, "value"))
+    if kind != "non_standard" { return obj([("extras", move value)]) }
+    obj([("value", move value), ("index", deepagents.py.field(item, "index"))])
+}
+
+fn merge_lists(left: std.json.Value, right: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    let merged = list_items(left)
+    for item in list_items(right) {
+        let at = 0u64
+        if !mergeable(item) { at = merged.len() }
+        while at < merged.len() && !same_item(merged[at], item) { at += 1 }
+        if at == merged.len() {
+            merged.push(item.clone())
+        } else {
+            merged[at] = merge_dicts(merged[at], merge_payload(merged[at], item))?
+        }
+    }
+    deepagents.py.list(move merged)
+}
+
+/// The content of a streamed reply. Text is joined only when a block needs it, so a long reply stays linear.
+struct ContentSum {
+    started: bool = false
+    blocks: Option<std.json.Value> = .None
+    text: Vec<str> = []
+}
+
+fn ContentSum.settled(c: ContentSum) -> std.json.Value {
+    let text = std.text.join(c.text, "")
+    let .Some(blocks) = c.blocks else { return .Str(text) }
+    let items = list_items(blocks)
+    if text.is_empty() || items.len() == 0 { return blocks.clone() }
+    let last = items.len() - 1
+    if items[last] is .Str(s) { items[last] = .Str("$s$text") } else { items.push(.Str(text)) }
+    deepagents.py.list(move items)
+}
+
+fn ContentSum.add(mut c: ContentSum, piece: std.json.Value) fails { deepagents.py.Raise } {
+    if piece is .Str(s) {
+        c.text.push(s.clone())
+    } else if !c.started {
+        c.blocks = .Some(piece.clone())
+    } else {
+        let before = c.settled()
+        if before is .Str(_) { before = deepagents.py.list([before.clone()]) }
+        c.blocks = .Some(if c.blocks is .None { join_lists(before, piece) } else { merge_lists(before, piece)? })
+        c.text = []
+    }
+    c.started = true
+}
+
+fn join_lists(a: std.json.Value, b: std.json.Value) -> std.json.Value {
+    let out = list_items(a)
+    for item in list_items(b) { out.push(item.clone()) }
+    deepagents.py.list(move out)
+}

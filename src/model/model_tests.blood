@@ -217,3 +217,20 @@ test "a request names the betas its tools and servers need, once" {
     ])
     assert required_betas(payload) == ["mcp-client-2025-11-20", "context-management-2025-06-27"]
 }
+
+test "pieces of content add up as merge_content adds them" {
+    let sum = ContentSum {}
+    for piece in ["\"\"", "[{\"text\": \"a\", \"index\": 0}]", "\"b\"", "\"c\"", "[{\"text\": \"d\", \"index\": 0}, 7]"] {
+        sum.add(std.json.Value.parse(piece)?)?
+    }
+    assert sum.settled().encode() == "[\"\",{\"text\":\"ad\",\"index\":0},\"bc\",7]"
+    let empty = ContentSum {}
+    empty.add(std.json.Value.parse("[]")?)?
+    empty.add(.Str("lost"))?
+    assert empty.settled().encode() == "[]"
+}
+
+test "a long value in an error keeps its ends and whole characters" {
+    assert shown_input(.Str(std.text.repeat("a", 48))) == "'${std.text.repeat("a", 48)}'"
+    assert shown_input(.Str(std.text.repeat("é", 60))) == "'${std.text.repeat("é", 12)}...${std.text.repeat("é", 11)}'"
+}

@@ -1,0 +1,115 @@
+/// The checks a reply passes on its way into LangChain's message classes, with Python's error text.
+namespace deepagents.model
+
+/// The fields of one message that do not fit its pydantic class.
+struct Misfits {
+    class: str
+    /// As `str(error)` lists them, and as `create_agent` lists them to a model.
+    long: Vec<str> = []
+    short: Vec<str> = []
+}
+
+fn shown_input(v: std.json.Value) -> str {
+    let text = deepagents.py.repr_value(v)
+    if text.len() > 50 { shortened(text) } else { text }
+}
+
+fn Misfits.add(mut m: Misfits, at: str, message: str, kind: str, v: std.json.Value) {
+    m.short.push("$at: $message")
+    m.long.push("$at\n  $message [type=$kind, input_value=${shown_input(v)}, input_type=${deepagents.py.type_name(v)}]\n    For further information visit https://errors.pydantic.dev/2.12/v/$kind")
+}
+
+/// A field that holds text or nothing.
+fn Misfits.text(mut m: Misfits, at: str, v: std.json.Value) {
+    if !v.is_null() && !(v is .Str(_)) { m.add(at, "Input should be a valid string", "string_type", v) }
+}
+
+fn Misfits.dict(mut m: Misfits, at: str, v: std.json.Value) {
+    if !(v is .Object { .. }) { m.add(at, "Input should be a valid dictionary", "dict_type", v) }
+}
+
+/// Text, or a list of text and blocks.
+fn Misfits.content(mut m: Misfits, v: std.json.Value) {
+    if v is .Str(_) { return }
+    let items = list_items(v)
+    if v is .List(_) && items.all({ x => x is .Str(_) || x is .Object { .. } }) { return }
+    m.add("content.str", "Input should be a valid string", "string_type", v)
+    let blocks = "content.list[union[str,dict[any,any]]]"
+    if !(v is .List(_)) {
+        m.add(blocks, "Input should be a valid list", "list_type", v)
+        return
+    }
+    for i in 0..items.len() {
+        if items[i] is .Str(_) || items[i] is .Object { .. } { continue }
+        m.add("$blocks.$i.str", "Input should be a valid string", "string_type", items[i])
+        m.add("$blocks.$i.dict[any,any]", "Input should be a valid dictionary", "dict_type", items[i])
+    }
+}
+
+/// The `index` of a streamed call, which pydantic reads from text and whole floats too.
+fn Misfits.index(mut m: Misfits, at: str, v: std.json.Value) -> Option<i64> {
+    if v.is_null() { return .None }
+    if v is .Bool(b) { return .Some(if b { 1 } else { 0 }) }
+    let read: Option<i64> = if v is .Str(s) { try std.text.parse_i64(s) } else { v.as_i64() }
+    if read is .Some(n) { return .Some(n) }
+    if v.as_f64() is .Some(f) {
+        if f == f.trunc() && f.abs() < 9.0e15 { return .Some(f.to_i64()) }
+        m.add(at, "Input should be a valid integer, got a number with a fractional part", "int_from_float", v)
+    } else if v is .Str(_) {
+        m.add(at, "Input should be a valid integer, unable to parse string as an integer", "int_parsing", v)
+    } else {
+        m.add(at, "Input should be a valid integer", "int_type", v)
+    }
+    .None
+}
+
+fn Misfits.check(m: Misfits) fails { deepagents.py.Raise } {
+    if m.long.len() == 0 { return }
+    let error = validation_error(m.class, m.long)
+    error.cause = obj([("is", deepagents.py.texts(["ValueError"])), ("fields", .Str(std.text.join(m.short, "\n")))])
+    fail error
+}
+
+/// `ChatGeneration.set_text`: with a block that has text but no type, every piece of text must be a `str`.
+fn check_text(content: std.json.Value) fails { deepagents.py.Raise } {
+    let items = list_items(content)
+    if !items.any({ b => has(b, "text") && deepagents.py.field(b, "type").is_null() }) { return }
+    let at = 0u64
+    for b in items {
+        let kind = deepagents.py.field(b, "type")
+        let counts = b is .Str(_) || str_of(b, "type") == "text" || (kind.is_null() && has(b, "text"))
+        if !counts { continue }
+        let text = deepagents.py.field(b, "text")
+        if has(b, "text") && !(text is .Str(_)) {
+            fail deepagents.py.Raise.type_error("sequence item $at: expected str instance, ${deepagents.py.type_name(text)} found")
+        }
+        at += 1
+    }
+}
+
+/// `v[key]` on something that is not a dict.
+fn not_subscriptable(v: std.json.Value) -> deepagents.py.Raise {
+    deepagents.py.Raise.type_error(match v {
+        .Str(_) => "string indices must be integers, not 'str'",
+        .List(_) => "list indices must be integers or slices, not str",
+        _ => "'${deepagents.py.type_name(v)}' object is not subscriptable",
+    })
+}
+
+fn no_attribute(v: std.json.Value, name: str) -> deepagents.py.Raise {
+    deepagents.py.Raise.of("AttributeError", "'${deepagents.py.type_name(v)}' object has no attribute '$name'")
+}
+
+/// `dict(v)` of a legacy function call, with the fields the SDK fills in.
+fn legacy_call(v: std.json.Value, name: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    match v {
+        .Object { .. } => {
+            let call = update(obj([("arguments", .Null), ("name", .Null)]), v)
+            if deepagents.py.field(call, "name").is_null() { call = update(call, obj([("name", name.clone())])) }
+            call
+        },
+        .Str(_) => fail deepagents.py.Raise.value_error("dictionary update sequence element #0 has length 1; 2 is required"),
+        .List(_) => fail deepagents.py.Raise.type_error("cannot convert dictionary update sequence element #0 to a sequence"),
+        _ => fail deepagents.py.Raise.type_error("'${deepagents.py.type_name(v)}' object is not iterable"),
+    }
+}

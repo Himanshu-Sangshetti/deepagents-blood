@@ -133,7 +133,7 @@ fn openai_message(m: deepagents.langchain.Message) -> std.json.Value fails { dee
     let content = openai_content(m.content)?
     let extra = kwargs(m)
     let o = std.json.object()
-    let name = if m.name is .Some(n) { deepagents.py.text(n) } else { deepagents.py.field(extra, "name") }
+    let name = if m.name is .Some(n) && !n.is_empty() { deepagents.py.text(n) } else { deepagents.py.field(extra, "name") }
     let role = match m.kind {
         .Human => "user",
         .Ai => "assistant",
@@ -317,53 +317,68 @@ fn normalized_finish(reason: str, called: bool, refused: bool) -> str {
 
 /// `_convert_dict_to_message` for the assistant message of a reply.
 fn openai_reply_message(raw: std.json.Value) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+    if !(raw is .Object { .. }) { fail no_attribute(raw, "get") }
     let content = deepagents.py.field(raw, "content")
     if !deepagents.py.truthy(content) { content = .Str("") }
-    let reply = deepagents.langchain.Message { kind: .Ai, content: move content }
-    let wrong_calls: Vec<str> = []
-    let wrong_invalid: Vec<str> = []
-    for call in list_items(deepagents.py.field(raw, "tool_calls")) {
-        if !(call is .Object { .. }) { fail deepagents.py.Raise.of("AttributeError", "'NoneType' object has no attribute 'items'") }
-        let function = deepagents.py.field(call, "function")
-        if !(function is .Object { .. }) { fail deepagents.py.Raise.of("TypeError", not_subscriptable(function)) }
-        let id = deepagents.py.opt_str(call, "id")
-        let name = deepagents.py.opt_str(function, "name")
-        let arguments = deepagents.py.field(function, "arguments")
-        if !deepagents.py.truthy(arguments) {
-            sort_call(mut reply, id, name, obj([]), .None, .None)
-            continue
-        }
-        let .Str(written) = arguments else {
-            wrong_invalid.push(wrong_type("invalid_tool_calls.${reply.invalid_tool_calls.len() + wrong_invalid.len()}.args", "string", arguments))
-            continue
-        }
-        match deepagents.py.json_loads(written) {
-            .Ok(args) => {
-                let parsed = if deepagents.py.truthy(args) { args.clone() } else { obj([]) }
-                if parsed is .Object { .. } {
-                    sort_call(mut reply, id, name, move parsed, .None, .None)
-                } else {
-                    wrong_calls.push(wrong_type("tool_calls.${reply.tool_calls.len() + wrong_calls.len()}.args", "dict", parsed))
-                }
-            },
-            .Err(f) => {
-                let why = "Function ${name.clone() ?? ""} arguments:\n\n$written\n\nare not valid JSON. Received JSONDecodeError ${deepagents.py.json_fault_text(f, written)}\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langchain/errors/OUTPUT_PARSING_FAILURE "
-                sort_call(mut reply, id, name, .Null, .Some(written.clone()), .Some(move why))
-            },
-        }
+    let misfits = Misfits { class: "AIMessage" }
+    misfits.content(content)
+    misfits.text("name", deepagents.py.field(raw, "name"))
+    misfits.text("id", deepagents.py.field(raw, "id"))
+    let reply = deepagents.langchain.Message {
+        kind: .Ai, content: move content, name: deepagents.py.opt_str(raw, "name"), id: deepagents.py.opt_str(raw, "id"),
     }
-    for e in wrong_invalid { wrong_calls.push(e.clone()) }
-    if wrong_calls.len() > 0 { fail validation_error("AIMessage", wrong_calls) }
+    let calls = deepagents.py.field(raw, "tool_calls")
+    if deepagents.py.truthy(calls) {
+        // The SDK cannot dump a call that is text or a list.
+        if calls is .Object { .. } || calls is .Str(_) || list_items(calls).any({ c => c is .Str(_) || c is .List(_) }) {
+            fail no_attribute(.Null, "items")
+        }
+        if !(calls is .List(_)) { fail deepagents.py.Raise.type_error("'${deepagents.py.type_name(calls)}' object is not iterable") }
+    }
+    let bad = Misfits { class: "AIMessage" }
+    for call in list_items(calls) { reply_call(mut reply, mut misfits, mut bad, call)? }
+    for x in bad.long { misfits.long.push(x.clone()) }
+    for x in bad.short { misfits.short.push(x.clone()) }
+    misfits.check()?
+    check_text(reply.content)?
     reply
 }
 
-/// Python's message for reading a key of something that is not a `dict`.
-fn not_subscriptable(v: std.json.Value) -> str {
-    match v {
-        .Str(_) => "string indices must be integers, not 'str'",
-        .List(_) => "list indices must be integers or slices, not str",
-        _ => "'${deepagents.py.type_name(v)}' object is not subscriptable",
+/// `parse_tool_call`, or `make_invalid_tool_call` when the arguments are not JSON.
+fn reply_call(mut reply: deepagents.langchain.Message, mut misfits: Misfits, mut bad: Misfits, call: std.json.Value)
+    fails { deepagents.py.Raise } {
+    if !(call is .Object { .. }) { fail not_subscriptable(call) }
+    let function = deepagents.py.field(call, "function")
+    if !(function is .Object { .. }) { fail not_subscriptable(function) }
+    let id = deepagents.py.field(call, "id")
+    let name = deepagents.py.field(function, "name")
+    let written = deepagents.py.field(function, "arguments")
+    let args = obj([])
+    let why: Option<str> = .None
+    if deepagents.py.truthy(written) {
+        if written is .Str(text) {
+            match deepagents.py.json_loads(text) {
+                .Ok(parsed) => if deepagents.py.truthy(parsed) { args = parsed.clone() },
+                .Err(f) => why = .Some("Function ${deepagents.py.display(name)} arguments:\n\n$text\n\nare not valid JSON. Received JSONDecodeError ${deepagents.py.json_fault_text(f, text)}\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langchain/errors/OUTPUT_PARSING_FAILURE "),
+            }
+        } else {
+            why = .Some("the JSON object must be str, bytes or bytearray, not ${deepagents.py.type_name(written)}")
+        }
     }
+    if why is .Some(_) {
+        let at = "invalid_tool_calls.${reply.invalid_tool_calls.len()}"
+        bad.text("$at.id", id)
+        bad.text("$at.name", name)
+        bad.text("$at.args", written)
+        sort_call(mut reply, id.as_str(), name.as_str(), .Null, written.as_str(), why)
+        return
+    }
+    if !deepagents.py.truthy(name) { name = .Str("") }
+    let at = "tool_calls.${reply.tool_calls.len()}"
+    misfits.text("$at.name", name)
+    misfits.dict("$at.args", args)
+    misfits.text("$at.id", id)
+    reply.tool_calls.push(deepagents.langchain.ToolCall { id: id.as_str(), name: name.as_str() ?? "", args: move args })
 }
 
 /// `_create_chat_result` and the metadata `invoke` attaches.
@@ -392,14 +407,16 @@ fn openai_reply(config: OpenAIConfig, text: str) -> deepagents.langchain.Message
     }
     let choice = first.to_owned()
     let raw = deepagents.py.field(choice, "message")
-    if !(raw is .Object { .. }) { fail deepagents.py.Raise.type_error("The model's reply has no message.") }
     let reply = openai_reply_message(raw)?
     let refusal = deepagents.py.field(raw, "refusal")
     let extra = std.json.object()
-    if has(raw, "function_call") && !deepagents.py.field(raw, "function_call").is_null() {
-        extra.push("function_call", deepagents.py.field(raw, "function_call"))
+    let function = deepagents.py.field(raw, "function_call")
+    if function is .Object { .. } || deepagents.py.truthy(function) { extra.push("function_call", legacy_call(function, .Null)?) }
+    let audio = deepagents.py.field(raw, "audio")
+    if audio is .Object { .. } {
+        audio = update(obj([("id", .Null), ("data", .Null), ("expires_at", .Null), ("transcript", .Null)]), audio)
     }
-    if deepagents.py.truthy(deepagents.py.field(raw, "audio")) { extra.push("audio", deepagents.py.field(raw, "audio")) }
+    if deepagents.py.truthy(audio) { extra.push("audio", audio) }
     extra.push("refusal", refusal)
     let usage = deepagents.py.field(response, "usage")
     let tier = str_of(response, "service_tier")
@@ -453,13 +470,13 @@ fn Pieces.whole(p: Pieces) -> Option<str> {
 }
 
 struct OpenAIStream {
-    content: Vec<str> = []
+    content: ContentSum = ContentSum {}
     calls: Vec<PartialCall> = []
+    function: std.json.Value = .Null
     usage: std.json.Value = .Null
     finish: std.json.Value = .Null
-    chunks: u64 = 0
-    called: bool = false
     refused: bool = false
+    chunks: u64 = 0
     failure: Option<deepagents.py.Raise> = .None
 }
 
@@ -494,18 +511,50 @@ fn add_piece(mut calls: Vec<PartialCall>, index: Option<i64>, id: std.json.Value
 
 /// Adds one event's JSON to the reply and returns the chunk to report, if it carries one.
 fn openai_add(config: OpenAIConfig, mut reply: OpenAIStream, data: str) -> Option<std.json.Value> {
-    let event = match deepagents.py.json_loads(data) {
-        .Ok(v) => v,
-        .Err(f) => {
-            reply.failure = .Some(bad_json(data, f))
-            return .None
+    match try openai_event(config, mut reply, data) {
+        .Ok(piece) => piece,
+        .Err(e) => {
+            reply.failure = .Some(e.clone())
+            .None
         },
     }
-    let error = deepagents.py.field(event, "error")
-    if deepagents.py.truthy(error) {
-        reply.failure = .Some(openai_stream_error(config, error))
-        return .None
+}
+
+/// The pieces of calls in one delta. A piece joins the call with its index, unless both have ids and those differ.
+fn call_pieces(mut reply: OpenAIStream, mut misfits: Misfits, calls: std.json.Value) -> Vec<std.json.Value> fails { deepagents.py.Raise } {
+    let pieces: Vec<std.json.Value> = []
+    if !deepagents.py.truthy(calls) { return pieces }
+    if calls is .Object { .. } || calls is .Str(_) { fail not_subscriptable(.Str("")) }
+    if !(calls is .List(_)) { fail deepagents.py.Raise.type_error("'${deepagents.py.type_name(calls)}' object is not iterable") }
+    let items = list_items(calls)
+    for item in items {
+        if !(item is .Object { .. }) { fail not_subscriptable(item) }
+        let function = deepagents.py.field(item, "function")
+        if !(function is .Object { .. }) { fail no_attribute(function, "get") }
     }
+    for i in 0..items.len() {
+        let function = deepagents.py.field(items[i], "function")
+        let name = deepagents.py.field(function, "name")
+        let args = deepagents.py.field(function, "arguments")
+        let id = deepagents.py.field(items[i], "id")
+        let at = "tool_call_chunks.$i"
+        misfits.text("$at.name", name)
+        misfits.text("$at.args", args)
+        misfits.text("$at.id", id)
+        let index = misfits.index("$at.index", deepagents.py.field(items[i], "index"))
+        pieces.push(call_chunk(index, id.clone(), name.clone(), args.clone()))
+        add_piece(mut reply.calls, index, id, name, args)
+    }
+    pieces
+}
+
+fn openai_event(config: OpenAIConfig, mut reply: OpenAIStream, data: str) -> Option<std.json.Value> fails { deepagents.py.Raise } {
+    let event = match deepagents.py.json_loads(data) {
+        .Ok(v) => v,
+        .Err(f) => fail bad_json(data, f),
+    }
+    let error = deepagents.py.field(event, "error")
+    if deepagents.py.truthy(error) { fail openai_stream_error(config, error) }
     let usage = deepagents.py.field(event, "usage")
     let tier = str_of(event, "service_tier")
     let measured = if deepagents.py.truthy(usage) { openai_usage(usage, tier) } else { std.json.Value.Null }
@@ -513,58 +562,47 @@ fn openai_add(config: OpenAIConfig, mut reply: OpenAIStream, data: str) -> Optio
     let choices = list_items(deepagents.py.field(event, "choices"))
     if choices.len() == 0 {
         reply.chunks += 1
+        reply.content.add(.Str(""))?
         return .Some(chunk(.Str(""), [], obj([]), move measured))
     }
     let choice = choices[0].clone()
     let delta = deepagents.py.field(choice, "delta")
-    if !(delta is .Object { .. }) { return .None }
+    if delta.is_null() { return .None }
+    if !(delta is .Object { .. }) { fail no_attribute(delta, "get") }
     reply.chunks += 1
-    let text = str_of(delta, "content")
-    reply.content.push(text.clone())
-    let pieces: Vec<std.json.Value> = []
-    let heard = list_items(deepagents.py.field(delta, "tool_calls"))
-    for i in 0..heard.len() {
-        let piece = heard[i].clone()
-        if !(piece is .Object { .. }) {
-            reply.failure = .Some(deepagents.py.Raise.of("AttributeError", "'NoneType' object has no attribute 'items'"))
-            return .None
-        }
-        let function = deepagents.py.field(piece, "function")
-        if !(function is .Object { .. }) {
-            reply.failure = .Some(deepagents.py.Raise.of("AttributeError",
-                "'${deepagents.py.type_name(function)}' object has no attribute 'get'"))
-            return .None
-        }
-        let name = deepagents.py.field(function, "name")
-        let args = deepagents.py.field(function, "arguments")
-        if !args.is_null() && !(args is .Str(_)) {
-            reply.failure = .Some(scrubbed(config.endpoint,
-                validation_error("AIMessageChunk", [wrong_type("tool_call_chunks.$i.args", "string", args)])))
-            return .None
-        }
-        let id = deepagents.py.field(piece, "id")
-        let index = deepagents.py.field(piece, "index").as_i64()
-        pieces.push(call_chunk(index, id.clone(), name.clone(), args.clone()))
-        add_piece(mut reply.calls, index, id, name, args)
+    let content = deepagents.py.field(delta, "content")
+    if !deepagents.py.truthy(content) { content = .Str("") }
+    let function = deepagents.py.field(delta, "function_call")
+    let called = function is .Object { .. } || deepagents.py.truthy(function)
+    if called {
+        function = legacy_call(function, .Str(""))?
+        reply.function = merge_dicts(reply.function, function)?
     }
-    if pieces.len() > 0 { reply.called = true }
+    let misfits = Misfits { class: "AIMessageChunk" }
+    misfits.content(content)
+    let pieces = call_pieces(mut reply, mut misfits, deepagents.py.field(delta, "tool_calls"))?
+    misfits.check()?
+    check_text(content)?
+    reply.content.add(content)?
     if deepagents.py.truthy(deepagents.py.field(delta, "refusal")) { reply.refused = true }
     let metadata = std.json.object()
     metadata.push("model_provider", .Str("openai"))
     let reason = str_of(choice, "finish_reason")
     if !reason.is_empty() {
         metadata.push("finish_reason", deepagents.py.text(reason))
-        metadata.push("normalized_finish_reason", .Str(normalized_finish(reason, reply.called, reply.refused)))
+        metadata.push("normalized_finish_reason", .Str(normalized_finish(reason, reply.calls.len() > 0, reply.refused)))
         let keys: Vec<str> = ["model", "system_fingerprint", "service_tier"]
         for key in keys {
             if deepagents.py.truthy(deepagents.py.field(event, key)) {
                 metadata.push(if key == "model" { "model_name" } else { key }, deepagents.py.field(event, key))
             }
         }
-        reply.finish = metadata.finish()
-        return .Some(chunk(.Str(move text), move pieces, reply.finish.clone(), move measured))
     }
-    .Some(chunk(.Str(move text), move pieces, metadata.finish(), move measured))
+    let about = metadata.finish()
+    if !reason.is_empty() { reply.finish = about.clone() }
+    let piece = chunk(move content, move pieces, move about, move measured)
+    if called { piece = update(piece, obj([("additional_kwargs", obj([("function_call", move function)]))])) }
+    .Some(move piece)
 }
 
 /// The arguments of a streamed call, repaired when the reply was cut off.
@@ -576,10 +614,11 @@ fn finish_call(mut message: deepagents.langchain.Message, id: Option<str>, name:
 
 fn openai_streamed(reply: OpenAIStream) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
     if reply.chunks == 0 { fail deepagents.py.Raise.value_error("No generation chunks were returned") }
-    let message = deepagents.langchain.Message { kind: .Ai, content: .Str(std.text.join(reply.content, "")) }
+    let message = deepagents.langchain.Message { kind: .Ai, content: reply.content.settled() }
     for c in reply.calls { finish_call(mut message, c.id, c.name.whole(), c.args.whole()) }
     let metadata = update(obj([("model_provider", .Str("openai"))]), reply.finish)
     let rest = std.json.object()
+    if !reply.function.is_null() { rest.push("additional_kwargs", obj([("function_call", reply.function.clone())])) }
     rest.push("response_metadata", metadata)
     if !reply.usage.is_null() { rest.push("usage_metadata", reply.usage) }
     message.rest = rest.finish()
@@ -608,7 +647,7 @@ fn openai_invoke(config: OpenAIConfig, request: deepagents.langchain.ChatRequest
         if piece is .Some(c) { return on_chunk(c) }
         true
     })?
-    if reply.failure is .Some(e) { fail e.clone() }
+    if reply.failure is .Some(e) { fail scrubbed(endpoint, e) }
     openai_streamed(reply)?
 }
 

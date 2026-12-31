@@ -338,6 +338,33 @@ ERRORS: list[tuple[str, int, Any]] = [
 ]
 
 
+def odd_messages() -> dict[str, Any]:
+    """Messages no OpenAI server should send, by what is wrong with them."""
+    good = called("c", "{}")
+    calls = {
+        "calls 5": 5, "calls true": True, "calls ''": "", "calls {}": {}, "calls an object": {"a": 1}, "calls text": "x",
+        "call text": ["x"], "call 5": [5], "call list": [[1]], "call null": [good, None], "call empty": [{}],
+        "function null": [{"id": "c", "function": None}], "function 5": [{"id": "c", "function": 5}],
+        "function list": [{"id": "c", "function": [1]}], "function ''": [{"id": "c", "function": ""}],
+        "function {}": [{"id": "c", "function": {}}], "name 5": [called("c", "{}", 5)], "name false": [called("c", "{}", False)],
+        "id 5": [called(5, "{}")], "two bad": [called(5, "{}", 6), called(5, 7, 6)], "no name, bad json": [{"id": "c", "function": {"arguments": "{"}}],
+        "bad id, bad json": [called(5, "{")],
+    }
+    calls |= {f"arguments {args!r}": [called("c", args)] for args in
+              (7, 0, True, False, None, [], [1], {}, {"a": 1}, "7", "0", "[1]", "null", list(range(40)), ["é" * 40], ["aé" * 30])}
+    out = {name: {"role": "assistant", "content": None, "tool_calls": value} for name, value in calls.items()}
+    out |= {f"content {value!r}": {"role": "assistant", "content": value} for value in
+            (5, True, False, {"a": 1}, {}, [], ["a", "b"], ["a", 5, {"b": 1}, None], [{"type": "text", "text": "a"}],
+             [{"type": "text", "text": 5}], [{"text": "a"}, "b"], ["b", {"x": 1}, {"type": "text"}, {"text": None}])}
+    for name, value in {"name": "bob", "name ''": "", "name 7": 7}.items():
+        out[name] = {"role": "assistant", "content": "a", "name": value}
+    for value in ({"name": "f", "arguments": "{}"}, {}, {"x": 1}, None, "x", 5, ""):
+        out[f"function_call {value!r}"] = {"role": "assistant", "content": "a", "function_call": value}
+    for value in ({"id": "au", "data": ""}, {"x": 1}, "zz", None):
+        out[f"audio {value!r}"] = {"role": "assistant", "content": "a", "audio": value}
+    return out | {"message text": "hi", "message 5": 5, "message null": None, "message list": []}
+
+
 def differential(server: Server, probe: Probe) -> None:
     openai = Pair("openai", "gpt-4.1-mini", server, probe)
     anthropic = Pair("anthropic", "claude-sonnet-4-5", server, probe)
@@ -384,6 +411,40 @@ def differential(server: Server, probe: Probe) -> None:
     openai.compare("stream text", plain_stream, sse([chunk({"content": "a"}), chunk({"content": "b"}, "stop")], done=True))
     anthropic.compare("stream text", plain_stream, sse(anthropic_events(
         [({"type": "text", "text": ""}, [{"type": "text_delta", "text": "a"}, {"type": "text_delta", "text": "b"}])], "end_turn")))
+    for name, message in odd_messages().items():
+        whole = openai_reply({})
+        whole["body"]["choices"][0]["message"] = message
+        openai.compare(f"odd {name}", ask, whole)
+        delta = message
+        if isinstance(message, dict) and isinstance(message.get("tool_calls"), list):
+            delta = {**message, "tool_calls": [{"index": i, **c} if isinstance(c, dict) else c for i, c in enumerate(message["tool_calls"])]}
+        openai.compare(f"odd stream {name}", plain_stream, sse([chunk(delta), chunk({}, "stop")], done=True))
+    a, b, c = ({"type": "text", "text": t} for t in "abc")
+    piece = called("c", "{}")
+    for name, deltas in {
+        "text then blocks": [{"content": "a"}, {"content": [b]}, {"content": "c"}, {"content": "d"}, {"content": [c]}],
+        "nothing then blocks": [{"content": ""}, {"content": [a]}],
+        "no blocks then text": [{"content": []}, {"content": "a"}],
+        "texts then text": [{"content": ["a", "b"]}, {"content": "c"}, {"content": [""]}],
+        "indexed blocks": [{"content": [{**a, "index": 0}]}, {"content": [{**b, "index": 0}, {**c, "index": 1}]}, {"content": [{"index": 0, "n": 1, "o": {"p": "q"}, "l": [1]}]},
+                           {"content": [{"index": 0, "n": 2, "o": {"p": "r", "s": None}, "l": [2]}]}],
+        "blocks with ids": [{"content": [{**a, "index": 0, "id": "x"}]}, {"content": [{**b, "index": 0, "id": "y"}, {**c, "index": 0}]}],
+        "blocks that clash": [{"content": [{**a, "index": 0}]}, {"content": [{"text": 5, "index": 0}]}],
+        "blocks of other kinds": [{"content": [{**a, "index": 0}]}, {"content": [{"type": "non_standard", "value": {"type": "t", "v": "w"}, "index": 0}]}],
+        "flags that differ": [{"content": [{"index": 0, "f": True}]}, {"content": [{"index": 0, "f": False}]}],
+        "fractions that differ": [{"content": [{"index": 0, "f": 1.5}]}, {"content": [{"index": 0, "f": 2.5}]}],
+        "function_call": [{"function_call": {"name": "f", "arguments": ""}}, {"function_call": {"arguments": '{"a"'}}, {"function_call": {"name": None, "arguments": ":1}"}}],
+        "function_call that clashes": [{"function_call": {"name": "f", "arguments": "a"}}, {"function_call": {"arguments": 2}}],
+        "calls without an index": [{"tool_calls": [piece]}, {"tool_calls": [piece]}],
+        "one index, two ids": [{"tool_calls": [{**piece, "index": 0}]}, {"tool_calls": [{**piece, "id": "d", "index": 0}]}],
+        "a refusal": [{"content": None, "refusal": "n"}, {"refusal": "o"}],
+        "an index of text": [{"tool_calls": [{**piece, "index": "0"}]}],
+        "an index of 1.0": [{"tool_calls": [{**piece, "index": 1.0}]}],
+        "an index of 1.5": [{"tool_calls": [{**piece, "index": 1.5}]}],
+        "an index of x": [{"tool_calls": [{**piece, "index": "x"}]}],
+        "an index of a list": [{"tool_calls": [{**piece, "index": []}]}],
+    }.items():
+        openai.compare(f"stream {name}", plain_stream, sse([*map(chunk, deltas), chunk({}, "stop")], done=True))
     openai.compare("stream of nothing", plain_stream, sse([], done=True))
     openai.compare("stream error", plain_stream, sse([chunk({"content": "a"}), {"error": {"message": "boom", "type": "server_error"}}]))
     openai.compare("stream other error", plain_stream, sse([{"error": {"code": "x"}}]))
