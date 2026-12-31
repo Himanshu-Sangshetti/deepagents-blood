@@ -121,6 +121,8 @@ def answer(message: dict) -> dict:
             next_cursor = {"nextCursor": str(at + 2)} if at + 2 < len(TOOLS) else {"nextCursor": ""}
             return reply(message, {"tools": TOOLS[at : at + 2], **next_cursor})
         return reply(message, {"tools": TOOLS})
+    if method == "ping" and mode == "no-ping":
+        raise Silent
     if method != "tools/call":
         return reply(message, {})
     case = params.get("arguments", {}).get("case", "echo")
@@ -188,6 +190,10 @@ def stdio() -> None:
             time.sleep(60)
         try:
             print(json.dumps(answer(message)), flush=True)
+            if (message.get("params") or {}).get("arguments", {}).get("case") == "last-words":
+                if os.environ.get("MCP_FAKE_MODE") == "slow-exit":
+                    time.sleep(0.5)
+                os._exit(0)
         except Silent:
             pass
     if os.environ.get("MCP_FAKE_MODE") == "lingering":

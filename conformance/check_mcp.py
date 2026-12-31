@@ -244,6 +244,17 @@ def hostile(blood: Blood, model: Model, scratch: Path) -> None:
     fails(blood, model, "silent handshake", {"fake": stdio(mode="mute", timeout_ms=1500)}, [], "McpError", "Timed out")
     fails(blood, model, "a server that stops reading", {"fake": stdio(mode="deaf", timeout_ms=1500)},
           [("act", {"case": "echo", "blob": "z" * (4 << 20)})], "McpError", "Timed out")
+    # Not compared: in a fresh session the SDK lists the tools after a call, which such a server no longer answers.
+    for mode in ["", "slow-exit"]:
+        got = blood.run(model, {"fake": stdio(mode=mode)}, act("last-words") + act("text") + act("two"))
+        check(f"a server that exits after answering is started again {mode}",
+              got["error"] is None and len(got["sent"]) == 3, got)
+    started = time.monotonic()
+    fails(blood, model, "calls waiting on a hung server", short, act("hang") * 8, "McpError", "Waited 1.5 seconds.")
+    check("waiting calls do not add up", time.monotonic() - started < 6, time.monotonic() - started)
+    started = time.monotonic()
+    got = blood.run(model, {"fake": stdio(mode="no-ping")}, act("text") * 3)
+    check("a server that ignores pings is asked once", got["error"] is None and time.monotonic() - started < 9, got)
     fails(blood, model, "old protocol", {"fake": stdio(mode="old-version")}, [], "RuntimeError", "1999-01-01")
     fails(blood, model, "endless pages", {"fake": stdio(mode="endless")}, [], "RuntimeError", "1000 iterations")
     fails(blood, model, "exploding schema", {"fake": stdio(mode="recursive")}, [], "ValueError", "too large")

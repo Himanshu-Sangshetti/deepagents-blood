@@ -10,12 +10,18 @@ namespace deepagents.mcp
 
 const PAGES: u64 = 1_000
 const MAX_TOOLS: u64 = 10_000
+/// How long a server has to answer the ping that shows it is still there.
+const PING_MS: u64 = 5_000
 
 struct Live {
     process: Option<Process> = .None
     http: HttpSession
     next_id: u64 = 0
     closed: bool = false
+    /// When a request last ran out of time.
+    hung_at: Option<u64> = .None
+    /// The server left a ping unanswered, so it is not asked again.
+    mute: bool = false
 }
 
 struct Server {
@@ -58,6 +64,7 @@ fn Live.start(mut live: Live, config: ServerConfig, env: Vec<str>) needs { std.s
     let .Stdio { command, args, cwd, .. } = config.connection else { return }
     let process = Process.start(command, args, env, cwd)?
     live.next_id = 0
+    live.mute = false
     let shaken: Result<(), deepagents.py.Raise> = try process.handshake(mut live, config)
     match shaken {
         .Ok(_) => live.keep(move process),
@@ -74,10 +81,40 @@ fn Process.handshake(mut p: Process, mut live: Live, config: ServerConfig) needs
     p.send(initialized_line(), std.u64.saturating_add(std.sys.Clock.now(), std.u64.saturating_mul(config.timeout_ms, 1_000_000)), config)?
 }
 
+/// Drop a kept process that is gone, so that `start` makes a new one. A server may exit right after a reply, before
+/// its end can be seen, so it is pinged: that has no effect on it, unlike sending the call to find out.
+fn Live.drop_dead(mut live: Live, config: ServerConfig) needs { std.sys.Process, std.sys.Clock, std.Log } {
+    let taken = std.mem.replace(mut live.process, .None)
+    let .Some(process) = move taken else { return }
+    let exited: Result<Option<std.sys.Exit>, std.sys.IoError> = try process.child.try_wait()
+    let running = exited is .Ok(.None)
+    if !running {
+        process.stop()
+        return
+    }
+    if live.mute {
+        live.keep(move process)
+        return
+    }
+    let quick = config.clone()
+    quick.timeout_ms = std.num.min(config.timeout_ms, PING_MS)
+    let pinged: Result<std.json.Value, deepagents.py.Raise> = try process.request(live.take_id(), "ping", .Null, quick)
+    match pinged {
+        .Ok(_) => live.keep(move process),
+        .Err(e) => if e.message == "Connection closed" {
+            process.stop()
+        } else {
+            live.mute = e.message.starts_with("Timed out")
+            live.keep(move process)
+        },
+    }
+}
+
 /// Ask one stdio server. Requests to one server take turns.
 fn Live.ask(mut live: Live, config: ServerConfig, env: Vec<str>, method: str, params: std.json.Value) -> std.json.Value
     needs { std.sys.Process, std.sys.Clock, std.Log } fails { deepagents.py.Raise } {
     if live.closed { fail closed() }
+    if method == "tools/call" { live.drop_dead(config) }
     live.start(config, env)?
     let taken = std.mem.replace(mut live.process, .None)
     let .Some(process) = move taken else { fail closed() }
@@ -107,7 +144,23 @@ fn Server.ask(s: Server, method: str, params: std.json.Value) -> std.json.Value
         let (id, session) = std.sync.Shared.with_mutex(s.live, |live| (live.take_id(), live.http.clone()))
         return post(s.config, url, headers, session, request_line(id, method, params), .Some(id))?.result
     }
-    std.sync.Shared.with_mutex(s.live, |live| try live.ask(s.config, s.env, method, params))?
+    let queued = std.sys.Clock.now()
+    std.sync.Shared.with_mutex(s.live, |live| try live.ask_in_turn(s.config, s.env, method, params, queued))?
+}
+
+/// A request that was already waiting when another to this server ran out of time fails with it. Otherwise every call
+/// of a turn would wait out the limit one after the other.
+fn Live.ask_in_turn(mut live: Live, config: ServerConfig, env: Vec<str>, method: str, params: std.json.Value, queued: u64)
+    -> std.json.Value needs { std.sys.Process, std.sys.Clock, std.Log } fails { deepagents.py.Raise } {
+    if live.hung_at is .Some(at) && at >= queued { fail timed_out(config.timeout_ms) }
+    let answered: Result<std.json.Value, deepagents.py.Raise> = try live.ask(config, env, method, params)
+    match answered {
+        .Ok(result) => result.clone(),
+        .Err(e) => {
+            if e.message.starts_with("Timed out") { live.hung_at = .Some(std.sys.Clock.now()) }
+            fail e.clone()
+        },
+    }
 }
 
 /// The opening handshake of an HTTP server. A stdio server does it as it starts.
