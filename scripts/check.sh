@@ -20,6 +20,7 @@ python3 conformance/check_mcp.py
 .venv/bin/python conformance/check_sandbox.py
 .venv/bin/python conformance/check_containment.py
 .venv/bin/python conformance/check_profiles.py
+.venv/bin/python conformance/check_builtin_profiles.py
 .venv/bin/python conformance/check_small_middleware.py
 .venv/bin/python conformance/check_memory.py
 .venv/bin/python conformance/check_skills.py

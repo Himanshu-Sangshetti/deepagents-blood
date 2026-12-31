@@ -13,6 +13,8 @@ fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Host,
     if harness is .Some(name) { return deepagents.profiles.harness_rpc(name, p)? }
     let provider: Option<str> = try std.text.strip_prefix(method, "profiles.provider.")
     if provider is .Some(name) { return deepagents.profiles.provider_rpc(name, p)? }
+    let nemotron: Option<str> = try std.text.strip_prefix(method, "profiles.nemotron.")
+    if nemotron is .Some(name) { return nemotron_rpc(name, p)? }
     let models: Option<str> = try std.text.strip_prefix(method, "_models.")
     if models is .Some(name) { return deepagents.models_rpc(name, p)? }
     let utils: Option<str> = try std.text.strip_prefix(method, "backends.utils.")

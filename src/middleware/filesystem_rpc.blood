@@ -190,6 +190,7 @@ fn preview_value(v: ContentPreview) -> std.json.Value {
 fn fs_text_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { std.sys.Random } fails { deepagents.py.Raise } {
     match name {
         "constants" => fs_constants(),
+        "read_header" => deepagents.py.text(read_head(p.texts("fields"), [])),
         "legacy_template" => legacy_template(p.text("name")),
         "deprecated_permissions" => deprecated_permissions(),
         "configure" => configured(p)?,

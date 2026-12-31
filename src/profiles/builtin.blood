@@ -36,12 +36,29 @@ fn registration(keys: Vec<str>, move profile: std.json.ObjectBuilder, extra: Opt
     out.finish()
 }
 
+fn nemotron() -> std.json.Value {
+    let tools = std.json.object()
+    tools.push("read_file", deepagents.py.text(NEMOTRON_READ_FILE))
+    let profile = suffixed(NEMOTRON_SUFFIX)
+    profile.push("tool_description_overrides", tools.finish())
+    registration([
+        "NVIDIA:nvidia/nemotron-3-ultra-550b-a55b",
+        "nvidia:nvidia/nemotron-3-ultra-550b-a55b",
+        "fireworks:accounts/fireworks/models/nemotron-3-ultra-nvfp4",
+        "fireworks:accounts/fireworks/models/nemotron-3-ultra-bf16",
+        "openrouter:nvidia/nemotron-3-ultra-550b-a55b",
+        "nebius:nvidia/Nemotron-3-Ultra-550b-a55b",
+        "together:nvidia/nemotron-3-ultra-550b-a55b",
+    ], move profile, .Some("nemotron"))
+}
+
 /// What the built-in module \`name\` registers: the keys, the profile's fields, and which middleware it adds.
 fn builtin(name: str) -> std.json.Value fails { deepagents.py.Raise } {
     match name {
         "_anthropic_opus_4_7" => registration(["anthropic:claude-opus-4-7"], suffixed("$CLAUDE_GUIDANCE$OPUS_OVERLAY"), .None),
         "_anthropic_sonnet_4_6" => registration(["anthropic:claude-sonnet-4-6"], suffixed(CLAUDE_GUIDANCE), .None),
         "_anthropic_haiku_4_5" => registration(["anthropic:claude-haiku-4-5"], suffixed(CLAUDE_GUIDANCE), .None),
+        "_nvidia_nemotron_3_ultra" => nemotron(),
         "_openai_codex" => registration(["openai:gpt-5.1-codex", "openai:gpt-5.2-codex", "openai:gpt-5.3-codex"],
             suffixed(CODEX_SUFFIX), .Some("todo")),
         "_openai_gpt_6_1_sol" => registration(["openai:gpt-6.1-sol"], selective(), .None),

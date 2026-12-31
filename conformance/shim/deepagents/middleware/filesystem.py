@@ -197,6 +197,10 @@ def _schema(title: str, args: list[dict[str, Any]]) -> type[BaseModel]:
 GrepSchema = _schema("GrepSchema", _call("schema", tool="grep", ignore_case=True))
 
 
+def _read_header(fields):
+    return _call("read_header", fields=list(fields))
+
+
 class FilesystemMiddleware(AgentMiddleware):
     """Gives an agent the filesystem tools, and `execute` when its backend can run commands."""
 

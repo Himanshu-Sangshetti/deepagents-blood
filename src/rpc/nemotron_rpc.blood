@@ -1,0 +1,122 @@
+/// `profiles.nemotron.*` over RPC.
+namespace deepagents.rpc
+
+fn history(p: deepagents.py.Params) -> Vec<deepagents.langchain.Message> fails { deepagents.py.Raise } {
+    let out: Vec<deepagents.langchain.Message> = []
+    for v in p.items("messages") { out.push(deepagents.langchain.Message.coerce(v)?) }
+    out
+}
+
+fn nudge_value(n: deepagents.middleware.Nudge) -> std.json.Value {
+    let updates = std.json.object()
+    for (key, value) in n.updates { updates.push(key, value.clone()) }
+    let out = std.json.object()
+    out.push("content", deepagents.py.text(n.content))
+    out.push("source", deepagents.py.text(n.source))
+    out.push("updates", updates.finish())
+    out.finish()
+}
+
+fn maybe_nudge(n: Option<deepagents.middleware.Nudge>) -> std.json.Value {
+    match n { .Some(x) => nudge_value(x), .None => .Null }
+}
+
+fn valid_tools(p: deepagents.py.Params) -> Option<Vec<str>> {
+    if p.is_null("valid") { .None } else { .Some(p.texts("valid")) }
+}
+
+pub fn nemotron_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        "empty_tool_placeholder" => deepagents.py.text(deepagents.middleware.NEMOTRON_EMPTY_TOOL),
+        "default_read_limit" => deepagents.py.int(deepagents.middleware.NEMOTRON_READ_LIMIT),
+        "suffix_marker" => deepagents.py.text(deepagents.middleware.NEMOTRON_HARNESS_PROFILE_SUFFIX_MARKER),
+        "status_header" => deepagents.py.flag(deepagents.middleware.nemotron_status_header(p.text("line"))?),
+        "transition_source" => deepagents.py.text(deepagents.middleware.NEMOTRON_TRANSITION_NUDGE_SOURCE),
+        "retry_delays" => deepagents.py.list([std.json.Value.from_f64(4.0), std.json.Value.from_f64(12.0)]),
+        "tool_retry" => tool_retry(),
+        "fix_args" => deepagents.middleware.nemotron_fix_args(p.text("name"), p.raw("args")) ?? std.json.Value.Null,
+        "empty_content" => deepagents.py.flag(deepagents.middleware.nemotron_empty_content(p.raw("content"))),
+        "read_notice" => deepagents.py.opt_text(deepagents.middleware.nemotron_read_notice(p.text("name"), p.text("content"), p.raw("args"))?),
+        "numbered_row" => deepagents.py.flag(deepagents.middleware.nemotron_numbered_row(p.text("row"))?),
+        "compat" => {
+            // What ChatNVIDIA's payload lacks of a message's standard fields.
+            if p.flag("is_ai") {
+                if p.flag("has_tool_calls") && !p.flag("kwarg_tool_calls") { deepagents.py.text("tool_calls") } else { std.json.Value.Null }
+            } else if p.flag("has_name") && !p.flag("kwarg_name") {
+                deepagents.py.text("name")
+            } else { std.json.Value.Null }
+        },
+        "is_rate_limit" => {
+            let status = deepagents.py.opt_i64(p.value, "status")
+            deepagents.py.flag(deepagents.middleware.nemotron_is_rate_limit(p.text("type_name"), status, p.text("message")))
+        },
+        "strip_reasoning" => match deepagents.middleware.nemotron_strip_reasoning(p.text("content"), p.flag("has_reasoning"))? {
+            .Some(c) => {
+                let out = std.json.object()
+                out.push("content", deepagents.py.text(c.content))
+                out.push("reasoning", deepagents.py.opt_text(c.reasoning))
+                out.finish()
+            },
+            .None => .Null,
+        },
+        "text_calls" => match deepagents.middleware.nemotron_text_calls(p.text("content"), valid_tools(p))? {
+            .Some(r) => {
+                let out = std.json.object()
+                out.push("calls", r.calls.clone())
+                out.push("content", deepagents.py.text(r.content))
+                out.finish()
+            },
+            .None => .Null,
+        },
+        "is_domain" => deepagents.py.flag(deepagents.middleware.nemotron_is_domain_tool(p.text("name"))),
+        "is_mutation" => deepagents.py.flag(deepagents.middleware.nemotron_is_mutation_tool(p.text("name"))),
+        "budget" => {
+            let limits = deepagents.middleware.NemotronBudget {
+                model_calls: p.int("model_calls", 16),
+                tool_results: p.int("tool_results", 48),
+                repeated_calls: p.int("repeated_calls", 3),
+            }
+            match deepagents.middleware.nemotron_budget(history(p)?, limits)? {
+                .Some(stop) => {
+                    let out = std.json.object()
+                    out.push("content", deepagents.py.text(stop.content))
+                    out.push("reason", deepagents.py.text(stop.reason))
+                    out.finish()
+                },
+                .None => .Null,
+            }
+        },
+        "domain_preference" => deepagents.py.opt_text(deepagents.middleware.nemotron_domain_preference(history(p)?, p.texts("tools"))?),
+        "filesystem_preference" => deepagents.py.opt_text(deepagents.middleware.nemotron_filesystem_preference(history(p)?, p.texts("tools"))?),
+        "should_compact" => deepagents.py.flag(deepagents.middleware.nemotron_should_compact(history(p)?)?),
+        "policy_nudges" => {
+            let given = deepagents.middleware.Nudged {
+                transition: p.flag("transition"),
+                actions: p.texts("actions"),
+                tool_chain: p.flag("tool_chain"),
+                domain_tool: p.flag("domain_tool"),
+            }
+            let out: Vec<std.json.Value> = []
+            for n in deepagents.middleware.nemotron_policy_nudges(history(p)?, given)? { out.push(nudge_value(n)) }
+            deepagents.py.list(move out)
+        },
+        "followup" => maybe_nudge(deepagents.middleware.nemotron_followup_nudge(history(p)?, p.flag("fired"))?),
+        "entity_before" => maybe_nudge(deepagents.middleware.nemotron_entity_before(history(p)?, p.flag("fired"))?),
+        "entity_after" => maybe_nudge(deepagents.middleware.nemotron_entity_after(history(p)?, p.flag("fired"))?),
+        "final" => maybe_nudge(deepagents.middleware.nemotron_final_nudge(history(p)?, p.flag("fired"))?),
+        _ => fail deepagents.py.Raise.not_ported("profiles.nemotron.$name"),
+    }
+}
+
+/// The arguments of the `ToolRetryMiddleware` the profile adds.
+fn tool_retry() -> std.json.Value {
+    let out = std.json.object()
+    out.push("max_retries", deepagents.py.int(1))
+    out.push("tools", deepagents.py.texts(["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep"]))
+    out.push("on_failure", deepagents.py.text("continue"))
+    out.push("initial_delay", .Number(std.json.Number { text: "0.0" }))
+    out.push("backoff_factor", .Number(std.json.Number { text: "1.0" }))
+    out.push("max_delay", .Number(std.json.Number { text: "0.0" }))
+    out.push("jitter", .Bool(false))
+    out.finish()
+}
