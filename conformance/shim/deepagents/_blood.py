@@ -191,11 +191,18 @@ def _value(reply: dict[str, Any], host: Host) -> Any:
     if "error" not in reply:
         return reply["result"]
     error = reply["error"]
-    if "__host__" in (error.get("cause") or {}):
-        raise host.kept(error["cause"])
-    exc = (_exceptions.get(error["type"]) or getattr(builtins, error["type"], RuntimeError))(error["message"])
-    if "from" in (error.get("cause") or {}):
-        raise exc from host.kept(error["cause"]["from"])
+    cause = error.get("cause") or {}
+    if "__host__" in cause:
+        raise host.kept(cause)
+    cls = _exceptions.get(error["type"]) or getattr(builtins, error["type"], RuntimeError)
+    if error["type"] == "ModelRefusalError" and isinstance(cause, dict) and cause.get("raw_message") is not None:
+        from deepagents import _agent as agent_module  # noqa: PLC0415  # Avoids importing model classes until a refusal is raised.
+
+        exc = cls(error["message"], raw_message=agent_module.Wire(host).load(cause["raw_message"]))
+    else:
+        exc = cls(error["message"])
+    if "from" in cause:
+        raise exc from host.kept(cause["from"])
     raise exc
 
 

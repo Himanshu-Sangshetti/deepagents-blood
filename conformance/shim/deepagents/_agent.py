@@ -24,6 +24,7 @@ from langchain_core.messages import AIMessage, BaseMessage, BaseMessageChunk, me
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool
 from langchain_core.tools import tool as as_tool
 from langchain_core.tools.base import get_all_basemodel_annotations
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph._internal._config import ensure_config
 from langgraph._internal._fields import get_cached_annotated_keys, get_update_as_tuples
 from langgraph._internal._runnable import ANY_TYPE, KWARGS_CONFIG_KEYS, VALID_KINDS
@@ -238,6 +239,7 @@ class Wire:
             "use_responses_bool": bool(responses),
             "profile": self.encode(profile),
             "model_name": value if isinstance(value := _attribute(model, "model_name", None), str) else None,
+            "model_kwargs_has_model": "model" in kwargs,
             "model_kwargs_model": value if isinstance(value := kwargs.get("model"), str) else None,
             "model_kwargs_has_prompt_cache_key": "prompt_cache_key" in kwargs,
             "model_kwargs_has_extra_body": "extra_body" in kwargs,
@@ -282,9 +284,16 @@ class Wire:
             tool = as_tool(tool)
         tag = self.host.keep(tool)
         if tag["__host__"] not in self.specs:
+            try:
+                converted = convert_to_openai_tool(tool)
+                function = converted.get("function", converted) if isinstance(converted, dict) else None
+                definition = json.dumps(function, ensure_ascii=False, separators=(",", ":")) if isinstance(function, dict) else ""
+            except Exception:  # noqa: BLE001  # A tool no converter accepts keeps the empty schema Blood falls back to.
+                definition = ""
             self.specs[tag["__host__"]] = {
                 "name": tool.name,
                 "description": tool.description or "",
+                "definition": definition,
                 "return_direct": bool(getattr(tool, "return_direct", False)),
                 "params": _hidden_params(tool),
                 "extras": self.field(getattr(tool, "extras", None)),
