@@ -269,6 +269,8 @@ Gaps:
 - That decoder runs the machine's FFmpeg, where PyAV brings its own, so pictures can differ a little between versions.
   With FFmpeg 6.1 beside PyAV's 8, 8 bit H.264, H.265, VP9, AV1, MPEG-2, MJPEG, GIF and FFV1 clips gave the same bytes,
   and 10 bit H.264 pictures differed by about 4 levels in 256.
+- Follow-up from review: Blood keeps the compiled `native/video.c` without tracking the system headers, so a build made
+  before FFmpeg's headers were installed stays a stub until `~/.cache/blood` is removed.
 - A video that names another file or address, such as a playlist, does not get it opened. PyAV may open it.
 - Containers outside the list in `native/video.c` are refused as invalid data. PyAV opens more.
 - Under the shim, a video crosses between the client and Blood as base64 text, and Blood asks the client for each decoded frame, so a
