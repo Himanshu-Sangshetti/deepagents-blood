@@ -129,6 +129,21 @@ fn context_window() -> Option<i64> needs { std.sys.Env } fails { py.Raise } {
     fail py.Raise.value_error("CONTEXT_WINDOW is not a number of tokens: $given")
 }
 
+/// The model API a run was asked for. One layer for both: a `provide` for each would compile the runtime inside it twice.
+enum Provider {
+    Anthropic(model.AnthropicConfig)
+    OpenAI(model.OpenAIConfig)
+}
+
+layer langchain.ChatModel.Provider(provider: Provider): langchain.ChatModel needs { http.Client, std.sys.Clock } {
+    fn invoke(request: langchain.ChatRequest, on_chunk: std.json.Value -> bool) -> langchain.Message fails { py.Raise } {
+        match provider {
+            .Anthropic(config) => provide { langchain.ChatModel.Anthropic(config.clone()) } { langchain.ChatModel.invoke(request, on_chunk)? },
+            .OpenAI(config) => provide { langchain.ChatModel.OpenAI(config.clone()) } { langchain.ChatModel.invoke(request, on_chunk)? },
+        }
+    }
+}
+
 fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u8 needs { deepagents.middleware.VideoFrames, http.Client, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
     let tools = match try own_tools() {
         .Ok(t) => t,
@@ -200,16 +215,13 @@ fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u
     // `ChatNVIDIA` is given these by upstream's provider profile.
     let headers: Vec<(str, str)> = if api == .Nvidia { [("X-BILLING-INVOKE-ORIGIN", "DeepAgents")] } else { [] }
     let endpoint = model.Endpoint { base_url: base.clone(), api_key: key.clone(), headers: move headers }
-    let done: Result<(), py.Raise> = if anthropic {
-        let config = model.AnthropicConfig { endpoint: move endpoint, model: name.clone() }
-        provide { langchain.ChatModel.Anthropic(config), langchain.ChatModel.Retry(model.RetryConfig {}) } {
-            try run_with(servers, settings, events)
-        }
+    let provider: Provider = if anthropic {
+        .Anthropic(model.AnthropicConfig { endpoint: move endpoint, model: name.clone() })
     } else {
-        let config = model.OpenAIConfig { endpoint: move endpoint, model: name.clone() }
-        provide { langchain.ChatModel.OpenAI(config), langchain.ChatModel.Retry(model.RetryConfig {}) } {
-            try run_with(servers, settings, events)
-        }
+        .OpenAI(model.OpenAIConfig { endpoint: move endpoint, model: name.clone() })
+    }
+    let done: Result<(), py.Raise> = provide { langchain.ChatModel.Provider(provider), langchain.ChatModel.Retry(model.RetryConfig {}) } {
+        try run_with(servers, settings, events)
     }
     if done is .Err(e) {
         if run.Stops.requested() { return 1 }
