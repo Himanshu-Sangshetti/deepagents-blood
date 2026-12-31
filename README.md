@@ -10,14 +10,29 @@
 I'm still building and optimizing this, so expect some rough edges.
 
 I rewrote LangChain's [Deep Agents SDK](https://github.com/langchain-ai/deepagents) in [Blood](https://blood-lang.org).
-You can keep writing the same Python and have the agent run in Blood underneath, or run the whole agent as one binary
-with no Python at all.
+You can use it from Python, or run it as one binary with no Python at all.
 
 ## Use it
 
-It is the same `deepagents` package, with the same import and the same code. Your models and tools stay in Python.
+### From Python
+
+The agent underneath is written in Blood. Python is only how you talk to it, so code written for `deepagents` runs as it
+is. Install this build in place of the one from PyPI (Linux or Apple Silicon Mac, Python 3.11 or newer):
+
+```sh
+git clone https://github.com/Himanshu-Sangshetti/deepagents-blood && cd deepagents-blood
+scripts/setup.sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood build --release
+python3 scripts/build_wheel.py
+python3 -m venv venv && . venv/bin/activate
+pip install dist/*.whl langchain-openai
+```
+
+Then write your agent the way you always do:
 
 ```python
+# needs OPENAI_API_KEY
 from deepagents import create_deep_agent
 from deepagents.backends import FilesystemBackend
 from langgraph.checkpoint.memory import InMemorySaver
@@ -41,20 +56,6 @@ config = {"configurable": {"thread_id": "1"}}
 message = {"role": "user", "content": "Research LangGraph and write notes to /notes.md"}
 for chunk in agent.stream({"messages": [message]}, config, stream_mode="updates"):
     print(chunk)
-```
-
-The example calls OpenAI, so set `OPENAI_API_KEY` first.
-
-To install it, build the wheel once. This works on Linux and Apple Silicon Macs, with Python 3.11 or newer.
-
-```sh
-git clone https://github.com/Himanshu-Sangshetti/deepagents-blood && cd deepagents-blood
-scripts/setup.sh
-export PATH="$HOME/.blood/bin:$PATH"
-blood build --release
-python3 scripts/build_wheel.py
-python3 -m venv venv && . venv/bin/activate
-pip install dist/*.whl langchain-openai
 ```
 
 ### Or as one binary
