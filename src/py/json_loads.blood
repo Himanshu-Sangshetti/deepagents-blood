@@ -1,0 +1,259 @@
+/// `json.loads(s, strict=False)` with Python's error messages, and LangChain's `parse_partial_json`.
+namespace deepagents.py
+
+/// Where Python's decoder gives up, and why.
+pub struct JsonFault {
+    pub message: str
+    /// In code points.
+    pub at: u64
+}
+
+struct Scan {
+    chars: Vec<u32>
+    at: u64 = 0
+}
+
+const DEPTH_LIMIT: u64 = 200
+
+fn peek(s: Scan) -> u32 {
+    if s.at < s.chars.len() { s.chars[s.at] } else { '\0' }
+}
+
+fn skip_space(mut s: Scan) {
+    while peek(s) == ' ' || peek(s) == '\n' || peek(s) == '\r' || peek(s) == '\t' { s.at += 1 }
+}
+
+fn fault(message: str, at: u64) -> JsonFault { JsonFault { message: message.clone(), at } }
+
+fn hex_digit(c: u32) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+/// The text of a string from its opening quote, written again with control characters escaped.
+fn string_token(mut s: Scan, mut out: std.text.Builder) -> Option<JsonFault> {
+    let begin = s.at
+    s.at += 1
+    out.push_str("\"")
+    while true {
+        if s.at >= s.chars.len() { return .Some(fault("Unterminated string starting at", begin)) }
+        let c = s.chars[s.at]
+        s.at += 1
+        if c == '"' { break }
+        if c == '\\' {
+            if s.at >= s.chars.len() { return .Some(fault("Unterminated string starting at", begin)) }
+            let e = s.chars[s.at]
+            if e == 'u' {
+                for k in 1..5 {
+                    if s.at + k >= s.chars.len() || !hex_digit(s.chars[s.at + k]) { return .Some(fault("Invalid \\uXXXX escape", s.at)) }
+                }
+            } else if !(e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't') {
+                return .Some(fault("Invalid \\escape", s.at - 1))
+            }
+            out.push_str("\\")
+            out.push_char(std.text.Char(e))
+            s.at += 1
+            continue
+        }
+        let u: u32 = c
+        if u < 32 { out.push_str("\\u${std.text.fmt_hex_u64(u.to_u64(), 4)}") } else { out.push_char(std.text.Char(c)) }
+    }
+    out.push_str("\"")
+    .None
+}
+
+fn word(mut s: Scan, text: str, mut out: std.text.Builder) -> bool {
+    let n = 0u64
+    for c in text.chars() {
+        if s.at + n >= s.chars.len() || s.chars[s.at + n] != c { return false }
+        n += 1
+    }
+    s.at += n
+    out.push_str(text)
+    true
+}
+
+fn digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+fn number(mut s: Scan, mut out: std.text.Builder) -> bool {
+    let i = s.at
+    if i < s.chars.len() && s.chars[i] == '-' { i += 1 }
+    if i >= s.chars.len() || !digit(s.chars[i]) { return false }
+    if s.chars[i] == '0' { i += 1 } else { while i < s.chars.len() && digit(s.chars[i]) { i += 1 } }
+    if i + 1 < s.chars.len() && s.chars[i] == '.' && digit(s.chars[i + 1]) {
+        i += 1
+        while i < s.chars.len() && digit(s.chars[i]) { i += 1 }
+    }
+    if i < s.chars.len() && (s.chars[i] == 'e' || s.chars[i] == 'E') {
+        let j = i + 1
+        if j < s.chars.len() && (s.chars[j] == '+' || s.chars[j] == '-') { j += 1 }
+        if j < s.chars.len() && digit(s.chars[j]) {
+            i = j
+            while i < s.chars.len() && digit(s.chars[i]) { i += 1 }
+        }
+    }
+    while s.at < i {
+        out.push_char(std.text.Char(s.chars[s.at]))
+        s.at += 1
+    }
+    true
+}
+
+fn scan_value(mut s: Scan, mut out: std.text.Builder, depth: u64) -> Option<JsonFault> {
+    if depth > DEPTH_LIMIT { return .Some(fault("Too deeply nested", s.at)) }
+    let c = peek(s)
+    if c == '"' { return string_token(mut s, mut out) }
+    if c == '{' {
+        s.at += 1
+        out.push_str("{")
+        skip_space(mut s)
+        if peek(s) == '}' {
+            s.at += 1
+            out.push_str("}")
+            return .None
+        }
+        while true {
+            if peek(s) != '"' { return .Some(fault("Expecting property name enclosed in double quotes", s.at)) }
+            if string_token(mut s, mut out) is .Some(f) { return .Some(f) }
+            skip_space(mut s)
+            if peek(s) != ':' { return .Some(fault("Expecting ':' delimiter", s.at)) }
+            s.at += 1
+            out.push_str(":")
+            skip_space(mut s)
+            if scan_value(mut s, mut out, depth + 1) is .Some(f) { return .Some(f) }
+            skip_space(mut s)
+            if peek(s) == '}' {
+                s.at += 1
+                out.push_str("}")
+                return .None
+            }
+            if peek(s) != ',' { return .Some(fault("Expecting ',' delimiter", s.at)) }
+            s.at += 1
+            out.push_str(",")
+            skip_space(mut s)
+        }
+    }
+    if c == '[' {
+        s.at += 1
+        out.push_str("[")
+        skip_space(mut s)
+        if peek(s) == ']' {
+            s.at += 1
+            out.push_str("]")
+            return .None
+        }
+        while true {
+            if scan_value(mut s, mut out, depth + 1) is .Some(f) { return .Some(f) }
+            skip_space(mut s)
+            if peek(s) == ']' {
+                s.at += 1
+                out.push_str("]")
+                return .None
+            }
+            if peek(s) != ',' { return .Some(fault("Expecting ',' delimiter", s.at)) }
+            s.at += 1
+            out.push_str(",")
+            skip_space(mut s)
+        }
+    }
+    if word(mut s, "null", mut out) || word(mut s, "true", mut out) || word(mut s, "false", mut out) || number(mut s, mut out) {
+        return .None
+    }
+    .Some(fault("Expecting value", s.at))
+}
+
+/// Python also reads `NaN` and `Infinity`, which a `std.json.Value` cannot hold: they are a fault here.
+pub fn json_loads(text: str) -> Result<std.json.Value, JsonFault> {
+    let direct: Option<std.json.Value> = try std.json.Value.parse(text)
+    if direct is .Some(v) { return .Ok(v.clone()) }
+    let chars: Vec<u32> = []
+    for c in text.chars() {
+        let u: u32 = c
+        chars.push(u)
+    }
+    let s = Scan { chars: move chars }
+    let out = std.text.Builder.with_capacity(text.len())
+    skip_space(mut s)
+    if scan_value(mut s, mut out, 0) is .Some(f) { return .Err(f) }
+    skip_space(mut s)
+    if s.at < s.chars.len() { return .Err(fault("Extra data", s.at)) }
+    match try std.json.Value.parse(out.finish()) {
+        .Ok(v) => .Ok(v),
+        .Err(_) => .Err(fault("Expecting value", 0)),
+    }
+}
+
+/// `str(JSONDecodeError)`.
+pub fn json_fault_text(f: JsonFault, text: str) -> str {
+    let line = 1u64
+    let start = 0u64
+    let i = 0u64
+    for c in text.chars() {
+        if i >= f.at { break }
+        i += 1
+        if c == '\n' {
+            line += 1
+            start = i
+        }
+    }
+    "${f.message}: line $line column ${f.at - start + 1} (char ${f.at})"
+}
+
+/// Closes what a truncated document left open, then drops characters from the end until it parses.
+pub fn parse_partial_json(text: str) -> Option<std.json.Value> {
+    if json_loads(text) is .Ok(v) { return .Some(v) }
+    let kept: Vec<str> = []
+    let stack: Vec<str> = []
+    let inside = false
+    let escaped = false
+    for c in text.chars() {
+        let piece = std.text.Builder.with_capacity(4)
+        piece.push_char(c)
+        let piece = piece.finish()
+        if inside {
+            if c == '"' && !escaped {
+                inside = false
+            } else if c == '\n' && !escaped {
+                piece = "\\n"
+            } else if c == '\\' {
+                escaped = !escaped
+            } else {
+                escaped = false
+            }
+        } else if c == '"' {
+            inside = true
+            escaped = false
+        } else if c == '{' {
+            stack.push("}")
+        } else if c == '[' {
+            stack.push("]")
+        } else if c == '}' || c == ']' {
+            if stack.len() == 0 || stack[stack.len() - 1] != piece { return .None }
+            stack.truncate(stack.len() - 1)
+        }
+        kept.push(move piece)
+    }
+    if inside {
+        if escaped { kept.truncate(kept.len() - 1) }
+        kept.push("\"")
+    }
+    let tail = ""
+    for i in 0..stack.len() { tail = "$tail${stack[stack.len() - 1 - i]}" }
+    let attempts = 0u64
+    while kept.len() > 0 && attempts < 1000 {
+        attempts += 1
+        let candidate = "${std.text.join(kept, "")}$tail"
+        let fault = match json_loads(candidate) {
+            .Ok(v) => return .Some(v),
+            .Err(f) => f,
+        }
+        let end = 0u64
+        let keep = 0u64
+        while keep < kept.len() {
+            for _ in kept[keep].chars() { end += 1 }
+            if end > fault.at { break }
+            keep += 1
+        }
+        kept.truncate(if keep < kept.len() { keep } else { kept.len() - 1 })
+    }
+    .None
+}

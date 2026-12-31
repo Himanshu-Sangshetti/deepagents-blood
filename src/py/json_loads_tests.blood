@@ -1,0 +1,40 @@
+namespace deepagents.py
+
+fn fault_of(text: str) -> str {
+    match json_loads(text) {
+        .Ok(_) => "",
+        .Err(f) => json_fault_text(f, text),
+    }
+}
+
+test "json_loads gives up where Python does, in code points" {
+    assert fault_of("") == "Expecting value: line 1 column 1 (char 0)"
+    assert fault_of("{\"é\": }") == "Expecting value: line 1 column 7 (char 6)"
+    assert fault_of("[1,]") == "Expecting value: line 1 column 4 (char 3)"
+    assert fault_of("{}\n}") == "Extra data: line 2 column 1 (char 3)"
+    assert fault_of("\"a\\q\"") == "Invalid \\escape: line 1 column 3 (char 2)"
+    assert fault_of("\"\\u12\"") == "Invalid \\uXXXX escape: line 1 column 3 (char 2)"
+}
+
+test "control characters are allowed inside strings, as with strict=False" {
+    assert json_loads("{\"a\": \"x\ny\"}") is .Ok(_)
+}
+
+test "nesting past the limit is refused, not overflowed" {
+    assert json_loads(std.text.repeat("[", 100_000)) is .Err(_)
+}
+
+fn repaired(text: str) -> str {
+    match parse_partial_json(text) {
+        .Some(v) => v.encode(),
+        .None => "none",
+    }
+}
+
+test "a truncated document is closed and trimmed as LangChain does it" {
+    assert repaired("{\"a\": \"x") == "{\"a\":\"x\"}"
+    assert repaired("{\"a\": 1, \"b\"") == "{\"a\":1}"
+    assert repaired("{\"a\": [1, {\"b\": tr") == "{\"a\":[1,{}]}"
+    assert repaired("{\"a\": \"\\") == "{\"a\":\"\"}"
+    assert repaired("}{") == "none"
+}
