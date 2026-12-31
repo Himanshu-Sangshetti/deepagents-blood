@@ -26,6 +26,7 @@ pub fn rubric_middleware() -> deepagents.langchain.MiddlewareSpec {
         name: RUBRIC_MIDDLEWARE,
         hooks: [.BeforeAgent, .AfterAgent],
         jumps: [.AfterAgent],
+        targets: [(.AfterAgent, ["model"])],
         channels: move channels,
     }
 }

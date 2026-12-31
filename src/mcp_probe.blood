@@ -59,7 +59,7 @@ fn converse(settings: std.json.Value, client: std.sync.Shared<deepagents.mcp.Cli
     ])
     let done: Result<deepagents.langchain.State, deepagents.py.Raise> = provide {
         deepagents.langchain.ChatModel.OpenAI(config), deepagents.langchain.Tools.Unhandled,
-        deepagents.langchain.Middleware.None, deepagents.langchain.Pace.Free, deepagents.langchain.Checkpoints.None,
+        deepagents.langchain.Middleware.None, deepagents.langchain.Pace.Free, deepagents.langchain.Stream.None, deepagents.langchain.Checkpoints.None,
         deepagents.langchain.ReviewRules.None,
     } {
         // `Task` goes above `Mcp`, so a subagent's calls reach the MCP tools.

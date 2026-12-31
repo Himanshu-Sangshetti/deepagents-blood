@@ -148,9 +148,19 @@ layer deepagents.langchain.Tools.Fork: deepagents.langchain.Tools needs { deepag
     }
 }
 
+/// The parent's metadata with what `create_agent`, the tool node and the `task` tool put over it.
+fn subagent_metadata(base: std.json.Value, name: str, call: Option<str>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("ls_integration", .Str("langchain_create_agent"))
+    o.push("lc_agent_name", deepagents.py.text(name))
+    o.push("lc_tool_call_id", deepagents.py.opt_text(call))
+    o.push("lc_subagent_tool_call_id", deepagents.py.opt_text(call))
+    deepagents.langchain.merged(base, o.finish())
+}
+
 /// Answers `task` calls by running one of `subagents`, and passes every other call on.
 pub layer deepagents.langchain.Tools.Task(subagents: Subagents): deepagents.langchain.Tools
-    needs { deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Middleware, deepagents.langchain.Pace, deepagents.langchain.ReviewRules,
+    needs { deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Middleware, deepagents.langchain.Pace, deepagents.langchain.ReviewRules, deepagents.langchain.Stream,
         deepagents.langchain.Tools, std.sys.Random, std.tasks.Tasks } {
     fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
         -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
@@ -185,6 +195,8 @@ pub layer deepagents.langchain.Tools.Task(subagents: Subagents): deepagents.lang
         let run = deepagents.langchain.Run { lane: move lane }
         if request.task is .Some(task) {
             if task.thread is .Some(own) { run.thread = .Some(deepagents.langchain.Thread { id: own.id.clone(), ns: task.ns.clone() }) }
+            run.within = task.ns.clone()
+            run.metadata = subagent_metadata(task.base, wanted, call.id)
             run.resuming = task.resuming
             run.answers = task.answers.clone()
         }

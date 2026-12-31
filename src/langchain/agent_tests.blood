@@ -165,7 +165,7 @@ fn play(move agent: Agent, replies: Vec<Message>) -> Seen needs { std.sys.Random
 fn play_limited(move agent: Agent, replies: Vec<Message>, limit: Option<u64>) -> Seen needs { std.sys.Random, std.tasks.Tasks } {
     let reel = std.sync.Shared.new_mutex(Reel { log: [], replies: replies.clone() })
     let out: Result<State, deepagents.py.Raise> = provide {
-        Tape.On(reel), ChatModel.Script, Checkpoints.None, Tools.Script, Pace.Free, Middleware.None, Middleware.Odd, Middleware.Trace("A"), Middleware.Trace("B"),
+        Tape.On(reel), ChatModel.Script, Checkpoints.None, Tools.Script, Pace.Free, Stream.None, Middleware.None, Middleware.Odd, Middleware.Trace("A"), Middleware.Trace("B"),
     } {
         match try create_agent(move agent) {
             .Ok(ready) => try invoke(ready, Update.messages([human("go")]), Run { lane: "lane7", max_concurrency: limit }),
@@ -377,4 +377,10 @@ test "a provider's answer that is not JSON fails the run" {
         let seen = play(structured_agent("provider", .Bool(true)), [ai("sunny")])
         assert seen.error() == "StructuredOutputValidationError: Failed to parse structured output for tool 'Weather': Native structured output expected valid JSON for Weather, but parsing failed: Expecting value: line 1 column 1 (char 0).."
     }
+}
+
+test "a structured answer draws the way back to the model" {
+    let edges = graph_edges(structured_agent("tool", .Bool(true)))
+    assert edges.any({ e => e.source == "model" && e.target == "model" && e.conditional })
+    assert edges.any({ e => e.source == "model" && e.target == FINISH && e.conditional })
 }

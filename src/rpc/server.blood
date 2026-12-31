@@ -7,7 +7,7 @@
 /// works on a request it may call back into the client; see `host.blood`.
 namespace deepagents.rpc
 
-fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Host, Lanes, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Events, Host, Lanes, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let p = deepagents.py.Params.of(params)
     let harness: Option<str> = try std.text.strip_prefix(method, "profiles.harness.")
     if harness is .Some(name) { return deepagents.profiles.harness_rpc(name, p)? }
@@ -60,7 +60,7 @@ fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Host,
     fail deepagents.py.Raise.not_ported(method)
 }
 
-fn answer(got: Frame) -> std.json.Value needs { Host, Lanes, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } {
+fn answer(got: Frame) -> std.json.Value needs { Events, Host, Lanes, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } {
     let request = match got {
         .Good { value } => value,
         .Bad { reason } => return outcome_frame(.Err(broken("bad request: $reason"))),
@@ -68,7 +68,7 @@ fn answer(got: Frame) -> std.json.Value needs { Host, Lanes, std.sys.Clock, std.
     outcome_frame(try dispatch(deepagents.py.str_or(request, "method", ""), deepagents.py.field(request, "params")))
 }
 
-fn serve_lines() needs { Host, Lanes, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+fn serve_lines() needs { Events, Host, Lanes, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     while Lanes.receive()? is .Some(got) { Lanes.send(answer(got))? }
 }
 
@@ -77,7 +77,8 @@ pub fn serve() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, 
     let input = open_stdin()
     let turn = std.sync.Shared.new_mutex(0u64)
     let board = open_board()
-    let served = provide { Pipe.Stdio(input, turn), Lanes.Switched(board), Host.Client } {
+    let events = open_events()
+    let served = provide { Pipe.Stdio(input, turn), Lanes.Switched(board), Events.Told(events), Host.Client } {
         scope {
             let reader = fork { sort_frames() }
             let served = try serve_lines()
@@ -86,6 +87,7 @@ pub fn serve() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, 
         }
     }
     close_board(move board)
+    std.sync.Shared.release_mutex(move events)
     std.sync.Shared.release_mutex(move input)
     std.sync.Shared.release_mutex(move turn)
     served?

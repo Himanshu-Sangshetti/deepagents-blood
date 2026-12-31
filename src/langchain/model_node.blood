@@ -67,10 +67,10 @@ fn check_offered(agent: Agent, tools: Vec<ToolSpec>) fails { deepagents.py.Raise
     fail deepagents.py.Raise.value_error(unknown_tools(deepagents.py.repr_list(unknown), deepagents.py.repr_list(have)))
 }
 
-fn call_model(agent: Agent, request: ChatRequest) -> ChatResponse needs { ChatModel, Middleware } fails { deepagents.py.Raise } {
+fn call_model(agent: Agent, request: ChatRequest) -> ChatResponse needs { ChatModel, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     check_offered(agent, request.tools)?
     let (bound, format) = bound_request(agent.response_format, request)?
-    let m = ChatModel.invoke(bound, |_| true)?
+    let m = streamed_reply(bound)?
     if agent.name is .Some(name) { m.name = .Some(name.clone()) }
     let (messages, structured) = handle_output(agent.response_format, format, m)?
     ChatResponse { messages: move messages, structured: move structured }
@@ -79,7 +79,7 @@ fn call_model(agent: Agent, request: ChatRequest) -> ChatResponse needs { ChatMo
 /// Middleware from `at` inwards, then the model. `commands` gets the state changes of the attempt that counted,
 /// innermost first; the middleware outside only sees the messages.
 fn wrapped_model(agent: Agent, at: u64, request: ChatRequest, state: State, mut commands: Vec<Command>) -> ChatResponse
-    needs { ChatModel, Middleware } fails { deepagents.py.Raise } {
+    needs { ChatModel, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     for i in at..agent.middleware.len() {
         let m = agent.middleware[i]
         if !m.has(.WrapModelCall) { continue }
@@ -111,7 +111,7 @@ fn check_command(c: Command) fails { deepagents.py.Raise } {
     fail deepagents.py.Raise.of("NotImplementedError", "Command $what")
 }
 
-fn model_step(agent: Agent, state: State, run: Run) -> Vec<Update> needs { ChatModel, Middleware } fails { deepagents.py.Raise } {
+fn model_step(agent: Agent, state: State, run: Run) -> Vec<Update> needs { ChatModel, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     let repaired = answered_invalid_calls(state.messages)
     let request = ChatRequest {
         model: agent.model.clone(),
@@ -122,6 +122,7 @@ fn model_step(agent: Agent, state: State, run: Run) -> Vec<Update> needs { ChatM
         stream: run.stream,
         lane: run.lane.clone(),
         response_format: agent.response_format.clone(),
+        task: state.task.clone(),
     }
     let commands: Vec<Command> = []
     let reply = wrapped_model(agent, 0, request, state, mut commands)?

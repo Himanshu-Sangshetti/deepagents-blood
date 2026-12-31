@@ -52,7 +52,7 @@ pub fn error_of(error: std.json.Value) -> deepagents.py.Raise {
 }
 
 fn talk(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json.Value, deepagents.py.Raise>)
-    -> std.json.Value needs { Lanes } fails { deepagents.py.Raise } {
+    -> std.json.Value needs { Events, Lanes } fails { deepagents.py.Raise } {
     let call = std.json.object()
     call.push("callback", deepagents.py.text(op))
     call.push("params", params)
@@ -63,6 +63,10 @@ fn talk(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json
             .Good { value } => value,
             .Bad { reason } => fail broken("bad answer to $op: $reason"),
         }
+        if frame.get_view("event") is .Some(told) {
+            Events.hear(told.to_owned())?
+            continue
+        }
         if frame.get_view("result") is .Some(v) { return v.to_owned() }
         if frame.get_view("error") is .Some(e) { fail error_of(e) }
         let .Some(request) = frame.get_view("next") else { fail broken("bad answer to $op: ${frame.encode()}") }
@@ -72,14 +76,14 @@ fn talk(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json
 }
 
 fn converse(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json.Value, deepagents.py.Raise>)
-    -> std.json.Value needs { Lanes } fails { deepagents.py.Raise } {
+    -> std.json.Value needs { Events, Lanes } fails { deepagents.py.Raise } {
     let opened = Lanes.enter()
     let out = try talk(op, params, next)
     if opened { Lanes.leave() }
     out?
 }
 
-layer Host.Client: Host needs { Lanes } {
+layer Host.Client: Host needs { Events, Lanes } {
     fn call(op: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
         converse(op, params, |_| .Err(broken("$op has no handler")))?
     }

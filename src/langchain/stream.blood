@@ -1,0 +1,421 @@
+/// `stream` of LangGraph's `Pregel`: what a run tells while it goes on. The runtime builds each event here; a layer of
+/// `Stream` says which ones are wanted and delivers them.
+namespace deepagents.langchain
+
+@derive(Copy, Eq, Show)
+pub enum StreamMode { Values, Updates, Messages, Custom, Tasks, Checkpoints, Debug }
+
+pub fn StreamMode.name(m: StreamMode) -> str {
+    match m {
+        .Values => "values",
+        .Updates => "updates",
+        .Messages => "messages",
+        .Custom => "custom",
+        .Tasks => "tasks",
+        .Checkpoints => "checkpoints",
+        .Debug => "debug",
+    }
+}
+
+pub fn StreamMode.named(name: str) -> Option<StreamMode> {
+    for m in [StreamMode.Values, .Updates, .Messages, .Custom, .Tasks, .Checkpoints, .Debug] { if m.name() == name { return .Some(m) } }
+    .None
+}
+
+/// One event of the loop. `ns` names the run it comes from, as in `Thread.ns`.
+pub struct StreamPart {
+    pub ns: str
+    pub mode: StreamMode
+    pub data: std.json.Value
+    /// The step it belongs to, and what happened in it, for the `debug` form of a task or a checkpoint.
+    pub step: i64 = 0
+    pub kind: str = ""
+}
+
+/// A message, or a piece of one, with what LangGraph says of the call it comes from.
+pub struct StreamedMessage {
+    pub ns: str
+    pub id: Option<str>
+    pub message: std.json.Value
+    pub metadata: std.json.Value
+    /// Only if no message with its id was shown or known before.
+    pub once: bool = false
+}
+
+/// How a node or a tool call ended, and whether what it wrote came as `Command`s.
+pub enum NodeEnd { Wrote { writes: Vec<Update>, commands: bool }, Failed { error: deepagents.py.Raise } }
+
+pub shareable service Stream default Stream.None {
+    /// Whether `mode`'s events go anywhere. Building one that nobody reads would be wasted.
+    fn wants(mode: StreamMode) -> bool { false }
+    fn emit(part: StreamPart) fails { deepagents.py.Raise } {}
+    /// Messages that were there before the node that starts now: they are not news.
+    fn know(messages: Vec<Message>) {}
+    fn message(piece: StreamedMessage) fails { deepagents.py.Raise } {}
+    /// The form a conversation has in an event.
+    fn conversation(messages: Vec<Message>) -> std.json.Value fails { deepagents.py.Raise } { messages_value(messages) }
+    /// Before a step of the run `ns`, or with `ran` after its tasks and before the state takes their writes: returns once the
+    /// reader has everything so far and asks for more. It fails if the reader left.
+    fn pause(ns: str, ran: bool) fails { deepagents.py.Raise } {}
+    /// Whether somebody follows the nodes themselves, as LangChain's callbacks do.
+    fn follows() -> bool { false }
+    fn began(task: Task, input: std.json.Value) fails { deepagents.py.Raise } {}
+    fn ended(task: Task, end: NodeEnd) fails { deepagents.py.Raise } {}
+}
+
+pub layer Stream.None: Stream {}
+
+/// The keys an event shows, as `output_keys` picks them.
+pub enum OutputKeys {
+    /// Every channel, private ones too: what `stream` shows.
+    All
+    /// What a caller gets back: what `invoke` shows.
+    Output
+    /// The value of one channel, bare.
+    One { key: str }
+    Some { keys: Vec<str> }
+}
+
+fn shown_keys(state: State, run: Run) -> Vec<str> {
+    let out: Vec<str> = []
+    match run.output_keys {
+        .All => for c in state.channels { out.push(c.key.clone()) },
+        .Output => for c in state.channels { if c.output { out.push(c.key.clone()) } },
+        .One { key } => out.push(key.clone()),
+        .Some { keys } => for k in keys { out.push(k.clone()) },
+    }
+    out
+}
+
+/// LangGraph's `validate_keys`.
+fn check_output_keys(state: State, run: Run) fails { deepagents.py.Raise } {
+    match run.output_keys {
+        .All | .Output => (),
+        _ => for k in shown_keys(state, run) {
+            if !state.channels.any({ c => c.key == k }) { fail deepagents.py.Raise.value_error("Key $k not in channels") }
+        },
+    }
+}
+
+fn State.shown(s: State, key: str) -> Option<std.json.Value> needs { Stream } fails { deepagents.py.Raise } {
+    if key == "messages" && s.channels.any({ c => c.key == "messages" && c.holds_messages() }) { return .Some(Stream.conversation(s.messages)?) }
+    s.values.get_cloned(key)
+}
+
+/// `read_channels`: the values that are set.
+fn State.shown_all(s: State, keys: Vec<str>) -> std.json.Value needs { Stream } fails { deepagents.py.Raise } {
+    let o = std.json.object()
+    let seen: Set<str> = Set.new()
+    for k in keys { if seen.insert(k.clone()) && s.shown(k)? is .Some(v) { o.push(k, v) } }
+    o.finish()
+}
+
+/// What is wanted of the loop itself, which includes what `debug` wraps.
+fn wants_debug(mode: StreamMode) -> bool needs { Stream } { Stream.wants(mode) || Stream.wants(.Debug) }
+
+fn emit_values(state: State, run: Run, interrupts: Option<Vec<Interrupt>>) needs { Stream } fails { deepagents.py.Raise } {
+    if !Stream.wants(.Values) { return }
+    let data = match run.output_keys {
+        .One { key } => match interrupts {
+            .Some(asked) => deepagents.py.object("__interrupt__", interrupts_value(asked)),
+            .None => state.shown(key)? ?? .Null,
+        },
+        _ => {
+            let values = state.shown_all(shown_keys(state, run))?
+            if interrupts is .Some(asked) { with_field(values, "__interrupt__", interrupts_value(asked)) } else { values }
+        },
+    }
+    Stream.emit(StreamPart { ns: run.ns(), mode: .Values, data: move data })?
+}
+
+fn Update.keys(u: Update) -> Vec<str> {
+    let out: Vec<str> = []
+    if u.messages.len() > 0 || u.overwrite_messages { out.push("messages") }
+    for entry in u.values { out.push(entry.0.clone()) }
+    out
+}
+
+/// The values after a step, if it wrote to any of the keys shown.
+fn emit_step_values(state: State, run: Run, written: Vec<str>) needs { Stream } fails { deepagents.py.Raise } {
+    if !Stream.wants(.Values) { return }
+    let keys = shown_keys(state, run)
+    if written.any({ k => keys.contains(k) }) { emit_values(state, run, .None)? }
+}
+
+/// A task's writes to `keys`, one entry per write.
+fn writes_to(writes: Vec<Update>, keys: Vec<str>) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    for u in writes {
+        if u.to_value() is .Object { keys: names, values } {
+            for i in 0..names.len() { if keys.contains(names[i]) { out.push((names[i].clone(), values[i].clone())) } }
+        }
+    }
+    out
+}
+
+/// `map_output_updates` for one task: its writes as one object, or one object per write when a key was written twice.
+fn node_update(writes: Vec<Update>, state: State, run: Run) -> std.json.Value {
+    let found = writes_to(writes, shown_keys(state, run))
+    if found.len() == 0 { return .Null }
+    let parts: Vec<std.json.Value> = []
+    if run.output_keys is .One { .. } {
+        for (_, v) in found { parts.push(v.clone()) }
+    } else {
+        let names: Set<str> = Set.new()
+        let twice = false
+        for (k, _) in found { if !names.insert(k.clone()) { twice = true } }
+        if twice {
+            for (k, v) in found { parts.push(deepagents.py.object(k, v.clone())) }
+        } else {
+            let o = std.json.object()
+            for (k, v) in found { o.push(k, v) }
+            parts.push(o.finish())
+        }
+    }
+    if parts.len() == 1 { return parts[0].clone() }
+    deepagents.py.list(move parts)
+}
+
+fn emit_update(task: Task, writes: Vec<Update>, state: State, run: Run, cached: bool) needs { Stream } fails { deepagents.py.Raise } {
+    if !Stream.wants(.Updates) { return }
+    let o = std.json.object()
+    o.push(task.name, node_update(writes, state, run))
+    if cached { o.push("__metadata__", deepagents.py.object("cached", .Bool(true))) }
+    Stream.emit(StreamPart { ns: run.ns(), mode: .Updates, data: o.finish() })?
+}
+
+/// `map_task_result_writes`, over every channel.
+fn result_value(writes: Vec<Update>, state: State) -> std.json.Value {
+    let keys: Vec<str> = []
+    for c in state.channels { keys.push(c.key.clone()) }
+    let merged: std.OrderedMap<str, Vec<std.json.Value>> = std.OrderedMap.new()
+    for (k, v) in writes_to(writes, keys) {
+        let all = merged.get_cloned(k) ?? []
+        all.push(v.clone())
+        merged.insert(k.clone(), move all)
+    }
+    let o = std.json.object()
+    merged.for_each { k, all =>
+        o.push(k, if all.len() == 1 { all[0].clone() } else { deepagents.py.object("$$writes", deepagents.py.list(all.clone())) })
+    }
+    o.finish()
+}
+
+fn emit_result(task: Task, writes: Vec<Update>, interrupts: Vec<Interrupt>, error: std.json.Value, state: State, run: Run)
+    needs { Stream } fails { deepagents.py.Raise } {
+    if !wants_debug(.Tasks) { return }
+    let o = std.json.object()
+    o.push("id", deepagents.py.text(task.id))
+    o.push("name", deepagents.py.text(task.name))
+    o.push("error", error)
+    o.push("result", result_value(writes, state))
+    o.push("interrupts", interrupts_value(interrupts))
+    Stream.emit(StreamPart { ns: run.ns(), mode: .Tasks, data: o.finish(), step: task.step, kind: "task_result" })?
+}
+
+/// What a finished task wrote.
+fn emit_done(task: Task, writes: Vec<Update>, state: State, run: Run) needs { Stream } fails { deepagents.py.Raise } {
+    emit_update(task, writes, state, run, false)?
+    emit_result(task, writes, [], .Null, state, run)?
+}
+
+/// How a task stopped without finishing: at a question, or with an error.
+fn emit_stopped(task: Task, record: TaskRecord, e: deepagents.py.Raise, state: State, run: Run) needs { Stream } fails { deepagents.py.Raise } {
+    if !e.is_a("GraphInterrupt") {
+        let error = if e.cause.get_view("__host__") is .Some(n) { deepagents.py.object("__host__", n.to_owned()) } else { deepagents.py.opt_text(record.error) }
+        return emit_result(task, [], [], error, state, run)?
+    }
+    if Stream.wants(.Updates) {
+        Stream.emit(StreamPart { ns: run.ns(), mode: .Updates, data: deepagents.py.object("__interrupt__", interrupts_value(record.interrupts)) })?
+    }
+    emit_values(state, run, .Some(record.interrupts.clone()))?
+    emit_result(task, [], record.interrupts, .Null, state, run)?
+}
+
+/// What LangGraph adds to the metadata of a task's run.
+pub fn Task.metadata(t: Task) -> std.json.Value {
+    let o = std.json.object()
+    o.push("langgraph_step", deepagents.py.int(t.step))
+    o.push("langgraph_node", deepagents.py.text(t.name))
+    match t.call {
+        .Some(i) => {
+            o.push("langgraph_triggers", deepagents.py.texts(["__pregel_push"]))
+            o.push("langgraph_path", deepagents.py.list([.Str("__pregel_push"), deepagents.py.uint(i), .Bool(false)]))
+        },
+        .None => {
+            o.push("langgraph_triggers", deepagents.py.texts(["branch:to:${t.name}"]))
+            o.push("langgraph_path", deepagents.py.list([.Str("__pregel_pull"), deepagents.py.text(t.name)]))
+        },
+    }
+    o.push("langgraph_checkpoint_ns", deepagents.py.text(t.ns))
+    o.finish()
+}
+
+fn merged(base: std.json.Value, more: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    if base is .Object { keys, values } { for i in 0..keys.len() { if more.get_view(keys[i]).is_none() { o.push(keys[i], values[i]) } } }
+    if more is .Object { keys, values } { for i in 0..keys.len() { o.push(keys[i], values[i]) } }
+    o.finish()
+}
+
+/// LangGraph's `filter_to_user_tags`: `.None` when no tag is left.
+pub fn user_tags(tags: Vec<str>) -> Option<Vec<str>> {
+    let kept: Vec<str> = []
+    for t in tags { if !t.starts_with("seq:step") { kept.push(t.clone()) } }
+    if kept.len() == 0 { .None } else { .Some(kept) }
+}
+
+/// Metadata that says where a run is, which a task's own fields say already.
+fn is_place(key: str) -> bool {
+    match key {
+        "thread_id" | "checkpoint_id" | "checkpoint_ns" | "checkpoint_map" => true,
+        "langgraph_step" | "langgraph_node" | "langgraph_triggers" | "langgraph_path" | "langgraph_checkpoint_ns" => true,
+        _ => false,
+    }
+}
+
+fn task_metadata(run: Run) -> std.json.Value {
+    let o = std.json.object()
+    if run.metadata is .Object { keys, values } { for i in 0..keys.len() { if !is_place(keys[i]) { o.push(keys[i], values[i]) } } }
+    if user_tags(run.tags) is .Some(tags) { o.push("tags", deepagents.py.texts(tags)) }
+    o.finish()
+}
+
+/// What a node is given: every value that is set, or the one tool call.
+fn task_input(task: Task, state: State, calls: Vec<ToolCall>) -> std.json.Value needs { Stream } fails { deepagents.py.Raise } {
+    if task.call is .Some(i) && i < calls.len() { return deepagents.py.list([calls[i].to_value()]) }
+    let keys: Vec<str> = []
+    for c in state.channels { keys.push(c.key.clone()) }
+    state.shown_all(keys)?
+}
+
+fn emit_tasks(tasks: Vec<Task>, state: State, calls: Vec<ToolCall>, run: Run) needs { Stream } fails { deepagents.py.Raise } {
+    if !wants_debug(.Tasks) { return }
+    let metadata = task_metadata(run)
+    for t in tasks {
+        let o = std.json.object()
+        o.push("id", deepagents.py.text(t.id))
+        o.push("name", deepagents.py.text(t.name))
+        o.push("input", task_input(t, state, calls)?)
+        o.push("triggers", deepagents.py.field(t.metadata(), "langgraph_triggers"))
+        if metadata.len() > 0 { o.push("metadata", metadata) }
+        Stream.emit(StreamPart { ns: run.ns(), mode: .Tasks, data: o.finish(), step: t.step, kind: "task" })?
+    }
+}
+
+/// The checkpoint a step starts from, and the tasks of that step. Only a run that keeps checkpoints has any to show.
+fn emit_checkpoint(place: Place, tasks: Vec<Task>, records: Vec<TaskRecord>, state: State, run: Run)
+    needs { Stream } fails { deepagents.py.Raise } {
+    let .Some(thread) = run.thread else { return }
+    if !wants_debug(.Checkpoints) { return }
+    let keys: Vec<str> = []
+    for c in state.channels { keys.push(c.key.clone()) }
+    let next: Vec<str> = []
+    let states: Vec<std.json.Value> = []
+    for t in tasks {
+        next.push(t.name.clone())
+        let o = std.json.object()
+        o.push("id", deepagents.py.text(t.id))
+        o.push("name", deepagents.py.text(t.name))
+        let known = find_record(records, t.id)
+        if known is .Some(r) && r.error is .Some(e) {
+            o.push("error", deepagents.py.text(e))
+        } else {
+            if known is .Some(r) && r.writes is .Some(writes) {
+                let result = result_value(writes, state)
+                if result.len() > 0 { o.push("result", result) }
+            }
+            o.push("interrupts", interrupts_value(match known { .Some(r) => r.interrupts.clone(), .None => [] }))
+        }
+        o.push("state", .Null)
+        states.push(o.finish())
+    }
+    let metadata = std.json.object()
+    metadata.push("source", deepagents.py.text(place.source))
+    metadata.push("step", deepagents.py.int(place.step))
+    metadata.push("parents", std.json.object().finish())
+    let o = std.json.object()
+    o.push("ns", deepagents.py.text(thread.ns))
+    o.push("id", deepagents.py.text(place.id))
+    o.push("parent", deepagents.py.opt_text(place.parent))
+    o.push("values", state.shown_all(keys)?)
+    o.push("metadata", metadata.finish())
+    o.push("next", deepagents.py.texts(next))
+    o.push("tasks", deepagents.py.list(move states))
+    Stream.emit(StreamPart { ns: run.ns(), mode: .Checkpoints, data: o.finish(), step: place.step, kind: "checkpoint" })?
+}
+
+/// Before a node or a tool call runs.
+fn begin_task(task: Task, state: State, calls: Vec<ToolCall>) needs { Stream } fails { deepagents.py.Raise } {
+    if Stream.wants(.Messages) { Stream.know(state.messages) }
+    if Stream.follows() { Stream.began(task, task_input(task, state, calls)?)? }
+}
+
+/// Whether what a task writes is shown before it is applied, so that its messages need their ids at once.
+fn shows_writes() -> bool needs { Stream } {
+    Stream.follows() || Stream.wants(.Messages) || Stream.wants(.Updates) || wants_debug(.Tasks)
+}
+
+/// After a node or a tool call ran. Its messages get the ids they keep.
+fn end_task(mut writes: Vec<Update>, task: Task, commands: bool) needs { Stream, std.sys.Random } fails { deepagents.py.Raise } {
+    if !shows_writes() { return }
+    for i in 0..writes.len() { give_ids(mut writes[i].messages)? }
+    if Stream.follows() { Stream.ended(task, .Wrote { writes: writes.clone(), commands })? }
+}
+
+/// The messages a node or a tool call wrote and nobody has seen yet. They are saved by now: a reader who leaves at one
+/// finds it in the thread.
+fn emit_messages(writes: Vec<Update>, task: Task, run: Run) needs { Stream } fails { deepagents.py.Raise } {
+    if !Stream.wants(.Messages) { return }
+    let metadata = merged(run.metadata, task.metadata())
+    for u in writes {
+        for m in u.messages {
+            Stream.message(StreamedMessage { ns: run.ns(), id: m.id.clone(), message: m.to_value(), metadata: metadata.clone(), once: true })?
+        }
+    }
+}
+
+fn fail_task(task: Task, e: deepagents.py.Raise) needs { Stream } fails { deepagents.py.Raise } {
+    if Stream.follows() { Stream.ended(task, .Failed(e.clone()))? }
+}
+
+/// Calls the model, showing the pieces of its reply as they come. Pieces and message have one id, or the message would
+/// be shown again when its node ends.
+fn streamed_reply(request: ChatRequest) -> Message needs { ChatModel, Stream, std.sys.Random } fails { deepagents.py.Raise } {
+    let .Some(task) = request.task else { return ChatModel.invoke(request, |_| true)? }
+    if !Stream.wants(.Messages) || request.summary { return ChatModel.invoke(request, |_| true)? }
+    let own = "lc_run--${new_id()?}"
+    let ns = std.text.join(outer_ns(task.ns), "|")
+    let metadata = merged(task.base, task.metadata())
+    let failure: Option<deepagents.py.Raise> = .None
+    let shown: Option<str> = .None
+    let reply = try ChatModel.invoke(request, |piece| {
+        let id = shown.clone() ?? deepagents.py.opt_str(piece, "id") ?? own.clone()
+        shown = .Some(id.clone())
+        let sent: Result<(), deepagents.py.Raise> =
+            try Stream.message(StreamedMessage { ns: ns.clone(), id: .Some(id.clone()), message: with_id(piece, id), metadata: metadata.clone() })
+        if sent is .Err(e) { failure = .Some(e.clone()) }
+        failure.is_none()
+    })
+    if failure is .Some(e) { fail e.clone() }
+    let message = reply?
+    if shown.is_some() { message.id = shown.clone() }
+    message
+}
+
+fn with_id(piece: std.json.Value, id: str) -> std.json.Value { merged(piece, deepagents.py.object("id", deepagents.py.text(id))) }
+
+/// The namespace of the run a task belongs to: the task's own without its last part.
+pub fn outer_ns(task_ns: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for p in task_ns.split("|") { parts.push(p.clone()) }
+    if parts.len() > 0 { parts.truncate(parts.len() - 1) }
+    parts
+}
+
+/// The parts of a run's namespace, as LangGraph's events carry it.
+pub fn ns_parts(ns: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !ns.is_empty() { for p in ns.split("|") { out.push(p.clone()) } }
+    out
+}

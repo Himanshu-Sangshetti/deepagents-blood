@@ -57,6 +57,8 @@ pub struct ChatRequest {
     pub model_facts: std.json.Value = .Null
     /// The call writes a middleware's summary: the client tags it so that it is not read as part of the conversation.
     pub summary: bool = false
+    /// The turn that makes the call.
+    pub task: Option<Task> = .None
 }
 
 /// The request with another conversation. Copying the one it replaces would be wasted.
@@ -74,6 +76,7 @@ pub fn ChatRequest.replacing(r: ChatRequest, move messages: Vec<Message>) -> Cha
         model_facts: r.model_facts.clone(),
         summary: r.summary,
         response_format: r.response_format.clone(),
+        task: r.task.clone(),
     }
 }
 
@@ -197,6 +200,8 @@ pub struct MiddlewareSpec {
     pub hooks: Vec<Hook> = []
     /// The node hooks whose `jump_to` counts.
     pub jumps: Vec<Hook> = []
+    /// Where each of those may go, for a drawing of the graph: `model`, `tools` or `end`.
+    pub targets: Vec<(Hook, Vec<str>)> = []
     /// The hooks that only have an async function, and its name. A sync run cannot call them.
     pub async_only: Vec<(Hook, str)> = []
     pub tools: Vec<ToolSpec> = []

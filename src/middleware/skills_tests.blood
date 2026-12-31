@@ -108,7 +108,7 @@ test "the middleware loads skills from the state, pins one and offers its tool o
             values: [("files", skill_files("/skills/tickets/SKILL.md", md)), (PINNED_SKILLS.clone(), deepagents.py.texts(["tickets", "tickets", "nope"]))],
         }
         let state = provide {
-            deepagents.langchain.ChatModel.Skilled(script.share()), deepagents.langchain.Tools.Ran, deepagents.langchain.Pace.Free,
+            deepagents.langchain.ChatModel.Skilled(script.share()), deepagents.langchain.Tools.Ran, deepagents.langchain.Pace.Free, deepagents.langchain.Stream.None,
             deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Skills([spec.clone()]), deepagents.langchain.Checkpoints.None,
         } {
             deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run {})?

@@ -21,7 +21,7 @@ fn played(answers: Vec<str>) -> (Result<str, deepagents.py.Raise>, Vec<str>) nee
     let script = std.sync.Shared.new_mutex(Script { answers: move reversed, sent: [] })
     let heard = std.sync.Shared.new(std.sync.Semaphore.new(0))
     let board = open_board()
-    let out = provide { Pipe.Script(script, heard), Lanes.Switched(board), Host.Client } {
+    let out = provide { Pipe.Script(script, heard), Lanes.Switched(board), Events.None, Host.Client } {
         scope {
             let reader = fork { sort_frames() }
             let out = try Host.wrap("op", .Str("in"), |v| {

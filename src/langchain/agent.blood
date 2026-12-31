@@ -1,7 +1,7 @@
 /// `langchain.agents.create_agent` and the graph it builds: hooks, model, tools, and the way from one to the next.
 ///
-/// `State.apply` in `start` is the only place a step commits, and a thread's checkpoint follows it. Streaming of steps is
-/// not built: that call sees every step's writes, and tokens go through `on_chunk`.
+/// `State.apply` in `start` is the only place a step commits, and a thread's checkpoint follows it. What a run shows on the
+/// way goes through `Stream`; see `stream.blood`.
 namespace deepagents.langchain
 
 pub struct Agent {
@@ -22,6 +22,8 @@ pub struct Agent {
     pub has_store: bool = false
     /// The structured output the run ends with, as `structured_output.blood` describes it.
     pub response_format: std.json.Value = .Null
+    /// The config bound to the graph, which each run's own goes over.
+    pub config: std.json.Value = .Null
 }
 
 /// Options of one run.
@@ -40,7 +42,16 @@ pub struct Run {
     /// the caller answered.
     pub resuming: bool = false
     pub answers: std.json.Value = .Null
+    /// The namespace of a run inside another's task, for one without a thread.
+    pub within: str = ""
+    /// The config's metadata and tags, for events.
+    pub metadata: std.json.Value = .Null
+    pub tags: Vec<str> = []
+    pub output_keys: OutputKeys = .All
 }
+
+/// Which task of which run this one is part of; empty for one of its own.
+pub fn Run.ns(r: Run) -> str { match r.thread { .Some(t) => t.ns.clone(), .None => r.within.clone() } }
 
 fn put_tool(mut tools: Vec<ToolSpec>, tool: ToolSpec) {
     for i in 0..tools.len() {
@@ -94,7 +105,13 @@ pub fn create_agent(move agent: Agent) -> Agent fails { deepagents.py.Raise } {
     for t in move hosted { offered.push(move t) }
     agent.tools = move offered
     agent.node_tools = move node
-    agent.channels = move channels
+    // Every state schema starts with what `AgentState` declares.
+    let ordered: Vec<Channel> = []
+    for key in ["messages", "jump_to", "structured_response"] {
+        for c in channels { if c.key == key { ordered.push(c.clone()) } }
+    }
+    for c in channels { if !ordered.any({ o => o.key == c.key }) { ordered.push(c.clone()) } }
+    agent.channels = move ordered
     agent
 }
 
@@ -247,10 +264,28 @@ fn run_hook(hook: Hook, spec: MiddlewareSpec, state: State, run: Run) -> Option<
     }
 }
 
+fn is_number(s: str) -> bool {
+    let n: Option<u64> = try std.num.parse_u64(s)
+    n.is_some()
+}
+
+/// LangGraph's `ParentCommand`, which leaves this graph for the one it runs in. That graph knows its own by the namespace.
+fn parent_command(c: Command, task_ns: str) -> deepagents.py.Raise {
+    let parts = outer_ns(task_ns)
+    if parts.len() > 0 && is_number(parts[parts.len() - 1]) { parts.truncate(parts.len() - 1) }
+    let e = deepagents.py.Raise.of("ParentCommand", "")
+    let o = std.json.object()
+    o.push("command", c.tag)
+    o.push("graph", deepagents.py.text(std.text.join(parts, "|")))
+    e.cause = o.finish()
+    e
+}
+
 /// The writes of the commands a tool or a hook returned.
-fn updates(move commands: Vec<Command>, by: str) -> Vec<Update> fails { deepagents.py.Raise } {
+fn updates(move commands: Vec<Command>, by: str, task_ns: str) -> Vec<Update> fails { deepagents.py.Raise } {
     let out: Vec<Update> = []
     for c in move commands {
+        if c.graph == .Some("__parent__") && !c.tag.is_null() { fail parent_command(c, task_ns) }
         if c.graph.is_some() || !c.goto.is_null() || !c.resume.is_null() {
             fail deepagents.py.Raise.not_ported("a $by's Command with goto, resume or graph")
         }
@@ -269,8 +304,39 @@ fn finish_task(move writes: Vec<Update>, task: Task, run: Run) -> Vec<Update> ne
     writes
 }
 
-fn finish_call(commands: Vec<Command>, task: Task, run: Run) -> Vec<Update> needs { Checkpoints, std.sys.Random } fails { deepagents.py.Raise } {
-    finish_task(updates(commands.clone(), "tool")?, task, run)?
+/// Keep and show what a tool call wrote.
+fn show_call(written: Vec<Update>, task: Task, state: State, run: Run) -> Vec<Update>
+    needs { Checkpoints, Stream, std.sys.Random } fails { deepagents.py.Raise } {
+    let writes = finish_task(written.clone(), task, run)?
+    emit_messages(writes, task, run)?
+    emit_done(task, writes, state, run)?
+    writes
+}
+
+/// One tool call as a task of its own, up to what it wrote.
+fn call_task(agent: Agent, calls: Vec<ToolCall>, i: u64, task: Task, state: State, run: Run) -> Vec<Update>
+    needs { Middleware, Stream, Tools, std.sys.Random } fails { deepagents.py.Raise } {
+    begin_task(task, state, calls)?
+    let commanded = false
+    let ran = try run_call(agent, calls[i], task, state)
+    let outcome: Result<Vec<Update>, deepagents.py.Raise> = match ran {
+        .Ok(commands) => {
+            commanded = commands.any({ c => !c.tag.is_null() })
+            try updates(commands.clone(), "tool", task.ns)
+        },
+        .Err(e) => .Err(e.clone()),
+    }
+    match outcome {
+        .Ok(written) => {
+            let writes = written.clone()
+            end_task(mut writes, task, commanded)?
+            writes
+        },
+        .Err(e) => {
+            fail_task(task, e)?
+            fail e.clone()
+        },
+    }
 }
 
 /// How far the tool calls of a turn are.
@@ -282,10 +348,10 @@ struct Turn {
 }
 
 /// Take in how call `i` ended. A question lets the other calls go on; a failure is kept if it is the first.
-fn Turn.ended(mut turn: Turn, i: u64, outcome: Result<Vec<Command>, deepagents.py.Raise>, task: Task, run: Run)
-    needs { Checkpoints, std.sys.Random } {
+fn Turn.ended(mut turn: Turn, i: u64, outcome: Result<Vec<Update>, deepagents.py.Raise>, task: Task, state: State, run: Run)
+    needs { Checkpoints, Stream, std.sys.Random } {
     let failure = match outcome {
-        .Ok(commands) => match try finish_call(commands, task, run) {
+        .Ok(written) => match try show_call(written, task, state, run) {
             .Ok(writes) => {
                 turn.writes[i] = .Some(writes)
                 return
@@ -299,6 +365,8 @@ fn Turn.ended(mut turn: Turn, i: u64, outcome: Result<Vec<Command>, deepagents.p
         let kept: Result<(), deepagents.py.Raise> = try Checkpoints.record(thread, task.checkpoint_id, record)
         if kept is .Err(e) { failure = e.clone() }
     }
+    let shown: Result<(), deepagents.py.Raise> = try emit_stopped(task, record, failure, state, run)
+    if shown is .Err(e) { failure = e.clone() }
     if failure.is_a("GraphInterrupt") {
         turn.interrupts[i] = record.interrupts.clone()
         return
@@ -309,11 +377,11 @@ fn Turn.ended(mut turn: Turn, i: u64, outcome: Result<Vec<Command>, deepagents.p
 /// Run `calls` at the same time, at most `run.max_concurrency` of them. The error is the one that came first, and a call
 /// that still waits for its turn by then does not run. `at` has the place of each call in the turn.
 fn run_together(agent: Agent, calls: Vec<ToolCall>, tasks: Vec<Task>, at: Vec<u64>, state: State, run: Run, mut turn: Turn)
-    needs { Checkpoints, Middleware, Pace, Tools, std.sys.Random, std.tasks.Tasks } {
+    needs { Checkpoints, Middleware, Pace, Stream, Tools, std.sys.Random, std.tasks.Tasks } {
     let workers = std.num.clamp(run.max_concurrency ?? at.len(), 1, at.len())
     let next = std.sync.Atomic.new(0u64)
     let failed = std.sync.Atomic.new(false)
-    let ended: std.sync.Channel<(u64, Result<Vec<Command>, deepagents.py.Raise>)> = std.sync.Channel.unbounded()
+    let ended: std.sync.Channel<(u64, Result<Vec<Update>, deepagents.py.Raise>)> = std.sync.Channel.unbounded()
     scope {
         let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         for _ in 0..workers {
@@ -321,7 +389,7 @@ fn run_together(agent: Agent, calls: Vec<ToolCall>, tasks: Vec<Task>, at: Vec<u6
                 while workers == at.len() || !failed.load(.Acquire) {
                     let k = next.fetch_add(1, .Relaxed)
                     if k >= at.len() { break }
-                    let outcome = try run_call(agent, calls[at[k]], tasks[at[k]], state)
+                    let outcome = try call_task(agent, calls, at[k], tasks[at[k]], state, run)
                     Pace.started()
                     if outcome is .Err(e) && !e.is_a("GraphInterrupt") { failed.store(true, .Release) }
                     let _ = ended.send((k, move outcome))
@@ -339,7 +407,7 @@ fn run_together(agent: Agent, calls: Vec<ToolCall>, tasks: Vec<Task>, at: Vec<u6
                 continue
             }
             let fine = turn.failure.is_none()
-            turn.ended(at[k], outcome, tasks[at[k]], run)
+            turn.ended(at[k], outcome, tasks[at[k]], state, run)
             if fine && turn.failure.is_some() {
                 failed.store(true, .Release)
                 if run.is_async { std.tasks.scope_token().cancel() }
@@ -356,13 +424,14 @@ enum StepEnd { Done { writes: Vec<Update> }, Asked { interrupts: Vec<Interrupt>,
 /// Run the calls of one turn that are not done yet. Those that may share a step run at once; the writes keep the order of
 /// the calls.
 fn tools_step(agent: Agent, state: State, tasks: Vec<Task>, records: Vec<TaskRecord>, run: Run) -> StepEnd
-    needs { Checkpoints, Middleware, Pace, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    needs { Checkpoints, Middleware, Pace, Stream, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let calls = pending_calls(state.messages)
     let turn = Turn { writes: Vec.filled(calls.len(), .None), interrupts: Vec.filled(calls.len(), []) }
     let together: Vec<u64> = []
     for i in 0..calls.len() {
         if find_record(records, tasks[i].id) is .Some(r) && r.writes.is_some() {
             turn.writes[i] = r.writes.clone()
+            emit_update(tasks[i], r.writes.clone() ?? [], state, run, true)?
             continue
         }
         // A call alone gets a lane too: a host's tool then runs off the thread that reads the connection.
@@ -372,8 +441,8 @@ fn tools_step(agent: Agent, state: State, tasks: Vec<Task>, records: Vec<TaskRec
             together.push(i)
             continue
         }
-        let outcome = try run_call(agent, calls[i], tasks[i], state)
-        turn.ended(i, outcome, tasks[i], run)
+        let outcome = try call_task(agent, calls, i, tasks[i], state, run)
+        turn.ended(i, outcome, tasks[i], state, run)
         if turn.failure is .Some(e) { fail e.clone() }
     }
     if together.len() > 0 { run_together(agent, calls, tasks, together, state, run, mut turn) }
@@ -388,22 +457,35 @@ fn tools_step(agent: Agent, state: State, tasks: Vec<Task>, records: Vec<TaskRec
 
 /// Run a hook or the model, unless `records` has what it wrote.
 fn node_step(agent: Agent, node: Node, mut state: State, task: Task, records: Vec<TaskRecord>, run: Run) -> StepEnd
-    needs { ChatModel, Checkpoints, Middleware, std.sys.Random } fails { deepagents.py.Raise } {
-    if find_record(records, task.id) is .Some(r) && r.writes is .Some(done) { return .Done(done.clone()) }
+    needs { ChatModel, Checkpoints, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
+    if find_record(records, task.id) is .Some(r) && r.writes is .Some(done) {
+        emit_update(task, done, state, run, true)?
+        return .Done(done.clone())
+    }
+    begin_task(task, state, [])?
     state.task = .Some(task.clone())
     let outcome = try node_writes(agent, node, state, run)
     state.task = .None
     let failure = match outcome {
-        .Ok(writes) => return .Done(finish_task(writes.clone(), task, run)?),
+        .Ok(written) => {
+            let writes = written.clone()
+            end_task(mut writes, task, node == .Model)?
+            let kept = finish_task(move writes, task, run)?
+            emit_messages(kept, task, run)?
+            emit_done(task, kept, state, run)?
+            return .Done(move kept)
+        },
         .Err(e) => e.clone(),
     }
     let record = record_of(task, failure)
     if run.thread is .Some(thread) { Checkpoints.record(thread, task.checkpoint_id, record)? }
+    fail_task(task, failure)?
+    emit_stopped(task, record, failure, state, run)?
     if !failure.is_a("GraphInterrupt") { fail failure }
     .Asked { interrupts: record.interrupts.clone(), writes: [] }
 }
 
-fn node_writes(agent: Agent, node: Node, state: State, run: Run) -> Vec<Update> needs { ChatModel, Middleware } fails { deepagents.py.Raise } {
+fn node_writes(agent: Agent, node: Node, state: State, run: Run) -> Vec<Update> needs { ChatModel, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     match node {
         .Hook { hook, at } => match run_hook(hook, agent.middleware[at], state, run)? { .Some(u) => [u.clone()], .None => [] },
         .Model => model_step(agent, state, run)?,
@@ -411,12 +493,14 @@ fn node_writes(agent: Agent, node: Node, state: State, run: Run) -> Vec<Update> 
     }
 }
 
+const TOOLS: str = "tools"
+
 /// LangGraph's name of a node; `.None` for the end.
 fn node_name(agent: Agent, node: Node) -> Option<str> {
     match node {
         .Hook { hook, at } => .Some("${agent.middleware[at].name}.${hook.name()}"),
         .Model => .Some("model"),
-        .Tools => .Some("tools"),
+        .Tools => .Some(TOOLS.clone()),
         .End => .None,
     }
 }
@@ -450,7 +534,7 @@ const START: str = "__start__"
 
 /// Keep the input beside the state it comes to, and then take it in. A run that stops in between has not lost it.
 fn take_input(agent: Agent, mut state: State, input: Update, run: Run, mut place: Place) -> Node
-    needs { Checkpoints, Middleware, std.sys.Random } fails { deepagents.py.Raise } {
+    needs { Checkpoints, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     let given = input.clone()
     give_ids(mut given.messages)?
     keep_values(with_field(state.kept(), START, given.to_value()), .None, .Some(START.clone()), "input", run, mut place)?
@@ -458,10 +542,13 @@ fn take_input(agent: Agent, mut state: State, input: Update, run: Run, mut place
 }
 
 fn begin(agent: Agent, mut state: State, input: Update, run: Run, mut place: Place) -> Node
-    needs { Checkpoints, Middleware, std.sys.Random } fails { deepagents.py.Raise } {
+    needs { Checkpoints, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     let given = state.input(input.clone())
     let tasks = plan(START, 1, place, run, [], Answers {}, false)
+    emit_checkpoint(place, tasks, [], state, run)?
+    let written = given.keys()
     state.apply(finish_task([move given], tasks[0], run)?)?
+    emit_step_values(state, run, written)?
     let node = first(agent, .BeforeAgent) ?? loop_entry(agent)
     keep(agent, state, .None, node, "loop", run, mut place)?
     node
@@ -474,6 +561,8 @@ fn keep_values(move values: std.json.Value, last: Option<str>, next: Option<str>
     let parent: Option<str> = if place.id.is_empty() { .None } else { .Some(place.id.clone()) }
     let (id, created_at) = Checkpoints.stamp(parent)?
     place.id = id.clone()
+    place.parent = parent.clone()
+    place.source = source.clone()
     // Unique, since another branch of the thread may be at the same step.
     let version = ""
     std.text.push_pad_start(mut version, "${place.step + 2}", 32, std.text.Char(48))
@@ -501,7 +590,7 @@ fn keep_values(move values: std.json.Value, last: Option<str>, next: Option<str>
 
 /// Where a run goes on from `saved`.
 fn Place.of(saved: Saved, state: State) -> Place {
-    Place { id: saved.checkpoint.id.clone(), step: saved.checkpoint.step, salt: "", values: state.kept(), versions: saved.checkpoint.versions.clone() }
+    Place { id: saved.checkpoint.id.clone(), parent: saved.checkpoint.parent.clone(), source: saved.checkpoint.source.clone(), step: saved.checkpoint.step, salt: "", values: state.kept(), versions: saved.checkpoint.versions.clone() }
 }
 
 /// Take up an older checkpoint, which `thread.at` names. A task that was done runs again if the thread has moved past it,
@@ -530,15 +619,21 @@ fn goes_on(start: Start, run: Run, saved: Option<Saved>) -> bool {
     match start { .Input { .. } => run.resuming, .Continue | .Answer { .. } => true }
 }
 
+fn keys_of(writes: Vec<Update>) -> Vec<str> {
+    let out: Vec<str> = []
+    for u in writes { for k in u.keys() { out.push(k.clone()) } }
+    out
+}
+
 /// Run an agent from its input, or from where its thread stopped, until it is done or asks something.
 pub fn start(agent: Agent, move start: Start, run: Run) -> Outcome
-    needs { ChatModel, Checkpoints, Middleware, Pace, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    needs { ChatModel, Checkpoints, Middleware, Pace, Stream, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     start_after(agent, State.new(agent.channels), move start, run)?
 }
 
 /// `start` on a conversation that ended in `state`, which a checkpoint of the run's thread takes the place of.
 pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run) -> Outcome
-    needs { ChatModel, Checkpoints, Middleware, Pace, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    needs { ChatModel, Checkpoints, Middleware, Pace, Stream, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     if agent.missing_middleware is .Some(name) { fail deepagents.py.Raise.not_ported(name) }
     let answered = start is .Answer { .. }
     if start is .Answer { value } {
@@ -547,6 +642,7 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
     }
     let saved: Option<Saved> = match run.thread { .Some(t) => Checkpoints.load(t)?, .None => .None }
     let resuming = goes_on(start, run, saved)
+    check_output_keys(state, run)?
     let place = Place { id: "", step: -2, salt: if run.thread.is_none() { new_id()? } else { "" } }
     state.forget_untracked()
     let records: Vec<TaskRecord> = []
@@ -566,6 +662,8 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
         if saved is .Some(s) && s.checkpoint.next == .Some(START.clone()) {
             node = begin(agent, mut state, Update.from_value(deepagents.py.field(s.checkpoint.values, START))?, run, mut place)?
             records = []
+        } else {
+            emit_values(state, run, .None)?
         }
     } else {
         let update = match start {
@@ -580,22 +678,42 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
     let steps: u64 = 0
     while true {
         if steps == agent.recursion_limit {
+            if node_name(agent, node) is .Some(name) {
+                let count = if node == .Tools { pending_calls(state.messages).len() } else { 1 }
+                emit_checkpoint(place, plan(name, count, place, run, records, answers, resuming), records, state, run)?
+            }
             fail deepagents.py.Raise.of("GraphRecursionError",
                 "Recursion limit of ${agent.recursion_limit} reached without hitting a stop condition. You can increase the limit by setting the `recursion_limit` config key.\nFor troubleshooting, visit: https://docs.langchain.com/oss/python/langgraph/errors/GRAPH_RECURSION_LIMIT")
         }
-        let .Some(name) = node_name(agent, node) else { break }
+        let .Some(name) = node_name(agent, node) else {
+            emit_checkpoint(place, [], [], state, run)?
+            break
+        }
         steps += 1
-        let count = if node == .Tools { pending_calls(state.messages).len() } else { 1 }
+        let calls = if node == .Tools { pending_calls(state.messages) } else { [] }
+        let count = if node == .Tools { calls.len() } else { 1 }
         let tasks = plan(name, count, place, run, records, answers, resuming)
+        emit_checkpoint(place, tasks, records, state, run)?
         keep_answers(tasks, records, run)?
+        emit_tasks(tasks, state, calls, run)?
+        Stream.pause(run.ns(), false)?
         let ended = if node == .Tools { tools_step(agent, state, tasks, records, run)? } else { node_step(agent, node, mut state, tasks[0], records, run)? }
         match move ended {
             .Asked { interrupts, writes } => {
                 // The caller sees what the finished calls wrote, though the step is not over.
-                if writes.len() > 0 { state.apply(move writes)? }
+                if writes.len() > 0 {
+                    let written = keys_of(writes)
+                    state.apply(move writes)?
+                    if run.ns().is_empty() { emit_step_values(state, run, written)? }
+                }
                 return Outcome { state: move state, interrupts: move interrupts }
             },
-            .Done { writes } => state.apply(move writes)?,
+            .Done { writes } => {
+                Stream.pause(run.ns(), true)?
+                let written = keys_of(writes)
+                state.apply(move writes)?
+                emit_step_values(state, run, written)?
+            },
         }
         node = next_node(agent, node, state)
         keep(agent, state, .Some(name.clone()), node, "loop", run, mut place)?
@@ -608,13 +726,13 @@ pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run)
 /// Run an agent until it is done, and return its final state. A question fails with `GraphInterrupt`, which is how a
 /// subagent asks through its parent.
 pub fn invoke(agent: Agent, move input: Update, run: Run) -> State
-    needs { ChatModel, Checkpoints, Middleware, Pace, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    needs { ChatModel, Checkpoints, Middleware, Pace, Stream, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     invoke_after(agent, State.new(agent.channels), move input, run)?
 }
 
 /// Another turn of the conversation that ended in `state`: what `invoke` does on a thread that has a checkpoint.
 pub fn invoke_after(agent: Agent, move state: State, move input: Update, run: Run) -> State
-    needs { ChatModel, Checkpoints, Middleware, Pace, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    needs { ChatModel, Checkpoints, Middleware, Pace, Stream, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let outcome = start_after(agent, move state, .Input(move input), run)?
     if outcome.interrupts.len() > 0 { fail interrupted(outcome.interrupts, []) }
     move outcome.state

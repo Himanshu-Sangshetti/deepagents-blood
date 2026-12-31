@@ -1,0 +1,128 @@
+/// Who reads a run's events, and which messages they have seen: LangGraph's `StreamProtocol`, `DuplexStream` and
+/// `StreamMessagesHandler`.
+namespace deepagents.langchain
+
+/// A model call or a node that somebody else's graph runs inside one of this run's tasks.
+struct Followed { ns: str, metadata: std.json.Value }
+
+pub struct Hub {
+    /// What the reader of this run asked for.
+    pub modes: Vec<StreamMode> = []
+    /// What the reader of an enclosing run asked for. That run follows messages and custom data by itself.
+    pub outer: Vec<StreamMode> = []
+    /// Whether the reader also gets what runs inside this one tell.
+    pub subgraphs: bool = false
+    /// `Run.ns` of this run.
+    pub ns: str = ""
+    known: Set<str> = Set.new()
+    followed: Map<str, Followed> = Map.new()
+}
+
+/// An event on its way out: to this run's reader, to the enclosing run's, or to both.
+pub struct Delivery { pub ns: Vec<str>, pub mode: StreamMode, pub data: std.json.Value, pub own: bool, pub outer: bool }
+
+fn follows_itself(mode: StreamMode) -> bool { mode == .Messages || mode == .Custom }
+
+pub fn Hub.wants(h: Hub, mode: StreamMode) -> bool {
+    h.modes.contains(mode) || (!follows_itself(mode) && h.outer.contains(mode))
+}
+
+/// Whether the reader gets events while a step's tasks still run. If not, LangGraph hands them over before the next step.
+pub fn Hub.live(h: Hub) -> bool { h.subgraphs || h.modes.contains(.Messages) || h.modes.contains(.Custom) }
+
+/// Whether the reader sees what the run `ns` tells.
+fn Hub.shows(h: Hub, ns: str) -> bool { h.subgraphs || ns.is_empty() || ns == h.ns }
+
+fn debug_event(part: StreamPart, now: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("step", deepagents.py.int(part.step))
+    o.push("timestamp", deepagents.py.text(now))
+    o.push("type", deepagents.py.text(part.kind))
+    o.push("payload", part.data)
+    o.finish()
+}
+
+fn Hub.route(h: Hub, part: StreamPart, mode: StreamMode, data: std.json.Value) -> Option<Delivery> {
+    let own = h.modes.contains(mode) && h.shows(part.ns)
+    let outer = !follows_itself(mode) && h.outer.contains(mode)
+    if !own && !outer { return .None }
+    .Some(Delivery { ns: ns_parts(part.ns), mode, data: data.clone(), own, outer })
+}
+
+/// Tasks and checkpoints go out again as `debug` events.
+pub fn Hub.deliver(h: Hub, part: StreamPart, now: str) -> Vec<Delivery> {
+    let out: Vec<Delivery> = []
+    if h.route(part, part.mode, part.data) is .Some(d) { out.push(d.clone()) }
+    if part.mode == .Tasks || part.mode == .Checkpoints {
+        if h.route(part, .Debug, debug_event(part, now)) is .Some(d) { out.push(d.clone()) }
+    }
+    out
+}
+
+/// An event of a graph the client runs inside one of this run's tasks. It has made its `debug` events itself.
+pub fn Hub.pass(h: Hub, ns: str, mode: StreamMode, data: std.json.Value) -> Option<Delivery> {
+    let own = h.modes.contains(mode)
+    let outer = h.outer.contains(mode)
+    if !own && !outer { return .None }
+    .Some(Delivery { ns: ns_parts(ns), mode, data: data.clone(), own, outer })
+}
+
+pub fn Hub.know(mut h: Hub, ids: Vec<str>) { for id in ids { let _ = h.known.insert(id.clone()) } }
+
+/// A message event is the message beside its metadata. `.None` when the reader is not to see it.
+pub fn Hub.show(mut h: Hub, piece: StreamedMessage) -> Option<Delivery> {
+    if !h.modes.contains(.Messages) || !h.shows(piece.ns) { return .None }
+    if piece.id is .Some(id) {
+        let fresh = h.known.insert(id.clone())
+        if piece.once && !fresh { return .None }
+    }
+    let o = std.json.object()
+    o.push("message", piece.message)
+    o.push("id", deepagents.py.opt_text(piece.id))
+    o.push("metadata", piece.metadata)
+    .Some(Delivery { ns: ns_parts(piece.ns), mode: .Messages, data: o.finish(), own: true, outer: false })
+}
+
+/// LangGraph's `graph_namespace`: the run a task belongs to. A call of a `@task` runs in its caller's graph, though its
+/// part of the namespace is under the caller's.
+fn graph_ns(metadata: std.json.Value) -> str {
+    let parts = ns_parts(deepagents.py.str_or(metadata, "langgraph_checkpoint_ns", ""))
+    let path = deepagents.py.field(metadata, "langgraph_path")
+    let drop: u64 = 1
+    while path.len() == 4 && path.at_view(0) is .Some(kind) && kind.as_str() == .Some("__pregel_push")
+        && path.at_view(3) is .Some(last) && last.as_bool() == .Some(true) {
+        drop += 1
+        let caller: std.json.Value = match path.at_view(1) { .Some(p) => p.to_owned(), .None => .Null }
+        path = move caller
+    }
+    if parts.len() <= drop { return "" }
+    parts.truncate(parts.len() - drop)
+    std.text.join(parts, "|")
+}
+
+/// A model call or a node started inside one of this run's tasks. `node` is a node's name; a model call has none.
+pub fn Hub.follow(mut h: Hub, run: str, node: Option<str>, metadata: std.json.Value, tags: Vec<str>, ids: Vec<str>) {
+    if metadata.len() == 0 { return }
+    let shown = metadata.clone()
+    match node {
+        .Some(name) => {
+            if deepagents.py.opt_str(metadata, "langgraph_node") != .Some(name.clone()) || tags.contains("langsmith:hidden") { return }
+        },
+        .None => {
+            if tags.contains("nostream") { return }
+            if user_tags(tags) is .Some(own) { shown = merged(metadata, deepagents.py.object("tags", deepagents.py.texts(own))) }
+        },
+    }
+    let ns = graph_ns(metadata)
+    if !h.shows(ns) { return }
+    h.know(ids)
+    h.followed.insert(run.clone(), Followed { ns: move ns, metadata: move shown })
+}
+
+pub fn Hub.unfollow(mut h: Hub, run: str) { let _ = h.followed.remove(run) }
+
+/// A message of a call that is followed.
+pub fn Hub.heard(mut h: Hub, run: str, id: str, message: std.json.Value, once: bool) -> Option<Delivery> {
+    let .Some(from) = h.followed.get_cloned(run) else { return .None }
+    h.show(StreamedMessage { ns: from.ns.clone(), id: .Some(id.clone()), message: message.clone(), metadata: from.metadata.clone(), once })
+}

@@ -83,8 +83,9 @@ fn payloads_channel() -> deepagents.langchain.Channel {
 
 /// The middleware over Blood's own backends.
 pub fn filesystem(c: FsConfig) -> deepagents.langchain.MiddlewareSpec {
-    let channels: Vec<deepagents.langchain.Channel> = [payloads_channel()]
+    let channels: Vec<deepagents.langchain.Channel> = []
     if c.traits.uses_state() { channels.push(files_channel()) }
+    channels.push(payloads_channel())
     deepagents.langchain.MiddlewareSpec {
         name: FILESYSTEM, hooks: [.WrapModelCall, .WrapToolCall], tools: c.tools(), channels,
     }

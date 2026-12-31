@@ -9,6 +9,10 @@ namespace deepagents.langchain
 /// One node's turn, or one tool call's.
 pub struct Task {
     pub id: str
+    /// LangGraph's name of the node.
+    pub name: str = ""
+    /// Its place among the tool calls of the step; `.None` for a node of the graph.
+    pub call: Option<u64> = .None
     /// The namespace of the checkpoints an agent run by this task keeps, and what its questions are named after.
     pub ns: str
     pub thread: Option<Thread> = .None
@@ -24,6 +28,8 @@ pub struct Task {
     pub answers: std.json.Value = .Null
     /// Whether an agent this task runs goes on from its own checkpoint.
     pub resuming: bool = false
+    /// `Run.metadata`, when somebody reads it.
+    pub base: std.json.Value = .Null
 }
 
 /// How a run starts.
@@ -115,6 +121,9 @@ fn answers_to(records: Vec<TaskRecord>, value: std.json.Value) -> Answers fails 
 /// The checkpoint a step starts from.
 struct Place {
     id: str
+    /// The checkpoint before it, and what made it.
+    parent: Option<str> = .None
+    source: str = ""
     step: i64
     /// Sets the tasks of a run without checkpoints apart from those of any other.
     salt: str
@@ -135,12 +144,15 @@ fn find_record(records: Vec<TaskRecord>, id: str) -> Option<TaskRecord> {
 
 /// The tasks of the next step, one per tool call or a single one, each with the answers it has.
 fn plan(node: str, count: u64, place: Place, run: Run, records: Vec<TaskRecord>, answers: Answers, resuming: bool) -> Vec<Task> {
-    let ns = match run.thread { .Some(t) => t.ns.clone(), .None => "" }
+    let ns = run.ns()
     let loose = answers.loose.clone()
     let out: Vec<Task> = []
     for i in 0..count {
         let id = task_id(place, ns, node, i)
         let task = Task {
+            name: node.clone(),
+            call: if node == TOOLS { .Some(i) } else { .None },
+            base: run.metadata.clone(),
             ns: if ns.is_empty() { "$node:$id" } else { "$ns|$node:$id" },
             id: move id,
             thread: run.thread.clone(),

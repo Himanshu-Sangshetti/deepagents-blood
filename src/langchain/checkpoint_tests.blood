@@ -180,7 +180,7 @@ test "a store that is damaged says so" {
 fn turn(thread: str, agent: Agent, move begin: Start, replies: Vec<Message>, mut log: Vec<str>) -> str needs { Checkpoints, std.sys.Random, std.tasks.Tasks } {
     let reel = std.sync.Shared.new_mutex(Reel { log: [], replies: replies.clone() })
     let out: Result<Outcome, deepagents.py.Raise> = provide {
-        Tape.On(reel), ChatModel.Script, Tools.Script, Pace.Free, ReviewRules.None, Middleware.None, Middleware.HumanInTheLoop(agent.clone()),
+        Tape.On(reel), ChatModel.Script, Tools.Script, Pace.Free, Stream.None, ReviewRules.None, Middleware.None, Middleware.HumanInTheLoop(agent.clone()),
     } {
         match try create_agent(agent.clone()) {
             .Ok(ready) => try start(ready, move begin, Run { thread: .Some(on(thread)) }),

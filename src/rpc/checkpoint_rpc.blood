@@ -212,6 +212,7 @@ fn task_value(task: Option<deepagents.langchain.Task>) -> std.json.Value {
     let o = std.json.object()
     o.push("id", deepagents.py.text(t.id))
     o.push("ns", deepagents.py.text(t.ns))
+    o.push("metadata", t.metadata())
     o.push("checkpoint_id", deepagents.py.text(t.checkpoint_id))
     o.push("step", deepagents.py.int(t.step))
     o.push("resume", deepagents.py.list(t.resume.clone()))
@@ -234,10 +235,15 @@ fn thread_of(p: deepagents.py.Params) -> Option<deepagents.langchain.Thread> fai
     if !deepagents.py.bool_or(v, "nested", false) {
         return .Some(deepagents.langchain.Thread { id: move id, at: deepagents.py.opt_str(v, "checkpoint_id") })
     }
-    let ns = deepagents.py.str_or(v, "ns", "")
-    let earlier = deepagents.py.i64_or(v, "nth", 0)
+    .Some(deepagents.langchain.Thread { id: move id, ns: nested_ns(v) })
+}
+
+/// The namespace of an agent inside another's task: the task's, numbered after the first agent it runs.
+fn nested_ns(thread: std.json.Value) -> str {
+    let ns = deepagents.py.str_or(thread, "ns", "")
+    let earlier = deepagents.py.i64_or(thread, "nth", 0)
     if earlier > 0 { ns.push("|$earlier") }
-    .Some(deepagents.langchain.Thread { id: move id, ns: move ns })
+    ns
 }
 
 fn state_thread(p: deepagents.py.Params) -> deepagents.langchain.Thread fails { deepagents.py.Raise } {

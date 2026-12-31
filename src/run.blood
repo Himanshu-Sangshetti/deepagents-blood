@@ -159,7 +159,7 @@ fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, threads: 
         deepagents.backends.SandboxLog.Logged, deepagents.middleware.FsRunner.Native(false),
         deepagents.langchain.Tools.Todos, deepagents.langchain.Tools.Filesystem(deep.files.clone()),
         deepagents.langchain.ReviewRules.None,
-        deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.Todos,
+        deepagents.langchain.Pace.Free, deepagents.langchain.Stream.None, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.Todos,
         deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Skills(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),
         deepagents.langchain.Middleware.HumanInTheLoop(deep.agent.clone()),
         deepagents.langchain.Tools.Task(deep.subagents.clone()),
@@ -186,7 +186,7 @@ fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, threads: 
 /// One step of the conversation. No other process runs the thread of a file meanwhile.
 fn turn(agent: deepagents.langchain.Agent, move state: deepagents.langchain.State, step: Step, run: deepagents.langchain.Run,
     threads: Option<deepagents.langchain.SqliteThreads>) -> deepagents.langchain.Outcome
-    needs { deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Middleware, deepagents.langchain.Pace, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks }
+    needs { deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Middleware, deepagents.langchain.Pace, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let start: deepagents.langchain.Start = match step {
         .Say { prompt } => .Input { update: deepagents.langchain.Update.messages([deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(prompt) }]) },

@@ -1,0 +1,127 @@
+/// Who sees which event, and what the runtime tells of a run.
+namespace deepagents.langchain
+
+fn piece(ns: str, id: str, once: bool) -> StreamedMessage {
+    StreamedMessage { ns: ns.clone(), id: .Some(id.clone()), message: deepagents.py.text(id), metadata: .Null, once }
+}
+
+fn metadata_at(ns: str, node: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("langgraph_checkpoint_ns", deepagents.py.text(ns))
+    o.push("langgraph_node", deepagents.py.text(node))
+    o.finish()
+}
+
+test "a message is shown once, and never when it was there before" {
+    let hub = Hub { modes: [.Messages] }
+    hub.know(["old"])
+    assert hub.show(piece("", "old", true)).is_none()
+    assert hub.show(piece("", "new", false)).is_some()
+    assert hub.show(piece("", "new", false)).is_some()
+    assert hub.show(piece("", "new", true)).is_none()
+    assert hub.show(piece("tools:1", "deep", false)).is_none()
+    let all = Hub { modes: [.Messages], subgraphs: true }
+    assert all.show(piece("tools:1|model:2", "deep", false)) is .Some(d) && std.text.join(d.ns, " ") == "tools:1 model:2"
+    let quiet = Hub { modes: [.Updates], subgraphs: true }
+    assert quiet.show(piece("", "x", false)).is_none()
+}
+
+test "a call the client makes is followed until it ends, unless it is tagged or somebody else's" {
+    let hub = Hub { modes: [.Messages] }
+    hub.follow("a", .None, metadata_at("model:1", "model"), ["seq:step:1", "mine"], [])
+    let heard = hub.heard("a", "m", .Str("hi"), false)
+    assert heard is .Some(d) && deepagents.py.str_list(deepagents.py.field(d.data, "metadata"), "tags") == ["mine"]
+    hub.unfollow("a")
+    assert hub.heard("a", "n", .Null, false).is_none()
+    hub.follow("b", .None, metadata_at("model:1", "model"), ["nostream"], [])
+    hub.follow("c", .None, metadata_at("tools:1|model:2", "model"), [], [])
+    hub.follow("d", .Some("other"), metadata_at("model:1", "model"), [], [])
+    hub.follow("e", .None, .Null, [], [])
+    for run in ["b", "c", "d", "e"] { assert hub.heard(run, "m2", .Null, false).is_none() }
+}
+
+test "a call of a task belongs to its caller's graph" {
+    let call = std.json.Value.parse("{\"langgraph_checkpoint_ns\":\"a:1|b:2|c:3\",\"langgraph_path\":[\"__pregel_push\",[\"__pregel_pull\",\"b\"],0,true]}")?
+    assert graph_ns(call) == "a:1"
+    let sent = std.json.Value.parse("{\"langgraph_checkpoint_ns\":\"a:1|b:2\",\"langgraph_path\":[\"__pregel_push\",0,false]}")?
+    assert graph_ns(sent) == "a:1" && graph_ns(.Null) == ""
+}
+
+test "tasks go out again as debug events, and an enclosing run's reader gets its own" {
+    let part = StreamPart { ns: "tools:1", mode: .Tasks, data: .Null, step: 3, kind: "task" }
+    assert Hub { modes: [.Tasks, .Debug] }.deliver(part, "now").len() == 0
+    let both = Hub { modes: [.Tasks, .Debug], subgraphs: true }.deliver(part, "now")
+    assert both.len() == 2 && both[1].mode == .Debug
+    assert both[1].data.encode() == "{\"step\":3,\"timestamp\":\"now\",\"type\":\"task\",\"payload\":null}"
+    let inner = Hub { modes: [.Values], outer: [.Tasks, .Messages], ns: "tools:1" }.deliver(part, "now")
+    assert inner.len() == 1 && inner[0].outer && !inner[0].own
+    // Messages and custom data of an inner run reach the enclosing one by its own callbacks.
+    assert !Hub { outer: [.Messages, .Custom] }.wants(.Messages)
+}
+
+/// Speaks its reply in two pieces.
+layer ChatModel.Speaking: ChatModel needs { Tape } {
+    fn invoke(request: ChatRequest, on_chunk: std.json.Value -> bool) -> Message fails { deepagents.py.Raise } {
+        let reply = Tape.reply()
+        for word in ["one", "two"] {
+            if !on_chunk(deepagents.py.object("content", deepagents.py.text(word))) { fail deepagents.py.Raise.of("RuntimeError", "stopped") }
+        }
+        reply
+    }
+}
+
+/// Notes every event, and stops the run at pause number `leaves`.
+layer Stream.Noted(hub: std.sync.Shared<std.sync.Mutex<Hub>>, leaves: u64, pauses: std.sync.Shared<std.sync.Mutex<u64>>): Stream needs { Tape } {
+    fn wants(mode: StreamMode) -> bool { std.sync.Shared.with_mutex(hub) { mut h => h.wants(mode) } }
+    fn know(messages: Vec<Message>) {
+        for m in messages { if m.id is .Some(id) { std.sync.Shared.with_mutex(hub) { mut h => h.know([id.clone()]) } } }
+    }
+    fn message(piece: StreamedMessage) fails { deepagents.py.Raise } {
+        let found = std.sync.Shared.with_mutex(hub) { mut h => h.show(piece) }
+        if found is .Some(d) { Tape.note("message ${deepagents.py.field(deepagents.py.field(d.data, "message"), "content").encode()}") }
+    }
+    fn emit(part: StreamPart) fails { deepagents.py.Raise } {
+        let found = std.sync.Shared.with_mutex(hub) { mut h => h.deliver(part, "") }
+        for d in found {
+            let keys: Vec<str> = []
+            if d.data is .Object { keys: names, .. } { for i in 0..names.len() { keys.push(names[i].clone()) } }
+            Tape.note("${d.mode.name()} ${std.text.join(keys, ",")}")
+        }
+    }
+    fn pause(ns: str, ran: bool) fails { deepagents.py.Raise } {
+        let n = std.sync.Shared.with_mutex(pauses) { mut n => { n += 1; n } }
+        Tape.note("pause")
+        if n == leaves { fail deepagents.py.Raise.of("ReaderLeftError", "") }
+    }
+}
+
+fn streamed_log(modes: Vec<StreamMode>, leaves: u64) -> str needs { std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let agent = create_agent(Agent { channels: [Channel { key: "messages", kind: .Messages }] })?
+    let reel = std.sync.Shared.new_mutex(Reel { log: [], replies: [ai("one two")] })
+    let hub = std.sync.Shared.new_mutex(Hub { modes: modes.clone() })
+    let pauses = std.sync.Shared.new_mutex(0u64)
+    let ran: Result<State, deepagents.py.Raise> = provide {
+        Tape.On(reel), ChatModel.Speaking, Tools.Script, Middleware.None, Checkpoints.None, Pace.Free, Stream.Noted(hub, leaves, pauses),
+    } { try invoke(agent, Update.messages([human("go")]), Run {}) }
+    let log = std.sync.Shared.with_mutex(reel) { mut r => std.text.join(r.log, "; ") }
+    std.sync.Shared.release_mutex(move reel)
+    std.sync.Shared.release_mutex(move hub)
+    std.sync.Shared.release_mutex(move pauses)
+    if ran is .Err(e) { log.push("; ${e.kind}") }
+    log
+}
+
+test "a run tells its tokens, then what the node wrote, and not the reply again" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        assert streamed_log([.Messages, .Updates, .Values], 0)?
+            == "values messages; pause; message \"one\"; message \"two\"; updates model; pause; values messages"
+        assert streamed_log([], 0)? == "pause; pause"
+        assert streamed_log([.Updates], 2)? == "pause; updates model; pause; ReaderLeftError"
+    }
+}
+
+test "output keys must name channels" {
+    let state = State.new([Channel { key: "messages", kind: .Messages }])
+    assert (try check_output_keys(state, Run { output_keys: .One("nokey") })) is .Err(e) && e.message == "Key nokey not in channels"
+    assert (try check_output_keys(state, Run { output_keys: .Some(["messages"]) })) is .Ok(_)
+}

@@ -1,0 +1,119 @@
+/// What a compiled graph shows of itself: its nodes, channels and edges, as `create_agent` lays them out and LangGraph's
+/// `draw_graph` lists them.
+namespace deepagents.langchain
+
+struct Edge { source: str, target: str, conditional: bool }
+
+const FINISH: str = "__end__"
+
+fn drawn_name(agent: Agent, node: Node) -> str { node_name(agent, node) ?? FINISH.clone() }
+
+fn graph_nodes(agent: Agent) -> Vec<str> {
+    let out: Vec<str> = [START.clone(), "model"]
+    if has_tools_node(agent) { out.push(TOOLS.clone()) }
+    for i in 0..agent.middleware.len() {
+        for hook in [Hook.BeforeAgent, .BeforeModel, .AfterModel, .AfterAgent] {
+            if agent.middleware[i].has(hook) { out.push(drawn_name(agent, .Hook { hook, at: i })) }
+        }
+    }
+    out
+}
+
+fn MiddlewareSpec.targets_of(m: MiddlewareSpec, hook: Hook) -> Vec<str> {
+    for t in m.targets { if t.0 == hook { return t.1.clone() } }
+    []
+}
+
+/// Where a node may go. The first is where it goes when nothing else is said.
+fn destinations(agent: Agent, node: Node) -> (Vec<str>, bool) {
+    let entry = drawn_name(agent, loop_entry(agent))
+    let leave = drawn_name(agent, exit(agent))
+    let structured = has_structured_tools(agent)
+    let reroutes = !agent.response_format.is_null() || last(agent, .AfterModel).is_some() || first(agent, .WrapModelCall).is_some()
+    let after_loop: Vec<str> = [TOOLS.clone(), leave.clone()]
+    if reroutes { after_loop.push(entry.clone()) }
+    match node {
+        .End => ([], false),
+        .Tools => {
+            let to: Vec<str> = [entry.clone()]
+            if agent.node_tools.any({ t => t.return_direct }) || structured { to.push(leave.clone()) }
+            (to, true)
+        },
+        .Model => {
+            if last(agent, .AfterModel) is .Some(next) { return ([drawn_name(agent, next)], false) }
+            if has_tools_node(agent) { return (after_loop, true) }
+            if structured { ([entry.clone(), leave.clone()], true) } else { ([leave.clone()], false) }
+        },
+        .Hook { hook, at } => {
+            let inner = neighbour(agent, hook, at)
+            if hook == .AfterModel && inner.is_none() {
+                if has_tools_node(agent) { return (after_loop, true) }
+                if structured { return ([entry.clone(), leave.clone()], true) }
+            }
+            let next = match inner {
+                .Some(n) => drawn_name(agent, n),
+                .None => match hook {
+                    .BeforeAgent => entry.clone(),
+                    .BeforeModel => "model",
+                    .AfterModel => leave.clone(),
+                    _ => FINISH.clone(),
+                },
+            }
+            let jumps = agent.middleware[at].targets_of(hook)
+            let to: Vec<str> = [next]
+            if jumps.contains("end") { to.push(leave.clone()) }
+            if jumps.contains("tools") { to.push(TOOLS.clone()) }
+            if jumps.contains("model") && drawn_name(agent, node) != entry { to.push(entry.clone()) }
+            (to, jumps.len() > 0)
+        },
+    }
+}
+
+/// The edges in the order they are drawn: sorted, and those of nodes that only lead to the end last.
+fn graph_edges(agent: Agent) -> Vec<Edge> {
+    let out: Vec<Edge> = []
+    let ends: Vec<Edge> = []
+    let names = graph_nodes(agent)
+    names.sort()
+    for name in names {
+        let nowhere: Vec<str> = []
+        let (to, conditional) = if name == START {
+            let entry: Vec<str> = [drawn_name(agent, first(agent, .BeforeAgent) ?? loop_entry(agent))]
+            (entry, false)
+        } else if node_named(agent, name) is .Some(node) { destinations(agent, node) } else { (nowhere, false) }
+        to.sort()
+        for i in 0..to.len() {
+            if i > 0 && to[i] == to[i - 1] { continue }
+            let edge = Edge { source: name.clone(), target: to[i].clone(), conditional }
+            if to[i] == FINISH && !conditional { ends.push(edge) } else { out.push(edge) }
+        }
+    }
+    for e in ends { out.push(e.clone()) }
+    out
+}
+
+/// `keys_with` picks channels, in their order.
+fn keys_with(agent: Agent, wanted: Channel -> bool) -> std.json.Value {
+    let out: Vec<str> = []
+    for c in agent.channels { if wanted(c) { out.push(c.key.clone()) } }
+    deepagents.py.texts(out)
+}
+
+pub fn Agent.shape(agent: Agent) -> std.json.Value {
+    let edges: Vec<std.json.Value> = []
+    for e in graph_edges(agent) {
+        let o = std.json.object()
+        o.push("source", deepagents.py.text(e.source))
+        o.push("target", deepagents.py.text(e.target))
+        o.push("conditional", .Bool(e.conditional))
+        edges.push(o.finish())
+    }
+    let o = std.json.object()
+    o.push("nodes", deepagents.py.texts(graph_nodes(agent)))
+    o.push("edges", deepagents.py.list(move edges))
+    o.push("stream_channels", keys_with(agent, |_| true))
+    o.push("output_channels", keys_with(agent, |c| c.output))
+    o.push("input_keys", keys_with(agent, |c| c.input))
+    o.push("input_channels", deepagents.py.text(START))
+    o.finish()
+}
