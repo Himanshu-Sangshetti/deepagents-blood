@@ -45,11 +45,15 @@ fn put_tool(mut tools: Vec<ToolSpec>, tool: ToolSpec) {
     tools.push(tool.clone())
 }
 
-/// A later declaration of a key wins and keeps the place of the first, as when LangChain merges the state schemas.
+/// A later declaration of a key wins and keeps the place of the first, as when LangChain merges the state schemas. A
+/// key is part of the input, and of the output, if any of them leaves it there.
 fn put_channel(mut channels: Vec<Channel>, channel: Channel) {
     for i in 0..channels.len() {
         if channels[i].key == channel.key {
-            channels[i] = channel.clone()
+            let merged = channel.clone()
+            merged.input = merged.input || channels[i].input
+            merged.output = merged.output || channels[i].output
+            channels[i] = move merged
             return
         }
     }
@@ -304,7 +308,8 @@ pub fn invoke(agent: Agent, move input: Update, run: Run) -> State
     needs { ChatModel, Middleware, Pace, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     if agent.missing_middleware is .Some(name) { fail deepagents.py.Raise.not_ported(name) }
     let state = State.new(agent.channels)
-    state.apply([move input])?
+    let given = state.input(move input)
+    state.apply([move given])?
     let node = first(agent, .BeforeAgent) ?? loop_entry(agent)
     let steps: u64 = 0
     while true {

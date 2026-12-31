@@ -117,6 +117,19 @@ pub fn State.new(channels: Vec<Channel>) -> State {
     s
 }
 
+/// The caller's input without the keys that are not part of it.
+pub fn State.input(s: State, move input: Update) -> Update {
+    let kept = Update { overwrite_messages: input.overwrite_messages }
+    if !s.closed("messages") { kept.messages = std.mem.take(mut input.messages) }
+    for entry in input.values { if !s.closed(entry.0) { kept.values.push(entry.clone()) } }
+    kept
+}
+
+/// A declared key that callers may not set.
+fn State.closed(s: State, key: str) -> bool {
+    s.channels.any({ c => c.key == key }) && !s.channels.any({ c => c.key == key && c.input })
+}
+
 pub fn State.get(s: State, key: str) -> Option<view std.json.Value> { s.values.get_view(key) }
 
 /// Every value that is set, conversation included.

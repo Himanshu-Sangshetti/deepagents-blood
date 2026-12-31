@@ -17,6 +17,7 @@ from typing import Annotated, Any, NotRequired
 
 import pytest
 from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware.types import OmitFromSchema, PrivateStateAttr
 from langchain.tools import InjectedState, InjectedStore, ToolRuntime
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -569,3 +570,26 @@ def test_tool_arguments_and_artifacts_json_cannot_carry():
     assert tool_texts(result) == [repr(WHEN)]
     assert result["messages"][2].artifact["o"] is odd
     assert result["messages"][1].tool_calls[0]["args"] == {"x": WHEN}
+
+
+# Input and output schemas
+
+
+def test_a_key_left_out_of_the_input_is_dropped():
+    seen = []
+    watch = hook(lambda self, state: seen.append(("priv" in state, "both" in state)))
+    schema = state(
+        priv=NotRequired[Annotated[int, OmitFromSchema(input=True, output=False)]],
+        both=NotRequired[Annotated[int, PrivateStateAttr]],
+    )
+    result = agent(middleware=[watch], state_schema=schema).invoke({**HELLO, "priv": 7, "both": 7})
+    assert seen == [(False, False)]
+    assert set(result) == {"messages"}
+
+
+def test_a_key_is_input_and_output_if_any_schema_says_so():
+    class Hides(AgentMiddleware):
+        state_schema = state(key=NotRequired[Annotated[int, PrivateStateAttr]])
+
+    result = agent(middleware=[Hides()], state_schema=state(key=NotRequired[int])).invoke({**HELLO, "key": 1})
+    assert result["key"] == 1
