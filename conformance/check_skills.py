@@ -85,6 +85,35 @@ FRONTMATTERS = [
     "name: s\ndescription: d\nlicense: !!bool maybe",
     "name: s\ndescription: d\nlicense: !!float x",
     "name: s\ndescription: d\nlicense: !!timestamp x",
+    "name: s\ndescription: !!float ' 1 '",
+    "name: s\ndescription: !!float '1:30'",
+    "name: s\ndescription: !!float ''",
+    'name: s\ndescription: !!float -.5e3',
+    'name: s\ndescription: !!float Infinity',
+    'name: s\ndescription: !!float 1.2.3',
+    'name: s\ndescription: !!int 0o17',
+    'name: s\ndescription: !!int _1',
+    "name: s\ndescription: !!int ' 007 '",
+    'name: s\ndescription: !!int -0x_1F',
+    'name: s\ndescription: !!int --1',
+    'name: s\ndescription: !!int 1:99',
+    'name: s\ndescription: !!int 08',
+    "name: s\ndescription: !!int '+'",
+    'name: s\ndescription: !!value hi',
+    'name: s\ndescription: !!timestamp 2024-1-3',
+    'name: s\ndescription: 2024-01-31T10:20:30+05:60',
+    'name: s\ndescription: 2024-01-31T10:20:30-00:90',
+    'name: s\ndescription: 1:30:30:30:30:30:30:30:30:30:30:30:0.5',
+    'name: s\ndescription: 1:30:30:30:30:30:30:30:30:30:30:30:60',
+    'name: s\ndescription: 1:30:15.25',
+    'name: s\ndescription: -190:20:30.15',
+    "name: s\ndescription: d\nmetadata: {k: !!int 0o17, !!value j: a}",
+    "name: s\ndescription: d\nmetadata: {0: a, -0.0: b}",
+    'name: s\ndescription: !!timestamp 2024-6-15t7:12:23+25:73',
+    'name: s\ndescription: 2024-8-27 24:32:58-24:00',
+    'name: s\ndescription: 2024-13-04 20:61:15+16:45',
+    "name: s\ndescription: !!float ':inft'",
+    'name: s\ndescription: !!float 1:x',
 ]
 
 WRAPPERS = [
@@ -100,7 +129,7 @@ WRAPPERS = [
 
 PATHS = [
     "/skills/user/", "/skills/user", "skills", "/skills", "/", "", "~/.claude/skills", "/a/my_team-x/skills/", "/a/built_in_skills",
-    "/a/BUILT_IN_SKILLS/", "C:\\x\\y\\skills", "/x/éCOLE", "/x/o'neil's_2nd/skills", "./skills", "../skills", "a//b/./c/",
+    "/a/BUILT_IN_SKILLS/", "C:\\x\\y\\skills", "/x/éCOLE", "/x/o'neil's_2nd/skills", "/straße/skills", "/ßeta/skills", "/x/ǳ", "/x/ﬀ", "/x/İSTANBUL", "/ΟΔΟΣ_ΟΔΟΣ/skills", "/x/ΟΔΟΣ.", "/ახალი/skills", "/x/ᾳΣ'", "./skills", "../skills", "a//b/./c/",
 ]
 
 NAMES = ["a", "a-b", "-a", "a-", "a--b", "A", "é", "über-tool", "漢", "🎉", "ß", "²", "１", "ǅ", "ª", "a_b", "a b", "x" * 64, "x" * 65, ""]

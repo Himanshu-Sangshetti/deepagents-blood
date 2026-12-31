@@ -108,7 +108,7 @@ fn PyVal.key(v: PyVal) -> str {
     match v {
         .Bool(b) => if b { "n1" } else { "n0" },
         .Int(t) => "n$t",
-        .Float(t) => if t.ends_with(".0") { "n${deepagents.py.cut(t, 0, t.len() - 2)}" } else { "f$t" },
+        .Float(t) => if t == "-0.0" { "n0" } else if t.ends_with(".0") { "n${deepagents.py.cut(t, 0, t.len() - 2)}" } else { "f$t" },
         _ => "${v.type_name()}:${v.repr()}",
     }
 }
@@ -208,11 +208,11 @@ fn yaml_int(s: str) -> Option<str> fails { YamlFailure } {
     } else if body.contains(":") {
         let parts = std.text.split(body, ":")
         if !digits_under(parts[0]) || parts[0].starts_with("0") { return .None }
+        for i in 1..parts.len() { if !sexagesimal_part(parts[i]) { return .None } }
         let n: u64 = 0
         for i in 0..parts.len() {
-            if i > 0 && !sexagesimal_part(parts[i]) { return .None }
             let part: Option<i64> = try std.num.parse_i64(parts[i].replace("_", ""))
-            let .Some(value) = part else { return .None }
+            let .Some(value) = part else { fail invalid("an integer past 64 bits") }
             if n > std.u64.MAX / 120 { fail invalid("an integer past 64 bits") }
             n = n * 60 + value.to_u64()
         }
@@ -237,6 +237,18 @@ fn fraction_ok(s: str) -> bool {
     exponent_ok(deepagents.py.cut(s, end, s.len()))
 }
 
+/// The base 60 sum as PyYAML adds it, smallest place first.
+fn sexagesimal_sum(parts: Vec<str>) -> Option<f64> {
+    let value: f64 = 0.0
+    let place: f64 = 1.0
+    for i in 0..parts.len() {
+        let .Some(digit) = py_float_of(parts[parts.len() - 1 - i].replace("_", "")) else { return .None }
+        value += digit * place
+        place *= 60.0
+    }
+    .Some(value)
+}
+
 fn yaml_float(s: str) -> Option<str> {
     let body = unsigned(s)
     let negative = s.starts_with("-")
@@ -252,13 +264,10 @@ fn yaml_float(s: str) -> Option<str> {
     } else if whole.contains(":") {
         let parts = std.text.split(whole, ":")
         if !digits_under(parts[0]) || !all_in(fraction, DIGITS_UNDER) { return .None }
-        for i in 0..parts.len() {
-            if i > 0 && !sexagesimal_part(parts[i]) { return .None }
-            let .Ok(part) = try std.num.parse_f64(parts[i].replace("_", "")) else { return .None }
-            value = value * 60.0 + part
-        }
-        let .Ok(tail) = try std.num.parse_f64("0.${fraction.replace("_", "")}0") else { return .None }
-        value += tail
+        for i in 1..parts.len() { if !sexagesimal_part(parts[i]) { return .None } }
+        parts[parts.len() - 1] = "${parts[parts.len() - 1]}.$fraction"
+        let .Some(v) = sexagesimal_sum(parts) else { return .None }
+        value = v
     } else {
         if !digits_under(whole) || !fraction_ok(fraction) { return .None }
         let .Ok(v) = try std.num.parse_f64("${whole.replace("_", "")}.${fraction.replace("_", "")}".replace(".e", ".0e").replace(".E", ".0E")) else {
@@ -293,6 +302,16 @@ fn days_in(year: u64, month: u64) -> u64 {
 
 fn out_of_range(why: str) -> YamlFailure { .Raised(deepagents.py.Raise.value_error(why)) }
 
+/// What `timezone` raises for an offset of a day or more, naming the `timedelta`.
+fn offset_refused(negative: bool, minutes: u64) -> YamlFailure {
+    let total = minutes * 60
+    let days = total / 86400
+    let seconds = total % 86400
+    let shown = if !negative { "days=$days" } else if seconds == 0 { "days=-$days" } else { "days=-${days + 1}" }
+    let rest = if seconds == 0 { "" } else if negative { ", seconds=${86400 - seconds}" } else { ", seconds=$seconds" }
+    out_of_range("offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24), not datetime.timedelta($shown$rest).")
+}
+
 fn skip_blanks(s: str, at: u64) -> u64 {
     let i = at
     while i < s.len() && (s.byte(i) == 32 || s.byte(i) == 9) { i += 1 }
@@ -300,7 +319,7 @@ fn skip_blanks(s: str, at: u64) -> u64 {
 }
 
 /// PyYAML's timestamp: `.None` when the text is not one, and Python's error when it names no real moment.
-fn yaml_stamp(s: str) -> Option<PyVal> fails { YamlFailure } {
+fn yaml_stamp(s: str, tagged: bool) -> Option<PyVal> fails { YamlFailure } {
     let (year, y_end) = number_at(s, 0, 4)
     if y_end != 4 || y_end >= s.len() || s.byte(y_end) != 45 { return .None }
     let (month, m_end) = number_at(s, 5, 2)
@@ -309,8 +328,10 @@ fn yaml_stamp(s: str) -> Option<PyVal> fails { YamlFailure } {
     if d_end == m_end + 1 { return .None }
     let clock: Option<str> = .None
     let fields = ""
+    let time: (u64, u64, u64) = (0, 0, 0)
     if d_end == s.len() {
-        if s.len() != 10 { return .None }
+        // Only the constructor takes a one-digit month or day with no time.
+        if !tagged && s.len() != 10 { return .None }
     } else {
         let at = d_end
         if s.byte(at) == 84 || s.byte(at) == 116 { at += 1 } else {
@@ -352,10 +373,11 @@ fn yaml_stamp(s: str) -> Option<PyVal> fails { YamlFailure } {
                     if zm_end != zh_end + 3 || zm_end != s.len() { return .None }
                     zm = m
                 }
-                if zh * 60 + zm >= 24 * 60 { fail out_of_range("offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24)") }
+                if zh * 60 + zm >= 24 * 60 { fail offset_refused(s.byte(z) == 45, zh * 60 + zm) }
                 let sign = if s.byte(z) == 45 && zh * 60 + zm > 0 { "-" } else { "+" }
-                zone = "$sign${two(zh)}:${two(zm)}"
-                let seconds = (zh * 60 + zm) * 60
+                let minutes = zh * 60 + zm
+                zone = "$sign${two(minutes / 60)}:${two(minutes % 60)}"
+                let seconds = minutes * 60
                 tzinfo = if seconds == 0 {
                     ", tzinfo=datetime.timezone.utc"
                 } else if sign == "-" {
@@ -367,9 +389,7 @@ fn yaml_stamp(s: str) -> Option<PyVal> fails { YamlFailure } {
                 return .None
             }
         }
-        if hour > 23 { fail out_of_range("hour must be in 0..23") }
-        if minute > 59 { fail out_of_range("minute must be in 0..59") }
-        if second > 59 { fail out_of_range("second must be in 0..59") }
+        time = (hour, minute, second)
         clock = .Some("${two(hour)}:${two(minute)}:${two(second)}$micro$zone")
         let micros: u64 = if micro == "" { 0 } else { number_at(micro, 1, 6).0 }
         let tail = if micros > 0 { ", $second, $micros" } else if second > 0 { ", $second" } else { "" }
@@ -378,6 +398,9 @@ fn yaml_stamp(s: str) -> Option<PyVal> fails { YamlFailure } {
     if year == 0 { fail out_of_range("year 0 is out of range") }
     if month < 1 || month > 12 { fail out_of_range("month must be in 1..12") }
     if day < 1 || day > days_in(year, month) { fail out_of_range("day is out of range for month") }
+    if time.0 > 23 { fail out_of_range("hour must be in 0..23") }
+    if time.1 > 59 { fail out_of_range("minute must be in 0..59") }
+    if time.2 > 59 { fail out_of_range("second must be in 0..59") }
     let date = "${deepagents.py.cut(s, 0, 4)}-${two(month)}-${two(day)}"
     match clock {
         .Some(c) => .Some(.Stamp { kind: "datetime", text: "$date $c", shown: "datetime.datetime($year, $month, $day$fields)" }),
@@ -398,39 +421,133 @@ fn resolve_plain(s: str) -> PyVal fails { YamlFailure } {
     if s == "<<" { fail invalid("could not determine a constructor for the tag 'tag:yaml.org,2002:merge'") }
     if yaml_int(s)? is .Some(n) { return .Int(n.clone()) }
     if yaml_float(s) is .Some(f) { return .Float(f.clone()) }
-    if yaml_stamp(s)? is .Some(stamp) { return stamp.clone() }
+    if yaml_stamp(s, false)? is .Some(stamp) { return stamp.clone() }
     .Str(s.clone())
 }
 
-fn decimal(s: str) -> bool { s != "" && all_in(s, "0123456789") }
+fn ascii_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) || (b >= 28 && b <= 31) }
 
-/// What `construct_yaml_int` raises on text that is no YAML integer.
-fn int_failure(text: str) -> YamlFailure {
-    let value = unsigned(text.replace("_", ""))
-    if value == "" { return .Raised(deepagents.py.Raise.of("IndexError", "string index out of range")) }
-    let base: u64 = 10
-    let shown = value.clone()
-    if value.starts_with("0b") || value.starts_with("0x") {
-        base = if value.starts_with("0b") { 2 } else { 16 }
-        shown = deepagents.py.cut(value, 2, value.len())
+/// `s` without the whitespace `int` and `float` ignore.
+fn trimmed(s: str) -> str {
+    let from: u64 = 0
+    let to = s.len()
+    while from < to && ascii_space(s.byte(from)) { from += 1 }
+    while to > from && ascii_space(s.byte(to - 1)) { to -= 1 }
+    deepagents.py.cut(s, from, to)
+}
+
+fn signed(s: str) -> bool { s.starts_with("-") || s.starts_with("+") }
+
+/// `float(s)` for ASCII text with no underscores, `.None` when Python would refuse it.
+fn py_float_of(s: str) -> Option<f64> {
+    let text = trimmed(s)
+    let negative = text.starts_with("-")
+    let body = std.text.ascii_lower_str(unsigned(text))
+    let value: f64 = 0.0
+    if body == "inf" || body == "infinity" {
+        value = std.f64.INFINITY
+    } else if body == "nan" {
+        value = std.f64.NAN
+    } else {
+        let (mantissa, exponent) = deepagents.py.partition(body, "e") ?? (body.clone(), "0")
+        let (whole, fraction) = deepagents.py.partition(mantissa, ".") ?? (mantissa.clone(), "")
+        let digits = if signed(exponent) { unsigned(exponent) } else { exponent.clone() }
+        if whole.len() + fraction.len() == 0 || !all_in(whole, "0123456789") || !all_in(fraction, "0123456789") { return .None }
+        if digits == "" || !all_in(digits, "0123456789") { return .None }
+        let .Ok(v) = try std.num.parse_f64("0${whole}.${fraction}0e$exponent") else { return .None }
+        value = v
+    }
+    .Some(if negative { 0.0 - value } else { value })
+}
+
+/// Text that `int` or `float` may read and Blood does not: the skill is skipped rather than guessed at.
+fn ascii_only(s: str) -> str fails { YamlFailure } {
+    if !std.text.is_ascii(s) { fail invalid("a number written with characters that are not ASCII") }
+    s.clone()
+}
+
+/// `int(text, base)`.
+fn py_int(text: str, base: u64) -> i64 fails { YamlFailure } {
+    let refused = "invalid literal for int() with base $base: ${deepagents.py.repr(text)}"
+    let body = trimmed(text)
+    let negative = body.starts_with("-")
+    body = unsigned(body)
+    let prefix = if base == 2 { "0b" } else if base == 8 { "0o" } else if base == 16 { "0x" } else { "" }
+    if prefix != "" && std.text.ascii_lower_str(body).starts_with(prefix) { body = deepagents.py.cut(body, 2, body.len()) }
+    if body == "" { fail out_of_range(refused) }
+    let n: u64 = 0
+    for i in 0..body.len() {
+        let c = body.byte(i)
+        let d: u64 = if c >= 48 && c <= 57 { c.to_u64() - 48 } else if (c | 32) >= 97 && (c | 32) <= 122 { (c | 32).to_u64() - 87 } else { base }
+        if d >= base { fail out_of_range(refused) }
+        if n > (1_000_000_000_000_000_000 - d) / base { fail invalid("an integer past 64 bits") }
+        n = n * base + d
+    }
+    let value = n.to_i64()
+    if negative { 0 - value } else { value }
+}
+
+/// `construct_yaml_int`.
+fn tagged_int(text: str) -> PyVal fails { YamlFailure } {
+    let value = ascii_only(text)?.replace("_", "")
+    if value == "" { fail .Raised(deepagents.py.Raise.of("IndexError", "string index out of range")) }
+    let negative = value.starts_with("-")
+    value = unsigned(value)
+    if value == "" { fail .Raised(deepagents.py.Raise.of("IndexError", "string index out of range")) }
+    let n: i64 = 0
+    if value == "0" {
+        n = 0
+    } else if value.starts_with("0b") {
+        n = py_int(deepagents.py.cut(value, 2, value.len()), 2)?
+    } else if value.starts_with("0x") {
+        n = py_int(deepagents.py.cut(value, 2, value.len()), 16)?
     } else if value.starts_with("0") {
-        base = 8
+        n = py_int(value, 8)?
     } else if value.contains(":") {
-        let parts = std.text.split(value, ":")
-        for i in 0..parts.len() {
-            if !decimal(parts[i]) {
-                shown = parts[i].clone()
+        for part in std.text.split(value, ":") {
+            let digit = py_int(part, 10)?
+            if n > 10_000_000_000_000_000 || n < -10_000_000_000_000_000 { fail invalid("an integer past 64 bits") }
+            n = n * 60 + digit
+        }
+    } else {
+        n = py_int(value, 10)?
+    }
+    .Int("${if negative { 0 - n } else { n }}")
+}
+
+/// `construct_yaml_float`.
+fn tagged_float(text: str) -> PyVal fails { YamlFailure } {
+    let value = std.text.ascii_lower_str(ascii_only(text)?.replace("_", ""))
+    if value == "" { fail .Raised(deepagents.py.Raise.of("IndexError", "string index out of range")) }
+    let negative = value.starts_with("-")
+    if signed(value) { value = unsigned(value) }
+    let read: Option<f64> = if value == ".inf" {
+        .Some(std.f64.INFINITY)
+    } else if value == ".nan" {
+        .Some(std.f64.NAN)
+    } else if value.contains(":") {
+        sexagesimal_sum(std.text.split(value, ":"))
+    } else {
+        py_float_of(value)
+    }
+    let .Some(found) = read else {
+        // In base 60 the first part that does not read is named.
+        let shown = value.clone()
+        for part in std.text.split(value, ":") {
+            if py_float_of(part).is_none() {
+                shown = part.clone()
                 break
             }
         }
+        fail out_of_range("could not convert string to float: ${deepagents.py.repr(shown)}")
     }
-    out_of_range("invalid literal for int() with base $base: ${deepagents.py.repr(shown)}")
+    .Float(py_float(if negative { 0.0 - found } else { found }))
 }
 
 /// A scalar with a tag that names its type. Text the type cannot be read from raises, as PyYAML's constructor does.
 fn tagged_scalar(tag: str, text: str) -> PyVal fails { YamlFailure } {
     let short = tag.replace("tag:yaml.org,2002:", "")
-    if short == "str" || short == "value" { return .Str(text.clone()) }
+    if short == "str" { return .Str(text.clone()) }
     if short == "null" { return .None }
     if short == "bool" {
         let lower = std.text.lower(text)
@@ -438,18 +555,10 @@ fn tagged_scalar(tag: str, text: str) -> PyVal fails { YamlFailure } {
         if lower == "no" || lower == "false" || lower == "off" { return .Bool(false) }
         fail .Raised(deepagents.py.Raise.of("KeyError", lower))
     }
-    if short == "int" {
-        if yaml_int(text)? is .Some(n) { return .Int(n.clone()) }
-        fail int_failure(text)
-    }
-    if short == "float" {
-        if yaml_float(text) is .Some(f) { return .Float(f.clone()) }
-        let bare = std.text.lower(text.replace("_", ""))
-        let .Ok(v) = try std.num.parse_f64(bare) else { fail out_of_range("could not convert string to float: ${deepagents.py.repr(unsigned(bare))}") }
-        return .Float(py_float(v))
-    }
+    if short == "int" { return tagged_int(text)? }
+    if short == "float" { return tagged_float(text)? }
     if short == "timestamp" {
-        if yaml_stamp(text)? is .Some(stamp) { return stamp.clone() }
+        if yaml_stamp(text, true)? is .Some(stamp) { return stamp.clone() }
         fail .Raised(deepagents.py.Raise.of("AttributeError", "'NoneType' object has no attribute 'groupdict'"))
     }
     fail invalid("could not determine a constructor for the tag '$tag'")
@@ -504,9 +613,9 @@ fn flatten(nodes: Vec<YamlNode>, id: u64, depth: u64, mut budget: Budget, mut in
     while i + 1 < count {
         let key_id = nodes[id].items[i]
         if !is_merge(nodes[key_id]) {
-            // `=` as a key is text.
-            let value_key = nodes[key_id].kind == .Scalar && nodes[key_id].implicit && nodes[key_id].value == "="
-            let key: PyVal = if value_key { .Str("=") } else { construct(nodes, key_id, depth + 1, mut budget)? }
+            // A `!!value` key, `=` among them, is text.
+            let value_key = nodes[key_id].kind == .Scalar && (nodes[key_id].tag == .Some("tag:yaml.org,2002:value") || (nodes[key_id].implicit && nodes[key_id].value == "="))
+            let key: PyVal = if value_key { .Str(nodes[key_id].value.clone()) } else { construct(nodes, key_id, depth + 1, mut budget)? }
             if key is .List(_) || key is .Dict(_) { fail invalid("found unhashable key") }
             let value = construct(nodes, nodes[id].items[i + 1], depth + 1, mut budget)?
             into.put(move key, move value)

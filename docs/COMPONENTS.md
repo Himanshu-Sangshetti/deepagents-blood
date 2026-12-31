@@ -119,7 +119,9 @@ Gaps:
 - A YAML error is logged in Blood's words, not PyYAML's.
 - Blood refuses some documents that PyYAML loads, and logs them as invalid YAML: nesting past 100 levels, more than
   500,000 values or 16 MB of scalar text built through aliases, a recursive alias, a mapping read as a scalar
-  through its `=` key, a `%` escape in a tag that is not ASCII, a surrogate escape, and an integer past 64 bits.
+  through its `=` key, a `%` escape in a tag that is not ASCII, a surrogate escape, an integer past 64 bits, a
+  `!!int` or `!!float` written with characters that are not ASCII, and the `!!binary`, `!!set`, `!!omap` and
+  `!!pairs` tags.
   A same-named skill from a lower-priority source is then used in its place.
 - `create_deep_agent(backend=...)` puts the shim's `FilesystemMiddleware` and `SkillsMiddleware` over that backend. A
   Blood caller's `Options.skills` reads the files in the state.

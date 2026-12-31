@@ -109,28 +109,6 @@ fn include_names(s: Skill) -> Vec<str> {
 
 // Sources
 
-/// `str.title()`.
-fn title(s: str) -> str {
-    let out = std.text.Builder.with_capacity(s.len())
-    let after_cased = false
-    for c in s.chars() {
-        let one = std.text.Builder.with_capacity(4)
-        one.push_char(c)
-        let ch = one.finish()
-        let lower = std.text.lower(ch)
-        let upper = std.text.upper(ch)
-        out.push_str(if after_cased { lower } else { upper })
-        after_cased = lower != upper
-    }
-    out.finish()
-}
-
-fn capitalize(s: str) -> str {
-    if s == "" { return "" }
-    let first = deepagents.py.char_prefix(s, 1)
-    "${std.text.upper(first)}${std.text.lower(deepagents.py.cut(s, first.len(), s.len()))}"
-}
-
 /// The label of a source given as a bare path.
 pub fn source_label(source: str) -> str {
     let parts = deepagents.py.path_parts(deepagents.py.rstrip(deepagents.backends.to_posix_path(source), '/'))
@@ -139,9 +117,9 @@ pub fn source_label(source: str) -> str {
     if std.text.lower(leaf) == "built_in_skills" { return "Built-in" }
     if std.text.lower(leaf) == "skills" && parts.len() >= 2 {
         let parent = deepagents.py.lstrip(parts[parts.len() - 2], '.')
-        if parent != "" && parent != "/" && parent != "." { return title(parent.replace("_", " ").replace("-", " ")) }
+        if parent != "" && parent != "/" && parent != "." { return recased(parent.replace("_", " ").replace("-", " "), true) }
     }
-    capitalize(leaf)
+    recased(leaf, false)
 }
 
 pub struct SkillSource {
