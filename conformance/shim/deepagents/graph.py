@@ -55,7 +55,7 @@ def get_default_model():
     return _build_default_model()
 
 
-_SDK_PACKAGES = ("deepagents", "langchain", "langchain_anthropic", "langchain_aws", "langchain_openai")
+_SDK_PACKAGES = ("deepagents", "langchain", "langchain_anthropic", "langchain_aws", "langchain_fireworks", "langchain_openai")
 
 
 def _class_key(cls):
@@ -284,7 +284,7 @@ def _subagent_specs(
         )
         if changes["enabled"]:
             stack = _stack(profile, main_excluded, general=True)
-            names = _blood.call("middleware.subagents.inherited_names", extra=[m.name for m in stack["extra"]])
+            names = _blood.call("middleware.subagents.inherited_names", extra=[m.name for m in stack["extra"]], skills=skills is not None)
             out.insert(
                 0,
                 {

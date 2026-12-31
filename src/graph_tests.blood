@@ -82,3 +82,8 @@ test "a caller's tool search runs inside skills and before prompt caching" {
     let agent = create_deep_agent(Options { middleware: [search], skills: .Some(["/skills/"]) })?
     assert names(agent).contains("SkillsMiddleware ToolSearchMiddleware AnthropicPromptCachingMiddleware")
 }
+
+test "the general-purpose subagent has a place for skills only when the agent has them" {
+    assert !subagent_slot_names([], false).contains("SkillsMiddleware")
+    assert subagent_slot_names([], true).contains("SkillsMiddleware")
+}

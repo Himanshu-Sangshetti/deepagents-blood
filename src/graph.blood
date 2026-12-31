@@ -268,8 +268,10 @@ fn tool_search_slot(mut stack: Vec<Slot>, custom: Vec<deepagents.langchain.Middl
 pub const TOOL_SEARCH: str = "ToolSearchMiddleware"
 
 /// The middleware a declarative subagent's stack has: the general-purpose subagent takes a caller's middleware of these.
-pub fn subagent_slot_names(extra: Vec<str>) -> Vec<str> {
-    let (stack, _) = subagent_base(deepagents.middleware.FsConfig.in_state(), .None, .Some([]), [], Harness {})
+/// It has a place for skills only when the agent was given some.
+pub fn subagent_slot_names(extra: Vec<str>, skills: bool) -> Vec<str> {
+    let paths: Option<Vec<str>> = if skills { .Some([]) } else { .None }
+    let (stack, _) = subagent_base(deepagents.middleware.FsConfig.in_state(), .None, paths, [], Harness {})
     let out: Vec<str> = []
     for s in stack { out.push(s.name()) }
     for name in extra { out.push(name.clone()) }
@@ -423,7 +425,7 @@ fn build_subagent(s: SubAgent, options: Options, task: deepagents.langchain.Tool
         }
         custom.push(deepagents.middleware.fork_task_middleware(task))
     } else if general {
-        let stock = subagent_slot_names(names_of(harness.extra))
+        let stock = subagent_slot_names(names_of(harness.extra), options.skills.is_some())
         for m in options.middleware { if stock.contains(m.name) { custom.push(m.clone()) } }
     } else {
         for m in s.middleware { custom.push(m.clone()) }
@@ -483,7 +485,7 @@ pub fn create_deep_agent_with(move options: Options, subagents: Vec<SubAgent>)
     if options.general_purpose {
         let inherited: Vec<deepagents.langchain.MiddlewareSpec> = []
         let classes: Vec<str> = []
-        let stock = subagent_slot_names(names_of(options.harness.extra))
+        let stock = subagent_slot_names(names_of(options.harness.extra), options.skills.is_some())
         for i in 0..options.middleware.len() {
             if !stock.contains(options.middleware[i].name) { continue }
             inherited.push(options.middleware[i].clone())
