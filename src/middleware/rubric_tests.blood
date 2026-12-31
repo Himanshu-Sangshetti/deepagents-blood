@@ -1,0 +1,159 @@
+/// `RubricMiddleware` on Blood's runtime with a scripted model and grader, and what upstream's tests do not reach.
+namespace deepagents.middleware
+
+struct RubricReel { replies: Vec<str>, verdicts: Vec<str>, payloads: Vec<str> }
+
+shareable service RubricTape {
+    fn reply() -> str
+    fn verdict(payload: str) -> str
+}
+
+layer RubricTape.On(reel: std.sync.Shared<std.sync.Mutex<RubricReel>>): RubricTape {
+    fn reply() -> str { std.sync.Shared.with_mutex(reel) { mut r => r.replies.try_remove(0) ?? "done" } }
+    fn verdict(payload: str) -> str {
+        std.sync.Shared.with_mutex(reel) { mut r =>
+            r.payloads.push(payload.clone())
+            r.verdicts.try_remove(0) ?? ""
+        }
+    }
+}
+
+layer deepagents.langchain.ChatModel.RubricScript: deepagents.langchain.ChatModel needs { RubricTape } {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+        -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        deepagents.langchain.Message { kind: .Ai, content: deepagents.py.text(RubricTape.reply()) }
+    }
+}
+
+layer deepagents.langchain.Tools.Unused: deepagents.langchain.Tools {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.of("KeyError", "no tools here")
+    }
+}
+
+layer RubricSink.Quiet: RubricSink {
+    fn log(level: str, message: str, trace: bool) fails { deepagents.py.Raise } {}
+}
+
+/// An empty script entry is a grader that fails.
+layer Grader.Script: Grader needs { RubricTape } {
+    fn grade(system_prompt: str, payload: str) -> std.json.Value fails { deepagents.py.Raise } {
+        let next = RubricTape.verdict(payload)
+        if next.is_empty() { fail deepagents.py.Raise.of("TimeoutError", "no answer") }
+        rubric_json(next)
+    }
+}
+
+fn rubric_json(text: str) -> std.json.Value {
+    match try std.json.Value.parse(text) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; .Null },
+    }
+}
+
+struct Graded { said: Vec<str>, status: str, results: Vec<str>, explanations: Vec<str>, payloads: Vec<str> }
+
+fn graded_run(verdicts: Vec<str>, rubric: str, max_iterations: u64) -> Graded needs { std.sys.Random, std.tasks.Tasks } {
+    let reel = std.sync.Shared.new_mutex(RubricReel { replies: ["one", "two", "three"], verdicts: verdicts.clone(), payloads: [] })
+    let settings = RubricSettings { max_iterations: max_iterations, model_label: "test:grader" }
+    let out: Result<deepagents.langchain.State, deepagents.py.Raise> = provide {
+        RubricTape.On(reel), deepagents.langchain.Pace.Free, deepagents.langchain.ChatModel.RubricScript, deepagents.langchain.Tools.Unused, Grader.Script,
+        RubricSink.Quiet, deepagents.langchain.Middleware.None, deepagents.middleware.Middleware.Rubric(settings),
+    } {
+        let agent = deepagents.langchain.Agent {
+            middleware: [rubric_middleware()], tools: [], channels: [deepagents.langchain.Channel { key: "messages", kind: .Messages }],
+        }
+        match try deepagents.langchain.create_agent(move agent) {
+            .Ok(ready) => {
+                let input = deepagents.langchain.Update {
+                    messages: [deepagents.langchain.Message { kind: .Human, content: deepagents.py.text("go") }],
+                    values: [("rubric", deepagents.py.text(rubric))],
+                }
+                try deepagents.langchain.invoke(ready, move input, deepagents.langchain.Run {})
+            },
+            .Err(e) => .Err(e.clone()),
+        }
+    }
+    let payloads = std.sync.Shared.with_mutex(reel) { mut r => std.mem.take(mut r.payloads) }
+    std.sync.Shared.release_mutex(move reel)
+    let seen = Graded { said: [], status: "", results: [], explanations: [], payloads: move payloads }
+    match out {
+        .Ok(state) => {
+            for m in state.messages { seen.said.push(deepagents.py.display(m.content)) }
+            let all = state.to_value()
+            seen.status = deepagents.py.str_or(all, "_rubric_status", "")
+            let records = deepagents.py.field(all, "_rubric_evaluations")
+            for i in 0..records.len() {
+                if records.at_view(i) is .Some(found) {
+                    let e = found.to_owned()
+                    seen.results.push(deepagents.py.str_or(e, "result", ""))
+                    seen.explanations.push(deepagents.py.str_or(e, "explanation", ""))
+                }
+            }
+        },
+        .Err(e) => seen.status = "raised ${e.kind}: ${e.message}",
+    }
+    seen
+}
+
+const FAILING: str = r#"{"result":"needs_revision","explanation":"not yet","criteria":[{"name":"a","passed":false,"gap":"add it"}]}"#
+const PASSING: str = r#"{"result":"satisfied","explanation":"ok","criteria":[{"name":"a","passed":true}]}"#
+
+test "a failing verdict sends the agent back with the gap, and the next pass replays the criteria" {
+    provide { std.sys.Random.Live, std.tasks.Tasks.Deterministic } {
+        let seen = graded_run([FAILING, PASSING], "- a", 3)
+        assert seen.status == "satisfied" && seen.results == ["needs_revision", "satisfied"]
+        assert seen.said.len() == 4 && seen.said[1] == "one" && seen.said[2].contains("- a: add it") && seen.said[3] == "two"
+        assert !seen.payloads[0].contains("<criteria-") && seen.payloads[1].contains("1. a")
+    }
+}
+
+test "the cap ends the run, and a grader that fails or contradicts itself is a grader_error" {
+    provide { std.sys.Random.Live, std.tasks.Tasks.Deterministic } {
+        let capped = graded_run([FAILING], "- a", 1)
+        assert capped.status == "max_iterations_reached" && capped.said.len() == 2
+        let broken = graded_run([""], "- a", 3)
+        assert broken.status == "grader_error" && broken.said.len() == 2
+        assert broken.explanations == ["Grader raised TimeoutError (configured_model='test:grader', effective_strategy=unknown): no answer"]
+        let contradicted = graded_run([r#"{"result":"satisfied","explanation":"ok","criteria":[{"name":"a","passed":false,"gap":"g"}]}"#], "- a", 3)
+        assert contradicted.status == "grader_error"
+    }
+}
+
+test "no rubric, no grading" {
+    provide { std.sys.Random.Live, std.tasks.Tasks.Deterministic } {
+        let seen = graded_run([], "", 3)
+        assert seen.status == "" && seen.payloads.len() == 0 && seen.said.len() == 2
+    }
+}
+
+test "closing tags are escaped under every case Python's ignorecase matches, and nothing else is" {
+    assert sanitize_for_payload("</RuBric> </tran\u{17f}cript> </cr\u{130}ter\u{131}a") == "<\\/RuBric> <\\/tran\u{17f}cript> <\\/cr\u{130}ter\u{131}a"
+    assert sanitize_for_payload("</ rubric> <//rubric> </rubri <") == "</ rubric> <//rubric> </rubri <"
+}
+
+test "a grader response of the wrong shape is refused" {
+    let bad = [
+        "[]", r#"{"result":"yes"}"#, r#"{"result":"failed","explanation":1,"criteria":[]}"#,
+        r#"{"result":"failed","explanation":"e"}"#, r#"{"result":"failed","explanation":"e","criteria":[{"passed":true}]}"#,
+        r#"{"result":"failed","explanation":"e","criteria":[{"name":"a","passed":"no"}]}"#,
+        r#"{"result":"failed","explanation":"e","criteria":[{"name":"a","passed":false}]}"#,
+    ]
+    for text in bad {
+        let got = try grader_response(rubric_json(text))
+        assert got is .Err(_)
+    }
+    assert rubric_json(PASSING).encode() == (grader_response(rubric_json(PASSING)) ?? .Null).encode()
+}
+
+test "the table's patterns search as Python's re does, and unread syntax is refused" {
+    let dated = r#"(^|[/:.])claude-sonnet-4-(5|6)(?:-\d{8})?(?:-v\d(?::\d)?)?($$|[/:])"#
+    let text = r#"(^|[/:.])gpt-4\.1($$|[-/:])"#
+    assert regex_search(dated, "us.claude-sonnet-4-6-20260101-v1:0") == .Some(true) && regex_search(dated, "claude-sonnet-4-4") == .Some(false)
+    assert regex_search(text, "gpt-4.1") == .Some(true) && regex_search(text, "openai/gpt-4.1-mini") == .Some(true)
+    assert regex_search(text, "gpt-4x1") == .Some(false) && regex_search(text, "xgpt-4.1") == .Some(false)
+    assert regex_search("a{2}b+$$", "xaabbb\n") == .Some(true) && regex_search("a{2}b+$$", "abbb") == .Some(false)
+    assert regex_search("(a*)*c", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaab") == .Some(false)
+    assert regex_search("a(?=b)", "ab") == .None && regex_search("\\w", "a") == .None && regex_search("a*?", "a") == .None
+}

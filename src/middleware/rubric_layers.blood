@@ -1,0 +1,110 @@
+/// `RubricMiddleware` on Blood's own runtime. A `Grader` layer runs the grading agent.
+namespace deepagents.middleware
+
+/// One grader run over `payload`, its only user message: the structured response it ended with. Blood's agent has no
+/// structured output yet, so there is no layer that builds a grader from a `ChatModel`.
+pub shareable service Grader {
+    fn grade(system_prompt: str, payload: str) -> std.json.Value fails { deepagents.py.Raise }
+}
+
+pub struct RubricSettings {
+    pub max_iterations: u64 = 3
+    pub system_prompt: str = RUBRIC_GRADER_SYSTEM_PROMPT
+    /// Names the grader's model in the explanation of a `grader_error`.
+    pub model_label: str
+}
+
+/// What goes in the agent's `middleware`; `Middleware.Rubric` answers for it.
+pub fn rubric_middleware() -> deepagents.langchain.MiddlewareSpec {
+    let channels: Vec<deepagents.langchain.Channel> = []
+    channels.push(deepagents.langchain.Channel { key: "rubric", kind: .Last })
+    let private = ["_rubric_status", "_rubric_iterations", "_rubric_evaluations", "_current_grading_run_id", "_active_rubric", "_rubric_criteria"]
+    for key in private {
+        channels.push(deepagents.langchain.Channel { key: key.clone(), kind: .Last, input: false, output: false, private: true })
+    }
+    deepagents.langchain.MiddlewareSpec {
+        name: RUBRIC_MIDDLEWARE,
+        hooks: [.BeforeAgent, .AfterAgent],
+        jumps: [.AfterAgent],
+        channels: move channels,
+    }
+}
+
+priv fn entry_of(m: deepagents.langchain.Message) -> std.json.Value needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let shown = m.to_value()
+    let role = deepagents.py.str_or(shown, "type", "message")
+    let source = deepagents.py.field(deepagents.py.field(m.rest, "additional_kwargs"), "lc_source")
+    transcript_entry(role, deepagents.py.field(shown, "name"), source, deepagents.py.list(m.content_blocks()?), shown)
+}
+
+priv fn revision_message(text: str) -> deepagents.langchain.Message {
+    let kwargs = std.json.object()
+    kwargs.push("lc_source", deepagents.py.text(RUBRIC_GRADER_MESSAGE_SOURCE))
+    let rest = std.json.object()
+    rest.push("additional_kwargs", kwargs.finish())
+    deepagents.langchain.Message {
+        kind: .Human,
+        content: deepagents.py.text(text),
+        name: .Some(RUBRIC_GRADER_MESSAGE_SOURCE.clone()),
+        rest: rest.finish(),
+    }
+}
+
+priv fn state_update(v: std.json.Value) -> deepagents.langchain.Update {
+    let update = deepagents.langchain.Update {}
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == "revision" {
+                update.messages.push(revision_message(deepagents.py.display(values[i])))
+            } else {
+                update.values.push((keys[i].clone(), values[i].clone()))
+            }
+        }
+    }
+    update
+}
+
+priv fn grade_once(settings: RubricSettings, state: std.json.Value, entries: std.json.Value, iteration: i64, correction: Option<str>)
+    -> std.json.Value needs { Grader, std.sys.Random } fails { deepagents.py.Raise } {
+    let payload = grader_payload(state, entries, iteration, correction)?
+    grader_response(Grader.grade(settings.system_prompt, payload)?)?
+}
+
+priv fn graded_update(settings: RubricSettings, state: deepagents.langchain.State)
+    -> Option<deepagents.langchain.Update> needs { Grader, RubricSink, std.sys.Random } fails { deepagents.py.Raise } {
+    let values = state.to_value()
+    let .Some(opened) = rubric_prepare(values)? else { return .None }
+    let (run_id, iteration) = opened
+    let graded: Result<std.json.Value, deepagents.py.Raise> = try {
+        let entries: Vec<std.json.Value> = []
+        for i in 0..state.messages.len() { entries.push(entry_of(state.messages[i])?) }
+        let transcript = deepagents.py.list(move entries)
+        rubric_grade(values, iteration, |correction| try { grade_once(settings, values, transcript, iteration, correction)? })?
+    }
+    let limit = settings.max_iterations.to_i64()
+    let update = match graded {
+        .Ok(verdict) => rubric_finalize(values, verdict, limit, run_id, iteration)?,
+        .Err(e) => {
+            if e.is_a("GraphBubbleUp") { fail e }
+            let failure = std.json.object()
+            failure.push("type", deepagents.py.text(e.kind))
+            failure.push("message", deepagents.py.text(e.message))
+            failure.push("status_code", deepagents.py.field(e.cause, "status_code"))
+            rubric_failure(values, failure.finish(), settings.model_label, "unknown", run_id, iteration)?
+        },
+    }
+    .Some(state_update(update))
+}
+
+pub layer Middleware.Rubric(settings: RubricSettings): deepagents.langchain.Middleware needs { deepagents.langchain.Middleware, Grader, RubricSink, std.sys.Random } {
+    fn before_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        if name != RUBRIC_MIDDLEWARE { return deepagents.langchain.Middleware.before_agent(name, state)? }
+        let .Some(reset) = rubric_reset(state.to_value())? else { return .None }
+        .Some(state_update(reset))
+    }
+    fn after_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        if name != RUBRIC_MIDDLEWARE { return deepagents.langchain.Middleware.after_agent(name, state)? }
+        graded_update(settings, state)?
+    }
+    ..
+}
