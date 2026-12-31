@@ -1,0 +1,145 @@
+/// `mimetypes.guess_type` for the name of a file that `read_file` returns as media.
+namespace deepagents.middleware
+
+/// Python 3.12's own table, in the format of the files below, whose entries win over it.
+const PYTHON_MEDIA_TYPES: str = r"
+text/javascript js mjs
+application/json json
+application/manifest+json webmanifest
+application/msword doc dot wiz
+application/n-quads nq
+application/n-triples nt
+application/octet-stream bin a dll exe o obj so
+application/oda oda
+application/pdf pdf
+application/pkcs7-mime p7c
+application/postscript ps ai eps
+application/trig trig
+application/vnd.apple.mpegurl m3u m3u8
+application/vnd.ms-excel xls xlb
+application/vnd.ms-powerpoint ppt pot ppa pps pwz
+application/wasm wasm
+application/x-bcpio bcpio
+application/x-cpio cpio
+application/x-csh csh
+application/x-dvi dvi
+application/x-gtar gtar
+application/x-hdf hdf
+application/x-hdf5 h5
+application/x-latex latex
+application/x-mif mif
+application/x-netcdf cdf nc
+application/x-pkcs12 p12 pfx
+application/x-pn-realaudio ram
+application/x-python-code pyc pyo
+application/x-sh sh
+application/x-shar shar
+application/x-shockwave-flash swf
+application/x-sv4cpio sv4cpio
+application/x-sv4crc sv4crc
+application/x-tar tar
+application/x-tcl tcl
+application/x-tex tex
+application/x-texinfo texi texinfo
+application/x-troff roff t tr
+application/x-troff-man man
+application/x-troff-me me
+application/x-troff-ms ms
+application/x-ustar ustar
+application/x-wais-source src
+application/xml xsl rdf wsdl xpdl
+application/zip zip
+audio/3gpp 3gp 3gpp
+audio/3gpp2 3g2 3gpp2
+audio/aac aac adts loas ass
+audio/basic au snd
+audio/mpeg mp3 mp2
+audio/opus opus
+audio/x-aiff aif aifc aiff
+audio/x-pn-realaudio ra
+audio/x-wav wav
+image/avif avif
+image/bmp bmp
+image/gif gif
+image/ief ief
+image/jpeg jpg jpe jpeg
+image/heic heic
+image/heif heif
+image/png png
+image/svg+xml svg
+image/tiff tiff tif
+image/vnd.microsoft.icon ico
+image/x-cmu-raster ras
+image/x-portable-anymap pnm
+image/x-portable-bitmap pbm
+image/x-portable-graymap pgm
+image/x-portable-pixmap ppm
+image/x-rgb rgb
+image/x-xbitmap xbm
+image/x-xpixmap xpm
+image/x-xwindowdump xwd
+message/rfc822 eml mht mhtml nws
+text/css css
+text/csv csv
+text/html html htm
+text/n3 n3
+text/plain txt bat c h ksh pl srt
+text/richtext rtx
+text/tab-separated-values tsv
+text/vtt vtt
+text/x-python py
+text/x-setext etx
+text/x-sgml sgm sgml
+text/x-vcard vcf
+text/xml xml
+video/mp4 mp4
+video/mpeg mpeg m1v mpa mpe mpg
+video/quicktime mov qt
+video/webm webm
+video/x-msvideo avi
+video/x-sgi-movie movie
+"
+
+/// Where Python looks for the machine's table.
+const MEDIA_TYPE_FILES: Vec<str> = ["/etc/mime.types", "/etc/httpd/mime.types", "/etc/httpd/conf/mime.types", "/etc/apache/mime.types",
+    "/etc/apache2/mime.types", "/usr/local/etc/httpd/conf/mime.types", "/usr/local/lib/netscape/mime.types", "/usr/local/etc/mime.types"]
+
+/// The type a table gives `ext`, the last one if several.
+fn listed_type(table: str, ext: str) -> Option<str> {
+    let found: Option<str> = .None
+    for line in table.split("\n") {
+        if !line.contains(ext) { continue }
+        let words: Vec<str> = []
+        for word in line.replace("\t", " ").split(" ") {
+            if word.starts_with("#") { break }
+            if word != "" { words.push(word.clone()) }
+        }
+        if words.len() > 1 && words.slice(1, words.len()).contains(ext) { found = .Some(words[0].clone()) }
+    }
+    found
+}
+
+/// The media type by extension, `application/octet-stream` when nobody knows it.
+fn media_type(path: str) -> str needs { std.sys.Fs } {
+    let suffix = deepagents.py.path_suffix(path)
+    let ext = match suffix {
+        // Compressed files have no type of their own, except the short names of archives and drawings.
+        ".gz" | ".Z" | ".bz2" | ".xz" | ".br" | "" => return "application/octet-stream",
+        ".tgz" | ".taz" | ".tz" | ".tbz2" | ".txz" => "tar",
+        ".svgz" => "svg",
+        _ => deepagents.py.cut(suffix, 1, suffix.len()),
+    }
+    let tables: Vec<str> = [PYTHON_MEDIA_TYPES]
+    for file in MEDIA_TYPE_FILES {
+        let table: Option<str> = try std.sys.Fs.read_text(file)
+        if table is .Some(t) { tables.push(t) }
+    }
+    for spelled in [ext, std.text.ascii_lower_str(ext)] {
+        let i = tables.len()
+        while i > 0 {
+            i -= 1
+            if listed_type(tables[i], spelled) is .Some(kind) { return kind }
+        }
+    }
+    "application/octet-stream"
+}

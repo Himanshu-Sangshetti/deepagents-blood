@@ -154,6 +154,21 @@ pub fn splitlines_keep(s: str) -> Vec<str> {
     out
 }
 
+/// `s.splitlines()`.
+pub fn splitlines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in splitlines_keep(s) {
+        let end = line.len()
+        // A line holds no terminator but its own, and "\r\n" is the only one of two characters.
+        if line.ends_with("\r\n") { end -= 2 }
+        else if line.ends_with("\u{85}") { end -= 2 }
+        else if line.ends_with("\u{2028}") || line.ends_with("\u{2029}") { end -= 3 }
+        else if end > 0 && ((line.byte(end - 1) >= 10 && line.byte(end - 1) <= 13) || (line.byte(end - 1) >= 28 && line.byte(end - 1) <= 30)) { end -= 1 }
+        out.push(cut(line, 0, end))
+    }
+    out
+}
+
 /// `text.replace("\r\n", "\n").replace("\r", "\n")`.
 pub fn universal_newlines(s: str) -> str {
     if !s.contains("\r") { return s.clone() }

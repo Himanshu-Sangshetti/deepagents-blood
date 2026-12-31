@@ -68,11 +68,9 @@ fn real_path(backend: deepagents.py.Params, path: str) -> str needs { std.sys.Fs
         "composite" => {
             for route in backend.items("routes") {
                 let prefix = deepagents.py.str_or(route, "prefix", "")
+                let .Some(rest) = routed_path(prefix, path) else { continue }
                 let bare = deepagents.py.rstrip(prefix, '/')
-                let folder = if prefix.ends_with("/") { prefix.clone() } else { "$prefix/" }
-                if path != bare && !path.starts_with(folder) { continue }
-                let rest = if path == bare { "" } else { deepagents.py.cut(path, folder.len(), path.len()) }
-                let resolved = real_path(deepagents.py.Params.of(deepagents.py.field(route, "backend")), "/$rest")?
+                let resolved = real_path(deepagents.py.Params.of(deepagents.py.field(route, "backend")), rest)?
                 return deepagents.backends.validate_path("$bare$resolved", .None)?
             }
             real_path(deepagents.py.Params.of(backend.raw("default")), path)?
@@ -83,15 +81,6 @@ fn real_path(backend: deepagents.py.Params, path: str) -> str needs { std.sys.Fs
 
 layer PermissionPaths.Backend(move backend: deepagents.py.Params): PermissionPaths needs { std.sys.Fs } {
     fn resolve(path: str) -> str fails { deepagents.py.Raise } { real_path(backend, path)? }
-}
-
-/// A backend that lives in the client.
-layer ClientBackend: deepagents.backends.BackendProtocol needs { deepagents.rpc.Host } {
-    fn ls(path: str) -> deepagents.backends.LsResult fails { deepagents.py.Raise } {
-        let params = std.json.object()
-        params.push("path", deepagents.py.text(path))
-        deepagents.backends.LsResult.from_value(deepagents.rpc.Host.call("ls", params.finish())?)
-    }
 }
 
 fn scope_param(p: deepagents.py.Params) -> Option<Vec<str>> {
@@ -151,7 +140,7 @@ pub fn permissions_rpc(name: str, p: deepagents.py.Params) -> std.json.Value nee
         "may_have_descendants" => {
             // Without rules nothing is protected, so the backend is not asked.
             if !p.flag("permissions_configured") { return .Bool(false) }
-            return provide { ClientBackend } { .Bool(may_have_descendants(p.text("path"))?) }
+            return provide { deepagents.backends.BackendProtocol.Host } { .Bool(may_have_descendants(p.text("path"))?) }
         },
         _ => (),
     }

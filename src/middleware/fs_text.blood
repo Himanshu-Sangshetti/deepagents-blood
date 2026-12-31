@@ -1,0 +1,174 @@
+/// The texts the model reads from the filesystem tools: upstream's descriptions, notes and templates, word for word.
+/// A `{name}` is filled in where the text is used.
+namespace deepagents.middleware
+
+const LIST_FILES_TOOL_DESCRIPTION: str = "Lists the entries in a directory."
+
+const READ_FILE_TOOL_DESCRIPTION: str = """
+    Reads a file from the filesystem. Assume any path the user provides is valid; reading a missing file returns an error.
+
+    Usage:
+    - By default, it reads up to 1000 lines starting from the beginning of the file.
+    - A status header, `@@ field | field | ... @@`, sits above the file content, and every line after it is verbatim file content. When content is truncated, there may be an explanation before the header. Never include the header when editing.
+    - Speculatively batch multiple `read_file` calls in one response when several files may be useful.
+    - An empty file returns a system-reminder warning in place of contents.
+    - Large tool results may be offloaded to a file; the tool message gives the path. Read that path here, paging with `offset`/`limit`.
+    - Images (`.png`, `.jpg`, etc.), audio, video, and PDFs return multimodal content blocks (https://docs.langchain.com/oss/python/langchain/messages#multimodal).
+    - For images and PDFs, pagination via `offset`/`limit` is text-only - supply `file_path` only
+    - Always read a file before editing it.
+    """
+
+const WRITE_FILE_TOOL_DESCRIPTION: str = """
+    Writes content to a file. Creates the file if it does not exist; replaces it entirely if it does.
+
+    Usage:
+    - Use this tool when you intend to create a new file or replace the whole file. You do not need to read the file first.
+    - Prefer to edit existing files (with the edit_file tool) over creating new ones when possible.
+
+    """
+
+const EDIT_FILE_TOOL_DESCRIPTION: str = """
+    Performs exact string replacements in files.
+
+    Usage:
+    - You must read the file before editing.
+    - Preserve the exact source indentation from the read output, and never include the read status header in old_string or new_string.
+    - Prefer editing an existing file over creating a new one.
+    - Only use emojis if the user explicitly requests it.
+    """
+
+const DELETE_TOOL_DESCRIPTION: str = """
+    Deletes a file or directory from the filesystem.
+
+    Usage:
+    - Permanently removes the file or directory at the given absolute path.
+    - Deleting a directory removes it and everything inside it, recursively. Prefer
+      deleting a directory in one call over deleting each file individually.
+    - This cannot be undone, so only delete paths you are sure are no longer needed.
+
+    """
+
+const GLOB_TOOL_DESCRIPTION: str = """
+    Find files matching a glob pattern, returning absolute paths. Directory-only patterns like `src/**/` return no files; use `src/**` instead.
+
+    Supports `*` (any characters within a path segment), `**` (any directories), `?` (single character), `[abc]` (one character from a set), and `{a,b}` (alternatives), e.g. `*.py`, `src/**/*.py`, `*.{yml,yaml}`.
+
+    A pattern without `/` matches the file name at any depth under the search root (`*.py` matches `src/app/main.py`). A pattern containing `/` matches the search-root-relative path (`src/**/*.py`). A leading `/` anchors to the search root (`/*.py` matches only top-level Python files).
+
+    To match a leading dot, start the pattern segment with a literal dot. Use `.env` or `.*env` to find `.env`; `*.env` only finds names like `prod.env`. Because `**` will not descend into dot-directories, the bare form `*.yml` is *broader* than `**/*.yml` and is usually what you want. Use `.github/**/*.yml` to search explicitly inside `.github`.
+    """
+
+const GREP_TOOL_TEMPLATE: str = """
+    Search for a LITERAL text pattern across files (NOT regex).
+
+    The pattern is matched verbatim: regex metacharacters are ordinary characters, not operators. To match any of several strings, run a separate grep for each; `grep(pattern="foo|bar")` searches for the literal text "foo|bar", and `.*` or `\\.` match those characters literally.{execute_fallback}
+
+    Returns matching files or content per `output_mode`. Offloaded large tool results live under the artifacts root (`/large_tool_results/` by default); grep that directory to search them when you do not know the exact path.
+    """
+const GREP_REGEX_FALLBACK: str = "\n- For regex search, use the execute tool with `rg '<regex>'`, or `grep -E '<regex>'` if `rg` is not installed."
+
+const EXECUTE_TOOL_TEMPLATE: str = """
+    Executes a shell command in an isolated sandbox and returns combined stdout/stderr with the exit code (truncated if very large).
+
+    Usage:
+    - Quote paths containing spaces (e.g. cd "/path/with spaces").
+    - Chain commands with ';' or '&&' (use '&&' when a command depends on the previous); do not use newlines except inside quoted strings.
+    - Use absolute paths and avoid `cd` so the working directory stays stable; use the optional timeout to override the default.
+    - Use read_file rather than cat/head/tail.{search_guidance}
+    """
+const EXECUTE_GREP_GUIDANCE: str = "\n- The grep tool searches literal text."
+const EXECUTE_GLOB_GUIDANCE: str = "\n- The glob tool finds files by path pattern."
+
+const LS_PATH_HELP: str = "Absolute path to the directory to list. Must be absolute, not relative."
+const READ_FILE_PATH_HELP: str = "Absolute path to the file to read. Must be absolute, not relative."
+const READ_FILE_OFFSET_HELP: str = "Line number to start reading from (0-indexed). Use for pagination of large files."
+const READ_FILE_LIMIT_HELP: str = "Maximum number of lines to read. Use for pagination of large files."
+const WRITE_FILE_PATH_HELP: str = "Absolute path where the file should be written. Must be absolute, not relative."
+const WRITE_FILE_CONTENT_HELP: str = "The text content to write to the file. This parameter is required."
+const EDIT_FILE_PATH_HELP: str = "Absolute path to the file to edit. Must be absolute, not relative."
+const EDIT_FILE_OLD_STRING_HELP: str = "The exact text to find and replace. Must be unique in the file unless replace_all is True."
+const EDIT_FILE_NEW_STRING_HELP: str = "The text to replace old_string with. Must be different from old_string."
+const EDIT_FILE_REPLACE_ALL_HELP: str = "If True, replace all occurrences of old_string. If False (default), old_string must be unique."
+const DELETE_FILE_PATH_HELP: str = "Absolute path to the file to delete. Must be absolute, not relative."
+const GLOB_PATTERN_HELP: str = "Glob pattern to match files (e.g., '*.py', '**/*.py', '/subdir/**/*.md'). A pattern without '/' matches the file name at any depth; a pattern containing '/' matches the search-root-relative path; a leading '/' anchors to the search root ('/*.py' matches only top-level files). Wildcards never match a leading dot, so write the dot to reach such names ('.env', '.github/**/*.yml'), and prefer the bare form '*.py' over '**/*.py' -- '**' will not descend into dot-directories like '.github'."
+const GLOB_PATH_HELP: str = "Base directory to search from. Defaults to the backend's default root."
+const GREP_PATTERN_HELP: str = "Text pattern to search for (literal string, not regex)."
+const GREP_PATH_HELP: str = "Directory to search in. Defaults to current working directory."
+const GREP_GLOB_HELP: str = "Glob pattern (NOT regex) limiting which files are searched (e.g. '*.py', '*.ts'). A pattern without '/' matches the file name at any depth; a pattern containing '/' matches the search-root-relative path (e.g. 'src/**/*.py'). This is an in-tool file filter, not a call to the separate glob tool. Brace expansion (e.g. '*.{ts,tsx}') is not supported on all backends; run a separate search per extension for reliable results. To find a dotfile across backends, start with a literal dot (use '.env', not '*.env')."
+const GREP_OUTPUT_MODE_HELP: str = "Shape of the returned text. 'files_with_matches' (default): newline-separated matching file paths. 'content': matching lines grouped by file under a '<path>:' header, each line indented and formatted '<line_number>: <line text>' (only the matched line, no surrounding context). 'count': one '<path>: <match_count>' line per file."
+const GREP_MAX_COUNT_HELP: str = "Optional cap on the total number of matches returned across all files. Leave unset to use the configured default. When the cap is hit, results are truncated and a note says so; narrow the pattern or path to see the rest."
+const GREP_IGNORE_CASE_HELP: str = "Match the pattern case-insensitively. Use it when you don't know how the text is capitalized, such as terms in prose or documents you haven't read."
+const EXECUTE_COMMAND_HELP: str = "Shell command to execute in the sandbox environment."
+const EXECUTE_TIMEOUT_HELP: str = "Optional timeout in seconds for this command. Overrides the default timeout."
+
+const NO_LINES_REQUESTED_WARNING: str = "System reminder: no lines were read because `limit` was {limit}. The file was not inspected and may have contents; retry with `limit` >= 1 to read it."
+const GREP_TRUNCATION_NOTE: str = "Note: the search stopped early (it hit its time limit or the maximum match count). The matches above are valid but incomplete. Narrow the search (a more specific pattern or a narrower path), or raise max_count, to see the rest."
+const GLOB_TRUNCATION_NOTE: str = "Note: the search stopped early because it hit its time or size limit. The paths above are valid but incomplete. Narrow the search (a more specific pattern or a narrower path) to see the rest."
+const GLOB_UNREADABLE_NOTE: str = "Note: some directories could not be read, so the paths above are valid but incomplete. Narrowing the search will NOT reveal the missing files -- they are inaccessible. Continue with what is listed, or report the access problem rather than retrying."
+const GLOB_PATHLESS_DENIED_HINT: str = ". A glob without 'path' is authorized against the backend's default root, not the directories named in 'pattern'. Retry with an explicit 'path' inside an allowed directory and a 'pattern' relative to it."
+const READ_FILE_TRUNCATION_MSG: str = "\n\n[Output was truncated due to size limits. The file content is very large. Consider reformatting the file to make it easier to navigate. For example, if this is JSON, use execute(command='jq . {file_path}') to pretty-print it with line breaks. For other formats, you can use appropriate formatting tools to split long lines.]"
+
+const TOO_LARGE_TOOL_MSG: str = """
+    Tool result too large, the result of this tool call {tool_call_id} was saved in the filesystem at this path: {file_path}
+
+    You can read the result from the filesystem by using the read_file tool, but make sure to only read part of the result at a time.
+
+    You can do this by specifying an offset and limit in the read_file tool call. For example, to read the first 100 lines, you can use the read_file tool with offset=0 and limit=100.
+
+    {preview_note}
+
+    {content_sample}
+
+    """
+
+const TOO_LARGE_HUMAN_MSG: str = """
+    Message content too large and was saved to the filesystem at: {file_path}
+
+    You can read the full content using the read_file tool with pagination (offset and limit parameters).
+
+    {preview_note}
+
+    {content_sample}
+
+    """
+
+/// The wording before 0.7.7, which callers can still import until 0.9.0.
+const LEGACY_TOO_LARGE_TOOL_MSG: str = """
+    Tool result too large, the result of this tool call {tool_call_id} was saved in the filesystem at this path: {file_path}
+
+    You can read the result from the filesystem by using the read_file tool, but make sure to only read part of the result at a time.
+
+    You can do this by specifying an offset and limit in the read_file tool call. For example, to read the first 100 lines, you can use the read_file tool with offset=0 and limit=100.
+
+    Here is a preview showing the head and tail of the result (lines of the form `... [N lines truncated] ...` indicate omitted lines in the middle of the content):
+
+    {content_sample}
+
+    """
+
+const LEGACY_TOO_LARGE_HUMAN_MSG: str = """
+    Message content too large and was saved to the filesystem at: {file_path}
+
+    You can read the full content using the read_file tool with pagination (offset and limit parameters).
+
+    Here is a preview showing the head and tail of the content:
+
+    {content_sample}
+
+    """
+
+const MISSING_BLOB_TEXT: str = "[Binary content from earlier in this conversation is no longer available. Re-read or regenerate it if you still need it.]"
+const UNSUPPORTED_CONTENT: str = "Unsupported content. The file may be invalid, too large, or of an unsupported mime-type."
+
+const ROUTE_PROMPT: str = """
+    ## Shell paths vs. virtual paths
+
+    The `execute` tool runs commands in the host shell and can only access files that exist on the host filesystem.
+
+    Some paths returned by the file tools are virtual mounts:
+
+    - If a virtual mount has a host path mapping, replace its virtual prefix with the host prefix when running shell commands.
+    - If a virtual mount does not have a host path mapping, it is not accessible from the shell. Use the file tools listed above to interact with those files.
+
+    Do not assume that a path returned by a file tool can be used directly in a shell command.
+    """

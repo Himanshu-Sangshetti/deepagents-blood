@@ -1,0 +1,200 @@
+/// The arguments of the filesystem tools: the schema a model sees, and pydantic's checks of what it sends.
+namespace deepagents.middleware
+
+@derive(Copy, Eq)
+enum ArgKind { Text, Int, Bool, OutputMode }
+
+fn ArgKind.name(k: ArgKind) -> str {
+    match k { .Text => "string", .Int => "integer", .Bool => "boolean", .OutputMode => "output_mode" }
+}
+
+struct ToolArg {
+    name: str
+    help: str
+    kind: ArgKind = .Text
+    /// The model may leave it out.
+    fallback: Option<std.json.Value> = .None
+    nullable: bool = false
+    /// Must be over zero.
+    positive: bool = false
+}
+
+const OUTPUT_MODES: Vec<str> = ["files_with_matches", "content", "count"]
+const DEFAULT_READ_LIMIT: i64 = 1000
+
+fn needed(name: str, help: str) -> ToolArg { ToolArg { name: name.clone(), help: help.clone() } }
+
+fn optional(name: str, help: str, kind: ArgKind) -> ToolArg {
+    ToolArg { name: name.clone(), help: help.clone(), kind, fallback: .Some(.Null), nullable: true }
+}
+
+fn defaulted(name: str, help: str, kind: ArgKind, value: std.json.Value) -> ToolArg {
+    ToolArg { name: name.clone(), help: help.clone(), kind, fallback: .Some(value.clone()) }
+}
+
+/// The filesystem tools, in the order a model sees them.
+const FS_TOOLS: Vec<str> = ["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute"]
+
+/// `ignore_case` is offered only when the backend's search knows it.
+fn tool_args(tool: str, ignore_case: bool) -> Vec<ToolArg> {
+    match tool {
+        "ls" => [needed("path", LS_PATH_HELP)],
+        "read_file" => [
+            needed("file_path", READ_FILE_PATH_HELP),
+            defaulted("offset", READ_FILE_OFFSET_HELP, .Int, deepagents.py.int(0)),
+            defaulted("limit", READ_FILE_LIMIT_HELP, .Int, deepagents.py.int(DEFAULT_READ_LIMIT)),
+        ],
+        "write_file" => [needed("file_path", WRITE_FILE_PATH_HELP), needed("content", WRITE_FILE_CONTENT_HELP)],
+        "edit_file" => [
+            needed("file_path", EDIT_FILE_PATH_HELP),
+            needed("old_string", EDIT_FILE_OLD_STRING_HELP),
+            needed("new_string", EDIT_FILE_NEW_STRING_HELP),
+            defaulted("replace_all", EDIT_FILE_REPLACE_ALL_HELP, .Bool, .Bool(false)),
+        ],
+        "delete" => [needed("file_path", DELETE_FILE_PATH_HELP)],
+        "glob" => [needed("pattern", GLOB_PATTERN_HELP), optional("path", GLOB_PATH_HELP, .Text)],
+        "grep" => {
+            let max_count = optional("max_count", GREP_MAX_COUNT_HELP, .Int)
+            max_count.positive = true
+            let args: Vec<ToolArg> = [
+                needed("pattern", GREP_PATTERN_HELP),
+                optional("path", GREP_PATH_HELP, .Text),
+                optional("glob", GREP_GLOB_HELP, .Text),
+                defaulted("output_mode", GREP_OUTPUT_MODE_HELP, .OutputMode, .Str("files_with_matches")),
+                max_count,
+            ]
+            if ignore_case { args.push(defaulted("ignore_case", GREP_IGNORE_CASE_HELP, .Bool, .Bool(false))) }
+            args
+        },
+        "execute" => [needed("command", EXECUTE_COMMAND_HELP), optional("timeout", EXECUTE_TIMEOUT_HELP, .Int)],
+        _ => [],
+    }
+}
+
+/// One property of the JSON schema, with its keys in the order LangChain sends them.
+fn ToolArg.schema(a: ToolArg) -> std.json.Value {
+    let o = std.json.object()
+    let kind = if a.kind == .OutputMode { "string" } else { a.kind.name() }
+    if a.nullable {
+        let some = std.json.object()
+        if a.positive { some.push("exclusiveMinimum", deepagents.py.int(0)) }
+        some.push("type", deepagents.py.text(kind))
+        let none = std.json.object()
+        none.push("type", .Str("null"))
+        o.push("anyOf", deepagents.py.list([some.finish(), none.finish()]))
+    }
+    if a.fallback is .Some(v) { o.push("default", v) }
+    o.push("description", deepagents.py.text(a.help))
+    if a.kind == .OutputMode { o.push("enum", deepagents.py.texts(OUTPUT_MODES)) }
+    if !a.nullable { o.push("type", .Str(kind)) }
+    o.finish()
+}
+
+/// The tool in OpenAI's form, as LangChain's `convert_to_openai_tool` writes it.
+fn tool_definition(name: str, description: str, args: Vec<ToolArg>) -> std.json.Value {
+    let properties = std.json.object()
+    let required: Vec<str> = []
+    for a in args {
+        properties.push(a.name, a.schema())
+        if a.fallback.is_none() { required.push(a.name.clone()) }
+    }
+    let parameters = std.json.object()
+    parameters.push("properties", properties.finish())
+    parameters.push("required", deepagents.py.texts(required))
+    parameters.push("type", .Str("object"))
+    let function = std.json.object()
+    function.push("name", deepagents.py.text(name))
+    function.push("description", deepagents.py.text(description))
+    function.push("parameters", parameters.finish())
+    let o = std.json.object()
+    o.push("type", .Str("function"))
+    o.push("function", function.finish())
+    o.finish()
+}
+
+/// The integer in a text as pydantic reads it: single underscores between digits, and zeros after a point.
+fn whole_text(s: str) -> Option<i64> {
+    let t = deepagents.py.strip_space(s)
+    let body = if t.starts_with("-") || t.starts_with("+") { t[1..t.len()] } else { t }
+    let digits = body.clone()
+    if deepagents.py.partition(body, ".") is .Some((before, zeros)) {
+        digits = before
+        if zeros == "" || zeros.replace("0", "") != "" { return .None }
+    }
+    if digits == "" || digits.starts_with("_") || digits.ends_with("_") || digits.contains("__") { return .None }
+    let bare = digits.replace("_", "")
+    if bare.starts_with("-") || bare.starts_with("+") { return .None }
+    try deepagents.py.to_int(.Str(if t.starts_with("-") { "-$bare" } else { bare }))
+}
+
+/// Pydantic takes a whole float, a boolean or a number in text for an integer. The error is its text for the rest.
+fn whole_arg(v: std.json.Value) -> Result<std.json.Value, str> {
+    match v {
+        .Bool(b) => .Ok(deepagents.py.int(if b { 1 } else { 0 })),
+        .Number(_) => {
+            if deepagents.py.type_name(v) == "int" { return .Ok(v.clone()) }
+            let f = v.as_f64() ?? 0.0
+            if f >= 9.2e18 || f <= -9.2e18 { return .Err("Unable to parse input string as an integer, exceeded maximum size") }
+            if f.to_i64().to_f64() == f { return .Ok(deepagents.py.int(f.to_i64())) }
+            .Err("Input should be a valid integer, got a number with a fractional part")
+        },
+        .Str(s) => match whole_text(s) {
+            .Some(n) => .Ok(deepagents.py.int(n)),
+            .None => .Err("Input should be a valid integer, unable to parse string as an integer"),
+        },
+        _ => .Err("Input should be a valid integer"),
+    }
+}
+
+fn bool_arg(v: std.json.Value) -> Result<std.json.Value, str> {
+    match v {
+        .Bool(_) => .Ok(v.clone()),
+        .Number(_) => {
+            let f = v.as_f64() ?? 2.0
+            if f == 0.0 { return .Ok(.Bool(false)) }
+            if f == 1.0 { return .Ok(.Bool(true)) }
+            if f >= 9.2e18 || f <= -9.2e18 || f.to_i64().to_f64() != f { return .Err("Input should be a valid boolean") }
+            .Err("Input should be a valid boolean, unable to interpret input")
+        },
+        .Str(s) => match std.text.ascii_lower_str(s) {
+            "0" | "off" | "f" | "false" | "n" | "no" => .Ok(.Bool(false)),
+            "1" | "on" | "t" | "true" | "y" | "yes" => .Ok(.Bool(true)),
+            _ => .Err("Input should be a valid boolean, unable to interpret input"),
+        },
+        _ => .Err("Input should be a valid boolean"),
+    }
+}
+
+fn ToolArg.read(a: ToolArg, v: std.json.Value) -> Result<std.json.Value, str> {
+    if a.nullable && v.is_null() { return .Ok(.Null) }
+    match a.kind {
+        .Text => if v.is_str() { .Ok(v.clone()) } else { .Err("Input should be a valid string") },
+        .Bool => bool_arg(v),
+        .Int => match whole_arg(v) {
+            .Ok(n) => if a.positive && (n.as_f64() ?? 0.0) <= 0.0 { .Err("Input should be greater than 0") } else { .Ok(n.clone()) },
+            .Err(e) => .Err(e.clone()),
+        },
+        .OutputMode => {
+            if v.as_str() is .Some(s) && OUTPUT_MODES.contains(s) { return .Ok(v.clone()) }
+            .Err("Input should be 'files_with_matches', 'content' or 'count'")
+        },
+    }
+}
+
+/// The arguments of a call, each present and of its type. Arguments the tool does not have are dropped.
+fn checked_args(args: Vec<ToolArg>, given: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    let o = std.json.object()
+    let errors: Vec<str> = []
+    for a in args {
+        let .Some(v) = given.get_view(a.name) else {
+            if a.fallback is .Some(d) { o.push(a.name, d) } else { errors.push("${a.name}: Field required") }
+            continue
+        }
+        match a.read(v) {
+            .Ok(value) => o.push(a.name, value),
+            .Err(e) => errors.push("${a.name}: $e"),
+        }
+    }
+    if errors.len() > 0 { fail deepagents.py.Raise.of("ValidationError", std.text.join(errors, "\n")) }
+    o.finish()
+}

@@ -1,0 +1,124 @@
+/// What the filesystem tools need to know about a backend, and ask of it besides its file operations.
+namespace deepagents.middleware
+
+/// Facts about a backend that no operation of it answers.
+pub struct BackendTraits {
+    /// Files live in the agent's state.
+    pub in_state: bool = false
+    /// The files' root on this machine's disk, when they are there.
+    pub disk_root: Option<str> = .None
+    /// Paths are relative to `disk_root`; otherwise they are the machine's own.
+    pub virtual_paths: bool = true
+    /// It runs shell commands.
+    pub executes: bool = false
+    /// Its shell runs on this machine.
+    pub local_shell: bool = false
+    /// It can store a command's output where the command runs, before any of it comes back.
+    pub captures: bool = false
+    pub deletes: bool = true
+    pub ignores_case: bool = true
+    /// A composite backend's parts; the longest prefix comes first.
+    pub routes: Vec<BackendRoute> = []
+    pub default: Option<Box<BackendTraits>> = .None
+    /// Where a composite backend wants what the middleware stores.
+    pub artifacts_root: str = "/"
+}
+
+pub struct BackendRoute { pub prefix: str, pub backend: BackendTraits }
+
+/// `path` as the backend behind the route `prefix` sees it, or `.None` when the route does not cover it.
+fn routed_path(prefix: str, path: str) -> Option<str> {
+    let folder = if prefix.ends_with("/") { prefix.clone() } else { "$prefix/" }
+    if path == deepagents.py.rstrip(prefix, '/') { return .Some("/") }
+    if !path.starts_with(folder) { return .None }
+    .Some("/${deepagents.py.cut(path, folder.len(), path.len())}")
+}
+
+fn BackendTraits.can_execute(t: BackendTraits) -> bool {
+    match t.default { .Some(inner) => inner.view().executes, .None => t.executes }
+}
+
+fn BackendTraits.uses_state(t: BackendTraits) -> bool {
+    let .Some(inner) = t.default else { return t.in_state }
+    inner.view().uses_state() || t.routes.any({ r => r.backend.uses_state() })
+}
+
+fn BackendTraits.keeps_in_state(t: BackendTraits, path: str) -> bool {
+    let .Some(inner) = t.default else { return t.in_state }
+    for r in t.routes {
+        if routed_path(r.prefix, path) is .Some(rest) { return r.backend.keeps_in_state(rest) }
+    }
+    inner.view().keeps_in_state(path)
+}
+
+/// Whether the shell that runs a command and the backend that reads `path` see the same file there.
+fn BackendTraits.captures_at(t: BackendTraits, path: str) -> bool {
+    let .Some(inner) = t.default else { return t.captures }
+    inner.view().captures && !t.routes.any({ r => routed_path(r.prefix, path).is_some() })
+}
+
+fn with_slash(path: str) -> str { if path.ends_with("/") { path.clone() } else { "$path/" } }
+
+/// Tells the model which paths of the file tools its shell can reach, and under what name. Only a shell on this
+/// machine shares a disk with a route.
+fn route_prompt(t: BackendTraits) -> str {
+    let .Some(inner) = t.default else { return "" }
+    if t.routes.is_empty() { return "" }
+    let mapped: Vec<str> = []
+    let unmapped: Vec<str> = []
+    for r in t.routes {
+        if inner.view().local_shell && r.backend.disk_root is .Some(root) {
+            let from = with_slash(r.prefix)
+            let to = if r.backend.virtual_paths { with_slash(root) } else { "/" }
+            mapped.push("- `$from` -> `$to` (e.g. `${from}dir/x.py` -> `${to}dir/x.py`)")
+        } else {
+            unmapped.push("- `${r.prefix}`")
+        }
+    }
+    let lines: Vec<str> = [ROUTE_PROMPT]
+    if !mapped.is_empty() {
+        lines.push("\nHost path mappings:")
+        lines.push(std.text.join(mapped, "\n"))
+    }
+    if !unmapped.is_empty() {
+        lines.push("\nVirtual mounts without a host path mapping (not accessible from the shell):")
+        lines.push(std.text.join(unmapped, "\n"))
+    }
+    std.text.join(lines, "\n")
+}
+
+pub enum BoundedGlob {
+    Done(deepagents.backends.GlobResult),
+    TimedOut,
+    /// Too many earlier searches still run past their limit.
+    Busy,
+}
+
+/// The backend calls that are not in `BackendProtocol`.
+pub shareable service FsRunner {
+    /// `glob`, given up after `seconds`.
+    fn glob_within(pattern: str, path: Option<str>, seconds: f64) -> BoundedGlob fails { deepagents.py.Raise }
+    fn accepts_timeout() -> bool fails { deepagents.py.Raise } { true }
+    fn execute(command: str, timeout: Option<i64>) -> deepagents.backends.ExecuteResponse fails { deepagents.py.Raise }
+    /// Runs `command` with its output stored at `path` once that is over `budget` bytes.
+    fn capture(command: str, path: str, budget: i64, timeout: Option<i64>) -> deepagents.backends.ExecuteOffloadResult fails { deepagents.py.Raise }
+}
+
+/// Runs on Blood's own backends. `store_output` is the sandbox's `enable_capture_offload`.
+pub layer FsRunner.Native(store_output: bool): FsRunner
+    needs { deepagents.backends.BackendProtocol, deepagents.backends.SandboxBackendProtocol, deepagents.backends.SandboxLog, std.sys.Random, std.tasks.Tasks } {
+    fn glob_within(pattern: str, path: Option<str>, seconds: f64) -> BoundedGlob fails { deepagents.py.Raise } {
+        try {
+            with_timeout(std.time.Duration { ns: (seconds * 1.0e9).to_i64() }) { BoundedGlob.Done(deepagents.backends.BackendProtocol.glob(pattern, path)?) }
+        } catch {
+            std.tasks.Timeout {} => .TimedOut,
+            _ => ?,
+        }
+    }
+    fn execute(command: str, timeout: Option<i64>) -> deepagents.backends.ExecuteResponse fails { deepagents.py.Raise } {
+        deepagents.backends.SandboxBackendProtocol.execute(command, timeout)?
+    }
+    fn capture(command: str, path: str, budget: i64, timeout: Option<i64>) -> deepagents.backends.ExecuteOffloadResult fails { deepagents.py.Raise } {
+        deepagents.backends.execute_with_offload(command, path, store_output, budget, deepagents.backends.MAX_CAPTURE, timeout)?
+    }
+}
