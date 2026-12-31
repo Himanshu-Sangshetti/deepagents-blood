@@ -38,12 +38,18 @@ def pytest_runtest_call(item: pytest.Item):
         item.user_properties.append(("blood", reached))
 
 
+def pytest_collection_finish() -> None:
+    """Leave imported modules out of later collections, which makes one after every test cheap."""
+    gc.collect()
+    gc.freeze()
+
+
 @pytest.hookimpl(tryfirst=True)
-def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
-    # pytest keeps the last failed call's traceback in sys.last_*, which pins the
-    # test's locals until the next test starts. Drop it and collect garbage now so
-    # resources leaked by a test are reported during that test's teardown instead
-    # of being charged to whichever test runs next in this worker.
+def pytest_runtest_teardown() -> None:
+    """Report what a test leaked as its own, not against whichever test runs when it is collected.
+
+    pytest keeps the last failure's traceback in `sys.last_*`, and with it that test's locals.
+    """
     for name in ("last_type", "last_value", "last_traceback", "last_exc"):
         if hasattr(sys, name):
             delattr(sys, name)
