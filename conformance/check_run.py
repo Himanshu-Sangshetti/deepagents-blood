@@ -3,9 +3,11 @@ requests, leave the same files and end the same way."""
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import warnings
 from pathlib import Path
 
@@ -16,11 +18,12 @@ sys.path[:0] = [str(REPO / "conformance"), str(REPO / "conformance/scripted"), s
 
 import report  # noqa: E402
 from deepagents import create_deep_agent  # noqa: E402
-from deepagents.backends import FilesystemBackend  # noqa: E402
+from deepagents.backends import FilesystemBackend, LocalShellBackend  # noqa: E402
 from deepagents.middleware import filesystem  # noqa: E402
 from fake_model import server  # noqa: E402
 from langchain.agents.middleware import TodoListMiddleware  # noqa: E402
 from langchain_openai import ChatOpenAI  # noqa: E402
+from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 
 # Reading videos is not ported, so upstream runs as without its optional packages.
 filesystem.video_dependencies_available = lambda: False
@@ -36,6 +39,10 @@ def call(name: str, arguments: object, call_id: str | None = "c") -> dict:
 
 def calls(*items: dict) -> dict:
     return {"content": None, "tool_calls": [{**item, "id": f"{item['id']}{i}"} for i, item in enumerate(items)]}
+
+
+def run(command: str, **options: object) -> dict:
+    return calls(call("execute", {"command": command, **options}))
 
 
 def outside(name: str, **arguments: object) -> list:
@@ -75,6 +82,15 @@ CASES: dict[str, tuple[dict, list]] = {
     "searching past a link": ({}, [calls(call("grep", {"pattern": "marker"}), call("glob", {"pattern": "**/*"}), call("ls", {"path": "/"}), call("grep", {"pattern": "marker", "path": "/out"}), call("glob", {"pattern": "*", "path": "/out"}))]),
 }
 
+TURNS = ("go", "and é\n\"then\"", "stop")
+CASES |= {
+    "three turns": ({"THREAD": "1"}, [{"content": "one"}, calls(call("ls", {"path": "/"})), {"content": "two"}, {"content": ""}]),
+    "todos over turns": ({"THREAD": "1", "TODOS": "1"}, [calls(call("write_todos", {"todos": [TODO]})), {"content": "a"}, calls(call("write_todos", {"todos": []}))]),
+    "a garbled call before the next turn": ({"THREAD": "1"}, [{"content": "x", "tool_calls": [call("ls", '{"path": ')]}, {"content": "one"}]),
+    "an image over turns": ({"THREAD": "1"}, [calls(call("read_file", {"file_path": "/dot.png"})), {"content": "one"}]),
+    "a turn that fails": ({"THREAD": "1"}, [{"content": "one"}, (500, {"error": {"message": "broken"}})]),
+}
+
 
 def serve(replies: list) -> server.Model:
     model = server.start()
@@ -92,22 +108,47 @@ def serve(replies: list) -> server.Model:
     return model
 
 
-def python(root: Path, url: str, env: dict) -> str | None:
+def python(root: Path, url: str, env: dict) -> list[str | None]:
     model = ChatOpenAI(model="gpt-4.1-mini", base_url=url, api_key="fake", streaming=env.get("STREAM") == "1")
     extra = [TodoListMiddleware()] if env.get("TODOS") == "1" else []
-    agent = create_deep_agent(model=model, backend=FilesystemBackend(root_dir=root, virtual_mode=True), middleware=extra)
-    try:
-        return agent.invoke({"messages": [{"role": "user", "content": "go"}]})["messages"][-1].text
-    except Exception:  # noqa: BLE001
-        return None
+    shell = env.get("EXECUTE") == "1"
+    backend = LocalShellBackend(root_dir=root, virtual_mode=True, inherit_env=True) if shell else FilesystemBackend(root_dir=root, virtual_mode=True)
+    thread = env.get("THREAD") == "1"
+    agent = create_deep_agent(model=model, backend=backend, middleware=extra, checkpointer=InMemorySaver() if thread else None)
+    answers = []
+    for prompt in TURNS if thread else TURNS[:1]:
+        try:
+            state = agent.invoke({"messages": [{"role": "user", "content": prompt}]}, {"configurable": {"thread_id": "t"}})
+        except Exception:  # noqa: BLE001
+            return [*answers, None]
+        answers.append(state["messages"][-1].text)
+    return answers
 
 
-def blood(root: Path, url: str, env: dict) -> str | None:
-    env = {**os.environ, "ROOT": str(root), "URL": f"{url}/chat/completions", "PROMPT": "go", **env}
-    done = subprocess.run([str(REPO / "deepagents"), "run"], env=env, capture_output=True, text=True, timeout=60)
-    assert done.returncode == (0 if done.stdout else 1), done
-    assert done.stdout or done.stderr.startswith("deepagents: "), done
-    return done.stdout.removeprefix("RESULT ").removesuffix("\n") if done.stdout else None
+def blood(root: Path, url: str, env: dict) -> list[str | None]:
+    env = {**os.environ, "ROOT": str(root), "URL": f"{url}/chat/completions", "PROMPT": TURNS[0], **env}
+    thread = env.get("THREAD") == "1"
+    steps = "".join(json.dumps({"say": prompt}) + "\n" for prompt in TURNS) if thread else ""
+    done = subprocess.run([str(REPO / "deepagents"), "run"], env=env, input=steps, capture_output=True, text=True, timeout=60)
+    answers = [json.loads(line)["answer"] for line in done.stdout.splitlines()] if thread else []
+    if not thread and done.stdout:
+        answers = [done.stdout.removeprefix("RESULT ").removesuffix("\n")]
+    if done.returncode == 0:
+        return answers
+    assert done.returncode == 1 and done.stderr.startswith("deepagents: "), done
+    return [*answers, None]
+
+
+def check_steps() -> None:
+    """A step that is not one ends the conversation with an error, after the answers before it."""
+    model = serve([])
+    with tempfile.TemporaryDirectory() as root:
+        env = {**os.environ, "ROOT": root, "URL": f"{model.url}/chat/completions", "THREAD": "1"}
+        for bad in ("hi", "{}", '{"continue": true}'):
+            done = subprocess.run([str(REPO / "deepagents"), "run"], env=env, input=f'{{"say": "go"}}\n{bad}\n', capture_output=True, text=True, timeout=60)
+            assert done.returncode == 1 and done.stdout == '{"answer":"finished"}\n' and "step" in done.stderr, done
+    model.shutdown()
+    model.server_close()
 
 
 def observe(side, env: dict, replies: list) -> dict:
@@ -133,6 +174,7 @@ def observe(side, env: dict, replies: list) -> dict:
 
 
 def main() -> int:
+    check_steps()
     bad = 0
     for name, (env, replies) in CASES.items():
         for stream in ({}, {"STREAM": "1"}):

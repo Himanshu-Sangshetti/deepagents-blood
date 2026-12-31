@@ -74,24 +74,56 @@ fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents
     Deep { agent, subagents, files }
 }
 
-/// Answer one prompt.
-pub fn answer(s: Settings, prompt: str) -> str
+/// Take turns until `next` has no prompt, and hand each answer to `said`. The turns are one conversation, kept in memory.
+pub fn converse(s: Settings, next: () -> Result<Option<str>, deepagents.py.Raise>, said: str -> Result<(), deepagents.py.Raise>)
     needs { deepagents.langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let disk = deepagents.backends.Disk.at(s.root, std.sys.which("rg", .BinaryOnly))?
     let deep = build(s, disk)?
+    provide { deepagents.backends.SandboxBackendProtocol.Bare } { take_turns(s, disk, deep, next, said)? }
+}
+
+fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, next: () -> Result<Option<str>, deepagents.py.Raise>,
+    said: str -> Result<(), deepagents.py.Raise>)
+    needs { deepagents.backends.SandboxBackendProtocol, deepagents.langchain.ChatModel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
+    fails { deepagents.py.Raise } {
     provide {
         deepagents.langchain.ChatModel.OwnTools(s.tools, s.todos, s.stream),
         deepagents.backends.DiskBackend(disk.clone()), deepagents.middleware.PermissionPaths.Disk(disk.clone()),
-        deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged, deepagents.middleware.FsRunner.Native(false),
+        deepagents.backends.SandboxLog.Logged, deepagents.middleware.FsRunner.Native(false),
         deepagents.langchain.Tools.Unknown, deepagents.langchain.Tools.Todos, deepagents.langchain.Tools.Filesystem(deep.files.clone()),
         deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Todos,
         deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),
         deepagents.langchain.Tools.Task(deep.subagents.clone()),
     } {
-        let input = deepagents.langchain.Update.messages([deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(prompt) }])
-        let end = deepagents.langchain.invoke(deep.agent, move input, deepagents.langchain.Run {})?
-        let n = end.messages.len()
-        if n == 0 { "" } else { deepagents.middleware.ai_text(end.messages[n - 1].content) }
+        let thread = deepagents.langchain.State.new(deep.agent.channels)
+        while true {
+            let asked = match next() { .Ok(p) => p.clone(), .Err(e) => fail e.clone() }
+            let .Some(prompt) = asked else { return }
+            let input = deepagents.langchain.Update.messages([deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(prompt) }])
+            thread = deepagents.langchain.invoke_after(deep.agent, thread.clone(), move input, deepagents.langchain.Run {})?
+            let n = thread.messages.len()
+            let text = if n == 0 { "" } else { deepagents.middleware.ai_text(thread.messages[n - 1].content) }
+            if said(text) is .Err(e) { fail e.clone() }
+        }
     }
+}
+
+/// The prompt in one line of the conversation: `{"say": TEXT}`.
+pub fn read_step(line: str) -> str fails { deepagents.py.Raise } {
+    let step: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(line)
+    match step {
+        .Ok(v) => match deepagents.py.opt_str(v, "say") {
+            .Some(prompt) => prompt,
+            .None => fail deepagents.py.Raise.value_error("a step must be an object with a text `say`, got $line"),
+        },
+        .Err(e) => fail deepagents.py.Raise.value_error("a step is not JSON: $e"),
+    }
+}
+
+/// The line that answers a step: `{"answer": TEXT}`.
+pub fn answer_line(text: str) -> str {
+    let o = std.json.object()
+    o.push("answer", deepagents.py.text(text))
+    o.finish().encode()
 }

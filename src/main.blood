@@ -40,13 +40,44 @@ fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.
         endpoint: model.Endpoint { base_url: base.clone(), api_key: "fake" },
         model: settings.model.clone(),
     }
-    let done: Result<str, py.Raise> = provide { langchain.ChatModel.OpenAI(openai), langchain.ChatModel.Retry(model.RetryConfig {}) } {
-        try run.answer(settings, std.sys.Env.var("PROMPT") ?? "do the task")
+    let done: Result<(), py.Raise> = provide { langchain.ChatModel.OpenAI(openai), langchain.ChatModel.Retry(model.RetryConfig {}) } {
+        if env_flag("THREAD") { try run_thread(settings) } else { try run_once(settings, std.sys.Env.var("PROMPT") ?? "do the task") }
     }
-    match done {
-        .Ok(text) => try { std.sys.Stdio.write_out("RESULT $text\n")?; 0 } catch { e => { std.sys.Stdio.eprintln("deepagents: $e"); 1 } },
-        .Err(e) => { std.sys.Stdio.eprintln("deepagents: ${e.kind}: ${e.message}"); 1 },
+    if done is .Err(e) {
+        std.sys.Stdio.eprintln("deepagents: ${e.kind}: ${e.message}")
+        return 1
     }
+    0
+}
+
+fn run_once(settings: run.Settings, prompt: str)
+    needs { langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    fails { py.Raise } {
+    let asked = false
+    run.converse(settings, || {
+        if asked { return .Ok(.None) }
+        asked = true
+        .Ok(.Some(prompt.clone()))
+    }, |text| print_line("RESULT $text"))?
+}
+
+/// One conversation over stdin and stdout, a JSON line for each step and each answer.
+fn run_thread(settings: run.Settings)
+    needs { langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    fails { py.Raise } {
+    let steps = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: rpc.MAX_LINE })
+    run.converse(settings, || {
+        let line: Result<Option<str>, py.Raise> = try rpc.next_line(mut steps)
+        match line {
+            .Ok(.Some(step)) => match try run.read_step(step) { .Ok(prompt) => .Ok(.Some(prompt)), .Err(e) => .Err(e.clone()) },
+            .Ok(.None) => .Ok(.None),
+            .Err(e) => .Err(e.clone()),
+        }
+    }, |text| print_line(run.answer_line(text)))?
+}
+
+fn print_line(line: str) -> Result<(), py.Raise> needs { std.sys.Stdio } {
+    match try std.sys.Stdio.write_out("$line\n") { .Ok(_) => .Ok(()), .Err(e) => .Err(py.Raise.from_io(e)) }
 }
 
 fn rpc_command() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.sys.Stdio, std.tasks.Tasks } {

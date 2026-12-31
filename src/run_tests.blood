@@ -4,15 +4,28 @@ namespace deepagents.run
 /// What a run answered, or its error, and the requests it made.
 struct Ran { answer: Result<str, deepagents.py.Raise>, seen: Vec<deepagents.langchain.ChatRequest> }
 
+/// Takes `prompts` as the turns of one conversation, in which the model gives `replies`.
+fn talking(settings: Settings, prompts: Vec<str>, replies: Vec<deepagents.langchain.Message>) -> Ran
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } {
+    let script = std.sync.Shared.new_mutex(deepagents.middleware.Script { turns: replies.clone(), seen: [] })
+    defer std.sync.Shared.release_mutex(move script)
+    let answers: Vec<str> = []
+    let taken: u64 = 0
+    let ended: Result<(), deepagents.py.Raise> = provide { deepagents.langchain.ChatModel.Turns(script.share()) } {
+        try converse(settings, || {
+            taken += 1
+            .Ok(if taken > prompts.len() { .None } else { .Some(prompts[taken - 1].clone()) })
+        }, |text| { answers.push(text.clone()); .Ok(()) })
+    }
+    let answer: Result<str, deepagents.py.Raise> = match ended { .Ok(_) => .Ok(std.text.join(answers, "|")), .Err(e) => .Err(e.clone()) }
+    Ran { answer, seen: std.sync.Shared.with_mutex(script) { mut s => s.seen.clone() } }
+}
+
+fn settings_at(root: str) -> Settings { Settings { root: root.clone(), url: "http://localhost/v1", model: "m" } }
+
 fn asking(root: str, name: str, args: str) -> Ran
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } fails { std.json.Bad } {
-    let call = deepagents.middleware.calls_for("1", name, args)?
-    let script = std.sync.Shared.new_mutex(deepagents.middleware.Script { turns: [deepagents.middleware.turn("", [call])], seen: [] })
-    defer std.sync.Shared.release_mutex(move script)
-    let answer: Result<str, deepagents.py.Raise> = provide { deepagents.langchain.ChatModel.Turns(script.share()) } {
-        try answer(Settings { root: root.clone(), url: "http://localhost/v1", model: "m" }, "go")
-    }
-    Ran { answer, seen: std.sync.Shared.with_mutex(script) { mut s => s.seen.clone() } }
+    talking(settings_at(root), ["go"], [deepagents.middleware.turn("", [deepagents.middleware.calls_for("1", name, args)?])])
 }
 
 /// The tool's answer as the model got it.
@@ -99,4 +112,27 @@ test "a caller's tool definitions replace the agent's own" {
             assert deepagents.middleware.message_text(said) == want
         }
     }
+}
+
+test "a conversation keeps its messages from turn to turn" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, std.Log.Null } {
+        std.test.with_temp_dir("run-thread", |dir| {
+            let settings = settings_at(dir)
+            settings.todos = true
+            let todos = deepagents.middleware.calls_for("1", "write_todos", "{\"todos\":[]}")?
+            let ran = talking(settings, ["one", "two", "three"], [
+                deepagents.middleware.turn("first", []), deepagents.middleware.turn("", [todos]), deepagents.middleware.turn("second", []),
+            ])
+            assert ran.answer is .Ok(a) && a == "first|second|done"
+            let texts: Vec<str> = []
+            for m in ran.seen[3].messages { texts.push(deepagents.middleware.message_text(m)) }
+            assert std.text.join(texts, "|") == "one|first|two||Updated todo list to []|second|three"
+        })?
+    }
+}
+
+test "a step is an object with a text to say" {
+    assert read_step("{\"say\":\"hi\"}")? == "hi"
+    for line in ["", "hi", "[]", "{}", "{\"say\":1}", "{\"continue\":true}"] { assert (try read_step(line)).is_err() }
+    assert answer_line("a\n\"b\"") == "{\"answer\":\"a\\n\\\"b\\\"\"}"
 }

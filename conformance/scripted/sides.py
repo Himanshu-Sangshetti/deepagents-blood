@@ -45,7 +45,6 @@ MISSING = {
     "memory": "memory",
     "summarization": "summarization",
     "approval": "approval interrupts",
-    "threads": "conversation threads",
     "checkpoints": "durable checkpoints",
 }
 
@@ -323,6 +322,17 @@ class Process:
         return int(lines[-1]) if lines else 0
 
 
+def ask_line(process: Process, step: dict) -> dict | None:
+    """Send a step as a line of JSON and read the line that answers it."""
+    try:
+        process.popen.stdin.write(json.dumps(step) + "\n")
+        process.popen.stdin.flush()
+    except BrokenPipeError:
+        return None
+    line = process.popen.stdout.readline()
+    return json.loads(line) if line else None
+
+
 class Python:
     name = "python"
 
@@ -349,18 +359,15 @@ class Python:
             process.ready_at = time.perf_counter()
         return process
 
+    def keeps(self, task) -> bool:
+        return True
+
     def ask(self, process: Process, step: dict) -> dict | None:
-        try:
-            process.popen.stdin.write(json.dumps(step) + "\n")
-            process.popen.stdin.flush()
-        except BrokenPipeError:
-            return None
-        line = process.popen.stdout.readline()
-        return json.loads(line) if line else None
+        return ask_line(process, step)
 
 
 class Blood:
-    """`deepagents run`: one prompt per process, set by environment variables."""
+    """`deepagents run`, set by environment variables: one prompt per process, or a conversation over stdin."""
 
     name = "blood"
 
@@ -371,19 +378,28 @@ class Blood:
     def missing(self, task) -> list[str]:
         return [need for need in task.needs if need in MISSING]
 
+    def keeps(self, task) -> bool:
+        return "threads" in task.needs
+
     def start(self, run: Run, url: str, model: str, task, step: dict) -> Process | None:
         if "say" not in step:
             return None
+        settings = {"THREAD": "1"} if self.keeps(task) else {"PROMPT": step["say"]}
         env = {
             **run.env(self.bin),
             "ROOT": str(run.root),
             "URL": f"{url}/chat/completions",
             "MODEL": model,
-            "PROMPT": step["say"],
+            **settings,
         }
-        return Process(run, [str(self.binary), "run"], env, kind=self.name)
+        process = Process(run, [str(self.binary), "run"], env, kind=self.name)
+        process.thread = self.keeps(task)
+        return process
 
     def ask(self, process: Process, step: dict) -> dict | None:
+        if process.thread:
+            reply = ask_line(process, step)
+            return reply and {"pending": [], **reply}
         out = process.popen.stdout.read()
         return {"answer": out.removeprefix("RESULT ").removesuffix("\n"), "pending": []} if out else None
 
@@ -425,7 +441,7 @@ def perform(side, task, model, *, model_name: str, limit: float) -> tuple[Outcom
         for steps in task.processes:
             process = None
             for step in steps:
-                if process is None or side.name == "blood":
+                if process is None or not side.keeps(task):
                     if process is not None:
                         peak = max(peak, finish(run, process, outcome, limit))
                     process = side.start(run, model.url, model_name, task, step)
