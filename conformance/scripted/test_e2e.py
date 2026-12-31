@@ -78,7 +78,8 @@ class LiveMode(unittest.TestCase):
         request = urllib.request.Request(
             f"{proxy.url}/chat/completions", body, {"Content-Type": "application/json"}, method="POST"
         )
-        with urllib.request.urlopen(request) as reply:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request) as reply:
             return reply.status
 
     def test_a_task_passes_through_the_proxy(self) -> None:
@@ -100,6 +101,29 @@ class LiveMode(unittest.TestCase):
         _, budget = self.run_blood(100, 1000)
         self.assertTrue(budget.exhausted)
         self.assertEqual(self.provider.log, [])
+
+    def test_provider_call_ignores_environment_proxies(self) -> None:
+        upstream = server.start(script={"hi": ["ok"]})
+        self.addCleanup(self.stop, upstream)
+        capture = server.start(script={"hi": ["captured"]})
+        self.addCleanup(self.stop, capture)
+        provider = live.Provider(upstream.url, KEY, "m", live.Budget(10, 100000), "max_completion_tokens")
+        proxy = live.start(provider)
+        self.addCleanup(self.stop, proxy)
+        proxy_env = {
+            "http_proxy": capture.url,
+            "https_proxy": capture.url,
+            "HTTP_PROXY": capture.url,
+            "HTTPS_PROXY": capture.url,
+            "all_proxy": capture.url,
+            "ALL_PROXY": capture.url,
+            "no_proxy": "",
+            "NO_PROXY": "",
+        }
+        with mock.patch.dict(os.environ, proxy_env):
+            self.assertEqual(self.ask(proxy), 200)
+        self.assertEqual(len(upstream.log), 1)
+        self.assertEqual(capture.log, [])
 
     def test_both_output_limit_fields_are_replaced(self) -> None:
         for field, other in (("max_completion_tokens", "max_tokens"), ("max_tokens", "max_completion_tokens")):
@@ -262,7 +286,7 @@ with tempfile.TemporaryDirectory() as tmp:
             def ask(self, process, step):
                 return {"answer": "done", "pending": []}
 
-        task = tasks.Task(name="leftover_probe", source="test", processes=[[{"say": "go"}]], script={}, check=lambda o: {}, wrong={})
+        task = tasks.Task(name="leftover_probe", source="test", processes=[[{"say": "go"}]], script={}, check=lambda o: {}, wrong={}, may_change=())
         model = server.start()
         self.addCleanup(lambda: (model.shutdown(), model.server_close()))
         outcome, _ = sides.perform(Direct(), task, model, model_name="m", limit=30)
@@ -442,7 +466,29 @@ class Checks(unittest.TestCase):
             self.assertEqual(tasks.failed(task, good), [])
             bad = copy.deepcopy(good)
             bad.files[extra] = "junk\n"
-            self.assertIn("no other file is there", tasks.failed(task, bad))
+            self.assertIn("files change only where declared", tasks.failed(task, bad))
+
+    def test_every_task_rejects_undeclared_file_changes(self) -> None:
+        for task in tasks.TASKS:
+            _, good = recorded(task.name)
+            self.assertEqual(tasks.failed(task, good), [], task.name)
+            added = copy.deepcopy(good)
+            added.files["junk.txt"] = "junk\n"
+            self.assertIn("files change only where declared", tasks.failed(task, added), task.name)
+            for name in task.files:
+                if tasks.declared(name, task.may_change):
+                    continue
+                removed = copy.deepcopy(good)
+                removed.files.pop(name, None)
+                self.assertIn("files change only where declared", tasks.failed(task, removed), f"{task.name} {name}")
+                modified = copy.deepcopy(good)
+                modified.files[name] = str(modified.files.get(name, "")) + "changed\n"
+                self.assertIn("files change only where declared", tasks.failed(task, modified), f"{task.name} {name}")
+
+    def test_multi_turn_checks_every_later_turn(self) -> None:
+        self.assert_rejected(
+            "multi_turn", "the third turn forgot the earlier turns", "each turn on its own"
+        )
 
     def test_interrupted_run_rejects_running_release_again(self) -> None:
         self.assert_rejected("interrupted_run", "the release was run again")

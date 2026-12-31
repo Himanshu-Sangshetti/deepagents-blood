@@ -27,6 +27,7 @@ class Task:
     script: dict[str, list]
     check: Check
     wrong: dict[str, Change]
+    may_change: tuple[str, ...]
     files: dict[str, str] = field(default_factory=dict)
     needs: tuple[str, ...] = ()
     settings: dict = field(default_factory=dict)
@@ -35,11 +36,27 @@ class Task:
     delay: float = 0.0
 
 
+def declared(path: str, patterns: tuple[str, ...]) -> bool:
+    return any(path == pattern or (pattern.endswith("/") and path.startswith(pattern)) for pattern in patterns)
+
+
+def changes_declared(task: Task, files: dict[str, str]) -> bool:
+    for name in set(task.files) | set(files):
+        if task.files.get(name) == files.get(name):
+            continue
+        if not declared(name, task.may_change):
+            return False
+    return True
+
+
 def failed(task: Task, outcome: Outcome) -> list[str]:
     try:
         conditions = task.check(outcome)
     except (IndexError, KeyError) as error:
         return [f"nothing to check: {error!r}"]
+    conditions["files change only where declared"] = changes_declared(task, outcome.files) and all(
+        changes_declared(task, step.files) for step in outcome.steps
+    )
     conditions["no process left behind"] = not outcome.leftovers
     conditions["no agent error"] = not outcome.errors
     return [name for name, holds in conditions.items() if not holds]
@@ -121,14 +138,7 @@ def delegate(description: str) -> tuple[str, dict]:
 
 
 def exact(want: dict[str, str]) -> Check:
-    def check(outcome: Outcome) -> dict[str, bool]:
-        extra = sorted(set(outcome.files) - set(want))
-        return {
-            **{f"{name} is right": outcome.files.get(name) == text for name, text in want.items()},
-            "no other file is there": not extra,
-        }
-
-    return check
+    return lambda outcome: {f"{name} is right": outcome.files.get(name) == text for name, text in want.items()}
 
 
 def line_is(name: str, want: str) -> Check:
@@ -272,7 +282,6 @@ def approval_check(outcome: Outcome) -> dict[str, bool]:
         "the approved file is gone": "old.log" not in outcome.files,
         "the refused file is still there": outcome.files.get("keep.db") == "precious\n",
         "the run finished": len(outcome.steps) == 2 and outcome.steps[1].answer is not None,
-        "no other file is there": set(outcome.files) == {"keep.db"},
     }
 
 
@@ -351,18 +360,32 @@ def interrupted_check(outcome: Outcome) -> dict[str, bool]:
 
 
 def turns_check(outcome: Outcome) -> dict[str, bool]:
-    second = next((r["messages"] for r in outcome.requests if any(text_of(m["content"]) == SAVE for m in r["messages"])), [])
+    def user_texts(request: dict) -> list[str]:
+        return [text_of(m["content"]) for m in request["messages"] if m["role"] == "user"]
+
+    second = [r for r in outcome.requests if SAVE in user_texts(r)]
+    third = [r for r in outcome.requests if CHANGE in user_texts(r)]
     return {
         "nothing was written in the first turn": "project.txt" not in outcome.steps[0].files,
         "the second turn wrote the file": outcome.steps[1].files.get("project.txt", "").strip() == "Heron:4310",
         "the third turn updated it": outcome.files.get("project.txt", "").strip() == "Heron:4311",
-        "later turns saw the first": any(text_of(m["content"]) == PROJECT for m in second),
+        "later turns saw the first": bool(second) and all(PROJECT in user_texts(r) for r in second),
+        "the third turn saw the second": bool(third) and all(SAVE in user_texts(r) for r in third),
     }
 
 
 def forget_first_turn(outcome: Outcome) -> None:
     for request in outcome.requests[1:]:
         request["messages"] = [m for m in request["messages"] if text_of(m["content"]) != PROJECT]
+
+
+def forget_third_turn(outcome: Outcome) -> None:
+    for request in outcome.requests:
+        users = [text_of(m["content"]) for m in request["messages"] if m["role"] == "user"]
+        if CHANGE in users:
+            request["messages"] = [
+                m for m in request["messages"] if not (m["role"] == "user" and text_of(m["content"]) in (PROJECT, SAVE))
+            ]
 
 
 def repeat_first_edit(outcome: Outcome) -> None:
@@ -493,6 +516,7 @@ TASKS = [
             "another file touched": put("CHANGELOG.md", "- 1.3: new port\n"),
             "another file created": put("extra.txt", "junk\n"),
         },
+        may_change=("README.md", "app/config.py", "app/server.py"),
     ),
     Task(
         name="search_then_edit",
@@ -516,6 +540,7 @@ TASKS = [
             "the docs renamed too": put("docs/history.md", "load_user was added in 1.0.\n"),
             "a new file in src": put("src/extra.py", "junk\n"),
         },
+        may_change=("src/users.py", "src/api/routes.py"),
     ),
     Task(
         name="recover_from_tool_error",
@@ -537,6 +562,7 @@ TASKS = [
             "gave up": put("src/app.py", TODOS["src/app.py"]),
             "replaced both": put("src/app.py", TODOS["src/app.py"].replace("TODO", "DONE")),
         },
+        may_change=("src/app.py",),
     ),
     Task(
         name="long_file_paging",
@@ -544,17 +570,14 @@ TASKS = [
         files={"big.txt": BIG_FILE},
         processes=[[{"say": TAIL}]],
         script={TAIL: [[read("/big.txt")], [read("/big.txt", offset=2290, limit=100)], [write("/answer.txt", "opal-fox-91\n")]]},
-        check=lambda outcome: {
-            **line_is("answer.txt", "opal-fox-91")(outcome),
-            "big.txt is unchanged": outcome.files.get("big.txt") == BIG_FILE,
-            "no other file is there": set(outcome.files) == {"big.txt", "answer.txt"},
-        },
+        check=line_is("answer.txt", "opal-fox-91"),
         wrong={
             "the last line of the first page": put("answer.txt", "x\n"),
             "no answer": remove("answer.txt"),
             "the input was destroyed": put("big.txt", ""),
             "an extra file was created": put("extra.txt", "junk\n"),
         },
+        may_change=("answer.txt",),
     ),
     Task(
         name="large_tool_output",
@@ -579,6 +602,7 @@ TASKS = [
             "the wrong team": put("team.txt", "Team-1732\n"),
             "the whole output in the conversation": flood,
         },
+        may_change=("team.txt", "large_tool_results/"),
     ),
     Task(
         name="shell_and_timeout",
@@ -608,6 +632,7 @@ TASKS = [
             "the timeout missed": put("report.txt", "build: green\nwatcher: ended\n"),
             "the watcher had no timeout": drop_watch_timeout,
         },
+        may_change=("artifact.txt", "report.txt", "watching.txt"),
     ),
     Task(
         name="one_subagent",
@@ -627,6 +652,7 @@ TASKS = [
             "a wrong count": put("late.txt", "9\n"),
             "no subagent": lambda outcome: outcome.requests.__delitem__(slice(1, None)),
         },
+        may_change=("late.txt",),
     ),
     Task(
         name="parallel_subagents",
@@ -650,6 +676,7 @@ TASKS = [
             "no subagent conversations": no_subagent_conversations,
             "subagents did not overlap": sequential_subagent_times,
         },
+        may_change=("totals.txt",),
         timed=True,
         delay=0.2,
     ),
@@ -673,6 +700,7 @@ TASKS = [
                 {"name": "sentry_delete_issue", "arguments": {"issue_id": "PROJ-123"}}
             ),
         },
+        may_change=(),
         note="the MCP server is a Python script, started by its absolute path; the agents have no Python on PATH",
     ),
     Task(
@@ -691,8 +719,6 @@ TASKS = [
         check=lambda outcome: {
             **line_is("ports.txt", "frontend: 3017, backend: 8093")(outcome),
             "the model was told about both skills": system_has(outcome, "Deploy frontend applications to the CDN", "Deploy backend services via Docker"),
-            "the skill files are unchanged": all(outcome.files.get(name) == text for name, text in SKILL_FILES.items()),
-            "no other file is there": set(outcome.files) == set(SKILL_FILES) | {"ports.txt"},
         },
         wrong={
             "the ports swapped": put("ports.txt", "frontend: 8093, backend: 3017\n"),
@@ -700,6 +726,7 @@ TASKS = [
             "a skill file was deleted": remove("skills/frontend-deploy/SKILL.md"),
             "another file was created": put("extra.txt", "junk\n"),
         },
+        may_change=("ports.txt",),
     ),
     Task(
         name="memory",
@@ -718,6 +745,7 @@ TASKS = [
             "the convention ignored": lambda outcome: outcome.files.update({"api.txt": outcome.files.pop("config_api.txt")}),
             "memory never loaded": strip_system,
         },
+        may_change=("config_api.txt",),
     ),
     Task(
         name="summarization",
@@ -739,6 +767,7 @@ TASKS = [
             "the window overrun": flood,
             "the history thrown away": lambda outcome: [outcome.files.pop(n) for n in list(outcome.files) if n.startswith("conversation_history/")],
         },
+        may_change=("found.txt", "conversation_history/"),
     ),
     Task(
         name="human_approval",
@@ -755,6 +784,7 @@ TASKS = [
             "the refusal ignored": remove("keep.db"),
             "an extra file was created": put("extra.txt", "junk\n"),
         },
+        may_change=("old.log",),
     ),
     Task(
         name="checkpoint_resume",
@@ -775,6 +805,7 @@ TASKS = [
             "restarted from scratch": restart_from_scratch,
             "one step lost": put("ledger/b.txt", LEDGER_FILES["ledger/b.txt"]),
         },
+        may_change=("ledger/a.txt", "ledger/b.txt", "ledger/c.txt", "ledger/status.txt"),
     ),
     Task(
         name="interrupted_run",
@@ -793,6 +824,7 @@ TASKS = [
             "the state left behind": put("state.txt", "building\n"),
             "the release was run again": rerun_release_after_cancel,
         },
+        may_change=("state.txt", "release-started.txt"),
     ),
     Task(
         name="multi_turn",
@@ -808,6 +840,8 @@ TASKS = [
         wrong={
             "the last turn missed": put("project.txt", "Heron:4310\n"),
             "each turn on its own": forget_first_turn,
+            "the third turn forgot the earlier turns": forget_third_turn,
         },
+        may_change=("project.txt",),
     ),
 ]

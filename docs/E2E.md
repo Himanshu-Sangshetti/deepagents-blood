@@ -56,8 +56,10 @@ checkpoints and model server. The only Python outside the upstream agent is the 
 started by absolute path. The agent wrapper is a small C init compiled from `conformance/scripted/init.c` into `.e2e/`.
 
 A task passes on its outcome: files, processes left behind, calls that reached the MCP server, and what the model was
-sent. Where the two sides' requests first differ is reported next to it. The gate fails when a recorded pass or a
-recorded request match is lost, and when a check accepts one of the task's deliberately wrong results.
+sent. Every task declares the files it may change; any other file added, removed or modified fails it, in the final
+files and in every step snapshot. Where the two sides' requests first differ is reported next to it. The gate fails
+when a recorded pass or a recorded request match is lost, and when a check accepts one of the task's deliberately
+wrong results.
 
 When a capability lands: delete its line from `MISSING` in `sides.py`, pass the setting in `Blood.start`, and run
 `--compare --repeat 5`. A blocked task still runs in the comparison, so a stale label shows up there.
@@ -85,8 +87,8 @@ It has only been run against the local fake server. It costs money, so it needs 
 - It refuses to start without `--allow-spend` and both caps. The caps cover the whole command. A request that could
   pass a cap is never sent; when a provider reports usage that passes a cap, the run stops at once and the report says
   where. One response can still overshoot the cap by its own reported usage, since usage is known only after the reply.
-  The proxy drops both `max_tokens` and `max_completion_tokens` before setting its own output limit, and clamps reported
-  usage at zero.
+  The proxy drops both `max_tokens` and `max_completion_tokens` before setting its own output limit, clamps reported
+  usage at zero, and ignores environment HTTP proxies when calling the provider.
 - Live mode refuses every task when the unprivileged user and PID namespace isolation, or its PID 1 init, is
   unavailable. It always refuses tasks whose agent can run commands (the `shell` tasks: `large_tool_output`,
   `shell_and_timeout`, `interrupted_run`), because a same-user Docker group or other same-user access defeats a
