@@ -67,6 +67,8 @@ Gaps:
 - Token counts that do not fit in 64 bits after adding stop at the largest number; Python keeps counting.
 - OpenAI: a whole reply's message is taken as the assistant's whatever its `role`; LangChain refuses one without a role.
 - A streamed reply with tens of thousands of distinct tool call indexes adds up in quadratic time.
+- Follow-up from review: two Responses stream items that share an `output_index` merge into one block.
+- Follow-up from review: a `Location` with userinfo, a backslash, the `///host` form or an integer host is refused.
 
 ### Streaming
 
