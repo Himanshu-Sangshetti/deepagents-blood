@@ -11,8 +11,9 @@ import pytest
 from langchain.agents.middleware import AgentMiddleware, AgentState
 from langchain.agents.middleware.types import PrivateStateAttr
 from langchain.tools import ToolRuntime
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableLambda
+from langchain_core.tools import tool
 from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
@@ -218,3 +219,54 @@ def test_private_state_stays_with_the_parent(supplied, from_schema):
     agent.invoke({"messages": ["go"]})
 
     assert seen == {"child": None, "parent": "PARENT"}
+
+
+def test_fork_of_a_system_message_keeps_the_parents_tool_order():
+    class Recording(Model):
+        def __init__(self, *replies):
+            self.replies = list(replies)
+            self.seen, self.tools = [], []
+
+        def bind_tools(self, tools, **kwargs):
+            self.tools.append([tool.name for tool in tools])
+            return self
+
+        def invoke(self, messages):
+            self.seen.append(messages)
+            return self.replies.pop(0)
+
+    def read_note() -> str:
+        """Read the note."""
+        return "note"
+
+    def lookup() -> str:
+        """Look it up."""
+        return "found"
+
+    files = type("FilesystemMiddleware", (AgentMiddleware,), {"tools": [tool(read_note)]})()
+    extra = type("Extra", (AgentMiddleware,), {"tools": [tool(lookup)]})()
+    names = [
+        "SummarizationMiddleware", "AnthropicPromptCachingMiddleware", "BedrockPromptCachingMiddleware",
+        "FireworksPromptCachingMiddleware", "OpenAIPromptCachingMiddleware",
+        "UnsupportedContentMiddleware", "ModelRefusalMiddleware",
+    ]
+    args = {"description": "job", "subagent_type": "worker"}
+    parent = Recording(AIMessage(content="", tool_calls=[{"name": "task", "args": args, "id": "1", "type": "tool_call"}]), AIMessage(content="over"))
+    worker = Recording(AIMessage(content="done"))
+    agent = create_deep_agent(
+        model=parent,
+        system_prompt=SystemMessage(content="SYS"),
+        middleware=[files, extra, *(type(name, (AgentMiddleware,), {})() for name in names)],
+        subagents=[{"name": "worker", "description": "d", "model": worker, "mode": "fork"}],
+    )
+    agent.invoke({"messages": ["go"]})
+
+    assert worker.seen[0][0].content == "SYS"
+    assert worker.tools[0] == parent.tools[0] == ["read_note", "task", "lookup"]
+
+
+def test_unknown_task_description_field_is_a_plain_key_error():
+    spec = {"name": "child", "description": "d", "runnable": RunnableLambda(lambda state: state)}
+    with pytest.raises(KeyError) as error:
+        SubAgentMiddleware(backend=StateBackend(), subagents=[spec], task_description="{foo} {available_agents}")
+    assert error.value.args == ("foo",)

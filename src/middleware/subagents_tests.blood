@@ -26,7 +26,7 @@ fn described(template: str) -> str {
 test "a custom task description formats like str.format, only when it asks for the agents" {
     assert described("{x} and {") == "{x} and {"
     assert described("{{{available_agents}}}") == "{- a: does a}"
-    assert described("{available_agents} {x}") == "KeyError: 'x'"
+    assert described("{available_agents} {x}") == "KeyError: x"
     assert described("{available_agents} {0}") == "IndexError: Replacement index 0 out of range for positional args tuple"
     assert described("{available_agents} }") == "ValueError: Single '}' encountered in format string"
     assert described("{available_agents} {") == "ValueError: Single '{' encountered in format string"

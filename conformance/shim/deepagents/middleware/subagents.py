@@ -149,7 +149,7 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
         model=wire.host.keep(spec.get("model")),
         has_tools="tools" in spec,
         tools=[wire.tool(t) for t in spec.get("tools") or []],
-        system_prompt=spec.get("system_prompt"),
+        system_prompt=wire.dump(prompt) if isinstance(prompt := spec.get("system_prompt"), SystemMessage) else prompt,
         middleware=[wire.middleware(m) for m in spec.get("middleware", [])],
         channels=wire.channels(state_schema if state_schema is not None else AgentState),
         interrupt_on=bool(spec.get("interrupt_on")),

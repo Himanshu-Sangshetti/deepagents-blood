@@ -51,7 +51,7 @@ fn create_sub_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagent
         name: move name,
         model: move model,
         tools: move tools,
-        system_prompt: p.opt_text("system_prompt") ?? "",
+        system_prompt: system_prompt(p.raw("system_prompt"))?,
         middleware: middleware_specs(p)?,
         channels: channel_specs(p)?,
         interrupt_on: p.flag("interrupt_on"),

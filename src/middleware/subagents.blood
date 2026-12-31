@@ -96,7 +96,7 @@ fn format_agents(template: str, agents: str) -> str fails { deepagents.py.Raise 
                 let at = if name.is_empty() { "0" } else { name.clone() }
                 fail deepagents.py.Raise.of("IndexError", "Replacement index $at out of range for positional args tuple")
             }
-            if name != "available_agents" { fail deepagents.py.Raise.of("KeyError", deepagents.py.repr(name)) }
+            if name != "available_agents" { fail deepagents.py.Raise.of("KeyError", name) }
             out.push_str(agents)
             continue
         }

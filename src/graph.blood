@@ -115,6 +115,11 @@ const CACHING: [str; 4] = ["AnthropicPromptCachingMiddleware", "BedrockPromptCac
 
 /// The stack of a declarative subagent of a deep agent, merged with `custom`.
 fn subagent_stack(custom: Vec<deepagents.langchain.MiddlewareSpec>) -> Vec<Slot> {
+    let fork_task: Option<deepagents.langchain.MiddlewareSpec> = .None
+    let own: Vec<deepagents.langchain.MiddlewareSpec> = []
+    for m in custom {
+        if m.name == "_ForkTaskToolMiddleware" { fork_task = .Some(m.clone()) } else { own.push(m.clone()) }
+    }
     let stack: Vec<Slot> = [
         built(deepagents.middleware.filesystem(deepagents.middleware.FsConfig.in_state())),
         missing("SummarizationMiddleware"),
@@ -124,7 +129,14 @@ fn subagent_stack(custom: Vec<deepagents.langchain.MiddlewareSpec>) -> Vec<Slot>
     for s in stack { core.push(s.name()) }
     for name in CACHING { stack.push(missing(name)) }
     stack.push(missing("ModelRefusalMiddleware"))
-    merge(move stack, custom, core)
+    let merged = merge(move stack, own, core)
+    let .Some(task) = fork_task else { return merged }
+    let out: Vec<Slot> = []
+    for s in merged {
+        out.push(s.clone())
+        if s.name() == "FilesystemMiddleware" { out.push(built(task)) }
+    }
+    out
 }
 
 /// The middleware that is there, and the name of the first that is not.
@@ -157,7 +169,7 @@ pub struct SubAgentOptions {
     pub name: str
     pub model: Option<std.json.Value> = .None
     pub tools: Option<Vec<deepagents.langchain.ToolSpec>> = .None
-    pub system_prompt: str = ""
+    pub system_prompt: Option<deepagents.langchain.Message> = .None
     pub middleware: Vec<deepagents.langchain.MiddlewareSpec> = []
     pub channels: Vec<deepagents.langchain.Channel> = []
     pub interrupt_on: bool = false
@@ -187,7 +199,7 @@ pub fn create_sub_agent(options: SubAgentOptions) -> deepagents.langchain.Agent 
     deepagents.langchain.create_agent(deepagents.langchain.Agent {
         name: .Some(options.name.clone()),
         model: move model,
-        system: text_prompt(options.system_prompt),
+        system: options.system_prompt.clone(),
         tools: move tools,
         middleware: move middleware,
         missing_middleware: move missing_middleware,
@@ -263,7 +275,7 @@ fn build_subagent(s: SubAgent, options: Options, task: deepagents.langchain.Tool
         name: s.name.clone(),
         model: .Some(s.model.clone() ?? options.model.clone()),
         tools: .Some(s.tools.clone() ?? options.tools.clone()),
-        system_prompt: move system,
+        system_prompt: text_prompt(system),
         middleware: move custom,
         channels: options.channels.clone(),
         deep: true,
