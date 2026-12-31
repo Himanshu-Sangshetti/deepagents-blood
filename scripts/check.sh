@@ -17,5 +17,6 @@ conformance/setup.sh
 .venv/bin/python conformance/check_shell.py
 .venv/bin/python conformance/check_sandbox.py
 .venv/bin/python conformance/check_profiles.py
+.venv/bin/python conformance/check_store.py
 .venv/bin/python conformance/fuzz_glob.py
 python3 conformance/run.py

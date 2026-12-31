@@ -167,7 +167,10 @@ def _value(reply: dict[str, Any], host: Host) -> Any:
     error = reply["error"]
     if "__host__" in (error.get("cause") or {}):
         raise host.kept(error["cause"])
-    raise (_exceptions.get(error["type"]) or getattr(builtins, error["type"], RuntimeError))(error["message"])
+    exc = (_exceptions.get(error["type"]) or getattr(builtins, error["type"], RuntimeError))(error["message"])
+    if "from" in (error.get("cause") or {}):
+        raise exc from host.kept(error["cause"]["from"])
+    raise exc
 
 
 def _converse(process: subprocess.Popen[bytes], frame: bytes, host: Host) -> dict[str, Any]:
