@@ -115,6 +115,7 @@ STEPS = [
     *packages(),
     check("check_cli"),
     check("check_threads"),
+    check("check_api", needs=("setup",)),
     check("check_streaming"),
     check("check_stream"),
     Step("check_mcp", ["python3", "conformance/check_mcp.py"], ("build", "probes", "setup"),
@@ -154,6 +155,7 @@ STEPS = [
     check("check_graph"),
     Step("check_long_run", ["python3", "conformance/check_long_run.py"]),
     Step("lint_shim", ["python3", "conformance/lint_shim.py"], needs=()),
+    check("check_swap"),
     Step("test_e2e", ["python3", "conformance/scripted/test_e2e.py"], alone=True),
 ]
 

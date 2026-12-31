@@ -57,6 +57,7 @@ both `False`; it subclasses `Runnable` only). Code that edits a graph or drives 
 - `invoke`/`ainvoke`/`stream`/`astream` with a `Command` that has `goto`, `graph` or `update` raises
   `NotPortedError` (a `NotImplementedError`). Upstream runs it. Only `Command(resume=...)` is accepted as input.
 - `bulk_update_state` and `abulk_update_state` do not exist (`AttributeError`).
+- `update_state` and `aupdate_state` take `(config, values, as_node=None)`; upstream's `task_id` keyword is not accepted.
 - `get_subgraphs` and `aget_subgraphs` do not exist (`AttributeError`).
 - `get_state(config, subgraphs=True)` and `aget_state(..., subgraphs=True)` raise `TypeError`; Blood takes only `config`.
 - `get_context_jsonschema`, `clear_cache`/`aclear_cache`, `copy`, `validate`, `debug`, `cache`, `cache_policy`,
@@ -75,8 +76,7 @@ internals (`stream_channels_asis`, `stream_transformers`, `node_error_handler_ma
 - The `control` stream option raises `NotPortedError`.
 - `astream_events(version="v3")` raises `NotImplementedError` ("only supported on Runnable subclasses that implement the
   v3 streaming protocol ... Got: Agent"). Upstream returns an `AsyncGraphRunStream`.
-- `get_state_history` with `filter` and `before` works; `limit` works. `get_state`/`get_state_history` also take a
-  `checkpointer` keyword upstream that Blood does not.
+- `get_state_history` takes `filter`, `before` and `limit` as upstream does.
 
 ### 3. Names that are still stand-ins, raising `NotPortedError` when used
 
