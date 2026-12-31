@@ -73,6 +73,7 @@ pub fn ChatRequest.replacing(r: ChatRequest, move messages: Vec<Message>) -> Cha
         state: r.state.clone(),
         model_facts: r.model_facts.clone(),
         summary: r.summary,
+        response_format: r.response_format.clone(),
     }
 }
 
