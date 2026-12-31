@@ -1,0 +1,9 @@
+{
+ "test_rejects_unscoped_and_malformed_selectors[*]": "fail",
+ "test_rejects_unscoped_and_malformed_selectors[mcp:*]": "fail",
+ "test_rejects_unscoped_and_malformed_selectors[mcp:/read_*]": "fail",
+ "test_rejects_unscoped_and_malformed_selectors[mcp:sl?ck/read_*]": "fail",
+ "test_rejects_unscoped_and_malformed_selectors[mcp:slack/]": "fail",
+ "test_rejects_unscoped_and_malformed_selectors[slack_read_*]": "fail",
+ "test_selectors_match_original_names_and_only_read_only_tools": "fail"
+}

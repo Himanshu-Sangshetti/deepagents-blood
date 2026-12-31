@@ -1,0 +1,14 @@
+{
+ "TestRenderProgressLine::test_ascii_glyphs": "fail",
+ "TestRenderProgressLine::test_download_bar": "fail",
+ "TestRenderProgressLine::test_non_download_phase_shows_label_only": "fail",
+ "TestUpgradeProgress::test_ignores_unrecognized_lines": "fail",
+ "TestUpgradeProgress::test_install_phase_after_prepared": "fail",
+ "TestUpgradeProgress::test_resolved_resets_downloads_for_next_command": "fail",
+ "TestUpgradeProgress::test_resolved_without_downloads_is_preparing": "fail",
+ "TestUpgradeProgress::test_starts_resolving": "fail",
+ "TestUpgradeProgress::test_tracks_download_bytes": "fail",
+ "TestUpgradeProgressLine::test_non_terminal_yields_no_callback": "fail",
+ "TestUpgradeProgressLine::test_stderr_writes_through_lazy_console_proxy": "fail",
+ "TestUpgradeProgressLine::test_terminal_line_is_transient": "fail"
+}

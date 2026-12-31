@@ -1,0 +1,9 @@
+{
+ "test_active_runs_are_not_ended_and_telemetry_failure_is_silent": "fail",
+ "test_backfills_root_llm_tool_and_nested_runs_across_hitl": "fail",
+ "test_disabled_and_unscoped_traces_are_not_captured": "fail",
+ "test_real_sdk_payload_preserves_destination_and_timing[address]": "fail",
+ "test_real_sdk_payload_preserves_destination_and_timing[project]": "fail",
+ "test_real_sdk_payload_preserves_destination_and_timing[replicas]": "fail",
+ "test_replica_backfill_preserves_completed_payload_and_timing": "fail"
+}

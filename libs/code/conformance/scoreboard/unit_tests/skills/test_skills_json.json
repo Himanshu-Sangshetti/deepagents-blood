@@ -1,0 +1,7 @@
+{
+ "TestSkillsCreateJson::test_json_output": "fail",
+ "TestSkillsDeleteJson::test_json_output": "fail",
+ "TestSkillsInfoJson::test_json_output": "fail",
+ "TestSkillsListJson::test_json_output_empty": "fail",
+ "TestSkillsListJson::test_json_output_with_skills": "fail"
+}

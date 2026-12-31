@@ -1,0 +1,6 @@
+{
+ "test_extension_command_autocomplete_requires_experimental_mode": "fail",
+ "test_extension_command_bypasses_proxy": "fail",
+ "test_extension_command_rejects_when_experimental_mode_is_off": "fail",
+ "test_extension_display_escapes_endpoint_metadata": "fail"
+}

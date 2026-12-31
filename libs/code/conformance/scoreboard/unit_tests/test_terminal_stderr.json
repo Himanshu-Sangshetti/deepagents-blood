@@ -1,0 +1,9 @@
+{
+ "test_install_is_noop_outside_macos": "fail",
+ "test_install_preserves_redirected_stderr": "fail",
+ "test_same_terminal_requires_matching_device_and_inode": "fail",
+ "test_stdout_driver_class_declines_when_stdout_is_unusable": "fail",
+ "test_stdout_driver_class_defers_to_explicit_textual_driver": "fail",
+ "test_stdout_driver_rejects_moved_textual_internals": "fail",
+ "test_suppresses_stderr_only_while_terminal_is_owned": "fail"
+}

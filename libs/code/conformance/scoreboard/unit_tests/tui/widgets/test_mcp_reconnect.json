@@ -1,0 +1,8 @@
+{
+ "TestMCPDisableReconnectPromptScreen::test_action_cancel_dismisses_with_later": "fail",
+ "TestMCPDisableReconnectPromptScreen::test_escape_dismisses_with_later": "fail",
+ "TestMCPDisableReconnectPromptScreen::test_shares_styling_with_login_prompt": "fail",
+ "TestMCPReconnectForceConfirmScreen::test_escape_dismisses_with_false": "fail",
+ "TestMCPReconnectPromptScreen::test_action_cancel_dismisses_with_later": "fail",
+ "TestMCPReconnectPromptScreen::test_escape_dismisses_with_later": "fail"
+}

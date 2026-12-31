@@ -1,0 +1,19 @@
+{
+ "test_decision_union_selects_event_model": "fail",
+ "test_domain_models_reject_unknown_fields": "fail",
+ "test_hooks_config_rejects_async_and_ignores_unknown_fields": "fail",
+ "test_post_tool_use_accepts_json_tool_result": "fail",
+ "test_wire_inputs_round_trip_with_exact_keys[payload0]": "fail",
+ "test_wire_inputs_round_trip_with_exact_keys[payload10]": "fail",
+ "test_wire_inputs_round_trip_with_exact_keys[payload1]": "fail",
+ "test_wire_inputs_round_trip_with_exact_keys[payload2]": "fail",
+ "test_wire_inputs_round_trip_with_exact_keys[payload3]": "fail",
+ "test_wire_inputs_round_trip_with_exact_keys[payload4]": "fail",
+ "test_wire_inputs_round_trip_with_exact_keys[payload5]": "fail",
+ "test_wire_inputs_round_trip_with_exact_keys[payload6]": "fail",
+ "test_wire_inputs_round_trip_with_exact_keys[payload7]": "fail",
+ "test_wire_inputs_round_trip_with_exact_keys[payload8]": "fail",
+ "test_wire_inputs_round_trip_with_exact_keys[payload9]": "fail",
+ "test_wire_specific_output_ignores_unknown_fields": "fail",
+ "test_wire_specific_output_rejects_invalid_permission_decision": "fail"
+}

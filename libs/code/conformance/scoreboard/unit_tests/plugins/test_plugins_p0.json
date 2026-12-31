@@ -1,0 +1,18 @@
+{
+ "test_install_does_not_follow_component_symlinks_outside_plugin": "fail",
+ "test_invalid_unversioned_reinstall_preserves_previous_install": "fail",
+ "test_inventory_reports_unsupported_agents_and_commands": "fail",
+ "test_manager_preview_does_not_create_plugin_data_dir": "fail",
+ "test_manager_state_defers_mcp_reload_hint_while_connecting": "fail",
+ "test_manager_state_keeps_pending_reload_after_disable_while_loaded": "fail",
+ "test_manager_state_marks_installed_plugin_with_missing_cache_as_needs_repair": "fail",
+ "test_manager_state_previews_local_discover_components": "fail",
+ "test_manager_state_surfaces_unsupported_components_for_agents_plugin": "fail",
+ "test_marketplace_and_manifest_display_name_surface_in_manager": "fail",
+ "test_marketplace_credentials_are_preserved_for_updates": "fail",
+ "test_marketplace_list_redacts_credentials": "fail",
+ "test_marketplace_name_cannot_contain_plugin_id_separator": "fail",
+ "test_plugin_manager_installed_selection_opens_details_not_disable": "fail",
+ "test_plugin_skill_discovery_breaks_directory_symlink_cycles": "fail",
+ "test_plugin_skill_discovery_skips_symlinks_outside_source": "fail"
+}

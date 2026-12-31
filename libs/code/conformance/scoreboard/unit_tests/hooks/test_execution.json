@@ -1,0 +1,11 @@
+{
+ "test_exit_and_plain_output_policies_match_registry": "fail",
+ "test_mcp_tool_mapping_requires_resolved_metadata": "fail",
+ "test_reducer_rejects_invalid_terminal_and_deferred_fields": "fail",
+ "test_runner_argv_avoids_shell_metacharacters": "fail",
+ "test_runner_kills_descendants_after_shell_exits": "fail",
+ "test_runner_kills_process_group_on_timeout": "fail",
+ "test_runner_sanitizes_ambient_secrets": "fail",
+ "test_sanitized_env_strips_secrets_from_injected_source": "fail",
+ "test_terminal_sequence_allowlist": "fail"
+}

@@ -1,0 +1,7 @@
+{
+ "test_declarative_child_preserves_goal_visibility_and_parent_grading[False-fork]": "fail",
+ "test_declarative_child_preserves_goal_visibility_and_parent_grading[False-isolated]": "fail",
+ "test_declarative_child_preserves_goal_visibility_and_parent_grading[True-fork]": "fail",
+ "test_declarative_child_preserves_goal_visibility_and_parent_grading[True-isolated]": "fail",
+ "test_notice_snapshot_clears_when_invocation_rubric_is_removed": "fail"
+}

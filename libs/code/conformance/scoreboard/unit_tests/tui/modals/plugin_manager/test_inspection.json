@@ -1,0 +1,16 @@
+{
+ "test_failed_inspection_can_be_retried": "fail",
+ "test_inspection_failures_are_not_empty_inventories[download]": "fail",
+ "test_inspection_failures_are_not_empty_inventories[manifest]": "fail",
+ "test_inspection_fetches_only_opened_plugin_and_caches_preview": "fail",
+ "test_known_local_contents_do_not_fetch": "fail",
+ "test_malformed_components_fail_inspection[[]-.mcp.json]": "fail",
+ "test_malformed_components_fail_inspection[[]-hooks/hooks.json]": "fail",
+ "test_malformed_components_fail_inspection[{broken-.mcp.json]": "fail",
+ "test_malformed_components_fail_inspection[{broken-hooks/hooks.json]": "fail",
+ "test_malformed_mcp_type_recovers_and_allows_retry": "fail",
+ "test_offline_disables_automatic_inspection_but_allows_manual_fetch": "fail",
+ "test_pending_inspection_allows_navigation_without_stale_updates[False]": "fail",
+ "test_pending_inspection_allows_navigation_without_stale_updates[True]": "fail",
+ "test_remote_inspection_lists_components_without_installing": "fail"
+}

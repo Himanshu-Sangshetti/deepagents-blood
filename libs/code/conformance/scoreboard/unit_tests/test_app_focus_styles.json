@@ -1,0 +1,20 @@
+{
+ "test_focus_change_leaves_the_transcript_unstyled": "fail",
+ "test_focus_change_saves_and_restores_the_focused_widget": "fail",
+ "test_moved_textual_internals_get_the_full_restyle": "fail",
+ "test_rule_for_every_node_gets_the_full_restyle": "fail",
+ "test_rule_on_app_focus_applies_inside_a_modal": "fail",
+ "test_rule_on_app_focus_follows_terminal_focus[.probe-app:blur .probe-False]": "fail",
+ "test_rule_on_app_focus_follows_terminal_focus[App.probe-app:blur .probe-False]": "fail",
+ "test_rule_on_app_focus_follows_terminal_focus[App:blur #probe-False]": "fail",
+ "test_rule_on_app_focus_follows_terminal_focus[App:blur .probe-False]": "fail",
+ "test_rule_on_app_focus_follows_terminal_focus[App:blur > Screen .probe-False]": "fail",
+ "test_rule_on_app_focus_follows_terminal_focus[App:blur _Probe-False]": "fail",
+ "test_rule_on_app_focus_follows_terminal_focus[App:focus .probe-True]": "fail",
+ "test_rule_on_app_focus_follows_terminal_focus[DOMNode:blur Screen .probe-False]": "fail",
+ "test_rule_on_app_focus_follows_terminal_focus[DeepAgentsApp:blur .probe-False]": "fail",
+ "test_rule_on_app_focus_reaches_a_component_class": "fail",
+ "test_rule_on_app_focus_reaches_a_scrollbar": "fail",
+ "test_rule_on_widget_focus_is_not_mistaken_for_app_focus": "fail",
+ "test_unknown_pseudo_class_gets_the_full_restyle": "fail"
+}

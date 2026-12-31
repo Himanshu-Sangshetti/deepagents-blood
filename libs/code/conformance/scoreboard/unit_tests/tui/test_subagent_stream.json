@@ -1,0 +1,7 @@
+{
+ "test_accepts_well_formed_main_agent_event": "fail",
+ "test_rejects_nested_namespace": "fail",
+ "test_rejects_non_dict_payload": "fail",
+ "test_rejects_non_subagent_custom_payload": "fail",
+ "test_rejects_payload_without_type": "fail"
+}

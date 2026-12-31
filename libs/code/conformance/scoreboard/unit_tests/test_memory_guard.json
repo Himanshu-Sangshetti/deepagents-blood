@@ -1,0 +1,19 @@
+{
+ "test_async_delete_guarded_file_with_block_is_rejected": "fail",
+ "test_async_edit_inside_managed_block_is_reverted": "fail",
+ "test_async_edit_outside_block_passes_through": "fail",
+ "test_delete_guarded_file_with_block_is_rejected_before_tool_runs": "fail",
+ "test_delete_guarded_file_without_block_is_allowed": "fail",
+ "test_delete_missing_guarded_file_is_allowed": "fail",
+ "test_delete_parent_of_guarded_file_with_block_is_rejected": "fail",
+ "test_delete_unreadable_guarded_file_fails_closed": "fail",
+ "test_edit_inside_managed_block_is_reverted": "fail",
+ "test_edit_outside_managed_block_passes_through": "fail",
+ "test_edit_removing_block_is_restored": "fail",
+ "test_file_created_with_block_passes_through": "fail",
+ "test_file_without_managed_block_passes_through": "fail",
+ "test_other_edits_preserved_when_block_reverted": "fail",
+ "test_partial_marker_edit_is_restored": "fail",
+ "test_restore_does_not_follow_replaced_guarded_file_symlink": "fail",
+ "test_write_file_altering_block_is_reverted": "fail"
+}

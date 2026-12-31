@@ -1,0 +1,4 @@
+{
+ "TestFileOpsExceptionHandling::test_file_op_tracker_handles_backend_failure": "fail",
+ "TestFileOpsExceptionHandling::test_file_op_tracker_handles_unicode_decode_error": "fail"
+}

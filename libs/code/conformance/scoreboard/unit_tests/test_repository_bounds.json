@@ -1,0 +1,12 @@
+{
+ "TestPreflight::test_allows_local_symlink_within_root": "fail",
+ "TestPreflight::test_async_rejects_local_symlink_outside_root": "fail",
+ "TestPreflight::test_rejects_local_symlink_outside_root": "fail",
+ "TestRepositoryBoundsConstruction::test_rejects_unsafe_root[/a/../b]": "fail",
+ "TestRepositoryBoundsConstruction::test_rejects_unsafe_root[relative]": "fail",
+ "TestRepositoryBoundsConstruction::test_rejects_unsafe_root[~/x]": "fail",
+ "TestSafePath::test_unsafe_paths_are_rejected[../etc/passwd]": "fail",
+ "TestSafePath::test_unsafe_paths_are_rejected[/a/../b]": "fail",
+ "TestSafePath::test_unsafe_paths_are_rejected[relative/x]": "fail",
+ "TestSafePath::test_unsafe_paths_are_rejected[~/secrets]": "fail"
+}

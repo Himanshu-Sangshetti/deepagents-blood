@@ -1,0 +1,12 @@
+{
+ "TestContractCompliance::test_all_where_known_keys_present_when_known": "fail",
+ "TestContractCompliance::test_no_hard_errors_on_any_run_type": "fail",
+ "TestContractCompliance::test_scope_restricted_keys_are_omitted": "fail",
+ "TestContractValueSemantics::test_canonical_aliases_preserve_configured_identity": "fail",
+ "TestContractValueSemantics::test_identity_block": "fail",
+ "TestContractValueSemantics::test_repository_keys_from_metadata": "fail",
+ "TestContractValueSemantics::test_turn_markers_present_and_typed": "fail",
+ "TestContractValueSemantics::test_versions_coincide_with_package_version": "fail",
+ "TestDiagnosticKeysDoNotBreakContract::test_term_program_does_not_break_validation": "fail",
+ "TestUnknownKeysOmitted::test_unknown_keys_omitted": "fail"
+}

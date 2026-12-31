@@ -1,0 +1,11 @@
+{
+ "test_backend_route_policy_rejects_reserved_overlap": "fail",
+ "test_backend_route_policy_rejects_sandbox_filesystems": "fail",
+ "test_changed_tool_keeps_its_disclosure_and_rejects_calls": "fail",
+ "test_lost_anchor_refreshes_live_tools_and_drops_removed_ones": "fail",
+ "test_tool_now_bound_in_the_graph_leaves_the_record": "fail",
+ "test_tool_registered_mid_thread_is_bound_without_inline_support": "fail",
+ "test_tool_registered_mid_thread_is_disclosed_inline_at_a_stable_position": "fail",
+ "test_unrecorded_tool_call_dispatches_through_the_registry": "fail",
+ "test_unregistered_tool_keeps_its_bound_entry_and_rejects_calls": "fail"
+}

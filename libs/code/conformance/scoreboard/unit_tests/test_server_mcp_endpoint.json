@@ -1,0 +1,8 @@
+{
+ "test_disabled_endpoint_skips_the_routes_module": "fail",
+ "test_mcp_servers_load_after_startup_skips_the_sdk": "fail",
+ "test_other_names_come_from_the_real_routes_module": "fail",
+ "test_real_routes_load_without_a_disabled_flag[config-not-loaded]": "fail",
+ "test_real_routes_load_without_a_disabled_flag[endpoint-enabled]": "fail",
+ "test_real_routes_load_without_a_disabled_flag[flag-renamed]": "fail"
+}

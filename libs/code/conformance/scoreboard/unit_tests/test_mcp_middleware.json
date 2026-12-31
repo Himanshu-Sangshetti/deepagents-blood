@@ -1,0 +1,8 @@
+{
+ "test_cancellation_propagates": "fail",
+ "test_fast_call_passes_through": "fail",
+ "test_reauth_error_is_translated": "fail",
+ "test_span_omits_inputs": "fail",
+ "test_timeout_returns_server_and_tool_error": "fail",
+ "test_tool_exception_is_preserved": "fail"
+}

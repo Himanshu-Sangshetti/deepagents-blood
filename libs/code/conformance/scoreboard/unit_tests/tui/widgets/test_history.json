@@ -1,0 +1,8 @@
+{
+ "TestRecentPrompts::test_failed_append_survives_refresh": "fail",
+ "TestRecentPrompts::test_failed_duplicate_append_stays_newest": "fail",
+ "TestRecentPrompts::test_history_unreadable_resets_after_a_successful_read": "fail",
+ "TestRecentPrompts::test_history_unwritable_latches_on_a_failed_append": "fail",
+ "TestRecentPrompts::test_refreshes_concurrent_appends": "fail",
+ "TestSkillInvocationHistory::test_skill_invocation_recallable": "fail"
+}

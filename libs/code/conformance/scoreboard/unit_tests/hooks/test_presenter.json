@@ -1,0 +1,4 @@
+{
+ "test_attach_rebinds_sinks_on_the_same_presenter": "fail",
+ "test_progress_keeps_latest_concurrent_status_visible": "fail"
+}

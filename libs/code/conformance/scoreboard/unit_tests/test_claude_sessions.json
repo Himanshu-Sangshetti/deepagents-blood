@@ -1,0 +1,10 @@
+{
+ "test_cancel_session_picker[ctrl-d]": "fail",
+ "test_cancel_session_picker[enter]": "fail",
+ "test_import_continues_as_dcode_history_without_replaying_tools": "fail",
+ "test_import_preserves_complete_cost_history_for_dcode_turns": "fail",
+ "test_picker_and_import_preserve_user_skill_arguments": "fail",
+ "test_rejects_ambiguous_resume_args[argv0]": "fail",
+ "test_rejects_ambiguous_resume_args[argv1]": "fail",
+ "test_select_from_recent_sessions": "fail"
+}

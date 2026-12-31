@@ -1,0 +1,12 @@
+{
+ "TestDiscoverSkillsAndRoots::test_persisted_trust_added_as_is_while_extra_dirs_resolved": "fail",
+ "TestDiscoverSkillsAndRoots::test_relative_extra_dirs_use_user_cwd_not_project_root": "fail",
+ "TestHandleSkillCommand::test_pin_fills_the_matching_row": "fail",
+ "TestHandleSkillCommand::test_pin_survives_rebuilding_row_from_store": "fail",
+ "TestHandleSkillCommand::test_sends_without_reading_the_skill": "fail",
+ "TestLoadSkillContent::test_allowed_roots_blocks_outside_path": "fail",
+ "TestLoadSkillContent::test_allowed_roots_blocks_symlink_escape": "fail",
+ "TestRequestSkillTrust::test_deny_is_remembered_for_the_session": "fail",
+ "TestRequestSkillTrust::test_prompt_failure_denies": "fail",
+ "TestRequestSkillTrust::test_remembered_deny_explains_refusal": "fail"
+}

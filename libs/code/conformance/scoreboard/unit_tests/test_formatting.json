@@ -1,0 +1,18 @@
+{
+ "TestFormatDuration::test_formats_known_values[0.3-0.3s]": "fail",
+ "TestFormatDuration::test_formats_known_values[3600.0-1h 0m 0s]": "fail",
+ "TestFormatDuration::test_formats_known_values[4.9-4.9s]": "fail",
+ "TestFormatDuration::test_formats_known_values[4.94-4.9s]": "fail",
+ "TestFormatDuration::test_formats_known_values[4.96-5s]": "fail",
+ "TestFormatDuration::test_formats_known_values[4913.0-1h 21m 53s]": "fail",
+ "TestFormatDuration::test_formats_known_values[5.0-5s]": "fail",
+ "TestFormatDuration::test_formats_known_values[59.9-59.9s]": "fail",
+ "TestFormatDuration::test_formats_known_values[60.0-1m 0s]": "fail",
+ "TestFormatDuration::test_formats_known_values[72.0-1m 12s]": "fail",
+ "TestFormatMessageTimestamp::test_24_hour_clock_drops_am_pm": "fail",
+ "TestFormatMessageTimestamp::test_midnight_12_hour_renders_as_12_am": "fail",
+ "TestFormatMessageTimestamp::test_other_day_includes_date": "fail",
+ "TestFormatMessageTimestamp::test_today_omits_date": "fail",
+ "TestUses24HourClock::test_macos_force_12_hour_preference_wins": "fail",
+ "TestUses24HourClock::test_macos_force_24_hour_preference_wins": "fail"
+}

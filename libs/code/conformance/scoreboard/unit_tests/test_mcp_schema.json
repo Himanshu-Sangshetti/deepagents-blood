@@ -1,0 +1,9 @@
+{
+ "test_explicit_constraints_are_preserved[constraint0]": "fail",
+ "test_explicit_constraints_are_preserved[constraint1]": "fail",
+ "test_explicit_constraints_are_preserved[constraint2]": "fail",
+ "test_explicit_constraints_are_preserved[constraint3]": "fail",
+ "test_open_payload_survives_provider_conversion[payload0]": "fail",
+ "test_open_payload_survives_provider_conversion[payload1]": "fail",
+ "test_open_payload_survives_provider_conversion[payload2]": "fail"
+}

@@ -1,0 +1,4 @@
+{
+ "test_modal_navigation_hint_copy[ascii]": "fail",
+ "test_modal_navigation_hint_copy[unicode]": "fail"
+}

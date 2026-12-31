@@ -1,0 +1,7 @@
+{
+ "test_all_occupied_offers_new": "fail",
+ "test_bare_resume_skips_and_reserves": "fail",
+ "test_explicit_conflict_does_not_load_history": "fail",
+ "test_picker_conflict_keeps_filter_and_selection[False]": "fail",
+ "test_picker_conflict_keeps_filter_and_selection[True]": "fail"
+}

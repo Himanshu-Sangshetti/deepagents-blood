@@ -1,0 +1,10 @@
+{
+ "test_check_installs_opted_in_update": "fail",
+ "test_check_reports_update_without_installing_and_notifies_once": "fail",
+ "test_cli_update_check_then_install": "fail",
+ "test_cli_update_rejects_uninstalled_plugin": "fail",
+ "test_failed_refresh_keeps_saved_update_and_does_not_renotify": "fail",
+ "test_plugin_manager_offers_available_update": "fail",
+ "test_unversioned_install_is_not_reported_current": "fail",
+ "test_unversioned_install_updates_once_marketplace_declares_version": "fail"
+}

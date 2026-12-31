@@ -1,0 +1,9 @@
+{
+ "TestLaunchDependenciesScreen::test_empty_statuses_render_explanatory_message": "fail",
+ "TestLaunchDependenciesScreen::test_escape_skips": "fail",
+ "TestLaunchDependenciesScreen::test_populated_screen_fits_standard_terminal_height": "fail",
+ "TestLaunchDependenciesScreen::test_renders_installed_and_available_extras": "fail",
+ "TestLaunchDependenciesScreen::test_resize_shrinks_body_to_keep_footer_visible": "fail",
+ "TestLaunchGoalCriteriaPreferenceScreen::test_escape_chooses_review": "fail",
+ "TestLaunchNameScreen::test_escape_skips": "fail"
+}

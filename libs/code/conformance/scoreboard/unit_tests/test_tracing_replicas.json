@@ -1,0 +1,4 @@
+{
+ "test_replica_project_returns_single": "fail",
+ "test_replica_project_uses_first_and_warns_on_extras": "fail"
+}

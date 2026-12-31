@@ -1,0 +1,17 @@
+{
+ "TestVimAppPreferenceAndIntegration::test_load_default_config_env_and_save_roundtrip": "fail",
+ "TestVimAppPreferenceAndIntegration::test_vim_slash_command_status_bar_escape_and_ctrl_r": "fail",
+ "TestVimMotionsAndModes::test_disabled_by_default_does_not_intercept_keys": "fail",
+ "TestVimMotionsAndModes::test_insert_normal_entry_commands_and_css_classes": "fail",
+ "TestVimMotionsAndModes::test_word_line_document_find_and_bracket_motions": "fail",
+ "TestVimOperatorsAndEditing::test_change_on_blank_line_starts_insert": "fail",
+ "TestVimOperatorsAndEditing::test_delete_change_yank_put_and_shorthands": "fail",
+ "TestVimOperatorsAndEditing::test_linewise_dd_yy_cc_join_and_put": "fail",
+ "TestVimOperatorsAndEditing::test_text_objects": "fail",
+ "TestVimOperatorsAndEditing::test_undo_redo_and_dot_repeat": "fail",
+ "TestVimPromptIntegration::test_enter_in_normal_mode_submits_and_resets_to_insert": "fail",
+ "TestVimPromptIntegration::test_inline_prompt_and_goal_review_escape_sequencing": "fail",
+ "TestVimPromptIntegration::test_k_and_j_navigate_history_in_normal_mode": "fail",
+ "TestVimPromptIntegration::test_normal_mode_does_not_trigger_slash_or_bang_prefix": "fail",
+ "TestVimVisualModes::test_visual_charwise_and_linewise_operations": "fail"
+}

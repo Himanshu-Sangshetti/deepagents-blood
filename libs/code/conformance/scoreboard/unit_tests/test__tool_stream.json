@@ -1,0 +1,17 @@
+{
+ "TestNormalizeToolStatus::test_unexpected_status_treated_as_error_and_warns": "fail",
+ "TestToolCallBufferIngest::test_new_tool_id_resets_stale_call_state": "fail",
+ "TestToolCallBufferParseArgs::test_escape_state_carries_across_fragment_boundaries": "fail",
+ "TestToolCallBufferParseArgs::test_invalid_args_warning_is_length_bounded": "fail",
+ "TestToolCallBufferParseArgs::test_midstream_nested_json_does_not_warn": "fail",
+ "TestToolCallBufferParseArgs::test_open_string_after_balanced_container_not_warned": "fail",
+ "TestToolCallBufferParseArgs::test_over_closed_json_fed_incrementally_warns": "fail",
+ "TestToolCallBufferParseArgs::test_over_closed_json_warns_via_balance_check": "fail",
+ "TestToolCallBufferParseArgs::test_over_depth_is_skipped_without_parsing": "fail",
+ "TestToolCallBufferParseArgs::test_parse_args_returns_the_cached_dict_by_identity": "fail",
+ "TestToolCallBufferParseArgs::test_parse_cache_is_invalidated_by_later_fragments": "fail",
+ "TestToolCallBufferParseArgs::test_pathologically_nested_json_is_skipped_not_raised": "fail",
+ "TestToolCallBufferParseArgs::test_trailing_brace_inside_open_string_not_warned": "fail",
+ "TestToolCallBufferParseArgs::test_warned_latch_does_not_strand_a_later_payload": "fail",
+ "TestToolCallBufferParseArgs::test_whole_value_chunk_resets_lexer_state_mid_string": "fail"
+}

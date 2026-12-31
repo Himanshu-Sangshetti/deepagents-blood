@@ -1,0 +1,9 @@
+{
+ "TestInMemoryLogBuffer::test_captures_exception_traceback_in_message": "fail",
+ "TestInMemoryLogBuffer::test_debug_flood_does_not_evict_other_levels": "fail",
+ "TestInMemoryLogBuffer::test_incremental_snapshot_after_eviction_across_levels": "fail",
+ "TestInMemoryLogBuffer::test_merge_restores_chronological_order_when_levels_overflow": "fail",
+ "TestInMemoryLogBuffer::test_per_level_bound_is_independent": "fail",
+ "TestInMemoryLogBuffer::test_snapshot_is_safe_during_concurrent_emit": "fail",
+ "TestInMemoryLogBuffer::test_unknown_level_names_share_one_bounded_bucket": "fail"
+}

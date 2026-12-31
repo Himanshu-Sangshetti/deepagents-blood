@@ -1,0 +1,7 @@
+{
+ "test_install_hint_command[extra-False-dcode install daytona]": "fail",
+ "test_install_hint_command[extra-True-/install daytona]": "fail",
+ "test_install_hint_command[package-False-dcode install daytona --package]": "fail",
+ "test_install_hint_command[package-True-/install daytona --package]": "fail",
+ "test_provider_metadata_defaults_to_none": "fail"
+}

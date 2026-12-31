@@ -1,0 +1,6 @@
+{
+ "test_experimental_mode_is_required": "fail",
+ "test_extension_flags_require_experimental_mode[argv0]": "fail",
+ "test_extension_flags_require_experimental_mode[argv1]": "fail",
+ "test_never_policy_overrides_explicit_flag": "fail"
+}

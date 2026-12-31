@@ -1,0 +1,5 @@
+{
+ "TestThreadAgentSwitchPromptScreen::test_action_cancel_stays_on_current_thread": "fail",
+ "TestThreadAgentSwitchPromptScreen::test_escape_cancels_mounted_modal": "fail",
+ "TestThreadAgentSwitchPromptScreen::test_help_line_is_not_clipped_in_a_narrow_terminal": "fail"
+}

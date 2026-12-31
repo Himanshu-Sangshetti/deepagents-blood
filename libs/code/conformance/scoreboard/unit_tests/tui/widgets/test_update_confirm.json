@@ -1,0 +1,5 @@
+{
+ "TestRefreshDependenciesConfirmScreen::test_action_cancel_dismisses_with_false": "fail",
+ "TestRefreshDependenciesConfirmScreen::test_escape_dismisses_with_false": "fail",
+ "TestUpdateBeforeDependenciesConfirmScreen::test_escape_dismisses_with_false": "fail"
+}

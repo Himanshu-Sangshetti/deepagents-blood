@@ -1,0 +1,9 @@
+{
+ "TestDeepAgentsCLIEndToEnd::test_ask_user_argument_error_is_recoverable": "fail",
+ "TestDeepAgentsCLIEndToEnd::test_ask_user_interrupt_reaches_the_client": "fail",
+ "TestDeepAgentsCLIEndToEnd::test_cli_agent_backend_setup": "fail",
+ "TestDeepAgentsCLIEndToEnd::test_cli_agent_summarizes": "fail",
+ "TestDeepAgentsCLIEndToEnd::test_cli_agent_with_fake_llm_basic": "fail",
+ "TestDeepAgentsCLIEndToEnd::test_cli_agent_with_fake_llm_filesystem_tool": "fail",
+ "TestDeepAgentsCLIEndToEnd::test_cli_agent_with_fake_llm_with_tools": "fail"
+}

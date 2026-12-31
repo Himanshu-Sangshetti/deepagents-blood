@@ -1,0 +1,11 @@
+{
+ "TestFoldedRowLayouts::test_tool_call_in_collapsed_group_stays_within_two_layouts": "fail",
+ "TestFoldedRowReveal::test_revealed_rows_match_the_reference[approval-reveals-row]": "fail",
+ "TestFoldedRowReveal::test_revealed_rows_match_the_reference[compacted-group]": "fail",
+ "TestFoldedRowReveal::test_revealed_rows_match_the_reference[diff-row]": "fail",
+ "TestFoldedRowReveal::test_revealed_rows_match_the_reference[error-unfolds-row]": "fail",
+ "TestFoldedRowReveal::test_revealed_rows_match_the_reference[expand-and-collapse]": "fail",
+ "TestFoldedRowReveal::test_revealed_rows_match_the_reference[resize-while-folded]": "fail",
+ "TestFoldedRowReveal::test_revealed_rows_match_the_reference[summary-wraps]": "fail",
+ "TestFoldedRowReveal::test_revealed_rows_match_the_reference[thread-switch]": "fail"
+}

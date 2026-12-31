@@ -1,0 +1,8 @@
+{
+ "test_added_read_does_not_shift_reviewed_entries": "fail",
+ "test_defining_module_read_fails_guard": "fail",
+ "test_new_process_cwd_read_fails_guard": "fail",
+ "test_nullable_project_root_read_fails_guard": "fail",
+ "test_stale_allowlist_entry_reports_its_reason": "fail",
+ "test_unreadable_file_stops_the_check": "fail"
+}

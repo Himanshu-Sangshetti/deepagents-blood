@@ -1,0 +1,7 @@
+{
+ "TestListSkillsAliasDirectories::test_nonexistent_alias_directories": "fail",
+ "TestListSkillsBuiltIn::test_nonexistent_built_in_dir": "fail",
+ "TestListSkillsBuiltIn::test_oserror_in_one_source_does_not_break_others": "fail",
+ "TestListSkillsBuiltIn::test_plugin_discovery_is_available_without_plugin_sources": "fail",
+ "TestListSkillsClaudeDirectories::test_nonexistent_claude_dirs_handled": "fail"
+}

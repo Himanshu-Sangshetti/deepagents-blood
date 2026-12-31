@@ -1,0 +1,10 @@
+{
+ "TestFormatAskUserTranscript::test_answer_text_is_interpolated_verbatim": "fail",
+ "TestFormatAskUserTranscript::test_missing_question_text_does_not_raise": "fail",
+ "TestMultiSelectAnswerEncoding::test_decode_rejects_json_nested_beyond_the_recursion_limit": "fail",
+ "TestMultiSelectAnswerEncoding::test_round_trips_values_containing_brackets": "fail",
+ "TestRenderAskUserTranscriptForDisplay::test_a_benign_quoted_block_still_unpacks_its_neighbour": "fail",
+ "TestRenderAskUserTranscriptForDisplay::test_a_selected_value_may_itself_look_like_a_transcript": "fail",
+ "TestRenderAskUserTranscriptForDisplay::test_multi_line_custom_value_is_no_longer_escaped": "fail",
+ "TestRenderAskUserTranscriptForDisplay::test_trailing_content_after_a_single_question_blocks_unpacking": "fail"
+}

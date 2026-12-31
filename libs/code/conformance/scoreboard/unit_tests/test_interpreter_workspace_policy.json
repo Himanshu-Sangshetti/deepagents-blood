@@ -1,0 +1,14 @@
+{
+ "test_acknowledgement_and_other_policy_drift_refused": "fail",
+ "test_configured_allowlist_and_drift": "fail",
+ "test_existing_explicit_safe_binding_resumes": "fail",
+ "test_implicit_and_explicit_safe_resume[False]": "fail",
+ "test_implicit_and_explicit_safe_resume[True]": "fail",
+ "test_managed_permissions_override_invocation": "fail",
+ "test_runtime_validation_uses_effective_policy": "fail",
+ "test_target_workspace_environment_keeps_runtime_policy": "fail",
+ "test_unknown_or_different_historical_permissions_refused[None]": "fail",
+ "test_unknown_or_different_historical_permissions_refused[all]": "fail",
+ "test_unknown_or_different_historical_permissions_refused[historical1]": "fail",
+ "test_unsafe_all_still_requires_acknowledgement": "fail"
+}

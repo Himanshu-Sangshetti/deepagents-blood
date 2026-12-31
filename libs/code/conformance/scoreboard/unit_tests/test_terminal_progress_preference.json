@@ -1,0 +1,11 @@
+{
+ "TestLoadTerminalProgressPreference::test_default_true_on_corrupt_toml": "fail",
+ "TestLoadTerminalProgressPreference::test_default_true_when_key_absent": "fail",
+ "TestLoadTerminalProgressPreference::test_default_true_when_no_config": "fail",
+ "TestLoadTerminalProgressPreference::test_defaults_true_on_non_bool_value": "fail",
+ "TestLoadTerminalProgressPreference::test_defaults_true_when_ui_not_a_table": "fail",
+ "TestLoadTerminalProgressPreference::test_empty_env_var_opts_out": "fail",
+ "TestLoadTerminalProgressPreference::test_env_var_wins_over_config": "fail",
+ "TestLoadTerminalProgressPreference::test_returns_saved_value": "fail",
+ "TestLoadTerminalProgressPreference::test_unrecognized_env_falls_through_to_config": "fail"
+}

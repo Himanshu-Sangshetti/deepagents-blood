@@ -1,0 +1,14 @@
+{
+ "test_read_request_size_keeps_well_formed_sections_only": "fail",
+ "test_read_request_size_validates[None-False]": "fail",
+ "test_read_request_size_validates[raw0-True]": "fail",
+ "test_read_request_size_validates[raw1-True]": "fail",
+ "test_read_request_size_validates[raw2-False]": "fail",
+ "test_read_request_size_validates[raw3-False]": "fail",
+ "test_read_request_size_validates[raw4-False]": "fail",
+ "test_records_openai_tokens_once_the_tokenizer_is_ready": "fail",
+ "test_records_system_prompt_and_non_mcp_tools[False]": "fail",
+ "test_records_system_prompt_and_non_mcp_tools[True]": "fail",
+ "test_skips_state_write_when_size_is_unchanged": "fail",
+ "test_split_sections_at_headings_up_to_level_three": "fail"
+}

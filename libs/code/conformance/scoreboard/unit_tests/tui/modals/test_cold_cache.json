@@ -1,0 +1,7 @@
+{
+ "test_clicking_a_choice_does_not_resolve_the_modal": "fail",
+ "test_enter_authorizes_send": "fail",
+ "test_escape_cancels_to_keep_draft": "fail",
+ "test_navigation_up_from_top_wraps_to_keep_draft": "fail",
+ "test_unknown_age_copy_claims_no_idle_time": "fail"
+}

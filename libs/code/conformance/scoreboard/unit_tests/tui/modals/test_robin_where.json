@@ -1,0 +1,10 @@
+{
+ "test_a_second_try_is_taken": "fail",
+ "test_an_address_is_taken_with_or_without_its_scheme[ Robin.example.com:443/v1/platform/robin/ -https://robin.example.com/v1/platform/robin]": "fail",
+ "test_an_address_is_taken_with_or_without_its_scheme[https://robin.example.com-https://robin.example.com]": "fail",
+ "test_an_address_is_taken_with_or_without_its_scheme[robin.example.com-https://robin.example.com]": "fail",
+ "test_nothing_typed_or_escape_gives_no_address": "fail",
+ "test_what_is_not_an_address_keeps_the_question_open[http://robin.example.com]": "fail",
+ "test_what_is_not_an_address_keeps_the_question_open[not a url]": "fail",
+ "test_what_is_not_an_address_keeps_the_question_open[robin.example.com/path/../robin]": "fail"
+}

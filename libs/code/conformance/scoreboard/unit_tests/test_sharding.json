@@ -1,0 +1,17 @@
+{
+ "test_duration_parser_keeps_parametrize_ids_with_spaces": "fail",
+ "test_every_test_runs_on_exactly_one_shard": "fail",
+ "test_files_outside_the_plan_are_hash_split": "fail",
+ "test_large_file_is_split_and_small_files_are_owned": "fail",
+ "test_packing_balances_by_weight": "fail",
+ "test_parse_shard[-None]": "fail",
+ "test_parse_shard[1/1-None]": "fail",
+ "test_parse_shard[1/6-expected2]": "fail",
+ "test_parse_shard[6/6-expected3]": "fail",
+ "test_parse_shard_rejects_bad_values[0/6]": "fail",
+ "test_parse_shard_rejects_bad_values[7/6]": "fail",
+ "test_parse_shard_rejects_bad_values[x/6]": "fail",
+ "test_plan_is_deterministic_and_shared_by_every_shard": "fail",
+ "test_recorded_weights_cover_the_current_test_files": "fail",
+ "test_unknown_files_get_the_median_weight": "fail"
+}

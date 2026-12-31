@@ -1,0 +1,6 @@
+{
+ "TestMessageList::test_append_and_grow_reuse_unchanged_rows": "fail",
+ "TestMessageList::test_row_changed_by_its_child_is_placed_again": "fail",
+ "TestMessageList::test_rows_swapped_in_one_turn_move_the_rows_below": "fail",
+ "TestMessageList::test_unchanged_rows_keep_their_placements": "fail"
+}

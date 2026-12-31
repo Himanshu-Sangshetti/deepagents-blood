@@ -1,0 +1,20 @@
+{
+ "TestCliMainTuiLaunch::test_app_that_never_paints_leaves_collector_on": "fail",
+ "TestCliMainTuiLaunch::test_exit_before_first_frame_leaves_collector_on[crash]": "fail",
+ "TestCliMainTuiLaunch::test_exit_before_first_frame_leaves_collector_on[interrupt]": "fail",
+ "TestCliMainTuiLaunch::test_exit_before_first_frame_leaves_collector_on[termination-signal]": "fail",
+ "TestCliMainTuiLaunch::test_robin_launch_keeps_collector_paused_only_when_opening_tui[robin-chat]": "fail",
+ "TestCliMainTuiLaunch::test_robin_launch_keeps_collector_paused_only_when_opening_tui[robin-sign-out]": "fail",
+ "TestCliMainWithoutTui::test_early_exit_leaves_collector_on[argument-error]": "fail",
+ "TestCliMainWithoutTui::test_early_exit_leaves_collector_on[help]": "fail",
+ "TestCliMainWithoutTui::test_early_exit_leaves_collector_on[version]": "fail",
+ "TestCliMainWithoutTui::test_mode_runs_with_collector_on[acp]": "fail",
+ "TestCliMainWithoutTui::test_mode_runs_with_collector_on[headless]": "fail",
+ "TestCliMainWithoutTui::test_mode_runs_with_collector_on[management-flag]": "fail",
+ "TestCliMainWithoutTui::test_mode_runs_with_collector_on[subcommand]": "fail",
+ "TestCliMainWithoutTui::test_piped_stdin_headless_run_has_collector_on": "fail",
+ "TestPauseAndResume::test_collector_disabled_by_the_host_stays_off": "fail",
+ "TestPauseAndResume::test_collector_is_off_between_pause_and_resume": "fail",
+ "TestPauseAndResume::test_repeated_resume_leaves_a_later_disable_alone": "fail",
+ "test_app_ends_pause_after_first_refresh": "fail"
+}

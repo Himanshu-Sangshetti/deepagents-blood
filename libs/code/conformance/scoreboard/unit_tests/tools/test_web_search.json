@@ -1,0 +1,8 @@
+{
+ "TestSchemaParity::test_workspace_variant_presents_the_same_arguments": "fail",
+ "TestToolIdentity::test_recognizes_both_variants": "fail",
+ "TestToolIdentity::test_rejects_an_unrelated_tool": "fail",
+ "TestWorkspaceErrorTranslation::test_empty_key_reports_configuration_not_a_tavily_error": "fail",
+ "TestWorkspaceErrorTranslation::test_missing_package_is_translated": "fail",
+ "TestWorkspaceErrorTranslation::test_search_errors_are_translated_like_the_builtin": "fail"
+}

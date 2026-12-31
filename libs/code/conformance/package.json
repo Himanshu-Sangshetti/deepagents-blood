@@ -1,0 +1,15 @@
+{
+ "blood": "deepagents_code",
+ "imports": [
+  "deepagents_code"
+ ],
+ "python": "3.14",
+ "tests": [
+  "tests/unit_tests/"
+ ],
+ "pytest_args": [
+  "--benchmark-disable",
+  "--disable-socket",
+  "--allow-unix-socket"
+ ]
+}

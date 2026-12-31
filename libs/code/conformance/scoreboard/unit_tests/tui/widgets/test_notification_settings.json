@@ -1,0 +1,7 @@
+{
+ "test_failed_preload_leaves_the_row_usable_not_wedged": "fail",
+ "test_first_toggle_waits_for_settings_preload": "fail",
+ "test_reload_refreshes_preloaded_settings": "fail",
+ "test_settings_row_leading_glyph_marks_expanded_state": "fail",
+ "test_stalled_preload_times_out_instead_of_blocking_expand": "fail"
+}

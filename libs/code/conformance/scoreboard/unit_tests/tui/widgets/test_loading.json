@@ -1,0 +1,9 @@
+{
+ "TestLoadingWidget::test_hint_resizes_when_elapsed_text_grows": "fail",
+ "TestLoadingWidget::test_new_status_resizes_to_its_text[ascii-...]": "fail",
+ "TestLoadingWidget::test_new_status_resizes_to_its_text[unicode-\\u2026]": "fail",
+ "TestLoadingWidget::test_pause_hint_renders_whole_seconds": "fail",
+ "TestLoadingWidget::test_pause_resume_excludes_paused_duration": "fail",
+ "TestLoadingWidget::test_repeated_status_neither_updates_nor_relayouts": "fail",
+ "TestLoadingWidget::test_status_repeated_after_pause_restores_the_text": "fail"
+}

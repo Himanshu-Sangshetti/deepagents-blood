@@ -1,0 +1,21 @@
+{
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[after-prompt-expands]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[after-reasoning-collapses]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[after-row-is-removed]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[after-row-is-replaced]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[after-terminal-narrows]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[after-tool-group-folds]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[after-tool-output-arrives]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[after-tool-output-expands]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[after-top-spacer-resizes]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[before-prompt-expands]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[before-reasoning-collapses]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[before-row-is-removed]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[before-row-is-replaced]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[before-terminal-narrows]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[before-tool-group-folds]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[before-tool-output-arrives]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[before-tool-output-expands]": "fail",
+ "TestStreamingReplyLayout::test_row_that_changes_during_a_flush_is_laid_out_again[before-top-spacer-resizes]": "fail",
+ "TestStreamingReplyLayout::test_rows_above_the_reply_are_not_measured_again": "fail"
+}

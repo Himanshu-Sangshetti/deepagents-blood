@@ -1,0 +1,6 @@
+{
+ "TestPromptClipboardScreen::test_escape_cancels": "fail",
+ "TestPromptClipboardScreen::test_modified_backspace_deletes_word_left[alt+backspace]": "fail",
+ "TestPromptClipboardScreen::test_modified_backspace_deletes_word_left[ctrl+backspace]": "fail",
+ "TestPromptClipboardScreen::test_tab_inserts_selected_prompt": "fail"
+}

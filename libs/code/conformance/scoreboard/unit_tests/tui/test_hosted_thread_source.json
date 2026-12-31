@@ -1,0 +1,12 @@
+{
+ "TestHostedThreads::test_a_list_the_service_cannot_give_names_the_service[error0-Elsewhere could not list your threads (HTTP 500)]": "fail",
+ "TestHostedThreads::test_a_list_the_service_cannot_give_names_the_service[error1-Elsewhere did not list them in a way that could be read. See the debug console (ctrl+\\\\)]": "fail",
+ "TestHostedThreads::test_a_refresh_cut_short_is_asked_for_again": "fail",
+ "TestHostedThreads::test_a_refresh_the_service_does_not_answer_keeps_the_last_list": "fail",
+ "TestHostedThreads::test_a_services_thread_is_described_the_way_the_selector_shows_one": "fail",
+ "TestHostedThreads::test_a_services_thread_is_not_deleted_from_here": "fail",
+ "TestHostedThreads::test_asking_for_the_list_again_asks_the_service_again": "fail",
+ "TestHostedThreads::test_only_the_open_thread_has_a_page_to_link_to": "fail",
+ "TestHostedThreads::test_resorting_and_loading_more_do_not_ask_the_service_again": "fail",
+ "TestHostedThreads::test_threads_listed_last_time_are_what_the_selector_opens_with": "fail"
+}

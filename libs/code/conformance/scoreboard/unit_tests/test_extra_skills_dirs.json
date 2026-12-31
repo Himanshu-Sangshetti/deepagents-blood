@@ -1,0 +1,5 @@
+{
+ "test_parse_extra_skills_dirs_uses_platform_path_separator[:-/opt/a:/opt/b-expected2]": "fail",
+ "test_parse_extra_skills_dirs_uses_platform_path_separator[;-C:\\\\Users\\\\me\\\\skills-expected0]": "fail",
+ "test_parse_extra_skills_dirs_uses_platform_path_separator[;-C:\\\\Users\\\\me\\\\skills;D:\\\\team\\\\skills-expected1]": "fail"
+}

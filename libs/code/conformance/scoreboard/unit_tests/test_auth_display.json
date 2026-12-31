@@ -1,0 +1,19 @@
+{
+ "test_a_provider_that_needs_no_key_and_has_nothing_to_add_gets_no_indicator": "fail",
+ "test_auth_badge_env_source_without_var": "fail",
+ "test_auth_badge_formats_stored_credentials": "fail",
+ "test_auth_badge_uses_resolved_env_var_name": "fail",
+ "test_codex_badge_configured_with_expired_token_refresh_detail": "fail",
+ "test_codex_badge_configured_with_plan": "fail",
+ "test_codex_badge_configured_without_plan": "fail",
+ "test_codex_badge_missing_prompts_sign_in": "fail",
+ "test_format_auth_covers_all_states[status0-[env set: ANTHROPIC_API_KEY]-]": "fail",
+ "test_format_auth_covers_all_states[status1-[missing]-\\u26a0 missing credentials]": "fail",
+ "test_format_auth_covers_all_states[status2-[local provider]-local provider]": "fail",
+ "test_format_auth_covers_all_states[status3-[implicit auth]-implicit auth]": "fail",
+ "test_format_auth_covers_all_states[status4-[custom auth]-custom auth]": "fail",
+ "test_format_auth_covers_all_states[status5-[? credentials unknown]-? credentials unknown]": "fail",
+ "test_missing_badge_carries_warning_style": "fail",
+ "test_stored_badge_carries_success_style": "fail",
+ "test_vertex_adc_path_renders_implicit_not_missing": "fail"
+}

@@ -1,0 +1,4 @@
+{
+ "TestRestartPromptScreen::test_action_cancel_dismisses_with_later": "fail",
+ "TestRestartPromptScreen::test_escape_dismisses_with_later": "fail"
+}

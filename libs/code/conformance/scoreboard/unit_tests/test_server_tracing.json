@@ -1,0 +1,15 @@
+{
+ "test_concurrent_conflicting_builds_cannot_change_active_tracing": "fail",
+ "test_conflicting_workspace_preserves_cached_tracing[DEEPAGENTS_CODE_LANGSMITH_API_KEY-other-test-key]": "fail",
+ "test_conflicting_workspace_preserves_cached_tracing[DEEPAGENTS_CODE_LANGSMITH_PROJECT-other-project]": "fail",
+ "test_conflicting_workspace_preserves_cached_tracing[DEEPAGENTS_CODE_LANGSMITH_REDACT-false]": "fail",
+ "test_conflicting_workspace_preserves_cached_tracing[DEEPAGENTS_CODE_LANGSMITH_TRACING-false]": "fail",
+ "test_conflicting_workspace_preserves_cached_tracing[LANGSMITH_API_KEY-other-test-key]": "fail",
+ "test_conflicting_workspace_preserves_cached_tracing[LANGSMITH_PROFILE-other-profile]": "fail",
+ "test_conflicting_workspace_preserves_cached_tracing[LANGSMITH_PROJECT-other-project]": "fail",
+ "test_conflicting_workspace_preserves_cached_tracing[LANGSMITH_TRACING-false]": "fail",
+ "test_conflicting_workspace_preserves_cached_tracing[LANGSMITH_WORKSPACE_ID-other-workspace]": "fail",
+ "test_failed_build_and_cache_eviction_keep_tracing_reservation": "fail",
+ "test_matching_workspaces_share_tracing_during_concurrent_builds": "fail",
+ "test_readiness_runtime_reserves_tracing": "fail"
+}

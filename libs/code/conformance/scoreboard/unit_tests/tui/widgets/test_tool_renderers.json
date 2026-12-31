@@ -1,0 +1,19 @@
+{
+ "test_delete_renderer_flags_directories_without_diff": "fail",
+ "test_delete_renderer_shows_removed_file_diff": "fail",
+ "test_delete_renderer_surfaces_unresolvable_path_error": "fail",
+ "test_delete_widget_redacts_credential_file": "fail",
+ "test_edit_renderer_formats_non_string_content": "fail",
+ "test_edit_renderer_redacts_credential_file_through_preview": "fail",
+ "test_edit_widget_formats_non_string_content": "fail",
+ "test_edit_widget_redacts_credential_file_diff": "fail",
+ "test_write_renderer_falls_back_to_str_for_unserializable_content": "fail",
+ "test_write_renderer_formats_non_string_content": "fail",
+ "test_write_widget_hides_non_dotenv_credential_file[id_rsa]": "fail",
+ "test_write_widget_hides_non_dotenv_credential_file[keys/server.pem]": "fail",
+ "test_write_widget_redacts_credential_file_content[.env]": "fail",
+ "test_write_widget_redacts_credential_file_content[/home/user/project/.env]": "fail",
+ "test_write_widget_redacts_credential_file_content[config/.env.local]": "fail",
+ "test_write_widget_redacts_large_credential_file": "fail",
+ "test_write_widget_shows_dotenv_destinations": "fail"
+}

@@ -1,0 +1,4 @@
+{
+ "TestInstallCommandDispatch::test_contended_extra_install_omits_manual_recovery": "fail",
+ "TestInstallCommandDispatch::test_deferred_extra_install_prints_guidance_instead_of_failure": "fail"
+}

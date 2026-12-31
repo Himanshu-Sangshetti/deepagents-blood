@@ -1,0 +1,23 @@
+{
+ "test_a_stale_schema_row_rebinds_instead_of_conflicting": "fail",
+ "test_binding_is_idempotent": "fail",
+ "test_binding_persists_only_non_secret_policy": "fail",
+ "test_binding_rejects_another_workspace": "fail",
+ "test_binding_rejects_resolved_project_policy_change": "fail",
+ "test_binding_rejects_resource_policy_change": "fail",
+ "test_concurrent_first_bind_has_one_winner": "fail",
+ "test_current_schema_migrates_on_reopen": "fail",
+ "test_legacy_v3_row_migrates_only_when_nothing_changed": "fail",
+ "test_legacy_v3_row_with_policy_change_is_rejected[original0-changed0]": "fail",
+ "test_legacy_v3_row_with_policy_change_is_rejected[original1-changed1]": "fail",
+ "test_legacy_v3_row_with_policy_change_is_rejected[original2-changed2]": "fail",
+ "test_legacy_v3_row_with_policy_change_is_rejected[original3-changed3]": "fail",
+ "test_legacy_v3_row_with_policy_change_is_rejected[original4-changed4]": "fail",
+ "test_migration_rejects_session_policy_drift[original0-changed0]": "fail",
+ "test_migration_rejects_session_policy_drift[original1-changed1]": "fail",
+ "test_migration_rejects_session_policy_drift[original2-changed2]": "fail",
+ "test_migration_rejects_session_policy_drift[original3-changed3]": "fail",
+ "test_model_only_change_does_not_rebind_current_schema": "fail",
+ "test_relative_workspace_is_rejected": "fail",
+ "test_run_context_must_match_binding": "fail"
+}

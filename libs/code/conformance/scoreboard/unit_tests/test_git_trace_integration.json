@@ -1,0 +1,8 @@
+{
+ "test_mismatching_enclosing_trace_is_not_backfilled": "fail",
+ "test_optional_observation_failure_preserves_real_agent_output[probe]": "fail",
+ "test_optional_observation_failure_preserves_real_agent_output[unknown_before]": "fail",
+ "test_optional_observation_failure_preserves_real_agent_output[update]": "fail",
+ "test_real_agent_backfills_approval_siblings_and_isolates_next_turn[False]": "fail",
+ "test_real_agent_backfills_approval_siblings_and_isolates_next_turn[True]": "fail"
+}

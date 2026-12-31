@@ -1,0 +1,7 @@
+{
+ "test_no_lookup_when_tracing_is_off": "fail",
+ "test_personal_key_goes_to_its_own_endpoint": "fail",
+ "test_personal_key_identifies_owner_behind_shared_key": "fail",
+ "test_project_dotenv_key_is_never_used": "fail",
+ "test_unidentified_owner_is_omitted_and_not_retried": "fail"
+}

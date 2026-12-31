@@ -1,0 +1,5 @@
+{
+ "TestOpenInEditor::test_handles_permission_error_on_cleanup": "fail",
+ "TestOpenInEditor::test_windows_launches_editor_found_on_path[launcher-in-project]": "fail",
+ "TestOpenInEditor::test_windows_launches_editor_found_on_path[launcher-on-path]": "fail"
+}

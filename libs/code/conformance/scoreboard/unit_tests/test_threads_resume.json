@@ -1,0 +1,20 @@
+{
+ "TestCrossAgentResume::test_cancel_keeps_current_session_untouched": "fail",
+ "TestCrossAgentResume::test_remote_session_gets_relaunch_instruction": "fail",
+ "TestHandleThreadsCommand::test_no_resume_when_target_none": "fail",
+ "TestHandleThreadsCommand::test_resume_and_alias_dispatch[ -r abc123-/resume]": "fail",
+ "TestHandleThreadsCommand::test_resume_and_alias_dispatch[ -r abc123-/threads]": "fail",
+ "TestHandleThreadsCommand::test_resume_and_alias_dispatch[-/resume]": "fail",
+ "TestHandleThreadsCommand::test_resume_and_alias_dispatch[-/threads]": "fail",
+ "TestHandleThreadsCommand::test_too_many_args_shows_usage": "fail",
+ "TestHandleThreadsCommand::test_unknown_flag_shows_usage": "fail",
+ "TestPreviousThreadHintOwnership::test_unmountable_hint_reports_failure": "fail",
+ "TestResolveResumeTarget::test_bare_database_failure_notifies": "fail",
+ "TestResolveResumeTarget::test_bare_none_when_no_threads": "fail",
+ "TestResolveResumeTarget::test_bare_prefers_previous_thread": "fail",
+ "TestResolveResumeTarget::test_specific_id_database_failure_notifies": "fail",
+ "TestResolveResumeTarget::test_specific_id_for_another_agent_resolves_with_owner": "fail",
+ "TestResolveResumeTarget::test_specific_id_missing_notifies": "fail",
+ "TestResolveResumeTarget::test_specific_id_missing_suggests_similar": "fail",
+ "TestResolveResumeTarget::test_specific_id_unexpected_error_notifies": "fail"
+}

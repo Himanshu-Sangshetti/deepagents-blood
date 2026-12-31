@@ -1,0 +1,12 @@
+{
+ "test_a_yes_typed_before_the_question_could_be_read_does_not_share[keys0-answers0]": "fail",
+ "test_a_yes_typed_before_the_question_could_be_read_does_not_share[keys1-answers1]": "fail",
+ "test_a_yes_typed_before_the_question_could_be_read_does_not_share[keys2-answers2]": "fail",
+ "test_a_yes_typed_before_the_question_could_be_read_does_not_share[keys3-answers3]": "fail",
+ "test_only_a_deliberate_yes_shares[keys0-answers0]": "fail",
+ "test_only_a_deliberate_yes_shares[keys1-answers1]": "fail",
+ "test_only_a_deliberate_yes_shares[keys2-answers2]": "fail",
+ "test_only_a_deliberate_yes_shares[keys3-answers3]": "fail",
+ "test_only_a_deliberate_yes_shares[keys4-answers4]": "fail",
+ "test_the_question_says_who_is_asking_and_what_sharing_means": "fail"
+}

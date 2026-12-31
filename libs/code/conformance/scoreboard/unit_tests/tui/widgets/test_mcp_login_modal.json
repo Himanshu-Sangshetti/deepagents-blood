@@ -1,0 +1,16 @@
+{
+ "TestMCPLoginPointer::test_hover_over_disclosure_row_uses_pointer": "fail",
+ "TestMCPLoginPointer::test_hover_over_link_uses_pointer": "fail",
+ "TestMCPLoginPointer::test_leave_resets_pointer": "fail",
+ "TestMCPLoginScreen::test_browser_opened_authorize_url_is_collapsed": "fail",
+ "TestMCPLoginScreen::test_browser_wait_spinner_animates_status_not_title": "fail",
+ "TestMCPLoginScreen::test_callback_url_round_trip": "fail",
+ "TestMCPLoginScreen::test_enter_toggles_browser_opened_authorize_url": "fail",
+ "TestMCPLoginScreen::test_escape_cancels_pending_prompt": "fail",
+ "TestMCPLoginScreen::test_finish_success_hides_history_and_auth_fallback": "fail",
+ "TestMCPLoginScreen::test_show_authorize_url_does_not_block": "fail",
+ "TestMCPLoginScreen::test_show_success_does_not_leak_tokens": "fail",
+ "TestMCPLoginScreenEdgeCases::test_await_input_raises_when_already_cancelled": "fail",
+ "TestMCPLoginScreenWithLoginCoroutine::test_paste_back_login_through_modal": "fail",
+ "test_mcp_login_screen_implements_oauth_interaction_protocol": "fail"
+}

@@ -1,0 +1,6 @@
+{
+ "test_other_calls_keep_thread_hop": "fail",
+ "test_traced_runs_keep_nesting": "fail",
+ "test_untraced_call_skips_executor": "fail",
+ "test_untraced_error_still_propagates": "fail"
+}

@@ -1,0 +1,9 @@
+{
+ "TestCopySpanTargetRejects::test_combines_with_a_visual_style": "fail",
+ "TestCopySpanTargetRejects::test_empty_label": "fail",
+ "TestCopySpanTargetRejects::test_empty_text": "fail",
+ "TestCopySpanTargetRejects::test_non_string_values": "fail",
+ "TestCopySpanTargetRejects::test_round_trip": "fail",
+ "TestCopySpanTargetRejects::test_style_string": "fail",
+ "TestCopySpanTargetRejects::test_style_without_meta": "fail"
+}

@@ -1,0 +1,9 @@
+{
+ "test_annotated_field_survives_from_function_wrapper": "fail",
+ "test_ask_user_has_described_questions_arg": "fail",
+ "test_auto_mode_temp_artifact_tools_have_described_args": "fail",
+ "test_compact_conversation_has_no_model_args": "fail",
+ "test_core_custom_tools_have_described_args[fetch_url-expected1]": "fail",
+ "test_core_custom_tools_have_described_args[web_search-expected0]": "fail",
+ "test_goal_tools_have_described_model_args": "fail"
+}

@@ -1,0 +1,13 @@
+{
+ "TestPlanToolChanges::test_a_called_deferred_stand_in_is_withdrawn": "fail",
+ "TestPlanToolChanges::test_a_deferred_stand_in_is_withdrawn_only_once_seen": "fail",
+ "TestPlanToolChanges::test_a_tool_anthropic_drops_from_tools_is_never_named": "fail",
+ "TestPlanToolChanges::test_compaction_reanchors_before_trailing_system_messages": "fail",
+ "TestPlanToolChanges::test_waits_for_a_user_turn_to_place_a_change": "fail",
+ "test_client_search_does_not_leave_all_tools_deferred": "fail",
+ "test_dropped_tool_is_declared_and_withdrawn_when_supported[claude-sonnet-5-5-turns0]": "fail",
+ "test_dropped_tool_is_declared_and_withdrawn_when_supported[claude-sonnet-5-turns1]": "fail",
+ "test_insert_places_each_change_after_its_tool_result_batch": "fail",
+ "test_thread_withdraws_then_re_offers_without_editing_earlier_turns": "fail",
+ "test_unsupported_model_gets_no_tool_changes": "fail"
+}

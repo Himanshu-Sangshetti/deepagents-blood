@@ -1,0 +1,6 @@
+{
+ "test_background_load_returns_none_until_ready": "fail",
+ "test_blocking_caller_stops_waiting_for_a_stalled_download": "fail",
+ "test_failed_load_falls_back_to_estimates": "fail",
+ "test_other_providers_estimate": "fail"
+}

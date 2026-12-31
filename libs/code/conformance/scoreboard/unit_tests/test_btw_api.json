@@ -1,0 +1,20 @@
+{
+ "test_invalid_history_rejected_before_workspace_access[None]": "fail",
+ "test_invalid_history_rejected_before_workspace_access[history1]": "fail",
+ "test_invalid_history_rejected_before_workspace_access[history2]": "fail",
+ "test_invalid_history_rejected_before_workspace_access[history3]": "fail",
+ "test_invalid_history_rejected_before_workspace_access[history4]": "fail",
+ "test_invalid_history_rejected_before_workspace_access[history5]": "fail",
+ "test_selection_rejected_before_workspace_or_model_access[selection0]": "fail",
+ "test_selection_rejected_before_workspace_or_model_access[selection1]": "fail",
+ "test_side_request_cleans_up_generation_and_disconnect_listener[False-cancel]": "fail",
+ "test_side_request_cleans_up_generation_and_disconnect_listener[False-complete]": "fail",
+ "test_side_request_cleans_up_generation_and_disconnect_listener[False-disconnect]": "fail",
+ "test_side_request_cleans_up_generation_and_disconnect_listener[False-error]": "fail",
+ "test_side_request_cleans_up_generation_and_disconnect_listener[False-timeout]": "fail",
+ "test_side_request_cleans_up_generation_and_disconnect_listener[True-cancel]": "fail",
+ "test_side_request_cleans_up_generation_and_disconnect_listener[True-complete]": "fail",
+ "test_side_request_cleans_up_generation_and_disconnect_listener[True-disconnect]": "fail",
+ "test_side_request_cleans_up_generation_and_disconnect_listener[True-error]": "fail",
+ "test_side_request_cleans_up_generation_and_disconnect_listener[True-timeout]": "fail"
+}

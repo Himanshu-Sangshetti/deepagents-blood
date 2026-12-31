@@ -1,0 +1,21 @@
+{
+ "test_auto_mode_notice_rejects_missing_or_corrupt_file": "fail",
+ "test_auto_mode_notice_rejects_stale_version": "fail",
+ "test_auto_mode_notice_round_trip": "fail",
+ "test_awrite_approval_mode_returns_none_without_writer": "fail",
+ "test_load_corrupt_state_logs_warning": "fail",
+ "test_load_missing_state_does_not_log": "fail",
+ "test_read_approval_mode_from_store_accepts_attribute_item": "fail",
+ "test_read_approval_mode_from_store_accepts_mapping_item": "fail",
+ "test_read_approval_mode_from_store_exception_fails_closed": "fail",
+ "test_read_approval_mode_from_store_fails_closed[None-4b0a5fefc328e6b9257bc535e3c5d26fec36b52f92e277618bf5b30fc3885e58]": "fail",
+ "test_read_approval_mode_from_store_fails_closed[store1-4b0a5fefc328e6b9257bc535e3c5d26fec36b52f92e277618bf5b30fc3885e58]": "fail",
+ "test_read_approval_mode_from_store_fails_closed[store2-4b0a5fefc328e6b9257bc535e3c5d26fec36b52f92e277618bf5b30fc3885e58]": "fail",
+ "test_read_approval_mode_from_store_fails_closed[store3-4b0a5fefc328e6b9257bc535e3c5d26fec36b52f92e277618bf5b30fc3885e58]": "fail",
+ "test_read_approval_mode_from_store_fails_closed[store4-4b0a5fefc328e6b9257bc535e3c5d26fec36b52f92e277618bf5b30fc3885e58]": "fail",
+ "test_read_approval_mode_from_store_fails_closed[store5-4b0a5fefc328e6b9257bc535e3c5d26fec36b52f92e277618bf5b30fc3885e58]": "fail",
+ "test_read_approval_mode_from_store_fails_closed[store6-]": "fail",
+ "test_read_approval_mode_from_store_fails_closed[store7-None]": "fail",
+ "test_read_approval_mode_from_store_non_string_key_fails_closed": "fail",
+ "test_save_fails_open_on_lock_timeout": "fail"
+}

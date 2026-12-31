@@ -1,0 +1,7 @@
+{
+ "test_initial_run_is_returned_untagged": "fail",
+ "test_repeated_tagging_does_not_duplicate_the_marker": "fail",
+ "test_resume_preserves_turn_grouping_keys": "fail",
+ "test_resume_tags_a_config_that_has_no_tags_key": "fail",
+ "test_resume_tags_a_copy_and_leaves_the_callers_config_alone": "fail"
+}

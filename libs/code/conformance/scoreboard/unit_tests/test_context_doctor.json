@@ -1,0 +1,19 @@
+{
+ "test_bounded_uses_length_aware_ascii_ellipsis": "fail",
+ "test_components_rank_by_size_with_shares_and_named_advice": "fail",
+ "test_costly_mcp_servers_name_their_costliest_tools": "fail",
+ "test_deferred_mcp_tools_count_what_the_provider_still_sends": "fail",
+ "test_format_memory_prompt_strips_html_comments": "fail",
+ "test_other_row_names_sections_the_itemized_rows_do_not_cover": "fail",
+ "test_predicted_mode_defers_mcp_tools_before_any_request": "fail",
+ "test_report_counts_schemas_and_surfaces_mcp_errors": "fail",
+ "test_request_size_replaces_tool_estimate_and_itemizes_the_rest": "fail",
+ "test_request_without_tokens_keeps_every_section_estimated": "fail",
+ "test_skill_script_guidance_follows_shell_access": "fail",
+ "test_skill_source_explanation_in_agent_and_context_doctor": "fail",
+ "test_skills_detail_labels_built_ins_and_groups_plugins": "fail",
+ "test_summary_rows_keep_counts_in_the_token_column": "fail",
+ "test_tokenized_counts_drop_the_approximation_mark": "fail",
+ "test_tokenized_delta_is_labelled_as_framing": "fail",
+ "test_tokenizer_counts_sections_and_uses_measured_request_tokens": "fail"
+}

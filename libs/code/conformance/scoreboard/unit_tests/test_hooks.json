@@ -1,0 +1,9 @@
+{
+ "TestDispatchHook::test_event_key_auto_injected": "fail",
+ "TestDispatchHook::test_first_hook_failure_does_not_block_second": "fail",
+ "TestDispatchHook::test_permission_error_does_not_propagate": "fail",
+ "TestDispatchHookFireAndForget::test_no_running_loop_does_not_raise": "fail",
+ "TestDrainPendingHooks::test_drain_snapshots_once_and_ignores_later_scheduled_hooks": "fail",
+ "TestLoadHooks::test_invalid_utf8": "fail",
+ "TestLoadHooks::test_os_error": "fail"
+}

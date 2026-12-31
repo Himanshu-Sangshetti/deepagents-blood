@@ -1,0 +1,23 @@
+{
+ "TestCwdConflict::test_missing_directory": "fail",
+ "TestCwdConflict::test_other_directory": "fail",
+ "TestCwdConflict::test_same_directory": "fail",
+ "TestResolveResumeTarget::test_existing_thread": "fail",
+ "TestResolveResumeTarget::test_missing_thread_suggests_similar_ids": "fail",
+ "TestResolveResumeTarget::test_resume_age_policy_blocks": "fail",
+ "test_persisted_model": "fail",
+ "test_resume_launch_reads_the_spec_as_the_agent_does[   -None]": "fail",
+ "test_resume_launch_reads_the_spec_as_the_agent_does[  openai:thread\\n-openai:thread]": "fail",
+ "test_resume_launch_reads_the_spec_as_the_agent_does[-None]": "fail",
+ "test_resume_launch_reads_the_spec_as_the_agent_does[7-None]": "fail",
+ "test_resume_launch_reads_the_spec_as_the_agent_does[None-None]": "fail",
+ "test_resume_launch_reads_the_spec_as_the_agent_does[ollama:family:8b-ollama:family:8b]": "fail",
+ "test_resume_launch_reads_the_spec_as_the_agent_does[openai:thread-openai:thread]": "fail",
+ "test_resume_launch_reads_the_spec_as_the_agent_does[openrouter:vendor/model-openrouter:vendor/model]": "fail",
+ "test_resume_launch_reads_the_spec_as_the_agent_does[stored9-None]": "fail",
+ "test_resume_launch_reads_the_spec_as_the_agent_does[thread-alias-thread-alias]": "fail",
+ "test_resume_launch_uses_thread_model[None-None-None]": "fail",
+ "test_resume_launch_uses_thread_model[None-openai:other-openai:other]": "fail",
+ "test_resume_launch_uses_thread_model[openai:thread-None-openai:thread]": "fail",
+ "test_resume_launch_uses_thread_model[openai:thread-openai:other-openai:thread]": "fail"
+}

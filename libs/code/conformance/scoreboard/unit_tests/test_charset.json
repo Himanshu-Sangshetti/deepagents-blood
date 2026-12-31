@@ -1,0 +1,11 @@
+{
+ "TestDetectCharsetMode::test_lang_decides_without_stream_encoding": "fail",
+ "TestDetectCharsetMode::test_prefixed_env_var_is_honored": "fail",
+ "TestDetectCharsetMode::test_prefixed_env_var_overrides_canonical": "fail",
+ "TestDetectCharsetMode::test_stream_encoding_outranks_lang": "fail",
+ "TestGetBanner::test_ascii_banner_is_pure_ascii": "fail",
+ "TestGetBanner::test_unicode_banner_contains_box_drawing_chars": "fail",
+ "TestGlyphs::test_ascii_glyphs_are_ascii": "fail",
+ "TestGlyphs::test_legacy_ascii_glyphs_are_ascii": "fail",
+ "TestGlyphs::test_unicode_glyphs_are_unicode": "fail"
+}

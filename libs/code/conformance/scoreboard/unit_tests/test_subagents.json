@@ -1,0 +1,14 @@
+{
+ "TestDiagnostics::test_no_warning_for_valid_or_unrelated_entries": "fail",
+ "TestDiagnostics::test_warns_on_folder_without_agents_md": "fail",
+ "TestDiagnostics::test_warns_on_invalid_yaml": "fail",
+ "TestDiagnostics::test_warns_on_missing_description_field": "fail",
+ "TestDiagnostics::test_warns_on_missing_frontmatter": "fail",
+ "TestDiagnostics::test_warns_on_missing_name_field": "fail",
+ "TestDiagnostics::test_warns_on_name_collision": "fail",
+ "TestDiagnostics::test_warns_on_non_dict_frontmatter": "fail",
+ "TestDiagnostics::test_warns_on_non_string_model_field": "fail",
+ "TestDiagnostics::test_warns_on_non_utf8_file": "fail",
+ "TestDiagnostics::test_warns_on_stray_file_in_agents_dir": "fail",
+ "TestDiagnostics::test_warns_on_unreadable_file": "fail"
+}

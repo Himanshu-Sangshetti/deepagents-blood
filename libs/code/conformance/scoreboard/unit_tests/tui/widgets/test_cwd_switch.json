@@ -1,0 +1,12 @@
+{
+ "TestCwdSwitchAbortOption::test_body_mentions_abort_only_when_allowed": "fail",
+ "TestCwdSwitchAbortOption::test_check_action_gates_abort_binding_by_mode": "fail",
+ "TestCwdSwitchAbortOption::test_help_text_names_mode_specific_abort_action": "fail",
+ "TestCwdSwitchAbortOption::test_pressing_a_aborts_when_allowed": "fail",
+ "TestCwdSwitchAbortOption::test_title_reflects_flow": "fail",
+ "TestCwdSwitchPromptScreen::test_body_mentions_project_settings_only_when_detected": "fail",
+ "TestCwdSwitchPromptScreen::test_modal_binds_resume_and_quit_shortcuts": "fail",
+ "TestCwdSwitchPromptScreen::test_owned_server_refusal_explains_restart": "fail",
+ "TestCwdSwitchPromptScreen::test_prompt_is_focusable": "fail",
+ "TestCwdSwitchPromptScreen::test_unowned_server_refusal_has_no_restart": "fail"
+}

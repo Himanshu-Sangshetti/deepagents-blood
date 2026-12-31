@@ -1,0 +1,10 @@
+{
+ "test_delegated_skill_tool_retains_timeout[general-purpose-0]": "fail",
+ "test_delegated_skill_tool_retains_timeout[general-purpose-1]": "fail",
+ "test_delegated_skill_tool_retains_timeout[researcher-0]": "fail",
+ "test_skill_only_tool_disclosure[approval]": "fail",
+ "test_skill_only_tool_disclosure[disabled]": "fail",
+ "test_skill_only_tool_disclosure[pin]": "fail",
+ "test_skill_only_tool_disclosure[read]": "fail",
+ "test_skill_only_tool_disclosure[unread]": "fail"
+}

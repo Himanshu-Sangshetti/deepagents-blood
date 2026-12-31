@@ -1,0 +1,7 @@
+{
+ "test_goal_application_accepts_max_raw_pair_with_escape_headroom": "fail",
+ "test_notice_total_limit_accepts_maximum_ordinary_text": "fail",
+ "test_notice_total_limit_counts_html_escaped_text": "fail",
+ "test_objective_rendered_rejects_objective_with_no_room_for_criteria": "fail",
+ "test_rendered_total_leaves_the_status_note_budget_in_reserve": "fail"
+}

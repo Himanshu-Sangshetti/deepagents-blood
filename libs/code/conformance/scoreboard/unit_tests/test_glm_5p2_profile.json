@@ -1,0 +1,14 @@
+{
+ "test_async_headless_glm_retries_at_most_once": "fail",
+ "test_headless_glm_retries_length_truncated_turn": "fail",
+ "test_terminal_stall_recovery_ignores_near_misses[baseten]": "fail",
+ "test_terminal_stall_recovery_ignores_near_misses[non-glm]": "fail",
+ "test_terminal_stall_recovery_ignores_near_misses[not-truncated]": "fail",
+ "test_terminal_stall_recovery_ignores_near_misses[openrouter]": "fail",
+ "test_terminal_stall_recovery_ignores_near_misses[tool-call]": "fail",
+ "test_terminal_stall_recovery_ignores_non_stall_response_shapes[multiple-results]": "fail",
+ "test_terminal_stall_recovery_ignores_non_stall_response_shapes[non-ai-first-result]": "fail",
+ "test_terminal_stall_recovery_ignores_non_stall_response_shapes[structured-response]": "fail",
+ "test_terminal_stall_recovery_ignores_non_stall_response_shapes[zero-results]": "fail",
+ "test_terminal_stall_recovery_rejects_fireworks_identifier_from_other_provider": "fail"
+}

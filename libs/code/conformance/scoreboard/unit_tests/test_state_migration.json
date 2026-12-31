@@ -1,0 +1,10 @@
+{
+ "TestMigrateLegacyState::test_idempotent": "fail",
+ "TestMigrateLegacyState::test_missing_config_dir_is_no_op": "fail",
+ "TestMigrateLegacyState::test_moves_files_into_state_dir": "fail",
+ "TestMigrateLegacyState::test_no_legacy_no_state_dir_created": "fail",
+ "TestMigrateLegacyState::test_per_entry_rename_failure_does_not_block_others": "fail",
+ "TestMigrateLegacyState::test_skips_when_dest_already_exists": "fail",
+ "TestMigrateLegacyState::test_sqlite_sidecars_migrate_with_main_db": "fail",
+ "TestMigrateLegacyState::test_state_dir_mkdir_failure_is_logged": "fail"
+}

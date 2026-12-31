@@ -1,0 +1,12 @@
+{
+ "test_app_notifies_once_across_discoveries": "fail",
+ "test_broken_install_message_is_actionable_without_internals": "fail",
+ "test_claim_deduplicates_notices_per_broken_install": "fail",
+ "test_cli_lists_needs_repair_and_reinstalls": "fail",
+ "test_consumers_keep_path_in_debug_logs_only": "fail",
+ "test_discovery_reports_missing_install_and_loads_sibling": "fail",
+ "test_manager_shows_needs_repair_with_reinstall_action": "fail",
+ "test_reinstall_keeps_disabled_plugin_disabled": "fail",
+ "test_reinstall_replaces_damaged_copy_of_same_version": "fail",
+ "test_reinstall_restores_files_and_preserves_state": "fail"
+}

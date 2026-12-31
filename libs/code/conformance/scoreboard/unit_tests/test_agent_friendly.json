@@ -1,0 +1,9 @@
+{
+ "TestErrorMessageHints::test_reset_source_not_found_has_hint": "fail",
+ "TestHelpScreenDriftExtended::test_show_help_includes_tools_subcommand": "fail",
+ "TestResetDryRun::test_dry_run_json": "fail",
+ "TestResetDryRun::test_dry_run_text_no_mutation": "fail",
+ "TestSkillsCreateIdempotency::test_already_exists_json": "fail",
+ "TestSkillsCreateIdempotency::test_already_exists_text_no_error": "fail",
+ "TestThreadsDeleteIdempotency::test_not_found_not_red": "fail"
+}

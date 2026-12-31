@@ -1,0 +1,14 @@
+{
+ "TestFinalize::test_missing_file_does_not_raise": "fail",
+ "TestFinalize::test_noop_when_env_unset": "fail",
+ "TestFinalize::test_removes_stamp_when_env_set": "fail",
+ "TestInitialize::test_blank_env_writes_nothing[   ]": "fail",
+ "TestInitialize::test_blank_env_writes_nothing[]": "fail",
+ "TestInitialize::test_env_unset_writes_nothing": "fail",
+ "TestInitialize::test_invalid_sha_raises_and_writes_nothing[00000000000000000000000000000000000000000]": "fail",
+ "TestInitialize::test_invalid_sha_raises_and_writes_nothing[abcdef]": "fail",
+ "TestInitialize::test_invalid_sha_raises_and_writes_nothing[g123abc]": "fail",
+ "TestInitialize::test_invalid_sha_raises_and_writes_nothing[main]": "fail",
+ "TestInitialize::test_valid_sha_is_shortened_lowercased_and_registered": "fail",
+ "test_initialize_then_finalize_leaves_tree_clean": "fail"
+}

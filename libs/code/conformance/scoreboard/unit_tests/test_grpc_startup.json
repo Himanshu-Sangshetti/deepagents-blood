@@ -1,0 +1,13 @@
+{
+ "test_changed_upstream_shape_is_left_untouched[changed parameters]": "fail",
+ "test_changed_upstream_shape_is_left_untouched[missing function]": "fail",
+ "test_changed_upstream_shape_is_left_untouched[not a coroutine function]": "fail",
+ "test_failed_server_start_does_not_hold_the_probe": "fail",
+ "test_generated_checkpointer_orders_the_probe": "fail",
+ "test_hung_server_start_does_not_block_the_probe": "fail",
+ "test_installed_langgraph_api_has_the_supported_shape": "fail",
+ "test_missing_upstream_module_is_tolerated": "fail",
+ "test_probe_does_not_wait_without_a_server_start": "fail",
+ "test_probe_waits_for_the_server_start": "fail",
+ "test_second_install_keeps_the_first_wrappers": "fail"
+}

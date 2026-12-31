@@ -1,0 +1,21 @@
+{
+ "TestAskUserMenu::test_cancel_after_submit_does_not_override_answer": "fail",
+ "TestAskUserMenu::test_choice_question_without_choices_warns_and_degrades_to_text": "fail",
+ "TestAskUserMenu::test_clearing_a_confirmed_custom_answer_blocks_submit": "fail",
+ "TestAskUserMenu::test_escape_cancels_and_resolves_future": "fail",
+ "TestAskUserMenu::test_escape_in_custom_multi_select_answer_unchecks_option": "fail",
+ "TestAskUserMenu::test_focus_outside_any_question_leaves_highlight_unchanged": "fail",
+ "TestAskUserMenu::test_focus_sync_does_not_steal_focus_from_clicked_mc_question": "fail",
+ "TestAskUserMenu::test_help_text_omits_editor_hint_when_other_field_unfocused": "fail",
+ "TestAskUserMenu::test_multi_select_required_blocks_after_untoggling_all": "fail",
+ "TestAskUserMenu::test_multi_select_required_enter_without_selection_does_not_submit": "fail",
+ "TestAskUserMenu::test_multiline_custom_answer_keeps_its_newline": "fail",
+ "TestAskUserMenu::test_out_of_range_cursor_refuses_to_toggle": "fail",
+ "TestAskUserMenu::test_required_empty_submit_shows_toast": "fail",
+ "TestAskUserMenu::test_required_question_blocks_empty_submit": "fail",
+ "TestAskUserMenu::test_space_is_not_consumed_on_multiple_choice": "fail",
+ "TestAskUserMenu::test_submit_after_cancel_does_not_override_cancel": "fail",
+ "TestAskUserMenu::test_text_answer_expands_collapsed_paste": "fail",
+ "TestAskUserMenu::test_untoggling_confirmed_multi_select_reopens_with_toast": "fail",
+ "TestAskUserTextAreaBindings::test_modified_backspace_deletes_word_left": "fail"
+}

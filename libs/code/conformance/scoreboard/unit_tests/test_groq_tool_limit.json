@@ -1,0 +1,16 @@
+{
+ "test_detection_requires_groq_status_and_structured_body[__module__-openai]": "fail",
+ "test_detection_requires_groq_status_and_structured_body[body-None]": "fail",
+ "test_detection_requires_groq_status_and_structured_body[body-value2]": "fail",
+ "test_detection_requires_groq_status_and_structured_body[status_code-429]": "fail",
+ "test_provider_rejection_streams_to_tui_as_error": "fail",
+ "test_tool_limit_is_safe_and_not_retried[False-False]": "fail",
+ "test_tool_limit_is_safe_and_not_retried[False-True]": "fail",
+ "test_tool_limit_is_safe_and_not_retried[True-False]": "fail",
+ "test_tool_limit_is_safe_and_not_retried[True-True]": "fail",
+ "test_unrelated_errors_are_preserved[error0]": "fail",
+ "test_unrelated_errors_are_preserved[error1]": "fail",
+ "test_unrelated_errors_are_preserved[error2]": "fail",
+ "test_unrelated_errors_are_preserved[error3]": "fail",
+ "test_unrelated_errors_are_preserved[error4]": "fail"
+}

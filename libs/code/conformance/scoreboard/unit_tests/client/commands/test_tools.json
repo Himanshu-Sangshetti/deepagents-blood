@@ -1,0 +1,15 @@
+{
+ "TestToolsInstall::test_install_checksum_mismatch_returns_nonzero": "fail",
+ "TestToolsInstall::test_install_failure_returns_nonzero": "fail",
+ "TestToolsInstall::test_install_json_success": "fail",
+ "TestToolsInstall::test_install_skipped_offline": "fail",
+ "TestToolsInstall::test_install_skipped_system_installer": "fail",
+ "TestToolsInstall::test_install_success_text": "fail",
+ "TestToolsInstall::test_install_unavailable_returns_specific_message": "fail",
+ "TestToolsInstall::test_install_unexpected_error_returns_nonzero": "fail",
+ "TestToolsInstall::test_no_subcommand_shows_help": "fail",
+ "TestToolsList::test_list_end_to_end_offline_renders_real_built_ins": "fail",
+ "TestToolsList::test_list_json_includes_unavailable_and_mcp_error": "fail",
+ "TestToolsList::test_list_omits_deferral_without_a_model": "fail",
+ "TestToolsList::test_list_reports_deferred_mcp_tools": "fail"
+}

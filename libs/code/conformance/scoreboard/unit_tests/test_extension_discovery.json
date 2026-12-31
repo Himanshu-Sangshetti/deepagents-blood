@@ -1,0 +1,4 @@
+{
+ "test_invalid_explicit_path_is_isolated": "fail",
+ "test_sources_resolve_in_authority_order": "fail"
+}

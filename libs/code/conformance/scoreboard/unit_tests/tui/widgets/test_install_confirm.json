@@ -1,0 +1,6 @@
+{
+ "TestInstallPackageConfirmScreen::test_action_cancel_dismisses_with_false": "fail",
+ "TestInstallPackageConfirmScreen::test_escape_dismisses_with_false": "fail",
+ "TestInstallProviderConfirmScreen::test_escape_dismisses_with_false": "fail",
+ "TestInstallProviderConfirmScreen::test_renders_add_key_body_without_model_spec": "fail"
+}

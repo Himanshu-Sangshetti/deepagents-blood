@@ -1,0 +1,17 @@
+{
+ "test_cancelled_discovery_closes_backends": "fail",
+ "test_cancelled_router_cleanup_finishes_backends": "fail",
+ "test_crashing_tool_is_not_replayed": "fail",
+ "test_dead_stdio_backend_reconnects_after_failed_call": "fail",
+ "test_discovery_overlaps_with_bounded_connections": "fail",
+ "test_failed_discovery_closes_before_return": "fail",
+ "test_failed_stdio_startup_terminates_process[initialize]": "fail",
+ "test_failed_stdio_startup_terminates_process[list_tools]": "fail",
+ "test_rejected_adoption_closes_load[False]": "fail",
+ "test_rejected_adoption_closes_load[True]": "fail",
+ "test_repeated_adoption_keeps_all_loads": "fail",
+ "test_stateless_calls_close_every_session": "fail",
+ "test_stdio_startup_under_blockbuster[False]": "fail",
+ "test_stdio_startup_under_blockbuster[True]": "fail",
+ "test_tool_error_is_not_retried": "fail"
+}

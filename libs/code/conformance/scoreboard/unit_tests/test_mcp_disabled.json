@@ -1,0 +1,9 @@
+{
+ "TestGetDisabledServers::test_empty_folded_key_shadows_legacy": "fail",
+ "TestGetDisabledServers::test_malformed_folded_key_falls_back_to_legacy": "fail",
+ "TestGetDisabledServers::test_managed_denies_survive_corrupt_user_toml": "fail",
+ "TestGetDisabledServers::test_returns_empty_on_corrupt_toml": "fail",
+ "TestIsServerDisabled::test_returns_false_on_corrupt_toml": "fail",
+ "TestSetServerDisabled::test_refuses_to_overwrite_corrupt_config": "fail",
+ "TestSetServerDisabled::test_refuses_to_overwrite_mis_encoded_config": "fail"
+}

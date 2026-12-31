@@ -1,0 +1,11 @@
+{
+ "TestExtractOnboardingNameBlock::test_trailing_content_after_end_marker_excluded": "fail",
+ "TestExtractOnboardingNameBlock::test_well_formed_block_returned_with_markers": "fail",
+ "TestOnboardingState::test_default_marker_path_lives_under_state_dir": "fail",
+ "TestOnboardingState::test_goal_preference_prompt_marker_write_failure_returns_false": "fail",
+ "TestOnboardingState::test_has_completed_onboarding_returns_false_on_oserror": "fail",
+ "TestOnboardingState::test_mark_onboarding_complete_returns_false_on_oserror": "fail",
+ "TestOnboardingState::test_write_onboarding_name_memory_appends_heading_when_absent": "fail",
+ "TestOnboardingState::test_write_onboarding_name_memory_creates_managed_block": "fail",
+ "TestOnboardingState::test_write_onboarding_name_memory_replaces_managed_block": "fail"
+}

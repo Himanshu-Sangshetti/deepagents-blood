@@ -1,0 +1,6 @@
+{
+ "test_creates_and_persists_random_id": "fail",
+ "test_malformed_file_is_replaced": "fail",
+ "test_stable_across_processes": "fail",
+ "test_unwritable_state_dir_falls_back_to_process_id": "fail"
+}

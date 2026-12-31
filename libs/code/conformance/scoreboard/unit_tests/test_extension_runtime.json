@@ -1,0 +1,6 @@
+{
+ "test_failures_roll_back_and_teardown_stays_on_factory_loop": "fail",
+ "test_project_directory_is_hidden_until_trusted[ask-False-None]": "fail",
+ "test_project_directory_is_hidden_until_trusted[ask-True-extensions]": "fail",
+ "test_project_directory_is_hidden_until_trusted[never-True-None]": "fail"
+}

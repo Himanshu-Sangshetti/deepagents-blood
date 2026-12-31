@@ -1,0 +1,15 @@
+{
+ "test_agent_error_reports_error": "fail",
+ "test_approval_reports_blocked_permission": "fail",
+ "test_ask_user_reports_blocked_question": "fail",
+ "test_background_compaction_keeps_unseen_done": "fail",
+ "test_cancelling_goal_review_after_done_reports_idle": "fail",
+ "test_clear_drops_unanswered_goal_review": "fail",
+ "test_clear_forgets_previous_thread_outcome": "fail",
+ "test_preference_off_reports_nothing": "fail",
+ "test_queued_turn_does_not_flash_done[False]": "fail",
+ "test_queued_turn_does_not_flash_done[True]": "fail",
+ "test_reports_idle_on_mount_and_clears_on_exit": "fail",
+ "test_thread_name_is_the_title": "fail",
+ "test_turn_reports_working_then_done": "fail"
+}

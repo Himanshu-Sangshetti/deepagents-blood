@@ -1,0 +1,18 @@
+{
+ "test_graph_pins_once_and_preserves_snapshot[async]": "fail",
+ "test_graph_pins_once_and_preserves_snapshot[sync]": "fail",
+ "test_graph_recovers_from_failed_pin[async-goal]": "fail",
+ "test_graph_recovers_from_failed_pin[async-ordinary]": "fail",
+ "test_graph_recovers_from_failed_pin[sync-goal]": "fail",
+ "test_graph_recovers_from_failed_pin[sync-ordinary]": "fail",
+ "test_new_process_rescans_cached_skills[async]": "fail",
+ "test_new_process_rescans_cached_skills[sync]": "fail",
+ "test_pinning_asks_to_trust_an_outside_directory[async]": "fail",
+ "test_pinning_asks_to_trust_an_outside_directory[sync]": "fail",
+ "test_pinning_checks_every_requested_name": "fail",
+ "test_pinning_refuses_a_denied_directory[async]": "fail",
+ "test_pinning_refuses_a_denied_directory[sync]": "fail",
+ "test_pinning_refuses_an_approval_it_cannot_save": "fail",
+ "test_pinning_resolves_extra_dirs_against_path_base[False]": "fail",
+ "test_pinning_resolves_extra_dirs_against_path_base[True]": "fail"
+}

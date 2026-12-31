@@ -1,0 +1,10 @@
+{
+ "test_browsing_does_not_wait_for_another_mutation[False]": "fail",
+ "test_browsing_does_not_wait_for_another_mutation[True]": "fail",
+ "test_browsing_fetches_only_missing_catalog": "fail",
+ "test_cached_default_catalog_refreshes_without_installed_plugins": "fail",
+ "test_default_registration_and_startup_are_offline": "fail",
+ "test_default_removal_persists_and_can_be_readded": "fail",
+ "test_existing_marketplace_overrides_default": "fail",
+ "test_offline_browsing_does_not_fetch": "fail"
+}

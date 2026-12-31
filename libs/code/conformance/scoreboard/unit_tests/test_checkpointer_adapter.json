@@ -1,0 +1,4 @@
+{
+ "test_adapter_keeps_base_walk_without_inner_override": "fail",
+ "test_adapter_uses_inner_fast_path_with_same_values": "fail"
+}

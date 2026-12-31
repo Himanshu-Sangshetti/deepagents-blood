@@ -1,0 +1,8 @@
+{
+ "test_composed_prompt_respects_interaction_and_memory_modes[False-False]": "fail",
+ "test_composed_prompt_respects_interaction_and_memory_modes[False-True]": "fail",
+ "test_composed_prompt_respects_interaction_and_memory_modes[True-False]": "fail",
+ "test_composed_prompt_respects_interaction_and_memory_modes[True-True]": "fail",
+ "test_system_prompt_snapshot[headless]": "fail",
+ "test_system_prompt_snapshot[interactive]": "fail"
+}

@@ -1,0 +1,7 @@
+{
+ "test_permission_hook_outcome[decision0-expected0-True]": "fail",
+ "test_permission_hook_outcome[decision1-expected1-False]": "fail",
+ "test_permission_hook_outcome[decision2-expected2-True]": "fail",
+ "test_permission_hook_outcome[decision3-None-False]": "fail",
+ "test_session_end_clears_context_and_notification_can_stop": "fail"
+}

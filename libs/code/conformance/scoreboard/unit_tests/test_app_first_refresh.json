@@ -1,0 +1,4 @@
+{
+ "test_hosted_external_events_wait_for_first_refresh": "fail",
+ "test_startup_workers_wait_for_first_refresh": "fail"
+}

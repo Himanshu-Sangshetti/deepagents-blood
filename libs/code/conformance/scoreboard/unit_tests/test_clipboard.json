@@ -1,0 +1,9 @@
+{
+ "TestCopyOsc52::test_emits_escape_envelope": "fail",
+ "TestCopySelectionToClipboard::test_skips_detached_widget_without_reading_text_selection": "fail",
+ "TestCopySelectionToClipboard::test_skips_widget_when_text_selection_raises_noscreen": "fail",
+ "TestSelectionCopyScreenScope::test_copies_only_the_active_screens_selection": "fail",
+ "TestSelectionCopyScreenScope::test_honors_a_screen_that_is_not_the_active_one": "fail",
+ "TestSelectionCopyScreenScope::test_skips_selection_on_screen_below_active_modal": "fail",
+ "test_clipboard_backends_stay_in_memory": "fail"
+}

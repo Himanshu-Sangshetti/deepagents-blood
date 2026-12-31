@@ -1,0 +1,6 @@
+{
+ "test_folded_tool_row_update_builds_no_map_and_shows_when_unfolded": "fail",
+ "test_scrollbar_turned_on_shows_offset_scrolled_to_while_hidden": "fail",
+ "test_spinner_out_of_view_builds_no_map_and_shows_status_when_scrolled_back": "fail",
+ "test_wheel_scroll_builds_no_map_and_matches_stock_screen": "fail"
+}

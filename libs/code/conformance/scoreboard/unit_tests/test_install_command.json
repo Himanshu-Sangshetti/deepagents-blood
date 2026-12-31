@@ -1,0 +1,22 @@
+{
+ "test_install_package_continuation_surfaces_unexpected_error": "fail",
+ "test_install_package_prompt_responsive_through_message_pump": "fail",
+ "test_install_restart_failure_omits_complete_message": "fail",
+ "test_install_restart_prompt_mount_failure_leaves_manual_hint": "fail",
+ "test_install_restart_prompt_responsive_through_message_pump": "fail",
+ "test_install_restart_prompt_skipped_while_agent_running": "fail",
+ "test_install_restart_raising_removes_transient_and_propagates": "fail",
+ "test_install_slash_contention_omits_manual_cmd": "fail",
+ "test_install_slash_deferral_shows_guidance_instead_of_failure": "fail",
+ "test_install_slash_exception_recovery_error_keeps_prior_command": "fail",
+ "test_install_slash_exception_surfaces_log_path_and_manual_cmd": "fail",
+ "test_install_slash_failure_recovery_error_keeps_prior_command": "fail",
+ "test_install_slash_failure_renders_recovery_bracket_literally": "fail",
+ "test_install_slash_failure_surfaces_log_path_and_manual_cmd": "fail",
+ "test_install_slash_package_cancel_aborts": "fail",
+ "test_install_slash_package_confirm_runs": "fail",
+ "test_install_slash_package_prompt_mount_failure_aborts": "fail",
+ "test_install_slash_package_prompt_timeout_aborts": "fail",
+ "test_offer_restart_survives_missing_restart_prompt_module": "fail",
+ "test_perform_package_install_import_failure_surfaces_error": "fail"
+}

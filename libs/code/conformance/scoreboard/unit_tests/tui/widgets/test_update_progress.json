@@ -1,0 +1,6 @@
+{
+ "test_update_progress_screen_close_waits_until_done": "fail",
+ "test_update_progress_screen_failure_uses_error_glyph": "fail",
+ "test_update_progress_screen_warning_stays_visible": "fail",
+ "test_update_progress_screen_warning_without_copy_text_copies_log_path": "fail"
+}

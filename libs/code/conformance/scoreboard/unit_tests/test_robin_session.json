@@ -1,0 +1,20 @@
+{
+ "test_a_damaged_agreement_shares_nothing": "fail",
+ "test_a_prefix_separates_sessions_and_trust_on_the_same_host": "fail",
+ "test_a_second_launch_reuses_the_sign_in": "fail",
+ "test_a_session_is_only_offered_to_the_deployment_that_issued_it": "fail",
+ "test_a_sign_in_robin_no_longer_accepts_is_replaced": "fail",
+ "test_a_sign_in_that_cannot_be_saved_still_starts_the_chat": "fail",
+ "test_an_agreement_to_share_outlives_the_sessions_around_it": "fail",
+ "test_an_expired_session_is_not_offered_and_is_dropped_on_the_next_write": "fail",
+ "test_an_unreadable_file_holds_no_session_and_is_replaced[[]]": "fail",
+ "test_an_unreadable_file_holds_no_session_and_is_replaced[not json]": "fail",
+ "test_an_unreadable_file_holds_no_session_and_is_replaced[{\"version\": 1, \"sessions\": 5}]": "fail",
+ "test_an_unreadable_file_holds_no_session_and_is_replaced[{\"version\": 2, \"sessions\": {}}]": "fail",
+ "test_forget_drops_the_session_and_tolerates_having_none": "fail",
+ "test_one_interrupt_stops_the_browser_wait": "fail",
+ "test_shared_issuer_reads_remembered_agreement": "fail",
+ "test_sign_in_reports_how_long_the_session_lasts": "fail",
+ "test_sign_out_ends_the_session_in_robin_and_forgets_it": "fail",
+ "test_the_file_is_readable_only_by_its_owner": "fail"
+}

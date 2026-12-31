@@ -1,0 +1,7 @@
+{
+ "test_check_keeps_this_session_registered": "fail",
+ "test_child_given_the_fd_shares_this_session": "fail",
+ "test_other_session_blocks_sole": "fail",
+ "test_unregistered_process_is_never_sole": "fail",
+ "test_unwritable_lock_location_fails_closed": "fail"
+}

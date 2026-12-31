@@ -1,0 +1,11 @@
+{
+ "test_cancelling_goal_does_not_reject_unrelated_approval": "fail",
+ "test_create_request_contains_data_not_a_model_prompt": "fail",
+ "test_criteria_run_forwards_profile_override_context": "fail",
+ "test_criteria_size_rejection_keeps_its_limit_text": "fail",
+ "test_goal_submission_never_constructs_a_model_client_side": "fail",
+ "test_mismatched_request_id_does_not_display_stale_proposal": "fail",
+ "test_terminal_cleanup_does_not_clear_newer_request": "fail",
+ "test_terminal_criteria_path_clears_matching_request[cancellation]": "fail",
+ "test_terminal_criteria_path_clears_matching_request[failure]": "fail"
+}

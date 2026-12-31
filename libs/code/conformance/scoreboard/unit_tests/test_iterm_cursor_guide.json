@@ -1,0 +1,9 @@
+{
+ "TestITerm2CursorGuide::test_disable_cursor_guide_noops_without_restore_path": "fail",
+ "TestITerm2CursorGuide::test_escape_sequences_are_valid": "fail",
+ "TestITerm2CursorGuide::test_restore_cursor_guide_reenables_when_profile_had_it": "fail",
+ "TestITerm2CursorGuide::test_write_iterm_escape_does_nothing_when_not_iterm": "fail",
+ "TestITerm2CursorGuide::test_write_iterm_escape_handles_none_stderr": "fail",
+ "TestITerm2CursorGuide::test_write_iterm_escape_handles_oserror_gracefully": "fail",
+ "TestITerm2CursorGuide::test_write_iterm_escape_writes_sequence_when_iterm": "fail"
+}

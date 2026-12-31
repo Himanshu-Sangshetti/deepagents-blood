@@ -1,0 +1,9 @@
+{
+ "test_resume_model_failure_preserves_fallback": "fail",
+ "test_resume_workspace_refusal[None-False]": "fail",
+ "test_resume_workspace_refusal[None-True]": "fail",
+ "test_resume_workspace_refusal[diagnostics1-False]": "fail",
+ "test_resume_workspace_refusal[diagnostics1-True]": "fail",
+ "test_resume_workspace_refusal[diagnostics2-False]": "fail",
+ "test_resume_workspace_refusal[diagnostics2-True]": "fail"
+}

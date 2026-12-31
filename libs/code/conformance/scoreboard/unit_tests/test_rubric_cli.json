@@ -1,0 +1,3 @@
+{
+ "TestServerConfigRubric::test_from_cli_args_forwards_rubric_settings": "fail"
+}

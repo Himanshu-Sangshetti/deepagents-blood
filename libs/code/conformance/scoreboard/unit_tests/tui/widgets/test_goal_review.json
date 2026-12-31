@@ -1,0 +1,11 @@
+{
+ "TestGoalReviewMenu::test_cancel_closes_edit_before_cancelling_proposal": "fail",
+ "TestGoalReviewMenu::test_edit_expands_collapsed_paste_on_submit": "fail",
+ "TestGoalReviewMenu::test_keypress_cancel_resolves_cancelled": "fail",
+ "TestGoalReviewMenu::test_keypress_escape_resolves_cancelled": "fail",
+ "TestGoalReviewMenu::test_newline_hint_uses_terminal_shortcut": "fail",
+ "TestGoalReviewMenu::test_regenerate_expands_collapsed_paste_on_submit": "fail",
+ "TestGoalReviewMenu::test_reject_with_message_submits_feedback": "fail",
+ "TestGoalReviewMenu::test_terminal_result_resolves_future_only_once": "fail",
+ "TestGoalReviewMenu::test_text_editor_help_names_configured_editor": "fail"
+}

@@ -1,0 +1,20 @@
+{
+ "test_navigation_footer_stays_inside_the_modal[agent_selector-50x20]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[agent_selector-60x20]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[agent_selector-80x24]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[effort_selector-50x20]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[effort_selector-60x20]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[effort_selector-80x24]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[notification_center-50x20]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[notification_center-60x20]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[notification_center-80x24]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[notification_detail-50x20]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[notification_detail-60x20]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[notification_detail-80x24]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[theme_selector-50x20]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[theme_selector-60x20]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[theme_selector-80x24]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[update_available-50x20]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[update_available-60x20]": "fail",
+ "test_navigation_footer_stays_inside_the_modal[update_available-80x24]": "fail"
+}

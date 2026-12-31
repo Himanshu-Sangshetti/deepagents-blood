@@ -1,0 +1,14 @@
+{
+ "TestCollectBuiltInTools::test_backstop_silent_when_allowlist_already_applied": "fail",
+ "TestCollectBuiltInTools::test_backstop_surfaces_and_logs_when_disallowed_tool_leaks_through": "fail",
+ "TestCollectBuiltInTools::test_dispatch_tools_listed_only_on_request": "fail",
+ "TestCollectBuiltInTools::test_respects_filesystem_allowlist": "fail",
+ "TestCollectBuiltInTools::test_web_search_absent_without_tavily": "fail",
+ "TestCollectBuiltInTools::test_web_search_present_with_tavily": "fail",
+ "TestCollectMcpCatalog::test_disabled_and_awaiting_reconnect_servers_are_surfaced": "fail",
+ "TestCollectMcpCatalog::test_discovery_failure_returns_generic_error_without_leaking": "fail",
+ "TestCollectMcpCatalog::test_groups_ok_servers_and_surfaces_unavailable": "fail",
+ "TestLoadMcpServerInfo::test_cleans_up_session_manager": "fail",
+ "TestLoadMcpServerInfo::test_cleanup_failure_is_swallowed": "fail",
+ "TestLoadMcpServerInfo::test_cwd_oserror_forwards_none_project_context": "fail"
+}

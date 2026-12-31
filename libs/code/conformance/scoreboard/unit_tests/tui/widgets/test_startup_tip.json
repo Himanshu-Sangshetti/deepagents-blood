@@ -1,0 +1,7 @@
+{
+ "TestStartupTip::test_a_hosted_thread_draws_from_its_own_tips": "fail",
+ "TestStartupTip::test_a_hosted_thread_without_mouse_controls_is_not_tipped_to_drag": "fail",
+ "TestStartupTip::test_hide_splash_tips_env_var_hides_tip": "fail",
+ "TestStartupTip::test_mouse_opt_out_omits_only_resize_tip": "fail",
+ "TestStartupTip::test_show_startup_tip_defaults_to_true": "fail"
+}

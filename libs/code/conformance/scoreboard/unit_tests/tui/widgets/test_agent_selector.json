@@ -1,0 +1,10 @@
+{
+ "TestAgentSelectorBackdrop::test_dims_underlying_content": "fail",
+ "TestAgentSelectorCurrentLabel::test_current_agent_label_includes_current": "fail",
+ "TestAgentSelectorDefaultLabel::test_default_agent_label_includes_default": "fail",
+ "TestAgentSelectorEmptyList::test_escape_with_no_agents": "fail",
+ "TestAgentSelectorEscapeKey::test_escape_dismisses_with_none": "fail",
+ "TestAgentSelectorEscapeKey::test_escape_does_not_select_agent": "fail",
+ "TestAgentSelectorSetDefault::test_set_default_persists_via_save_function": "fail",
+ "TestAgentSelectorSetDefaultErrorPaths::test_save_failure_keeps_default_unchanged": "fail"
+}

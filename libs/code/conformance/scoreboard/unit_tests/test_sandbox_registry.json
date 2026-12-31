@@ -1,0 +1,13 @@
+{
+ "test_builtin_supports_sandbox_id_flags": "fail",
+ "test_config_error_surfaces_through_registry": "fail",
+ "test_config_overrides_entry_point": "fail",
+ "test_config_provider_is_discovered": "fail",
+ "test_config_provider_without_class_path_raises": "fail",
+ "test_create_unknown_provider_raises": "fail",
+ "test_discover_entry_points_failure_is_handled": "fail",
+ "test_entry_point_metadata_overrides_builtin_collision": "fail",
+ "test_entry_point_provider_is_discovered": "fail",
+ "test_provider_metadata_falls_back_when_instantiation_fails": "fail",
+ "test_pure_config_provider_has_no_backend_module": "fail"
+}

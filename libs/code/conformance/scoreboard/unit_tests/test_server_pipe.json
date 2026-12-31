@@ -1,0 +1,10 @@
+{
+ "test_failed_launch_closes_reader_writer_and_log": "fail",
+ "test_normal_stop_keeps_writer_until_termination": "fail",
+ "test_readonly_install_reuses_existing_bytecode[False]": "fail",
+ "test_readonly_install_reuses_existing_bytecode[True]": "fail",
+ "test_replacement_closes_old_pipe_and_log[exited]": "fail",
+ "test_replacement_closes_old_pipe_and_log[restart]": "fail",
+ "test_server_inherits_the_session_lock": "fail",
+ "test_server_interpreter_caches_bytecode": "fail"
+}

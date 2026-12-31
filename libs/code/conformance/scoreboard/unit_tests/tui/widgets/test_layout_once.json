@@ -1,0 +1,7 @@
+{
+ "TestLaysOutOnce::test_changed_textual_method_keeps_stock_behavior": "fail",
+ "TestLaysOutOnce::test_growth_takes_one_layout_pass": "fail",
+ "TestLaysOutOnce::test_resized_container_keeps_the_second_pass": "fail",
+ "TestStreamingReplyLayout::test_each_update_takes_one_layout_pass": "fail",
+ "TestStreamingReplyLayout::test_frames_match_stock_textual": "fail"
+}

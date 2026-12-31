@@ -1,0 +1,7 @@
+{
+ "test_acp_defaults_classifier_after_provider_resolution": "fail",
+ "test_acp_flag_before_auth_login_runs_login_not_acp_server": "fail",
+ "test_acp_gates_mutating_mcp_tools": "fail",
+ "test_acp_mode_rejects_auto_classifier_model": "fail",
+ "test_acp_sessions_use_fenced_persistence": "fail"
+}

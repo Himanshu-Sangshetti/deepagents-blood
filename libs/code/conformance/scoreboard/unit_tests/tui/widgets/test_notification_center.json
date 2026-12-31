@@ -1,0 +1,10 @@
+{
+ "TestNotificationCenterScreen::test_action_requested_rejects_non_in_place_action": "fail",
+ "TestNotificationCenterScreen::test_detail_esc_returns_to_center": "fail",
+ "TestNotificationCenterScreen::test_enter_preloads_api_key_screen_before_detail": "fail",
+ "TestNotificationCenterScreen::test_esc_while_expanded_collapses_before_closing": "fail",
+ "TestNotificationCenterScreen::test_escape_dismisses_with_none": "fail",
+ "TestNotificationCenterScreen::test_in_place_action_keeps_center_open_and_posts_message": "fail",
+ "TestNotificationCenterScreen::test_rapid_double_esc_does_not_duplicate_settings_group": "fail",
+ "TestNotificationCenterScreen::test_settings_expand_collapse_round_trip_restores_help": "fail"
+}

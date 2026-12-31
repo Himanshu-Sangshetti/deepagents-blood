@@ -1,0 +1,5 @@
+{
+ "test_cancelling_startup_command_stops_child": "fail",
+ "test_interrupting_shell_command_stops_child": "fail",
+ "test_tree_kill_falls_back_to_root_without_taskkill": "fail"
+}

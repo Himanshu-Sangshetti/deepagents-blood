@@ -1,0 +1,14 @@
+{
+ "test_closed_terminal_does_not_break_cleanup": "fail",
+ "test_default_title_tracks_named_and_unnamed_threads": "fail",
+ "test_invalid_template_uses_safe_default[{thread_name!r}]": "fail",
+ "test_invalid_template_uses_safe_default[{thread_name.__class__}]": "fail",
+ "test_invalid_template_uses_safe_default[{thread_name:999999999}]": "fail",
+ "test_invalid_template_uses_safe_default[{thread_name]": "fail",
+ "test_invalid_template_uses_safe_default[{unknown}]": "fail",
+ "test_redirected_stderr_only_falls_back_to_terminal_stdout[False]": "fail",
+ "test_redirected_stderr_only_falls_back_to_terminal_stdout[True]": "fail",
+ "test_terminal_control_characters_are_never_emitted_in_title": "fail",
+ "test_title_lifecycle_deduplicates_and_restores": "fail",
+ "test_title_lifecycle_honors_terminal_escape_opt_out": "fail"
+}

@@ -1,0 +1,14 @@
+{
+ "test_sync_tool_execution[js_eval-invoke-call]": "fail",
+ "test_sync_tool_execution[js_eval-invoke-thread]": "fail",
+ "test_sync_tool_execution[js_eval-invoke-turn]": "fail",
+ "test_sync_tool_execution[js_eval-stream-call]": "fail",
+ "test_sync_tool_execution[js_eval-stream-thread]": "fail",
+ "test_sync_tool_execution[js_eval-stream-turn]": "fail",
+ "test_sync_tool_execution[ordinary_tool-invoke-call]": "fail",
+ "test_sync_tool_execution[ordinary_tool-invoke-thread]": "fail",
+ "test_sync_tool_execution[ordinary_tool-invoke-turn]": "fail",
+ "test_sync_tool_execution[ordinary_tool-stream-call]": "fail",
+ "test_sync_tool_execution[ordinary_tool-stream-thread]": "fail",
+ "test_sync_tool_execution[ordinary_tool-stream-turn]": "fail"
+}

@@ -1,0 +1,17 @@
+{
+ "test_delegated_mcp_call_times_out[general-purpose-0]": "fail",
+ "test_delegated_mcp_call_times_out[general-purpose-1]": "fail",
+ "test_delegated_mcp_call_times_out[researcher-0]": "fail",
+ "test_headless_hook_allow_is_scoped_to_each_call_and_turn": "fail",
+ "test_headless_production_graph_gates_mcp_calls[allow-False]": "fail",
+ "test_headless_production_graph_gates_mcp_calls[allow-True]": "fail",
+ "test_headless_production_graph_gates_mcp_calls[ask-False]": "fail",
+ "test_headless_production_graph_gates_mcp_calls[ask-True]": "fail",
+ "test_headless_production_graph_gates_mcp_calls[deny-False]": "fail",
+ "test_headless_production_graph_gates_mcp_calls[deny-True]": "fail",
+ "test_headless_production_graph_gates_mcp_calls[disabled-False]": "fail",
+ "test_headless_production_graph_gates_mcp_calls[disabled-True]": "fail",
+ "test_headless_production_graph_gates_mcp_calls[none-False]": "fail",
+ "test_headless_production_graph_gates_mcp_calls[none-True]": "fail",
+ "test_mcp_timeout_triggers_failure_hook": "fail"
+}

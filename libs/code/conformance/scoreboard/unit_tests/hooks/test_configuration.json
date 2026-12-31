@@ -1,0 +1,11 @@
+{
+ "test_invalid_config_is_diagnosed": "fail",
+ "test_invalid_handler_does_not_discard_valid_siblings": "fail",
+ "test_legacy_adapter_failures_are_nonzero": "fail",
+ "test_legacy_adapter_ignores_nested_hook_exit_code": "fail",
+ "test_legacy_migration_maps_equivalent_lifecycle_events": "fail",
+ "test_legacy_migration_prefers_argv_over_shell_on_windows": "fail",
+ "test_load_hooks_config_precedence_and_snapshot_hash": "fail",
+ "test_on_error_default_preserves_snapshot_identity": "fail",
+ "test_source_paths_are_canonicalized_and_deduplicated": "fail"
+}

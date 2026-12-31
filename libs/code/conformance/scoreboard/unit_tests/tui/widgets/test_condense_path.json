@@ -1,0 +1,18 @@
+{
+ "TestCondensation::test_condenses_progressively_toward_the_tail": "fail",
+ "TestCondensation::test_home_relative_path": "fail",
+ "TestCondensation::test_middle_component_goes_first": "fail",
+ "TestCondensation::test_relative_path_keeps_no_root": "fail",
+ "TestCondensation::test_trailing_slash_condenses": "fail",
+ "TestFitting::test_exact_width_fit_unchanged": "fail",
+ "TestFitting::test_filesystem_root": "fail",
+ "TestFitting::test_prefix_counts_against_width": "fail",
+ "TestFitting::test_short_path_unchanged": "fail",
+ "TestFitting::test_trailing_slash_preserved_when_it_fits": "fail",
+ "TestNarrowWidths::test_ascii_charset_uses_ascii_ellipsis": "fail",
+ "TestNarrowWidths::test_last_component_survives_alone": "fail",
+ "TestNarrowWidths::test_last_component_truncates_only_at_the_end": "fail",
+ "TestNarrowWidths::test_single_component_path": "fail",
+ "TestNarrowWidths::test_very_narrow_width": "fail",
+ "TestNarrowWidths::test_zero_width_is_empty": "fail"
+}

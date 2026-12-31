@@ -1,0 +1,20 @@
+{
+ "TestHeaderToggle::test_idle_collapses_and_new_work_reopens[cancel]": "fail",
+ "TestHeaderToggle::test_idle_collapses_and_new_work_reopens[complete]": "fail",
+ "TestHeaderToggle::test_idle_collapses_and_new_work_reopens[error]": "fail",
+ "TestHeaderToggle::test_manual_collapse_lasts_until_next_workflow": "fail",
+ "TestHeaderToggle::test_narrow_header_preserves_full_toggle_hint[34]": "fail",
+ "TestHeaderToggle::test_narrow_header_preserves_full_toggle_hint[40]": "fail",
+ "TestHeaderToggle::test_narrow_header_preserves_full_toggle_hint[80]": "fail",
+ "TestPhaseTiming::test_phase_elapsed_is_wall_clock_not_longest_subagent": "fail",
+ "TestReplayTiming::test_finished_replay_preserves_duration_and_status[complete]": "fail",
+ "TestReplayTiming::test_finished_replay_preserves_duration_and_status[error]": "fail",
+ "TestReplayTiming::test_running_replay_keeps_elapsed_time[complete]": "fail",
+ "TestReplayTiming::test_running_replay_keeps_elapsed_time[error]": "fail",
+ "TestReset::test_finalize_running_marks_cancelled": "fail",
+ "TestReset::test_finalize_running_preserves_finished_rows": "fail",
+ "TestReset::test_panel_clears_on_next_turn": "fail",
+ "TestReset::test_prepare_turn_clears_stuck_running_rows": "fail",
+ "TestSafety::test_strips_escapes_and_bounds_length": "fail",
+ "TestSelection::test_selection_follows_active_then_locks_on_navigation": "fail"
+}

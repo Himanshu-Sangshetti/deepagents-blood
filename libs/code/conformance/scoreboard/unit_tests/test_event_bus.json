@@ -1,0 +1,15 @@
+{
+ "TestDecodeExternalEvent::test_accepts_known_signal": "fail",
+ "TestExternalEventInvariants::test_accepts_known_signal": "fail",
+ "TestUnixSocketEventSource::test_echoes_correlation_id_in_ack": "fail",
+ "TestUnixSocketEventSource::test_forwards_json_lines_to_sink": "fail",
+ "TestUnixSocketEventSource::test_handles_concurrent_clients": "fail",
+ "TestUnixSocketEventSource::test_handles_multiple_events_per_connection": "fail",
+ "TestUnixSocketEventSource::test_nack_includes_correlation_id_when_present": "fail",
+ "TestUnixSocketEventSource::test_nacks_malformed_envelope_and_keeps_listening": "fail",
+ "TestUnixSocketEventSource::test_recovers_from_stale_socket_file": "fail",
+ "TestUnixSocketEventSource::test_serve_forever_requires_start": "fail",
+ "TestUnixSocketEventSource::test_sink_failure_responds_with_nack": "fail",
+ "TestUnixSocketEventSource::test_socket_has_restrictive_permissions": "fail",
+ "TestUnixSocketEventSource::test_start_twice_raises": "fail"
+}

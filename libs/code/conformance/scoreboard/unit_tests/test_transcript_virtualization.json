@@ -1,0 +1,18 @@
+{
+ "TestChatScrollNotifies::test_keyboard_scroll_notifies_app": "fail",
+ "TestChatScrollNotifies::test_scrollbar_track_scroll_notifies_app": "fail",
+ "TestChatScrollNotifies::test_unchanged_offset_does_not_notify": "fail",
+ "TestChatScrollNotifies::test_wheel_scroll_notifies_app": "fail",
+ "TestScrollDrivenHydration::test_scroll_down_hydrates_tail_below": "fail",
+ "TestScrollDrivenHydration::test_scroll_up_hydrates_archived_history": "fail",
+ "TestSpacerGeometry::test_spacer_occupies_archived_rows[above-message-top-spacer]": "fail",
+ "TestSpacerGeometry::test_spacer_occupies_archived_rows[below-message-bottom-spacer]": "fail",
+ "TestSpacerLookup::test_mount_does_not_walk_mounted_transcript": "fail",
+ "TestSpacerLookup::test_spacers_exist_once_across_clear_and_thread_switch": "fail",
+ "TestSpacerTracksRenderedRows::test_hydration_keeps_scroll_height": "fail",
+ "TestSpacerTracksRenderedRows::test_prune_keeps_scroll_height_of_rows_that_grew[above]": "fail",
+ "TestSpacerTracksRenderedRows::test_prune_keeps_scroll_height_of_rows_that_grew[below]": "fail",
+ "TestSpacerTracksRenderedRows::test_prune_stores_rendered_height_of_rows_that_stay": "fail",
+ "TestSpacerTracksRenderedRows::test_row_without_layout_is_not_measured": "fail",
+ "TestSpacerTracksRenderedRows::test_rows_measured_before_layout_do_not_inflate_spacer": "fail"
+}

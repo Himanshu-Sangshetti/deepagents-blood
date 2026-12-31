@@ -1,0 +1,7 @@
+{
+ "test_description_without_sentences_is_clipped_at_a_word": "fail",
+ "test_index_entry_keeps_path_tools_and_annotations": "fail",
+ "test_long_description_keeps_lead_and_trigger": "fail",
+ "test_middleware_and_context_doctor_send_the_same_index": "fail",
+ "test_short_description_is_unchanged_apart_from_whitespace": "fail"
+}
