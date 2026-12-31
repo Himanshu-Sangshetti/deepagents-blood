@@ -168,6 +168,9 @@ is the RPC client's: `langsmith`'s `Client` or `Sandbox` object. Gaps:
   are its state.
 - Upstream's worker thread is gone: the caller that gets the lock commits the waiting batch. A backend never read or
   written again holds nothing unsent, as upstream's.
+- Follow-up from review: a client exception whose `status_code` property raises, or whose `__str__` raises
+  `KeyboardInterrupt`, hangs the caller.
+- Follow-up from review: the `deepagents rpc` process's arenas grow under heavy writes. Cap them with `mallopt`.
 
 ### `middleware/skills.py`
 
