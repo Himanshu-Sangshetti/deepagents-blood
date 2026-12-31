@@ -114,6 +114,8 @@ pub struct State {
     pub channels: Vec<Channel>
     pub messages: Vec<Message> = []
     pub values: std.OrderedMap<str, std.json.Value> = std.OrderedMap.new()
+    /// What a checkpoint holds for channels this agent has not declared. Nothing reads it; `kept` writes it back.
+    pub carried: Vec<(str, std.json.Value)> = []
     /// The node that runs now, unless that is the tools: there each call has its own, in `ToolRequest.task`.
     pub task: Option<Task> = .None
 }
@@ -176,6 +178,7 @@ pub fn State.kept(s: State) -> std.json.Value {
             o.push(c.key, v)
         }
     }
+    for entry in s.carried { o.push(entry.0, entry.1) }
     o.finish()
 }
 
@@ -189,6 +192,11 @@ pub fn State.restored(channels: Vec<Channel>, kept: std.json.Value) -> State fai
             s.messages = coerce_messages(v)?
         } else {
             s.values.insert(c.key.clone(), v.to_owned())
+        }
+    }
+    if kept is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !s.channels.any({ c => c.key == keys[i] }) { s.carried.push((keys[i].clone(), values[i].clone())) }
         }
     }
     s
