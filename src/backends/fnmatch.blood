@@ -1,0 +1,167 @@
+/// `fnmatch.fnmatchcase` as CPython 3.12 does it: `*` crosses `/`, braces are literal and a dot is nothing special.
+/// Context Hub's `grep` filters with it, unlike the glob contract in `glob.blood` that the other backends share.
+namespace deepagents.backends
+
+/// A character of a bracket expression, or the hyphen that makes a range of its neighbours.
+@derive(Copy)
+enum SetItem { Char(u32), Dash }
+
+enum FnToken {
+    One(u32),
+    /// `?`
+    AnyOne,
+    /// `*`
+    Run,
+    Class { negated: bool, items: Vec<SetItem> },
+    Nothing,
+}
+
+fn scalars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let u: u32 = c
+        out.push(u)
+    }
+    out
+}
+
+/// The items between `[` and `]`. A hyphen makes a range only between two chunks; a range that runs backwards is
+/// removed with both its ends.
+fn set_items(p: Vec<u32>, from: u64, to: u64) -> Vec<SetItem> {
+    let chunks: Vec<Vec<u32>> = []
+    let start = from
+    let at = if p[from] == '!' { from + 2 } else { from + 1 }
+    while at < to {
+        if p[at] != '-' { at += 1; continue }
+        chunks.push(code_range(p, start, at))
+        start = at + 1
+        at += 3
+    }
+    if start < to {
+        chunks.push(code_range(p, start, to))
+    } else if chunks.len() > 0 {
+        let last = chunks.len() - 1
+        chunks[last].push('-')
+    }
+    let k = chunks.len()
+    while k > 1 {
+        k -= 1
+        let left = chunks[k - 1].len()
+        if left > 0 && chunks[k].len() > 0 && chunks[k - 1][left - 1] > chunks[k][0] {
+            let joined: Vec<u32> = []
+            for i in 0..left - 1 { joined.push(chunks[k - 1][i]) }
+            for i in 1..chunks[k].len() { joined.push(chunks[k][i]) }
+            chunks[k - 1] = joined
+            let _ = chunks.try_remove(k)
+        }
+    }
+    let items: Vec<SetItem> = []
+    for i in 0..chunks.len() {
+        if i > 0 { items.push(.Dash) }
+        for c in chunks[i] { items.push(.Char(c)) }
+    }
+    items
+}
+
+fn code_range(p: Vec<u32>, from: u64, to: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in from..to { out.push(p[i]) }
+    out
+}
+
+/// The token for the bracket expression whose `]` is at `close`.
+fn class_token(p: Vec<u32>, from: u64, close: u64) -> FnToken {
+    if from == close { return .Nothing }
+    let hyphen = false
+    for i in from..close { if p[i] == '-' { hyphen = true } }
+    let items: Vec<SetItem> = []
+    if hyphen { items = set_items(p, from, close) } else { for i in from..close { items.push(.Char(p[i])) } }
+    if items.len() == 0 { return .Nothing }
+    let negated = items[0] is .Char(c) && c == '!'
+    if !negated { return .Class { negated: false, items: move items } }
+    let rest: Vec<SetItem> = []
+    for i in 1..items.len() { rest.push(items[i]) }
+    if rest.len() == 0 { return .AnyOne }
+    .Class { negated: true, items: move rest }
+}
+
+fn fn_tokens(pattern: str) -> Vec<FnToken> {
+    let p = scalars(pattern)
+    let out: Vec<FnToken> = []
+    let i: u64 = 0
+    while i < p.len() {
+        let c = p[i]
+        i += 1
+        if c == '*' {
+            if out.len() == 0 || !(out[out.len() - 1] is .Run) { out.push(.Run) }
+        } else if c == '?' {
+            out.push(.AnyOne)
+        } else if c == '[' {
+            let j = i
+            if j < p.len() && p[j] == '!' { j += 1 }
+            if j < p.len() && p[j] == ']' { j += 1 }
+            while j < p.len() && p[j] != ']' { j += 1 }
+            if j >= p.len() {
+                out.push(.One(c))
+            } else {
+                out.push(class_token(p, i, j))
+                i = j + 1
+            }
+        } else {
+            out.push(.One(c))
+        }
+    }
+    out
+}
+
+fn item_code(item: SetItem) -> u32 { match item { .Char(c) => c, .Dash => '-' } }
+
+fn class_has(items: Vec<SetItem>, c: u32) -> bool {
+    let i: u64 = 0
+    while i < items.len() {
+        if i + 2 < items.len() && items[i + 1] is .Dash {
+            if item_code(items[i]) <= c && c <= item_code(items[i + 2]) { return true }
+            i += 3
+        } else {
+            if item_code(items[i]) == c { return true }
+            i += 1
+        }
+    }
+    false
+}
+
+fn token_takes(t: FnToken, c: u32) -> bool {
+    match t {
+        .One(want) => want == c,
+        .AnyOne => true,
+        .Class { negated, items } => class_has(items, c) != negated,
+        .Run => false,
+        .Nothing => false,
+    }
+}
+
+/// `fnmatch.fnmatchcase(name, pattern)`.
+pub fn fnmatchcase(name: str, pattern: str) -> bool {
+    let tokens = fn_tokens(pattern)
+    let text = scalars(name)
+    let t: u64 = 0
+    let n: u64 = 0
+    let resume: Option<(u64, u64)> = .None
+    while n < text.len() {
+        if t < tokens.len() && tokens[t] is .Run {
+            t += 1
+            resume = .Some((t, n))
+        } else if t < tokens.len() && token_takes(tokens[t], text[n]) {
+            t += 1
+            n += 1
+        } else if resume is .Some((back, taken)) {
+            t = back
+            n = taken + 1
+            resume = .Some((back, n))
+        } else {
+            return false
+        }
+    }
+    while t < tokens.len() && tokens[t] is .Run { t += 1 }
+    t == tokens.len()
+}
