@@ -168,3 +168,33 @@ test "a model taking inline tools gets a message; another gets the tool list bou
     let (out2, _) = disclose(bind_req, d)
     assert out2.messages.len() == 2 && out2.tools.len() == 2 && out2.tools[1].name == "new"
 }
+
+test "anthropic disclosures keep tool extras and provider definitions, dropping cached and deferred keys" {
+    let tool = deepagents.langchain.ToolSpec {
+        name: "lookup",
+        definition: r#"{"type":"function","function":{"name":"lookup","description":"Find","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}}"#,
+        extras: td_json(r#"{"input_examples":[{"q":"x"}],"allowed_callers":["direct"],"eager_input_streaming":true,"defer_loading":true,"cache_control":{"type":"ephemeral"},"other":1}"#),
+    }
+    let block = anthropic_block(tool)
+    let definition = deepagents.py.field(deepagents.py.field(block, "tool"), "definition")
+    assert deepagents.py.field(definition, "input_examples").len() == 1
+    match definition.get_view("allowed_callers") {
+        .Some(callers) => {
+            assert callers.len() == 1
+            assert callers.at_view(0) is .Some(v) && v.as_str() == .Some("direct")
+        },
+        .None => assert false,
+    }
+    assert deepagents.py.bool_or(definition, "eager_input_streaming", false)
+    assert definition.get_view("defer_loading").is_none()
+    assert definition.get_view("cache_control").is_none()
+    assert definition.get_view("other").is_none()
+    let provider = deepagents.langchain.ToolSpec {
+        name: "custom",
+        extras: td_json(r#"{"provider_tool_definition":{"name":"custom","input_schema":{"type":"object"},"type":"custom","defer_loading":true}}"#),
+    }
+    let custom = anthropic_block(provider)
+    let custom_def = deepagents.py.field(deepagents.py.field(custom, "tool"), "definition")
+    assert deepagents.py.str_or(custom_def, "type", "") == "custom"
+    assert custom_def.get_view("defer_loading").is_none()
+}

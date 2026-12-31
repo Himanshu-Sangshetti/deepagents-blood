@@ -104,7 +104,14 @@ fn function_definition(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
     out.finish()
 }
 
+const ANTHROPIC_EXTRA_FIELDS: Vec<str> = ["eager_input_streaming", "allowed_callers", "defer_loading", "cache_control", "input_examples"]
+
 fn anthropic_definition(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
+    let extras = tool.extras
+    if extras is .Object { .. } && extras.get_view("provider_tool_definition") is .Some(definition) && definition is .Object { .. } {
+        let cleaned = without_field(definition.to_owned(), DEFER_LOADING)
+        return without_field(cleaned, "cache_control")
+    }
     let parsed = parsed_definition(tool)
     let function = match parsed.get_view("function") {
         .Some(f) if f is .Object { .. } => f.to_owned(),
@@ -133,6 +140,11 @@ fn anthropic_definition(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
         std.json.object().finish()
     }
     out.push("input_schema", without_field(schema, DEFER_LOADING))
+    if extras is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if ANTHROPIC_EXTRA_FIELDS.contains(keys[i]) { out.push(keys[i], values[i]) }
+        }
+    }
     let cleaned = without_field(out.finish(), DEFER_LOADING)
     without_field(cleaned, "cache_control")
 }
