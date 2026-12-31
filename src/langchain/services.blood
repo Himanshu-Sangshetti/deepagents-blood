@@ -86,6 +86,10 @@ pub struct ToolRequest {
     pub state: Option<std.json.Value> = .None
 }
 
+/// Whether the tool asked for came from elsewhere, such as an MCP server, under a name one of the agent's own tools has.
+/// The runtime gives it the call then, as LangChain does.
+pub fn ToolRequest.is_foreign(r: ToolRequest) -> bool { r.tool is .Some(t) && !t.tag.is_null() }
+
 /// What a tool gave back.
 pub enum ToolReply {
     Message { message: Message }

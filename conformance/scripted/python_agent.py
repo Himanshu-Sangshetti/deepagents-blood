@@ -18,6 +18,7 @@ from deepagents import create_deep_agent  # noqa: E402
 from deepagents.backends import FilesystemBackend, LocalShellBackend  # noqa: E402
 from langchain_openai import ChatOpenAI  # noqa: E402
 from langgraph.types import Command  # noqa: E402
+from langchain.agents.middleware import TodoListMiddleware  # noqa: E402
 
 
 async def serve(agent, config: dict, **options: str) -> None:
@@ -55,6 +56,8 @@ async def main() -> None:
     else:
         backend = FilesystemBackend(root_dir=settings["root"], virtual_mode=True)
     options = {key: settings[key] for key in ("skills", "memory", "interrupt_on") if key in settings}
+    if settings.get("todos"):
+        options["middleware"] = [TodoListMiddleware()]
     config = {"configurable": {"thread_id": "e2e"}, "recursion_limit": 200}
 
     if "mcp" in settings:

@@ -84,7 +84,7 @@ fn refused_todos(messages: Vec<deepagents.langchain.Message>) -> Option<deepagen
 pub layer deepagents.langchain.Tools.Todos: deepagents.langchain.Tools needs { deepagents.langchain.Tools } {
     fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
         -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
-        if request.call.name != WRITE_TODOS { return deepagents.langchain.Tools.call(request, state)? }
+        if request.call.name != WRITE_TODOS || request.is_foreign() { return deepagents.langchain.Tools.call(request, state)? }
         let todos = checked_todos(request.call.args)?
         .Command(deepagents.langchain.Command { update: deepagents.langchain.Update {
             messages: [deepagents.langchain.Message {

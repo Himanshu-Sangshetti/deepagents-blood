@@ -100,7 +100,6 @@ Gaps:
 - The text of a transport failure differs from `httpx`'s. A JSON-RPC error, a lost connection and a timeout read as
   upstream's.
 - A stdio server that does not exit when its stdin closes is killed after 2 s, without a `SIGTERM` first.
-- An MCP tool named `task` is shadowed by `Tools.Task` when there are subagents.
 - Calls to one stdio server take turns, where upstream runs them side by side in a process each. When one runs out of
   time, those already waiting fail with it.
 - One server's tool schemas may inline to at most 16 MiB of text and a million values, and its whole tool list may be

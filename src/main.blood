@@ -129,6 +129,13 @@ fn run_command(servers: Vec<mcp.ServerConfig>) -> u8 needs { http.Client, std.sy
     0
 }
 
+/// Of tools with one name, the first: the prefixed names of two servers can be the same, and `MCPAdapter` keeps that one.
+fn first_of_each(tools: Vec<langchain.ToolSpec>) -> Vec<langchain.ToolSpec> {
+    let out: Vec<langchain.ToolSpec> = []
+    for t in tools { if !out.any({ kept => kept.name == t.name }) { out.push(t.clone()) } }
+    out
+}
+
 /// Runs with the tools of the MCP servers beside the agent's own, named after their server when there are several, as
 /// `MCPAdapter` names them. The servers live as long as the run.
 fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings)
@@ -136,6 +143,7 @@ fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings)
     fails { py.Raise } {
     let client = mcp.Client.connect(servers.clone(), servers.len() > 1)?
     settings.given = client.with(|c| c.tool_specs())
+    if servers.len() > 1 { settings.given = first_of_each(settings.given) }
     let done: Result<(), py.Raise> = provide { langchain.Tools.Unhandled } {
         provide { langchain.Tools.Mcp(client) } {
             if env_flag("THREAD") { try run_thread(settings) } else { try run_once(settings, std.sys.Env.var("PROMPT") ?? "do the task") }

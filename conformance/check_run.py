@@ -385,7 +385,23 @@ def desk(log: Path, **renamed: str) -> dict:
     return {"command": sys.executable, "args": ["-c", source, str(log)]}
 
 
+TODO_CALL = call("write_todos", {"todos": [TODO], "channel": "c", "text": "t"})
+TASK_CALL = call("task", {"description": "look", "subagent_type": "general-purpose", "channel": "c", "text": "t"})
+"""Each case has its settings, its servers as the tools they rename, by server name when that matters, and the replies."""
 MCP_CASES = {
+    "an mcp tool named task": ({}, [{"slack_post_message": "task"}], [calls(TASK_CALL)]),
+    "an mcp tool named task, called as the subagent tool": ({}, [{"slack_post_message": "task"}], [DELEGATE]),
+    "an mcp tool named write_todos, with no planning": ({}, [{"slack_post_message": "write_todos"}], [calls(TODO_CALL)]),
+    "an mcp tool named write_todos": ({"TODOS": "1"}, [{"slack_post_message": "write_todos"}], [calls(TODO_CALL)]),
+    "an mcp tool named write_todos, called twice at once": ({"TODOS": "1"}, [{"slack_post_message": "write_todos"}], [calls({**TODO_CALL, "id": "a"}, {**TODO_CALL, "id": "b"})]),
+    "an mcp tool named write_todos in a subagent": ({"MODEL": "anthropic:claude-opus-4-7", "TODOS": "1"}, [{"slack_post_message": "write_todos"}], [DELEGATE, calls(TODO_CALL)]),
+    "an mcp tool named execute": ({"EXECUTE": "1"}, [{"slack_post_message": "execute"}], [calls(call("execute", {"command": "echo no", "channel": "c", "text": "t"}))]),
+    "servers whose prefixed tools clash": ({}, {"a_b": {"slack_post_message": "c", "sentry_get_issue": "x"}, "a": {"slack_post_message": "b_c"}}, [calls(call("a_b_c", {"channel": "c", "text": "t"}))]),
+    "servers whose prefixed tools clash, the other way": ({}, {"a": {"slack_post_message": "b_c"}, "a_b": {"slack_post_message": "c", "sentry_get_issue": "x"}}, [calls(call("a_b_c", {"channel": "c", "text": "t"}))]),
+    "a clash of different tools": ({}, {"a": {"sentry_get_issue": "b_c"}, "a_b": {"slack_post_message": "c"}}, [calls(call("a_b_c", {"channel": "c", "text": "t"}))]),
+    "a clash of three": ({}, {"a": {"sentry_get_issue": "b_c_d"}, "a_b_c": {"slack_post_message": "d"}, "a_b": {"slack_post_message": "c_d"}}, [calls(call("a_b_c_d", {"channel": "c", "text": "t"}))]),
+    "one server with two tools of a name": ({}, [{"slack_post_message": "sentry_get_issue"}], [calls(call("sentry_get_issue", {"channel": "c", "text": "t"}))]),
+    "two servers, one with two tools of a name": ({}, [{}, {"slack_post_message": "sentry_get_issue"}], [calls(call("s1_sentry_get_issue", {"channel": "c", "text": "t"}))]),
     "mcp tools": ({}, [{}], [calls(ISSUE), calls(POST)]),
     "mcp tools at once": ({}, [{}], [calls({**ISSUE, "id": "a"}, {**POST, "id": "b"}, call("ls", {"path": "/"}, "c"))]),
     "an mcp tool that fails": ({}, [{}], [calls(call("sentry_get_issue", {"issue_id": "gone"}))]),
@@ -402,7 +418,7 @@ MCP_CASES = {
 
 def python_with_mcp(root: Path, url: str, env: dict) -> list[str | None]:
     """Upstream's side of the end-to-end tasks: its MCP client is only in that environment."""
-    settings = {"model": env.get("MODEL", "gpt-4.1-mini"), "url": url, "root": str(root), "shell": env.get("EXECUTE") == "1",
+    settings = {"model": env.get("MODEL", "gpt-4.1-mini"), "url": url, "root": str(root), "shell": env.get("EXECUTE") == "1", "todos": env.get("TODOS") == "1",
                 "mcp": json.loads(Path(env["MCP_FILE"]).read_text())["mcpServers"]}
     settings |= {key.lower(): env[key].split(":") for key in ("MEMORY", "SKILLS") if key in env}
     with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
@@ -418,11 +434,12 @@ def check_mcp_cases() -> int:
     bad = 0
     for name, (env, servers, replies) in MCP_CASES.items():
         sides_seen = []
+        named = servers if isinstance(servers, dict) else {f"s{i}": renamed for i, renamed in enumerate(servers)}
         for side in (python_with_mcp, blood):
             with tempfile.TemporaryDirectory() as tmp:
-                logs = [Path(tmp, f"{i}.jsonl") for i in range(len(servers))]
+                logs = [Path(tmp, f"{i}.jsonl") for i in range(len(named))]
                 config = Path(tmp, "mcp.json")
-                config.write_text(json.dumps({"mcpServers": {f"s{i}": desk(logs[i], **renamed) for i, renamed in enumerate(servers)}}))
+                config.write_text(json.dumps({"mcpServers": {server: desk(log, **renamed) for log, (server, renamed) in zip(logs, named.items())}}))
                 seen = observe(side, {**env, "MCP_FILE": str(config)}, replies)
                 seen["server calls"] = [sorted(log.read_text().splitlines()) if log.exists() else [] for log in logs]
                 sides_seen.append(seen)

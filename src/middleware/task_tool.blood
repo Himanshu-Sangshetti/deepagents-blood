@@ -141,7 +141,7 @@ priv fn task_said(content: str, call: deepagents.langchain.ToolCall) -> deepagen
 layer deepagents.langchain.Tools.Fork: deepagents.langchain.Tools needs { deepagents.langchain.Tools } {
     fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
         -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
-        if request.call.name == "task" && state.get(FORKED_CONTEXT_KEY).is_some() {
+        if request.call.name == "task" && !request.is_foreign() && state.get(FORKED_CONTEXT_KEY).is_some() {
             return task_said(FORK_RECURSION_REFUSAL, request.call)
         }
         deepagents.langchain.Tools.call(request, state)?
@@ -155,7 +155,7 @@ pub layer deepagents.langchain.Tools.Task(subagents: Subagents): deepagents.lang
     fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
         -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
         let call = request.call
-        if call.name != "task" { return deepagents.langchain.Tools.call(request, state)? }
+        if call.name != "task" || request.is_foreign() { return deepagents.langchain.Tools.call(request, state)? }
         let keys: Vec<str> = []
         if call.args is .Object { keys: names, .. } { for i in 0..names.len() { keys.push(names[i].clone()) } }
         let unknown = unknown_task_args(keys)
