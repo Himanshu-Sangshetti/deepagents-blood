@@ -79,6 +79,21 @@ def probe(name: str) -> str:
     return str(LOGS / f"{name}-probe")
 
 
+def packages() -> list[Step]:
+    """Steps for each package under libs/, found by its conformance/package.json, so adding one edits nothing here."""
+    steps = [Step("packages-lint", ["python3", "conformance/packages.py", "lint"], needs=("setup",))]
+    for config in sorted((REPO / "libs").glob("**/conformance/package.json")):
+        key = config.parent.parent.relative_to(REPO / "libs").as_posix()
+        slug = key.replace("/", "-")
+        tool = ["python3", "conformance/packages.py"]
+        steps += [
+            Step(f"pkg-{slug}-setup", [*tool, "setup", key], needs=("setup",)),
+            Step(f"pkg-{slug}-build", [*tool, "build", key], needs=(), compiles=True),
+            Step(f"pkg-{slug}", [*tool, "run", key], needs=("build", f"pkg-{slug}-setup", f"pkg-{slug}-build"), show=True),
+        ]
+    return steps
+
+
 # In the order they are started when there is room: what others wait for, then the longest.
 STEPS = [
     Step("setup", ["sh", "-c", "conformance/setup.sh && python3 -c 'import sys; sys.path.insert(0, \"conformance/scripted\"); "
@@ -95,6 +110,8 @@ STEPS = [
     Step("blood-check", ["blood", "check"], needs=(), weight=2, compiles=True),
     Step("blood-lint", ["blood", "lint"], needs=(), compiles=True),
     Step("blood-test", ["blood", "test"], needs=(), weight=2, compiles=True),
+    # After the SDK's compiles, which the rest wait for; each package's steps are small.
+    *packages(),
     check("check_threads"),
     check("check_streaming"),
     check("check_stream"),
