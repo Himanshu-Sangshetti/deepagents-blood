@@ -1,0 +1,176 @@
+/// A LangSmith sandbox: a `BaseSandbox` whose files travel through the SDK, not through shell commands.
+namespace deepagents.backends
+
+/// What the SDK's `run` returns.
+pub struct SandboxRun { pub stdout: str, pub stderr: str, pub exit_code: Option<i64> }
+
+/// The LangSmith sandbox SDK. A failure is named by the class the SDK raises, such as `ResourceNotFoundError`.
+pub shareable service LangSmithSdk {
+    fn run(command: str, timeout: i64) -> SandboxRun fails { deepagents.py.Raise }
+    fn read(path: str) -> Vec<u8> fails { deepagents.py.Raise }
+    fn write(path: str, content: Vec<u8>) fails { deepagents.py.Raise }
+    /// The module logger's `info`, which `SandboxLog` has no level for.
+    fn info(message: str) fails { deepagents.py.Raise }
+}
+
+const LANGSMITH_TIMEOUT: i64 = 30 * 60
+
+pub fn langsmith_execute(command: str, timeout: Option<i64>) -> ExecuteResponse needs { LangSmithSdk } fails { deepagents.py.Raise } {
+    let run = LangSmithSdk.run(command, timeout ?? LANGSMITH_TIMEOUT)?
+    ExecuteResponse { output: langsmith_output(run), exit_code: run.exit_code, truncated: false }
+}
+
+fn langsmith_output(run: SandboxRun) -> str {
+    if run.stderr == "" { return run.stdout.clone() }
+    if run.stdout == "" { run.stderr.clone() } else { "${run.stdout}\n${run.stderr}" }
+}
+
+/// Everything but `not found` and the like: an error that is not the SDK's own goes on to the caller.
+fn sdk_failure(e: deepagents.py.Raise) fails { deepagents.py.Raise } {
+    if !e.is_a("SandboxClientError") { fail e.clone() }
+}
+
+pub fn langsmith_write(path: str, content: str) -> WriteResult needs { LangSmithSdk, SandboxPreflight } fails { deepagents.py.Raise } {
+    if SandboxPreflight.check(path)? is .Some(err) { return err.clone() }
+    let written: Result<(), deepagents.py.Raise> = try LangSmithSdk.write(path, std.bytes.of_str(content))
+    if written is .Err(e) {
+        sdk_failure(e)?
+        return WriteResult { error: .Some("Failed to write file '$path': ${e.message}"), path: .None }
+    }
+    WriteResult.ok(path)
+}
+
+fn binary_read(path: str, raw: Vec<u8>) -> ReadResult {
+    if raw.len() > MAX_READ_BYTES {
+        return ReadResult.failed("File '$path': Binary file exceeds maximum preview size of $MAX_READ_BYTES bytes")
+    }
+    let file = FileData { content: std.enc.base64_str(raw.view_of(), .Standard), encoding: "base64", created_at: .None, modified_at: .None }
+    read_ok(move file, .None, false)
+}
+
+fn utf8_file(content: str) -> FileData { FileData { content: content.clone(), encoding: "utf-8", created_at: .None, modified_at: .None } }
+
+/// The first `limit` bytes of `s`, without a character cut in two.
+fn byte_prefix(s: str, limit: u64) -> str {
+    let end = limit
+    while end > 0 && (s.byte(end) & 0xC0) == 0x80 { end -= 1 }
+    deepagents.py.cut(s, 0, end)
+}
+
+/// Paginate as `READ_COMMAND_TEMPLATE` does on a sandbox, over the bytes the SDK fetched.
+pub fn langsmith_read(path: str, offset: i64, limit: i64) -> ReadResult needs { LangSmithSdk, SandboxLog } fails { deepagents.py.Raise } {
+    let fetched: Result<Vec<u8>, deepagents.py.Raise> = try LangSmithSdk.read(path)
+    let raw = match fetched {
+        .Ok(bytes) => bytes,
+        .Err(e) => {
+            if e.is_a("ResourceNotFoundError") { return ReadResult.failed("File '$path': file_not_found") }
+            sdk_failure(e)?
+            SandboxLog.warning("LangSmith read failed for $path: ${e.message}")?
+            return ReadResult.failed("File '$path': ${e.kind}: ${e.message}")
+        },
+    }
+    if raw.len() == 0 { return read_ok(utf8_file("System reminder: File exists but has empty contents"), .None, false) }
+    if backend_file_type(path) != "text" { return binary_read(path, raw) }
+    let decoded: Option<str> = try std.text.from_utf8_slice(raw.view_of())
+    let .Some(text) = decoded else {
+        LangSmithSdk.info("Text-extension file $path contained invalid UTF-8; returning as base64")?
+        return binary_read(path, raw)
+    }
+    let lines = std.text.split(deepagents.py.universal_newlines(text), "\n")
+    if lines.len() > 0 && lines[lines.len() - 1] == "" { let _ = try lines.pop() }
+    let skip = if offset < 0 { 0u64 } else { offset.to_u64() }
+    if limit <= 0 { return read_ok(utf8_file(""), .None, true) }
+    let total = lines.len()
+    if skip >= total { return ReadResult.failed("File '$path': Line offset $skip exceeds file length ($total lines)") }
+    let count = std.num.min(limit.to_u64(), total - skip)
+    let page: Vec<str> = []
+    for i in skip..skip + count { page.push(lines[i].clone()) }
+    let content = std.text.join(page, "\n")
+    let shown = count
+    let room = MAX_READ_BYTES - READ_TRUNCATION_MSG.len()
+    if content.len() > room {
+        let kept = byte_prefix(content, room)
+        shown = std.num.max(std.text.split(kept, "\n").len() - 1, 1)
+        content = "$kept$READ_TRUNCATION_MSG"
+    }
+    let end = skip + shown
+    read_ok(utf8_file(content), .Some(Page {
+        total_lines: .Some(total), start_line: skip + 1, end_line: end, next_offset: if end < total { .Some(end) } else { .None },
+    }), false)
+}
+
+pub fn langsmith_download(paths: Vec<str>) -> Vec<FileDownloadResponse> needs { LangSmithSdk } fails { deepagents.py.Raise } {
+    let out: Vec<FileDownloadResponse> = []
+    for path in paths {
+        if !path.starts_with("/") {
+            out.push(FileDownloadResponse { path: path.clone(), content: .None, error: .Some(INVALID_PATH) })
+            continue
+        }
+        let fetched: Result<Vec<u8>, deepagents.py.Raise> = try LangSmithSdk.read(path)
+        out.push(match fetched {
+            .Ok(bytes) => FileDownloadResponse { path: path.clone(), content: .Some(bytes.clone()), error: .None },
+            .Err(e) => {
+                let error = if e.is_a("ResourceNotFoundError") {
+                    FILE_NOT_FOUND
+                } else {
+                    sdk_failure(e)?
+                    if std.text.ascii_lower_str(e.message).contains("is a directory") { "is_directory" } else { FILE_NOT_FOUND }
+                }
+                FileDownloadResponse { path: path.clone(), content: .None, error: .Some(error) }
+            },
+        })
+    }
+    out
+}
+
+pub fn langsmith_upload(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> needs { LangSmithSdk, SandboxLog } fails { deepagents.py.Raise } {
+    let out: Vec<FileUploadResponse> = []
+    for (path, content) in files {
+        if !path.starts_with("/") {
+            out.push(FileUploadResponse { path: path.clone(), error: .Some(INVALID_PATH) })
+            continue
+        }
+        let written: Result<(), deepagents.py.Raise> = try LangSmithSdk.write(path, content.clone())
+        let error: Option<str> = .None
+        if written is .Err(e) {
+            sdk_failure(e)?
+            SandboxLog.debug("Failed to upload $path: ${e.message}")?
+            error = .Some("permission_denied")
+        }
+        out.push(FileUploadResponse { path: path.clone(), error: error })
+    }
+    out
+}
+
+/// The sandbox's shell, over the SDK.
+pub layer LangSmithShell(move name: str): SandboxBackendProtocol needs { LangSmithSdk } {
+    fn id() -> str fails { deepagents.py.Raise } { name.clone() }
+    fn execute(command: str, timeout: Option<i64>) -> ExecuteResponse fails { deepagents.py.Raise } {
+        langsmith_execute(command, timeout)?
+    }
+}
+
+pub layer LangSmithTransfers: SandboxTransfers needs { LangSmithSdk, SandboxLog } {
+    fn upload(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } { langsmith_upload(files)? }
+    fn download(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } { langsmith_download(paths)? }
+}
+
+/// `BaseSandbox` with the SDK's own read and write, which have no limit on the length of a command.
+pub layer LangSmithSandbox: BackendProtocol needs { BackendProtocol, LangSmithSdk, SandboxPreflight, SandboxLog } {
+    fn read(file_path: str, offset: i64, limit: i64) -> ReadResult fails { deepagents.py.Raise } {
+        langsmith_read(file_path, offset, limit)?
+    }
+    fn write(file_path: str, content: str) -> WriteResult fails { deepagents.py.Raise } { langsmith_write(file_path, content)? }
+    fn ls(path: str) -> LsResult fails { deepagents.py.Raise } { BackendProtocol.ls(path)? }
+    fn grep(pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
+        BackendProtocol.grep(pattern, path, glob, max_count, ignore_case)?
+    }
+    fn glob(pattern: str, path: Option<str>) -> GlobResult fails { deepagents.py.Raise } { BackendProtocol.glob(pattern, path)? }
+    fn edit(file_path: str, old_string: str, new_string: str, replace_all: bool) -> EditResult fails { deepagents.py.Raise } {
+        BackendProtocol.edit(file_path, old_string, new_string, replace_all)?
+    }
+    fn delete(file_path: str) -> DeleteResult fails { deepagents.py.Raise } { BackendProtocol.delete(file_path)? }
+    fn supports_delete() -> bool { BackendProtocol.supports_delete() }
+    fn upload_files(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } { BackendProtocol.upload_files(files)? }
+    fn download_files(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } { BackendProtocol.download_files(paths)? }
+}

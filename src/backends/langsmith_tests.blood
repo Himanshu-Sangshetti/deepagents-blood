@@ -1,0 +1,46 @@
+/// The LangSmith sandbox over a scripted SDK: what goes on to the caller, and where a page is cut.
+namespace deepagents.backends
+
+/// Every call fails as `kind`, or reads `content` when there is none.
+layer LangSmithSdk.Answering(move content: str, move kind: str): LangSmithSdk {
+    fn run(command: str, timeout: i64) -> SandboxRun fails { deepagents.py.Raise } {
+        SandboxRun { stdout: "", stderr: "$timeout", exit_code: .Some(1) }
+    }
+    fn read(path: str) -> Vec<u8> fails { deepagents.py.Raise } {
+        if kind != "" { fail deepagents.py.Raise.of(kind, "broke") }
+        std.bytes.of_str(content)
+    }
+    fn write(path: str, bytes: Vec<u8>) fails { deepagents.py.Raise } {
+        if kind != "" { fail deepagents.py.Raise.of(kind, "broke") }
+    }
+    fn info(message: str) fails { deepagents.py.Raise } {}
+}
+
+layer SandboxLog.Ignored: SandboxLog {
+    fn warning(message: str) fails { deepagents.py.Raise } {}
+    fn debug(message: str) fails { deepagents.py.Raise } {}
+}
+
+test "an error that is not the SDK's goes on to the caller" {
+    provide { LangSmithSdk.Answering("", "RuntimeError"), SandboxLog.Ignored } {
+        assert (try langsmith_read("/a", 0, 1)) is .Err(e) && e.kind == "RuntimeError"
+        assert (try langsmith_download(["/a"])) is .Err(f) && f.kind == "RuntimeError"
+        assert (try langsmith_upload([("/a", std.bytes.of_str("x"))])) is .Err(g) && g.kind == "RuntimeError"
+    }
+}
+
+test "a command without a timeout gets thirty minutes, and zero stays zero" {
+    provide { LangSmithSdk.Answering("", "") } {
+        assert langsmith_execute("true", .None)?.output == "1800"
+        assert langsmith_execute("true", .Some(0))?.output == "0"
+    }
+}
+
+test "a page over the limit is cut between characters and resumes at the first line not shown whole" {
+    let line = "é".repeat(100000)
+    provide { LangSmithSdk.Answering("$line\n$line\n$line", ""), SandboxLog.Ignored } {
+        let r = langsmith_read("/a.txt", 0, 10)?
+        assert r.file is .Some(f) && f.content.len() <= MAX_READ_BYTES && f.content.ends_with(READ_TRUNCATION_MSG)
+        assert r.page is .Some(p) && p.end_line == 2 && p.next_offset == .Some(2)
+    }
+}

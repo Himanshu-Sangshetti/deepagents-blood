@@ -319,23 +319,22 @@
    }
   },
   "backends/langsmith.py": {
-   "status": "to do",
-   "reason": "hosted sandbox not ported",
+   "status": "ported",
    "symbols": {
     "logger": "n/a: Python logger",
-    "_execute_response": "not ported: hosted sandbox not ported",
-    "_binary_read_result": "not ported: hosted sandbox not ported",
-    "LangSmithSandbox": "not ported: hosted sandbox not ported",
-    "LangSmithSandbox.__init__": "not ported: hosted sandbox not ported",
-    "LangSmithSandbox.id": "not ported: hosted sandbox not ported",
-    "LangSmithSandbox.execute": "not ported: hosted sandbox not ported",
-    "LangSmithSandbox._aget_sandbox": "not ported: hosted sandbox not ported",
-    "LangSmithSandbox.aexecute": "not ported: hosted sandbox not ported",
-    "LangSmithSandbox.aclose": "not ported: hosted sandbox not ported",
-    "LangSmithSandbox.write": "not ported: hosted sandbox not ported",
-    "LangSmithSandbox.read": "not ported: hosted sandbox not ported",
-    "LangSmithSandbox.download_files": "not ported: hosted sandbox not ported",
-    "LangSmithSandbox.upload_files": "not ported: hosted sandbox not ported"
+    "_execute_response": "src/backends/langsmith.blood:langsmith_execute",
+    "_binary_read_result": "src/backends/langsmith.blood:binary_read",
+    "LangSmithSandbox": "src/backends/langsmith.blood:LangSmithSandbox",
+    "LangSmithSandbox.__init__": "src/backends/langsmith.blood:LangSmithShell",
+    "LangSmithSandbox.id": "src/backends/langsmith.blood:LangSmithShell.id",
+    "LangSmithSandbox.execute": "src/backends/langsmith.blood:langsmith_execute",
+    "LangSmithSandbox._aget_sandbox": "n/a: the client's async sandbox object, held by the shim",
+    "LangSmithSandbox.aexecute": "src/backends/langsmith.blood:langsmith_execute",
+    "LangSmithSandbox.aclose": "n/a: closes the client's connection pool, in the shim",
+    "LangSmithSandbox.write": "src/backends/langsmith.blood:langsmith_write",
+    "LangSmithSandbox.read": "src/backends/langsmith.blood:langsmith_read",
+    "LangSmithSandbox.download_files": "src/backends/langsmith.blood:langsmith_download",
+    "LangSmithSandbox.upload_files": "src/backends/langsmith.blood:langsmith_upload"
    },
    "defaults": {
     "LangSmithSandbox.execute": "timeout=None",

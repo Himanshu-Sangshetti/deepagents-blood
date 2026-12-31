@@ -1,0 +1,58 @@
+/// The RPC client holds the LangSmith sandbox; each call of its SDK is a callback.
+namespace deepagents.backends
+
+layer LangSmithSdk.Client: LangSmithSdk needs { deepagents.rpc.Host } {
+    fn run(command: str, timeout: i64) -> SandboxRun fails { deepagents.py.Raise } {
+        let request = std.json.object()
+        request.push("command", deepagents.py.text(command))
+        request.push("timeout", deepagents.py.int(timeout))
+        let v = deepagents.rpc.Host.call("sdk.run", request.finish())?
+        SandboxRun {
+            stdout: deepagents.py.str_or(v, "stdout", ""), stderr: deepagents.py.str_or(v, "stderr", ""),
+            exit_code: deepagents.py.opt_i64(v, "exit_code"),
+        }
+    }
+    fn read(path: str) -> Vec<u8> fails { deepagents.py.Raise } {
+        let v = deepagents.rpc.Host.call("sdk.read", deepagents.py.text(path))?
+        deepagents.py.b64decode(v.as_str() ?? "")?
+    }
+    fn write(path: str, content: Vec<u8>) fails { deepagents.py.Raise } {
+        let request = std.json.object()
+        request.push("path", deepagents.py.text(path))
+        request.push("content", deepagents.py.text(std.enc.base64_str(content.view_of(), .Standard)))
+        let _ = deepagents.rpc.Host.call("sdk.write", request.finish())?
+    }
+    fn info(message: str) fails { deepagents.py.Raise } {
+        let _ = deepagents.rpc.Host.call("sdk.info", deepagents.py.text(message))?
+    }
+}
+
+fn langsmith_operation(name: str, p: deepagents.py.Params)
+    -> std.json.Value needs { LangSmithSdk, SandboxPreflight, SandboxLog } fails { deepagents.py.Raise } {
+    match name {
+        "execute" => {
+            let timeout = p.raw("timeout").as_i64()
+            langsmith_execute(p.text("command"), timeout)?.to_value()
+        },
+        "read" => {
+            let offset = deepagents.py.to_int(p.raw("offset"))?
+            langsmith_read(p.text("file_path"), offset, deepagents.py.to_int(p.raw("limit"))?)?.to_value()
+        },
+        "write" => langsmith_write(p.text("file_path"), p.text("content"))?.to_value(),
+        "upload_files" => {
+            let out: Vec<std.json.Value> = []
+            for r in langsmith_upload(uploads_param(p)?)? { out.push(r.to_value()) }
+            deepagents.py.list(move out)
+        },
+        "download_files" => {
+            let out: Vec<std.json.Value> = []
+            for r in langsmith_download(p.texts("paths"))? { out.push(r.to_value()) }
+            deepagents.py.list(move out)
+        },
+        _ => fail deepagents.py.Raise.not_ported("backends.langsmith.$name"),
+    }
+}
+
+pub fn langsmith_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.rpc.Host } fails { deepagents.py.Raise } {
+    provide { LangSmithSdk.Client, ClientPreflight, ClientLog } { langsmith_operation(name, p)? }
+}
