@@ -1,8 +1,19 @@
 /// `deepagents_code.formatting` over RPC.
 namespace deepagents_code
 
-pub fn formatting_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+fn optional_flag(v: Option<bool>) -> std.json.Value {
+    match v { .Some(b) => deepagents.py.flag(b), .None => .Null }
+}
+
+pub fn formatting_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { std.sys.Clock, std.sys.Process } fails { deepagents.py.Raise } {
     match name {
+        "format_duration" => deepagents.py.text(format_duration(p.text("seconds"))?),
+        "format_message_timestamp" => deepagents.py.opt_text(format_message_timestamp(p.text("timestamp"), p.flag("use_24_hour"))),
+        "macos_force_24_hour_time" => optional_flag(macos_force_24_hour_time()),
+        "uses_24_hour_clock" => {
+            let forced: Option<bool> = if p.is_null("forced") { .None } else { .Some(p.flag("forced")) }
+            deepagents.py.flag(uses_24_hour_clock(p.text("platform"), forced))
+        },
         _ => fail deepagents.py.Raise.not_ported("deepagents_code.formatting:$name"),
     }
 }

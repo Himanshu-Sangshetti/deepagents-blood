@@ -1,0 +1,133 @@
+/// `deepagents_code.formatting`: durations and message times as the app shows them.
+namespace deepagents_code
+
+/// Seconds as `5s`, `2.3s`, `5m 12s` or `1h 23m 4s`. Non-finite input fails as Python's `int()` of it does.
+pub fn format_duration(seconds: str) -> str fails { deepagents.py.Raise } {
+    if seconds == "nan" { fail deepagents.py.Raise.value_error("cannot convert float NaN to integer") }
+    if seconds == "inf" { fail deepagents.py.Raise.of("OverflowError", "cannot convert float infinity to integer") }
+    if seconds == "-inf" { return "-infs" }
+    let value = (try std.num.parse_f64(seconds)).ok() ?? 0.0
+    let shown = std.text.fmt_f64_fixed_ties_even(value, 1)
+    let rounded = (try std.num.parse_f64(shown)).ok() ?? 0.0
+    if rounded < 60.0 {
+        if !shown.ends_with(".0") { return "${shown}s" }
+        let whole = deepagents.py.cut(shown, 0, shown.len() - 2)
+        return if whole == "-0" { "0s" } else { "${whole}s" }
+    }
+    let total = std.f64.to_i64(rounded)
+    let minutes = total / 60
+    if minutes < 60 { return "${minutes}m ${total % 60}s" }
+    "${minutes / 60}h ${minutes % 60}m ${total % 60}s"
+}
+
+@derive(Copy)
+struct CivilTime { year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64 }
+
+fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b != 0 && (a % b < 0) != (b < 0) { q - 1 } else { q }
+}
+
+/// The calendar date and time of day `seconds` after 1970-01-01 00:00:00.
+fn civil_time(seconds: i64) -> CivilTime {
+    let days = floor_div(seconds, 86400)
+    let of_day = seconds - days * 86400
+    let z = days + 719468
+    let era = floor_div(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    CivilTime {
+        year: yoe + era * 400 + if month <= 2 { 1 } else { 0 },
+        month: month,
+        day: doy - (153 * mp + 2) / 5 + 1,
+        hour: of_day / 3600,
+        minute: of_day % 3600 / 60,
+        second: of_day % 60,
+    }
+}
+
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Seconds east of UTC at `seconds`. Outside the years a nanosecond timestamp holds, UTC.
+fn zone_seconds(seconds: i64) -> i64 needs { std.sys.Clock } {
+    if seconds > 9_000_000_000 || seconds < -9_000_000_000 { return 0 }
+    std.sys.Clock.zone_offset(std.time.Timestamp { ns: seconds * 1_000_000_000 }) ?? 0
+}
+
+/// The time of day for a message of today, with the date before it otherwise. `None` for an invalid timestamp.
+/// Month names and `AM`/`PM` are always English.
+pub fn format_message_timestamp(timestamp: str, use_24_hour: bool) -> Option<str> needs { std.sys.Clock } {
+    let parsed: Result<f64, std.Malformed> = try std.num.parse_f64(timestamp)
+    let .Ok(value) = parsed else { return .None }
+    if !(value >= -62135596800.0 && value < 253402300800.0) { return .None }
+    let rounded = (try std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(value * 1000000.0, 0))).ok() ?? 0.0
+    let micros = std.f64.to_i64(rounded)
+    let seconds = floor_div(micros, 1000000)
+    let offset = zone_seconds(seconds)
+    let at = civil_time(seconds + offset)
+    if at.year < 1 || at.year > 9999 { return .None }
+    let clock = if use_24_hour {
+        "${two_digits(at.hour)}:${two_digits(at.minute)}:${two_digits(at.second)}"
+    } else {
+        let hour = if at.hour % 12 == 0 { 12 } else { at.hour % 12 }
+        "$hour:${two_digits(at.minute)}:${two_digits(at.second)} ${if at.hour < 12 { "AM" } else { "PM" }}"
+    }
+    let today = civil_time(floor_div(std.sys.Clock.wall().ns, 1_000_000_000) + offset)
+    if today.year == at.year && today.month == at.month && today.day == at.day { return .Some(clock) }
+    .Some("${MONTHS[(at.month - 1).to_u64()]} ${at.day}, $clock")
+}
+
+/// macOS's "24-Hour Time" preference, or `None` when it is unset or cannot be read.
+pub fn macos_force_24_hour_time() -> Option<bool> needs { std.sys.Process } {
+    let ran = try std.sys.Process.run_status(std.sys.Command {
+        program: "/usr/bin/defaults",
+        args: ["read", "-g", "AppleICUForce24HourTime"],
+        cwd: "",
+        stdout: .Capture,
+        stderr: .Null,
+        timeout_ns: 1_000_000_000,
+    })
+    let .Ok(out) = ran else { return .None }
+    if out.timed_out || !(out.status is .Code(0)) { return .None }
+    .Some(deepagents.py.strip_space(out.stdout) == "1")
+}
+
+/// Whether the locale's `%X` shows 13:00 as `13`. A locale that cannot be asked counts as 24-hour.
+fn locale_uses_24_hours() -> bool needs { std.sys.Process } {
+    let ran = try std.sys.Process.run_status(std.sys.Command {
+        program: "locale",
+        args: ["t_fmt"],
+        cwd: "",
+        stdout: .Capture,
+        stderr: .Null,
+        timeout_ns: 2_000_000_000,
+    })
+    let .Ok(out) = ran else { return true }
+    let format = deepagents.py.strip_space(out.stdout)
+    format.is_empty() || ["%H", "%T", "%R", "%k", "%OH"].any({ code => format.contains(code) })
+}
+
+/// Whether the system shows a 24-hour clock. `forced` is the macOS preference, which only counts there.
+pub fn uses_24_hour_clock(platform: str, forced: Option<bool>) -> bool needs { std.sys.Process } {
+    if platform == "darwin" { return forced ?? true }
+    locale_uses_24_hours()
+}
+
+test "durations round to tenths before they pick a unit" {
+    assert format_duration("4.96")? == "5s"
+    assert format_duration("59.94")? == "59.9s"
+    assert format_duration("-0.01")? == "0s"
+    assert format_duration("3661")? == "1h 1m 1s"
+}
+
+test "civil time crosses the epoch and leap days" {
+    let before = civil_time(-1)
+    assert before.year == 1969 && before.month == 12 && before.day == 31 && before.second == 59
+    let leap = civil_time(1709164800)
+    assert leap.year == 2024 && leap.month == 2 && leap.day == 29
+}
