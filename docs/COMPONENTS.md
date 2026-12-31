@@ -332,6 +332,8 @@ Gaps:
   call without an id, so an approved one among them does not run. No rejected call runs.
 - As upstream, an `edit` decision on a call with an empty id is ignored and the model's own call runs.
 - Follow-up from review: `update_state` without `as_node` can pick another next node than upstream.
+- Follow-up from review: a said block that upstream refuses before any request (a text block without `text`, a dict
+  without `type`, an `image_url` block without an address) is sent on to the model.
 - Follow-up from review: a plain resume with no open question does not reach the approvals of parallel subagents. Each
   asks again, where upstream gives the answer to the first that asks. Nothing runs unapproved.
 
