@@ -62,19 +62,19 @@ Both sides run the same scripted conversation against the same local server. Med
 
 | case | Python: wall / CPU / peak RSS | Blood: wall / CPU / peak RSS |
 |---|---|---|
-| 1 agent, 5 model calls | 1.35 s / 1.57 s / 114.0 MB | 13.2 ms / 12.1 ms / 11.2 MB |
-| 10 processes | 3.87 s / 15.26 s / 1140.2 MB | 33.4 ms / 82.6 ms / 113.0 MB |
-| 50 processes | 21.42 s / 85.00 s / 5700.8 MB | 131 ms / 326 ms / 565.5 MB |
-| 50 subagents in 1 process | 2.71 s / 2.98 s / 118.5 MB | 68.0 ms / 131 ms / 25.7 MB |
-| 1 agent, 50 tool turns | 1.91 s / 2.11 s / 114.8 MB | 94.9 ms / 79.0 ms / 12.1 MB |
-| 1 agent, 200 tool turns | 7.56 s / 7.67 s / 116.9 MB | 396 ms / 333 ms / 14.7 MB |
-| 1 agent, 800 tool turns | 85.32 s / 85.09 s / 121.0 MB | 3.40 s / 3.10 s / 26.2 MB |
-| 1 agent, each model call takes 500 ms | 4.02 s / 1.74 s / 114.1 MB | 2.52 s / 16.4 ms / 11.6 MB |
-| 50 processes, each model call takes 500 ms | 22.40 s / 85.28 s / 5700.8 MB | 2.56 s / 595 ms / 565.8 MB |
-| Python SDK over Blood, 50 tool turns | 191 ms / 193 ms / 92.9 MB | 201 ms / 145 ms / 101.5 MB |
-| Python SDK over Blood, 200 tool turns | 903 ms / 909 ms / 93.8 MB | 1.05 s / 720 ms / 107.2 MB |
-| Python SDK over Blood, 800 tool turns | 6.29 s / 6.32 s / 96.5 MB | 10.92 s / 7.26 s / 129.2 MB |
-| Python SDK over Blood, 200 tool turns with a checkpointer | 1.24 s / 1.26 s / 96.6 MB | 2.27 s / 1.59 s / 135.2 MB |
+| 1 agent, 5 model calls | 1.41 s / 1.63 s / 114.1 MB | 12.5 ms / 11.3 ms / 11.4 MB |
+| 10 processes | 4.09 s / 16.17 s / 1141.0 MB | 30.6 ms / 77.3 ms / 113.6 MB |
+| 50 processes | 21.97 s / 87.11 s / 5704.5 MB | 140 ms / 341 ms / 567.4 MB |
+| 50 subagents in 1 process | 2.61 s / 2.88 s / 118.7 MB | 53.8 ms / 113 ms / 25.3 MB |
+| 1 agent, 50 tool turns | 2.00 s / 2.20 s / 114.8 MB | 86.9 ms / 71.9 ms / 12.1 MB |
+| 1 agent, 200 tool turns | 7.87 s / 7.99 s / 116.9 MB | 408 ms / 341 ms / 14.6 MB |
+| 1 agent, 800 tool turns | 84.33 s / 84.09 s / 121.0 MB | 3.54 s / 3.26 s / 26.3 MB |
+| 1 agent, each model call takes 500 ms | 3.94 s / 1.66 s / 114.1 MB | 2.52 s / 15.4 ms / 11.4 MB |
+| 50 processes, each model call takes 500 ms | 22.10 s / 84.45 s / 5704.5 MB | 2.57 s / 631 ms / 566.6 MB |
+| Python SDK over Blood, 50 tool turns | 192 ms / 194 ms / 93.0 MB | 210 ms / 130 ms / 102.2 MB |
+| Python SDK over Blood, 200 tool turns | 872 ms / 879 ms / 93.8 MB | 1.65 s / 1.18 s / 108.8 MB |
+| Python SDK over Blood, 800 tool turns | 6.07 s / 6.10 s / 96.5 MB | 15.42 s / 10.43 s / 134.0 MB |
+| Python SDK over Blood, 200 tool turns with a checkpointer | 1.38 s / 1.40 s / 96.7 MB | 2.35 s / 1.63 s / 136.9 MB |
 
 How to read this:
 
