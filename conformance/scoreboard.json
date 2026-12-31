@@ -4231,7 +4231,7 @@
    "TestGlobAnchorAndOverlap::test_paths_overlap[/workspace-/secrets-False]": "pass",
    "TestGlobResultPermissionFiltering::test_absolute_match_is_filtered": "pass",
    "TestGlobResultPermissionFiltering::test_relative_match_would_bypass_the_rule": "pass",
-   "TestGlobResultPermissionFiltering::test_sandbox_glob_matches_are_filtered_end_to_end": "fail",
+   "TestGlobResultPermissionFiltering::test_sandbox_glob_matches_are_filtered_end_to_end": "pass",
    "TestGlobToolPermissions::test_glob_allowed_on_unrestricted_base_path": "fail",
    "TestGlobToolPermissions::test_glob_denial_with_explicit_path_omits_pathless_hint": "fail",
    "TestGlobToolPermissions::test_glob_denied_on_restricted_base_path": "fail",
