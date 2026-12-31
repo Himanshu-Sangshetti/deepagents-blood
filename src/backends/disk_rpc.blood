@@ -1,29 +1,22 @@
 /// `backends.filesystem.*` over RPC. Every request carries the whole `Disk` configuration.
 namespace deepagents.backends
 
-const MIB: u64 = 1 << 20
-
-fn seconds(p: deepagents.py.Params, key: str, fallback: i64) -> std.time.Duration {
+fn seconds(p: deepagents.py.Params, key: str, fallback: std.time.Duration) -> std.time.Duration {
     let s: Option<f64> = p.raw(key).as_f64()
     match s {
         .Some(x) => std.time.Duration { ns: (x * 1_000_000_000.0).to_i64() },
-        .None => std.time.Duration { ns: fallback * 1_000_000_000 },
+        .None => fallback,
     }
 }
 
 pub fn disk_param(p: deepagents.py.Params) -> Disk needs { std.sys.Fs } fails { deepagents.py.Raise } {
-    let given = p.opt_text("root_dir") ?? "."
-    let cwd = std.path.resolve(".") ?? "/"
-    let root = deepagents.py.resolve_path(if given.starts_with("/") { given } else { "$cwd/$given" })?
-    Disk {
-        root: root,
-        virtual: p.flag_or("virtual_mode", true),
-        max_file_size: p.opt_uint("max_file_size_bytes") ?? 10 * MIB,
-        max_video_bytes: p.opt_uint("max_video_bytes") ?? 1024 * MIB,
-        ripgrep: p.opt_text("ripgrep"),
-        grep_timeout: seconds(p, "grep_timeout", 15),
-        glob_timeout: seconds(p, "glob_timeout", 5),
-    }
+    let d = Disk.at(p.text("root_dir"), p.opt_text("ripgrep"))?
+    d.virtual = p.flag_or("virtual_mode", true)
+    d.max_file_size = p.opt_uint("max_file_size_bytes") ?? d.max_file_size
+    d.max_video_bytes = p.opt_uint("max_video_bytes") ?? d.max_video_bytes
+    d.grep_timeout = seconds(p, "grep_timeout", d.grep_timeout)
+    d.glob_timeout = seconds(p, "glob_timeout", d.glob_timeout)
+    d
 }
 
 fn search_param(p: deepagents.py.Params) -> Search {

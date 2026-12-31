@@ -18,6 +18,23 @@ pub struct Disk {
     pub glob_timeout: std.time.Duration
 }
 
+const MIB: u64 = 1 << 20
+
+/// The files under `root`, with upstream's default limits. A relative `root` starts at the working directory, which is
+/// also what an empty one means.
+pub fn Disk.at(root: str, ripgrep: Option<str>) -> Disk needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let cwd = std.path.resolve(".") ?? "/"
+    Disk {
+        root: deepagents.py.resolve_path(if root.starts_with("/") { root } else { "$cwd/$root" })?,
+        virtual: true,
+        max_file_size: 10 * MIB,
+        max_video_bytes: 1024 * MIB,
+        ripgrep: ripgrep.clone(),
+        grep_timeout: std.time.Duration { ns: 15_000_000_000 },
+        glob_timeout: std.time.Duration { ns: 5_000_000_000 },
+    }
+}
+
 fn within(path: str, root: str) -> bool {
     path == root || path.starts_with(if root.ends_with("/") { root.clone() } else { "$root/" })
 }
