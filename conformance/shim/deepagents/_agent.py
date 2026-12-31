@@ -1553,7 +1553,7 @@ class Session:
             "follows": self.follows,
             "metadata": self.wire.encode(dict(self.config["metadata"])) if stream["modes"] or stream["outer"] else None,
             "tags": self.config.get("tags") or [],
-            **{name: _names(options.get(name)) for name in ("interrupt_before", "interrupt_after")},
+            **{name: _names(options.get(name) or getattr(self.agent, f"{name}_nodes") or None) for name in ("interrupt_before", "interrupt_after")},
             "unported": [name for name in ("control",) if options.get(name) is not None],
         }
 
@@ -1624,6 +1624,10 @@ class Session:
 
 class Agent(Runnable):
     """What `create_deep_agent` returns: the agent Blood assembled, and the objects it names."""
+
+    # `CompiledStateGraph`'s stop points, which callers may assign.
+    interrupt_before_nodes: Any = ()
+    interrupt_after_nodes: Any = ()
 
     def __init__(self, wire: Wire, agent: dict[str, Any], store: Any, context_schema: type | None, checkpointer: Any = None, *, video: bool = False, rules: list[Any] | None = None, schemas: tuple[type, ...] = ()) -> None:
         self.wire = wire

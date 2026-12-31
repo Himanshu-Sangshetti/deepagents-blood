@@ -751,3 +751,16 @@ def test_decisions_that_are_no_list(go, given, error, text):
         go(graph, "invoke", Command(resume={"decisions": given}), T1)
     assert text in str(raised.value)
     assert bench.ran == []
+
+
+@pytest.mark.parametrize(("name", "kept", "waiting"), [
+    ("interrupt_before_nodes", ["hello", ""], ("tools",)),
+    ("interrupt_after_nodes", ["hello", ""], ("tools",)),
+])
+def test_stop_points_assigned_to_the_agent(go, name, kept, waiting):
+    bench = Bench()
+    graph = agent(calls(("send", {"to": "Ann"})), tools=bench.tools)
+    setattr(graph, name, ["tools" if name == "interrupt_before_nodes" else "model"])
+    assert texts(go(graph, "invoke", HELLO, T1)) == kept
+    assert go(graph, "get_state", T1).next == waiting
+    assert bench.ran == []
