@@ -17,6 +17,7 @@ from deepagents._api.deprecation import deprecated, warn_deprecated
 from deepagents._models import resolve_model
 from deepagents._version import _lc_version
 from deepagents._tools import _apply_tool_description_overrides
+from deepagents.backends.protocol import BackendConsumer
 from deepagents.backends.state import StateBackend
 from deepagents.middleware import filesystem as _filesystem
 from deepagents.middleware._fs_interrupt import _build_interrupt_on_from_permissions
@@ -205,6 +206,13 @@ def _listed(middleware: list[Any], skills: Any, permissions: Any, memory: Any = 
     return [*added, *middleware]
 
 
+def _bind_backend(middleware: Sequence[Any], backend: Any) -> None:
+    """Give `backend` to each middleware that asks for the agent's backend."""
+    for m in middleware:
+        if isinstance(m, BackendConsumer):
+            m.bind_backend(backend)
+
+
 def _subagent_specs(
     model: Any,
     profile: Any,
@@ -217,6 +225,7 @@ def _subagent_specs(
     skills: list[str] | None,
     memory: list[str] | None,
     permissions: list[Any] | None,
+    bound_backend: Any,
 ) -> list[dict[str, Any]]:
     """The specs `SubAgentMiddleware` gets, each filled in as Blood's plan says."""
     inherited = {id(m) for m in middleware}
@@ -262,12 +271,14 @@ def _subagent_specs(
         if entry["forked"]:
             own = list(spec.get("middleware", []))
             own = _replace_by_name(list(middleware), own) if middleware else own
+            _bind_backend(own, bound_backend)
             if async_middleware and not any(m.name == async_middleware[0].name for m in own):
                 own = [*async_middleware, *own]
             filled["middleware"] = _on_backend(own, sub_model, backend, skills, sub_profile, sub_permissions, memory)
             filled["system_prompt"] = system_prompt
             filled[_FORK_INSTRUCTIONS_KEY] = spec.get("system_prompt")
         else:
+            _bind_backend(filled.get("middleware", []), bound_backend)
             own = [*filled.get("middleware", []), *(m for m in middleware if m.name in entry["borrow"])]
             filled["middleware"] = _on_backend(own, sub_model, backend, spec.get("skills") or None, sub_profile, sub_permissions)
         if backend is None:
@@ -326,6 +337,8 @@ def create_deep_agent(
 ) -> _agent.Agent:
     """Create a deep agent."""
     state_keys = state_schema if state_schema is not None else DeepAgentState
+    bound_backend = backend if backend is not None else StateBackend()
+    _bind_backend(middleware or (), bound_backend)
     if isinstance(backend, StateBackend):
         backend = None
     model_spec = model if isinstance(model, str) else None
@@ -344,7 +357,7 @@ def create_deep_agent(
     )
     if prompt["changed"] or system_prompt == "":
         system_prompt = None if prompt["message"] is None else wire.load(prompt["message"])
-    specs = _subagent_specs(model, profile, tools, system_prompt, middleware, interrupt_on, subagents, backend, skills, memory, permissions)
+    specs = _subagent_specs(model, profile, tools, system_prompt, middleware, interrupt_on, subagents, backend, skills, memory, permissions, bound_backend)
     middleware = _on_backend(middleware, model, backend, skills, profile, permissions, memory)
     interrupt_on = _interrupts(permissions, backend, interrupt_on)
     main = _harness(wire, profile, profile.materialize_extra_middleware())

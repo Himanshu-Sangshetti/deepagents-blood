@@ -9,7 +9,7 @@ import inspect
 import logging
 from dataclasses import dataclass
 from functools import lru_cache, partial
-from typing import Any, Final, Literal, NotRequired, TypedDict
+from typing import Any, Final, Literal, NotRequired, Protocol, TypedDict, runtime_checkable
 
 from deepagents import _blood, _stubs
 
@@ -152,6 +152,14 @@ def _decode_files(replies: list[dict[str, Any]]) -> list[FileDownloadResponse]:
         )
         for reply in replies
     ]
+
+
+@runtime_checkable
+class BackendConsumer(Protocol):
+    """Middleware that works on the agent's backend, which `create_deep_agent` gives it."""
+
+    def bind_backend(self, backend: BackendProtocol) -> None:
+        """Receive the agent's backend."""
 
 
 class BackendProtocol(abc.ABC):  # noqa: B024
