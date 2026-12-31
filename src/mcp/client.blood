@@ -1,0 +1,256 @@
+/// Connections to the configured servers and the tools they offer.
+///
+///     let client = deepagents.mcp.Client.connect(deepagents.mcp.parse_servers(settings)?)?
+///     ... client.tool_specs() ... provide { deepagents.langchain.Tools.Mcp(client.share()) } { ... }
+///     client.close()
+///
+/// One connection per server lasts the whole run, as `load_mcp_tools(session)` keeps it. A lost or timed-out stdio
+/// server is started again by the next call.
+namespace deepagents.mcp
+
+const PAGES: u64 = 1_000
+const MAX_TOOLS: u64 = 10_000
+
+struct Live {
+    process: Option<Process> = .None
+    http: HttpSession
+    next_id: u64 = 0
+    closed: bool = false
+}
+
+struct Server {
+    config: ServerConfig
+    /// What a stdio server inherits and is given, read once so a restart needs no environment.
+    env: Vec<str>
+    live: std.sync.Shared<std.sync.Mutex<Live>>
+}
+
+struct Listed {
+    /// The server's place in `Client.servers`.
+    server: u64
+    /// The name the server knows it by.
+    name: str
+    spec: deepagents.langchain.ToolSpec
+    has_output_schema: bool
+}
+
+pub struct Client {
+    servers: Vec<Server> = []
+    listed: Vec<Listed> = []
+}
+
+fn Live.take_id(mut live: Live) -> u64 {
+    let id = live.next_id
+    live.next_id += 1
+    id
+}
+
+/// Take a running process back, stopping one that would be lost.
+fn Live.keep(mut live: Live, move process: Process) needs { std.sys.Process, std.Log } {
+    let old = std.mem.replace(mut live.process, .Some(move process))
+    if move old is .Some(p) { p.stop() }
+}
+
+/// Start the process if there is none, with the opening handshake.
+fn Live.start(mut live: Live, config: ServerConfig, env: Vec<str>) needs { std.sys.Process, std.sys.Clock, std.Log }
+    fails { deepagents.py.Raise } {
+    if live.process.is_some() { return }
+    let .Stdio { command, args, cwd, .. } = config.connection else { return }
+    let process = Process.start(command, args, env, cwd)?
+    live.next_id = 0
+    let shaken: Result<(), deepagents.py.Raise> = try process.handshake(mut live, config)
+    match shaken {
+        .Ok(_) => live.keep(move process),
+        .Err(e) => {
+            process.stop()
+            fail e.clone()
+        },
+    }
+}
+
+fn Process.handshake(mut p: Process, mut live: Live, config: ServerConfig) needs { std.sys.Clock } fails { deepagents.py.Raise } {
+    let result = p.request(live.take_id(), "initialize", initialize_params(), config)?
+    let _ = check_initialized(result)?
+    p.send(initialized_line(), std.u64.saturating_add(std.sys.Clock.now(), std.u64.saturating_mul(config.timeout_ms, 1_000_000)), config)?
+}
+
+/// Ask one stdio server. Requests to one server take turns.
+fn Live.ask(mut live: Live, config: ServerConfig, env: Vec<str>, method: str, params: std.json.Value) -> std.json.Value
+    needs { std.sys.Process, std.sys.Clock, std.Log } fails { deepagents.py.Raise } {
+    if live.closed { fail closed() }
+    live.start(config, env)?
+    let taken = std.mem.replace(mut live.process, .None)
+    let .Some(process) = move taken else { fail closed() }
+    let id = live.take_id()
+    let answered: Result<std.json.Value, deepagents.py.Raise> = try process.request(id, method, params, config)
+    match answered {
+        .Ok(result) => {
+            live.keep(move process)
+            result.clone()
+        },
+        // An error answer leaves the server usable. Anything else leaves the pipe in an unknown state.
+        .Err(e) => {
+            if e.kind == "McpError" && e.message != "Connection closed" && !e.message.starts_with("Timed out")
+                && !e.message.starts_with("The MCP server sent") {
+                live.keep(move process)
+            } else {
+                process.stop()
+            }
+            fail e.clone()
+        },
+    }
+}
+
+fn Server.ask(s: Server, method: str, params: std.json.Value) -> std.json.Value
+    needs { http.Client, std.sys.Process, std.sys.Clock, std.Log } fails { deepagents.py.Raise } {
+    if s.config.connection is .Http { url, headers } {
+        let (id, session) = std.sync.Shared.with_mutex(s.live, |live| (live.take_id(), live.http.clone()))
+        return post(s.config, url, headers, session, request_line(id, method, params), .Some(id))?.result
+    }
+    std.sync.Shared.with_mutex(s.live, |live| try live.ask(s.config, s.env, method, params))?
+}
+
+/// The opening handshake of an HTTP server. A stdio server does it as it starts.
+fn Server.open(s: Server) needs { http.Client } fails { deepagents.py.Raise } {
+    let .Http { url, headers } = s.config.connection else { return }
+    let id = std.sync.Shared.with_mutex(s.live, |live| live.take_id())
+    let session = HttpSession {}
+    let opened = post(s.config, url, headers, session, request_line(id, "initialize", initialize_params()), .Some(id))?
+    session.session_id = opened.session_id.clone()
+    session.version = .Some(check_initialized(opened.result)?)
+    std.sync.Shared.with_mutex(s.live, |live| live.http = session.clone())
+    let _ = post(s.config, url, headers, session, initialized_line(), .None)?
+}
+
+/// Every page of `tools/list`.
+fn Server.list(s: Server) -> Vec<std.json.Value>
+    needs { http.Client, std.sys.Process, std.sys.Clock, std.Log } fails { deepagents.py.Raise } {
+    let tools: Vec<std.json.Value> = []
+    let cursor: Option<str> = .None
+    for _ in 0..PAGES {
+        let params: std.json.Value = .Null
+        if cursor is .Some(c) { params = obj([("cursor", deepagents.py.text(c))]) }
+        let page = s.ask("tools/list", params)?
+        let listed = deepagents.py.field(page, "tools")
+        if !listed.is_array() { fail deepagents.py.Raise.value_error("Invalid tool list from MCP server ${s.config.name}") }
+        for i in 0..listed.len() { if listed.at_view(i) is .Some(t) { tools.push(t.to_owned()) } }
+        if tools.len() > MAX_TOOLS { fail deepagents.py.Raise.value_error("MCP server ${s.config.name} lists more than $MAX_TOOLS tools") }
+        cursor = deepagents.py.opt_str(page, "nextCursor")
+        if cursor is .Some(c) && !c.is_empty() { continue }
+        return tools
+    }
+    fail deepagents.py.Raise.of("RuntimeError", "Reached max of 1000 iterations while listing tools.")
+}
+
+fn listed_tool(server: u64, config: ServerConfig, tool: std.json.Value, prefix: bool) -> Listed fails { deepagents.py.Raise } {
+    let invalid = deepagents.py.Raise.value_error("Invalid tool list from MCP server ${config.name}")
+    let .Some(name) = deepagents.py.opt_str(tool, "name") else { fail invalid.clone() }
+    let schema = deepagents.py.field(tool, "inputSchema")
+    if !(schema is .Object { .. }) { fail invalid.clone() }
+    let shown = if prefix && !config.name.is_empty() { "${config.name}_$name" } else { name.clone() }
+    let description = deepagents.py.str_or(tool, "description", "")
+    let definition = obj([("type", .Str("function")), ("function", function_of(shown, description, schema)?)])
+    Listed {
+        server: server,
+        name: name.clone(),
+        has_output_schema: !deepagents.py.field(tool, "outputSchema").is_null(),
+        spec: deepagents.langchain.ToolSpec {
+            name: shown.clone(),
+            description: description,
+            definition: definition.encode(),
+            tag: obj([("mcp", deepagents.py.text(config.name)), ("tool", .Str(name.clone()))]),
+        },
+    }
+}
+
+fn Client.load(mut client: Client, move config: ServerConfig, prefix: bool)
+    needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock, std.Log } fails { deepagents.py.Raise } {
+    let at = client.servers.len()
+    let env: Vec<str> = []
+    if config.connection is .Stdio { env: configured, .. } { env = environment(configured) }
+    client.servers.push(Server { config: config, env: move env, live: std.sync.Shared.new_mutex(Live { http: HttpSession {} }) })
+    client.servers[at].open()?
+    for tool in client.servers[at].list()? {
+        client.listed.push(listed_tool(at, client.servers[at].config, tool, prefix)?)
+    }
+}
+
+/// Connect to every server and list its tools, as `MultiServerMCPClient.get_tools`. With `prefix`, a tool is named
+/// `<server>_<tool>`. A server that cannot be reached fails the whole connection.
+pub fn Client.connect(move configs: Vec<ServerConfig>, prefix: bool = false) -> std.sync.Shared<Client>
+    needs { http.Client, std.sys.Env, std.sys.Process, std.sys.Clock, std.Log } fails { deepagents.py.Raise } {
+    let client = Client {}
+    for config in configs {
+        let loaded: Result<(), deepagents.py.Raise> = try client.load(config.clone(), prefix)
+        if loaded is .Err(e) {
+            client.close_connections()
+            client.destroy()
+            fail e.clone()
+        }
+    }
+    std.sync.Shared.new(move client)
+}
+
+/// The tools of all servers, in server order, to add to the agent's tools.
+pub fn Client.tool_specs(client: Client) -> Vec<deepagents.langchain.ToolSpec> {
+    let out: Vec<deepagents.langchain.ToolSpec> = []
+    for t in client.listed { out.push(t.spec.clone()) }
+    out
+}
+
+/// Whether `request` is for one of these tools. A tool of the same name from elsewhere is not.
+fn Client.find(client: Client, request: deepagents.langchain.ToolRequest) -> Option<u64> {
+    let .Some(tool) = request.tool else { return .None }
+    if tool.tag.get_view("mcp").is_none() { return .None }
+    for i in 0..client.listed.len() {
+        if client.listed[i].spec.name == request.call.name && client.listed[i].spec.tag.encode() == tool.tag.encode() { return .Some(i) }
+    }
+    .None
+}
+
+/// Run one call. A result that reports failure is a tool message marked as an error. Anything that stops the call
+/// itself, such as a lost server or a JSON-RPC error, fails, which ends the run as it does upstream.
+fn Client.call(client: Client, at: u64, call: deepagents.langchain.ToolCall) -> deepagents.langchain.Message
+    needs { http.Client, std.sys.Process, std.sys.Clock, std.sys.Random, std.Log } fails { deepagents.py.Raise } {
+    let listed = client.listed[at]
+    let arguments = std.json.object()
+    if call.args is .Object { keys, values } {
+        // `runtime` is the adapters' injected parameter, so a value the model writes for it never reaches the server.
+        for i in 0..keys.len() { if keys[i] != "runtime" { arguments.push(keys[i], values[i]) } }
+    }
+    let params = obj([("name", deepagents.py.text(listed.name)), ("arguments", arguments.finish())])
+    let result = client.servers[listed.server].ask("tools/call", params)?
+    tool_message(listed.name, call, result, listed.has_output_schema)?
+}
+
+/// End every connection: stdio servers exit or are killed, HTTP sessions are deleted.
+fn Client.close_connections(client: Client) needs { http.Client, std.sys.Process, std.Log } {
+    for i in 0..client.servers.len() {
+        let taken = std.sync.Shared.with_mutex(client.servers[i].live, |live| {
+            live.closed = true
+            (std.mem.replace(mut live.process, .None), std.mem.replace(mut live.http, HttpSession {}))
+        })
+        let (process, session) = move taken
+        if move process is .Some(p) { p.stop() }
+        if client.servers[i].config.connection is .Http { url, headers } {
+            end_session(client.servers[i].config, url, headers, session)
+        }
+    }
+}
+
+/// Give up the client's memory. A process still here is stopped.
+fn Client.destroy(move client: Client) needs { std.sys.Process, std.Log } {
+    let Client { servers, .. } = client
+    servers.drain_with(|move server| {
+        let Server { live, .. } = server
+        std.sync.Shared.release_mutex_with(move live, |move v| {
+            let Live { process, .. } = v
+            if move process is .Some(p) { p.stop() }
+        })
+    })
+}
+
+pub fn Client.close(move client: std.sync.Shared<Client>) needs { http.Client, std.sys.Process, std.Log } {
+    client.with(|c| { c.close_connections() })
+    client.release_with(|move c| { c.destroy() })
+}

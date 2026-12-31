@@ -1,0 +1,152 @@
+/// The streamable HTTP transport: every message is a POST, answered with JSON or a stream of server-sent events.
+namespace deepagents.mcp
+
+const REDIRECTS: u64 = 5
+
+struct HttpSession {
+    /// Set by the server when it keeps one.
+    session_id: Option<str> = .None
+    version: Option<str> = .None
+}
+
+fn status_error(status: u16, url: str) -> deepagents.py.Raise {
+    let class = if status >= 500 { "Server error" } else if status >= 400 { "Client error" } else { "Redirect response" }
+    deepagents.py.Raise.of("HTTPStatusError", "$class '$status' for url '$url'")
+}
+
+fn transport_error(e: http.ClientError, config: ServerConfig) -> deepagents.py.Raise {
+    match e {
+        .Request { kind: .Timeout { .. }, .. } => timed_out(config.timeout_ms),
+        .Response { kind: .BodyTooLarge { max, .. }, .. } => mcp_error("The MCP server sent a message larger than $max bytes"),
+        _ => deepagents.py.Raise.of("ConnectError", "$e"),
+    }
+}
+
+/// `scheme://host:port` of a URL.
+fn origin(url: str) -> str {
+    let (scheme, rest) = deepagents.py.partition(url, "://") ?? return url.clone()
+    let end = std.text.find(rest, "/") ?? rest.len()
+    "$scheme://${rest[0..end]}"
+}
+
+/// Where a redirect leads, if it stays on the same server. Credentials must not follow it elsewhere.
+fn redirected(url: str, location: str) -> Option<str> {
+    if location.starts_with("/") && !location.starts_with("//") { return .Some("${origin(url)}$location") }
+    if origin(location) == origin(url) { return .Some(location.clone()) }
+    .None
+}
+
+fn build(method: str, url: str, config: ServerConfig, session: HttpSession, headers: Vec<(str, str)>, body: str) -> http.ClientRequest
+    fails { deepagents.py.Raise } {
+    let req = if method == "DELETE" { http.ClientRequest.delete(url) } else { http.ClientRequest.post(url).with_json_body(body) }
+    req = req
+        .with_timeout(http.ClientTimeout { total_ms: config.timeout_ms, headers_ms: config.timeout_ms, idle_ms: config.timeout_ms })
+        .with_max_response_bytes(config.max_message_bytes)
+    let all: Vec<(str, str)> = []
+    for (name, value) in headers { all.push((name.clone(), value.clone())) }
+    all.push(("Accept", "application/json, text/event-stream"))
+    if session.session_id is .Some(id) { all.push(("mcp-session-id", id.clone())) }
+    if session.version is .Some(v) { all.push(("mcp-protocol-version", v.clone())) }
+    for (name, value) in all {
+        req = match try req.with_header(name, value) {
+            .Ok(r) => r,
+            .Err(_) => fail deepagents.py.Raise.value_error("Illegal header for MCP server ${config.name}: $name"),
+        }
+    }
+    req
+}
+
+/// What a POST brought back: the answer, and the session id if the server named one.
+struct Exchange {
+    result: std.json.Value = .Null
+    session_id: Option<str> = .None
+}
+
+/// POST one message. With `id`, read the reply until that request is answered; without, the status is all there is.
+fn post(config: ServerConfig, url: str, headers: Vec<(str, str)>, session: HttpSession, body: str, id: Option<u64>) -> Exchange
+    needs { http.Client } fails { deepagents.py.Raise } {
+    let target = url.clone()
+    for _ in 0..REDIRECTS {
+        let request = build("POST", target, config, session, headers, body)?
+        let opened = match try http.Client.open(request) {
+            .Ok(r) => r,
+            .Err(e) => fail transport_error(e, config),
+        }
+        let (status, reply_headers, handle) = opened.into_parts()
+        if (status == 307 || status == 308) && reply_headers.get("location") is .Some(location) && redirected(target, location) is .Some(next) {
+            http.Client.close_body_quiet(move handle)
+            target = next.clone()
+            continue
+        }
+        let out = Exchange { session_id: reply_headers.get("mcp-session-id") }
+        let answered: Result<std.json.Value, deepagents.py.Raise> = try read_reply(
+            config, url, headers, session, status, reply_headers, mut handle, id)
+        http.Client.close_body_quiet(move handle)
+        match answered {
+            .Ok(v) => out.result = v.clone(),
+            .Err(e) => fail e.clone(),
+        }
+        return out
+    }
+    fail deepagents.py.Raise.of("TooManyRedirects", "Exceeded maximum allowed redirects.")
+}
+
+fn read_reply(config: ServerConfig, url: str, headers: Vec<(str, str)>, session: HttpSession, status: u16,
+    reply_headers: http.ClientHeaders, mut handle: http.BodyHandle, id: Option<u64>) -> std.json.Value
+    needs { http.Client } fails { deepagents.py.Raise } {
+    if status == 404 && id.is_some() { fail mcp_error("Session terminated") }
+    if status < 200 || status >= 300 { fail status_error(status, url) }
+    let .Some(wanted) = id else { return .Null }
+    if status == 202 { fail closed() }
+    let kind = (reply_headers.get("content-type") ?? "").lower()
+    let stream = kind.starts_with("text/event-stream")
+    if !stream && !kind.starts_with("application/json") { fail mcp_error("Unexpected content type: $kind") }
+    let parser = deepagents.model.Sse {}
+    let whole: Vec<u8> = []
+    let seen = 0u64
+    while true {
+        let chunk = match try http.Client.read_body(mut handle, 65_536) {
+            .Ok(c) => c,
+            .Err(e) => fail transport_error(e, config),
+        }
+        seen += chunk.data.len()
+        if seen > config.max_message_bytes { fail too_large(config) }
+        if stream {
+            let events: Vec<str> = []
+            let _ = parser.feed(chunk.data, |event| {
+                if event.name == "message" { events.push(event.data.clone()) }
+                true
+            })
+            for data in events {
+                match incoming(data, wanted) {
+                    .Answer(result) => return result.clone(),
+                    .Failed(error) => fail error.clone(),
+                    .Reply(reply) => { let _ = post(config, url, headers, session, reply, .None)? },
+                    .Nothing => {},
+                }
+            }
+        } else {
+            for b in chunk.data { whole.push(b) }
+        }
+        if chunk.done { break }
+    }
+    if !stream {
+        match incoming(std.text.from_utf8_lossy(whole), wanted) {
+            .Answer(result) => return result.clone(),
+            .Failed(error) => fail error.clone(),
+            _ => {},
+        }
+    }
+    fail closed()
+}
+
+/// Tell the server the session is over. It may refuse, and it is going away either way.
+fn end_session(config: ServerConfig, url: str, headers: Vec<(str, str)>, session: HttpSession) needs { http.Client, std.Log } {
+    if session.session_id.is_none() { return }
+    let request: Result<http.ClientRequest, deepagents.py.Raise> = try build("DELETE", url, config, session, headers, "")
+    let .Ok(request) = request else { return }
+    match try http.Client.execute(request.clone()) {
+        .Ok(_) => {},
+        .Err(e) => std.Log.warn("Failed to end the MCP session: $e"),
+    }
+}

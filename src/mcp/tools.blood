@@ -1,0 +1,21 @@
+/// The MCP tools as a `Tools` layer. Calls to other tools pass to the layer below, so subagents reach these too when
+/// this one is provided below `Tools.Task`.
+namespace deepagents.mcp
+
+pub layer deepagents.langchain.Tools.Mcp(client: std.sync.Shared<Client>): deepagents.langchain.Tools
+    needs { deepagents.langchain.Tools, http.Client, std.sys.Process, std.sys.Clock, std.sys.Random, std.Log } {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        let found = client.with(|c| c.find(request))
+        let .Some(at) = found else { return deepagents.langchain.Tools.call(request, state)? }
+        .Message(client.with(|c| try c.call(at, request.call))?)
+    }
+}
+
+/// The bottom of the layers for a program whose tools are all MCP tools.
+pub layer deepagents.langchain.Tools.Unhandled: deepagents.langchain.Tools {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.value_error("Nothing runs the tool ${request.call.name}")
+    }
+}

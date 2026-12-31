@@ -1,0 +1,151 @@
+/// A server run as a child process: one JSON-RPC message per line on its stdin and stdout. Its stderr is ours.
+namespace deepagents.mcp
+
+/// What the child gets of our environment, as the MCP SDK picks it.
+const INHERITED: Vec<str> = ["HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER"]
+/// How long a server may take to exit once its stdin is closed.
+const EXIT_NS: u64 = 2_000_000_000
+/// The longest single wait, so a deadline is noticed.
+const SLICE_NS: u64 = 100_000_000
+/// How long to wait before trying a full stdin again.
+const PAUSE_NS: u64 = 1_000_000
+
+struct Process {
+    child: std.sys.IoChild
+    /// Read from stdout and not yet a whole line.
+    pending: Vec<u8> = []
+    /// How much of `pending` has been returned, so a flood of short lines is not copied over and over.
+    taken: u64 = 0
+    scratch: std.bytes.Bytes
+}
+
+/// `${NAME}` in a configured value is our variable of that name, and stays as written when we have none.
+fn expand(value: str) -> str needs { std.sys.Env } {
+    let out = ""
+    let rest = value.clone()
+    while true {
+        let at = std.text.find(rest, "$${") ?? rest.len()
+        if at == rest.len() { break }
+        let tail = rest[at + 2..rest.len()].clone()
+        let end = std.text.find(tail, "}") ?? tail.len()
+        if end == tail.len() { break }
+        let name = tail[0..end].clone()
+        out.push(rest[0..at])
+        match std.sys.Env.var(name) {
+            .Some(v) => out.push(v),
+            .None => out.push("$${$name}"),
+        }
+        rest = tail[end + 1..tail.len()].clone()
+    }
+    out.push(rest)
+    out
+}
+
+/// The child's environment: the variables it inherits, then the configured ones.
+fn environment(configured: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<str> = []
+    for name in INHERITED {
+        if std.sys.Env.var(name) is .Some(v) && !v.starts_with("()") && !configured.any({ p => p.0 == name }) {
+            entries.push("$name=$v")
+        }
+    }
+    for (name, value) in configured { entries.push("$name=${expand(value)}") }
+    entries
+}
+
+/// `env` is the whole environment, as `environment` builds it.
+fn Process.start(command: str, args: Vec<str>, env: Vec<str>, cwd: str) -> Process
+    needs { std.sys.Process } fails { deepagents.py.Raise } {
+    let spec = std.sys.command(command)
+    for a in args { std.sys.arg(mut spec, a) }
+    if !cwd.is_empty() { std.sys.in_dir(mut spec, cwd) }
+    spec.env = .Some(env.clone())
+    match try std.sys.spawn_io(spec, std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: false,
+    }) {
+        .Ok(child) => Process { child: child, scratch: std.bytes.Bytes.new() },
+        .Err(e) => fail deepagents.py.Raise.from_io(e),
+    }
+}
+
+/// Write one line. A server that is not reading may be blocked on writing to us, so its output is taken meanwhile.
+fn Process.send(mut p: Process, line: str, deadline: u64, config: ServerConfig) needs { std.sys.Clock } fails { deepagents.py.Raise } {
+    let message = "$line\n"
+    let bytes = std.bytes.of_str(message)
+    let at = 0u64
+    while at < bytes.len() {
+        match try p.child.write_some(bytes[at..bytes.len()]) {
+            .Ok(n) => at += n,
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail closed() }
+                if std.sys.Clock.now() >= deadline { fail timed_out(config.timeout_ms) }
+                p.read_some(PAUSE_NS)?
+                if p.pending.len() > config.max_message_bytes { fail too_large(config) }
+            },
+        }
+    }
+}
+
+/// Add to `pending` what stdout gives within `wait_ns`, if anything.
+fn Process.read_some(mut p: Process, wait_ns: u64) fails { deepagents.py.Raise } {
+    p.scratch.clear()
+    let got: Result<u64, std.sys.IoError> = try p.child.read_stdout_within(mut p.scratch, wait_ns)
+    match got {
+        .Ok(0) => fail closed(),
+        .Ok(_) => for b in p.scratch.view_of() { p.pending.push(b) },
+        .Err(e) => if !(e.kind is .TimedOut) { fail closed() },
+    }
+}
+
+/// The next whole line of stdout.
+fn Process.line(mut p: Process, deadline: u64, config: ServerConfig) -> str needs { std.sys.Clock } fails { deepagents.py.Raise } {
+    let scanned = p.taken
+    while true {
+        for i in scanned..p.pending.len() {
+            if p.pending[i] != 10 { continue }
+            let line: Vec<u8> = []
+            for j in p.taken..i { line.push(p.pending[j]) }
+            p.taken = i + 1
+            return std.text.from_utf8_lossy(line)
+        }
+        if p.taken > 0 {
+            let rest: Vec<u8> = []
+            for j in p.taken..p.pending.len() { rest.push(p.pending[j]) }
+            p.pending = move rest
+            p.taken = 0
+        }
+        scanned = p.pending.len()
+        if scanned > config.max_message_bytes { fail too_large(config) }
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail timed_out(config.timeout_ms) }
+        p.read_some(std.num.min(deadline - now, SLICE_NS))?
+    }
+    fail closed()
+}
+
+/// Send one request and read until it is answered. Requests of the server's own are answered on the way.
+fn Process.request(mut p: Process, id: u64, method: str, params: std.json.Value, config: ServerConfig) -> std.json.Value
+    needs { std.sys.Clock } fails { deepagents.py.Raise } {
+    let deadline = std.u64.saturating_add(std.sys.Clock.now(), std.u64.saturating_mul(config.timeout_ms, 1_000_000))
+    p.send(request_line(id, method, params), deadline, config)?
+    while true {
+        let line = p.line(deadline, config)?
+        match incoming(line, id) {
+            .Answer(result) => return result.clone(),
+            .Failed(error) => fail error.clone(),
+            .Reply(reply) => p.send(reply, deadline, config)?,
+            .Nothing => {},
+        }
+        if std.sys.Clock.now() >= deadline { fail timed_out(config.timeout_ms) }
+    }
+    fail closed()
+}
+
+/// Close stdin, give the server time to leave, then kill its process group.
+fn Process.stop(move p: Process) needs { std.sys.Process, std.Log } {
+    let Process { child, .. } = p
+    child.close_stdin()
+    let left: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(EXIT_NS)
+    if left is .Err(e) { std.Log.warn("Failed to wait for an MCP server: $e") }
+    child.abort()
+}
