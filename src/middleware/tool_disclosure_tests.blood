@@ -1,0 +1,170 @@
+namespace deepagents.middleware
+
+fn td_json(text: str) -> std.json.Value {
+    match try std.json.Value.parse(text) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; .Null },
+    }
+}
+
+fn td_tool(name: str, definition: str) -> deepagents.langchain.ToolSpec {
+    deepagents.langchain.ToolSpec { name: name.clone(), definition: definition.clone() }
+}
+
+fn td_msg(kind: deepagents.langchain.MessageKind, move content: std.json.Value, calls: u64) -> deepagents.langchain.Message {
+    let m = deepagents.langchain.Message { kind: kind, content: content }
+    for i in 0..calls { m.tool_calls.push(deepagents.langchain.ToolCall { id: .Some("c$i"), name: "f", args: .Null }) }
+    m
+}
+
+fn td_disclosure(tools: Vec<deepagents.langchain.ToolSpec>, anchor: u64) -> Disclosure {
+    let d = Disclosure {}
+    for tool in tools {
+        d.added.push(tool.clone())
+        d.anchors.push((tool.name.clone(), anchor))
+    }
+    d
+}
+
+test "insertion skips tool results, queued user messages and empty assistant replies" {
+    let messages: Vec<deepagents.langchain.Message> = [
+        td_msg(.Ai, td_json(r#""""#), 1),
+        td_msg(.Tool, td_json(r#"[]"#), 0),
+        td_msg(.Human, td_json(r#""more""#), 0),
+        td_msg(.Ai, td_json(r#""""#), 0),
+        td_msg(.Ai, td_json(r#""done""#), 0),
+    ]
+    assert insertion_point(messages.clone(), 0) == 4
+    assert insertion_point(messages.clone(), 4) == 5
+    assert insertion_point(messages.clone(), 3) == 4
+    let with_calls = td_msg(.Ai, td_json(r#""""#), 1)
+    assert insertion_point([with_calls], 0) == 1
+}
+
+test "disclosures sharing an insertion point share one system message and are sorted by name" {
+    let tool_a = td_tool("beta", r#"{"name":"beta","description":"B","parameters":{"type":"object","properties":{}}}"#)
+    let tool_b = td_tool("alpha", r#"{"name":"alpha","description":"A","parameters":{"type":"object","properties":{}}}"#)
+    let messages: Vec<deepagents.langchain.Message> = [
+        td_msg(.Ai, td_json(r#""""#), 1),
+        td_msg(.Tool, td_json(r#"[]"#), 0),
+        td_msg(.Ai, td_json(r#""done""#), 0),
+    ]
+    let disclosure = td_disclosure([tool_a, tool_b], 0)
+    let out = insert_disclosures(messages, disclosure, true)
+    assert out.len() == 4
+    assert out[2].kind == .System
+    match out[2].content {
+        .List { items } => {
+            assert items.len() == 2
+            assert deepagents.py.str_or(items[0], "type", "") == "tool_addition"
+            assert deepagents.py.str_or(deepagents.py.field(items[0], "tool"), "type", "") == "tool_definition"
+            let def0 = deepagents.py.field(deepagents.py.field(items[0], "tool"), "definition")
+            assert deepagents.py.str_or(def0, "name", "") == "alpha"
+            let def1 = deepagents.py.field(deepagents.py.field(items[1], "tool"), "definition")
+            assert deepagents.py.str_or(def1, "name", "") == "beta"
+        },
+        _ => assert false,
+    }
+    assert out[3].content.as_str() == .Some("done")
+}
+
+test "openai blocks carry the function schema and drop provider-only keys" {
+    let tool = td_tool("lookup", r#"{"name":"lookup","description":"Find","parameters":{"type":"object","properties":{"q":{"type":"string"}}},"defer_loading":true,"cache_control":{"type":"ephemeral"}}"#)
+    let block = openai_block(tool.clone())
+    assert deepagents.py.str_or(block, "type", "") == "additional_tools"
+    assert deepagents.py.str_or(block, "role", "") == "developer"
+    match block.get_view("tools") {
+        .Some(tools) => {
+            assert tools.len() == 1
+            match tools.at_view(0) {
+                .Some(entry) => {
+                    assert deepagents.py.str_or(entry, "type", "") == "function"
+                    assert deepagents.py.str_or(entry, "name", "") == "lookup"
+                    assert entry.get_view("parameters").is_some()
+                    assert entry.get_view("defer_loading").is_none()
+                },
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+    let anthropic = anthropic_block(tool)
+    let nested = deepagents.py.field(anthropic, "tool")
+    let definition = deepagents.py.field(nested, "definition")
+    assert deepagents.py.field(definition, "input_schema").get_view("properties").is_some()
+    assert definition.get_view("defer_loading").is_none()
+    assert definition.get_view("cache_control").is_none()
+}
+
+test "bind undefer the matching deferred tool, keep its other extras and append added tools sorted" {
+    let deferred = deepagents.langchain.ToolSpec {
+        name: "search",
+        extras: td_json(r#"{"defer_loading": true, "keep": 1}"#),
+    }
+    let request_tools: Vec<deepagents.langchain.ToolSpec> = [deepagents.langchain.ToolSpec { name: "plain" }, deferred.clone()]
+    let d = Disclosure {
+        deferred: [deferred],
+        added: [td_tool("zeta", "{}"), td_tool("eta", "{}")],
+        anchors: [("search", 0), ("zeta", 0), ("eta", 0)],
+    }
+    let out = bind_disclosures(request_tools, d)
+    assert out.len() == 4
+    assert out[0].name == "plain"
+    assert out[1].name == "search" && out[1].extras.get_view("defer_loading").is_none()
+    assert deepagents.py.i64_or(out[1].extras, "keep", 0) == 1
+    assert out[2].name == "eta" && out[3].name == "zeta"
+}
+
+test "tools merge deferred and added entries and discard removes every reference" {
+    let d = Disclosure {
+        deferred: [td_tool("same", "{}"), td_tool("only", "{}")],
+        added: [td_tool("same", r#"{"from":"added"}"#)],
+        anchors: [("same", 1), ("only", 2)],
+    }
+    let tools = disclosure_tools(d.clone())
+    assert tools.len() == 2
+    assert tools[0].name == "same" && tools[0].definition == r#"{"from":"added"}"#
+    assert tools[1].name == "only"
+    let gone = discard(d, "same")
+    assert gone.deferred.len() == 1 && gone.added.len() == 0 && gone.anchors.len() == 1
+}
+
+test "rejected anthropic schemas are withheld and inline providers depend on the profile" {
+    let rejected = td_tool("branch", r#"{"name":"branch","parameters":{"type":"object","oneOf":[{"required":["a"]},{"required":["b"]}]}}"#)
+    let fine = td_tool("plain", r#"{"name":"plain","parameters":{"type":"object","properties":{}}}"#)
+    let d = td_disclosure([rejected, fine], 0)
+    let anthropic = td_json(r#"{"is_anthropic": true, "profile": {"mid_conversation_tools": true}}"#)
+    let kept = discard_rejected_schemas(d.clone(), anthropic.clone())
+    assert disclosure_tools(kept.clone()).len() == 1
+    assert disclosure_tools(kept)[0].name == "plain"
+    let openai = td_json(r#"{"is_openai": true, "profile": {"mid_conversation_tools": true}}"#)
+    assert disclosure_tools(discard_rejected_schemas(d.clone(), openai.clone())).len() == 2
+    assert inline_provider(anthropic) == .Some("anthropic")
+    assert inline_provider(openai) == .Some("openai")
+    assert inline_provider(td_json(r#"{"is_anthropic": true, "profile": {}}"#)).is_none()
+}
+
+test "a model taking inline tools gets a message; another gets the tool list bound" {
+    let tool = td_tool("new", r#"{"name":"new","description":"N","parameters":{"type":"object","properties":{}}}"#)
+    let d = td_disclosure([tool], 0)
+    let messages: Vec<deepagents.langchain.Message> = [
+        td_msg(.Ai, td_json(r#""""#), 1),
+        td_msg(.Tool, td_json(r#"[]"#), 0),
+    ]
+    let inline_req = deepagents.langchain.ChatRequest {
+        model: .Null,
+        model_facts: td_json(r#"{"is_anthropic": true, "profile": {"mid_conversation_tools": true}}"#),
+        messages: messages.clone(),
+    }
+    let (out, kept) = disclose(inline_req, d.clone())
+    assert out.messages.len() == 3 && out.messages[2].kind == .System
+    assert out.tools.len() == 0 && kept.added.len() == 1
+    let bind_req = deepagents.langchain.ChatRequest {
+        model: .Null,
+        model_facts: td_json(r#"{"is_anthropic": true, "profile": {"mid_conversation_tools": false}}"#),
+        messages: messages,
+        tools: [deepagents.langchain.ToolSpec { name: "old" }],
+    }
+    let (out2, _) = disclose(bind_req, d)
+    assert out2.messages.len() == 2 && out2.tools.len() == 2 && out2.tools[1].name == "new"
+}

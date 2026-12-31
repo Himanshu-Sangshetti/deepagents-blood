@@ -1,0 +1,54 @@
+namespace deepagents.middleware
+
+fn mr_json(text: str) -> std.json.Value {
+    match try std.json.Value.parse(text) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; .Null },
+    }
+}
+
+fn mr_ai(move content: std.json.Value, move rest: std.json.Value) -> deepagents.langchain.Message {
+    deepagents.langchain.Message { kind: .Ai, content: content, rest: rest }
+}
+
+fn mr_error(messages: Vec<deepagents.langchain.Message>) -> str {
+    match try check_refusal(messages) {
+        .Ok(_) => "",
+        .Err(e) => "${e.kind}: ${e.message}",
+    }
+}
+
+test "anthropic stop details, bare refusal and content blocks word the error as content_blocks does" {
+    let full = mr_ai(mr_json(r#"[]"#), mr_json(r#"{"response_metadata": {"model_provider": "anthropic", "stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber", "explanation": "Blocked."}}}"#))
+    assert mr_error([full]) == "ModelRefusalError: Model refused to produce the requested output (category='cyber'): Blocked."
+    let bare = mr_ai(mr_json(r#"[]"#), mr_json(r#"{"response_metadata": {"model_provider": "anthropic", "stop_reason": "refusal"}}"#))
+    assert mr_error([bare]) == "ModelRefusalError: Model refused to produce the requested output"
+    let block = mr_ai(mr_json(r#"[{"type":"refusal","refusal":"Nope","extras":{"category":"safety"}}]"#), mr_json(r#"{}"#))
+    assert mr_error([block]) == "ModelRefusalError: Model refused to produce the requested output (category='safety'): Nope"
+    let empty = mr_ai(mr_json(r#"[{"type":"refusal","refusal":""}]"#), mr_json(r#"{}"#))
+    assert mr_error([empty]) == "ModelRefusalError: Model refused to produce the requested output"
+}
+
+test "openai refusals come from additional_kwargs and plain messages pass" {
+    let openai = mr_ai(mr_json(r#""""#), mr_json(r#"{"response_metadata": {"model_provider": "openai"}, "additional_kwargs": {"refusal": "I can't help with that."}}"#))
+    assert mr_error([openai]) == "ModelRefusalError: Model refused to produce the requested output: I can't help with that."
+    let plain = mr_ai(mr_json(r#""sure""#), mr_json(r#"{"response_metadata": {"model_provider": "openai"}}"#))
+    assert mr_error([plain]) == ""
+    let wrong_provider = mr_ai(mr_json(r#""""#), mr_json(r#"{"additional_kwargs": {"refusal": "no"}}"#))
+    assert mr_error([wrong_provider]) == ""
+    let empty_refusal = mr_ai(mr_json(r#""""#), mr_json(r#"{"additional_kwargs": {"refusal": ""}, "response_metadata": {"model_provider": "openai"}}"#))
+    assert mr_error([empty_refusal]) == ""
+}
+
+test "a refusal in any response message stops the call and a fallback exception keeps its type" {
+    let ok = mr_ai(mr_json(r#""done""#), mr_json(r#"{"response_metadata": {"model_provider": "anthropic"}}"#))
+    let ref = mr_ai(mr_json(r#"[{"type":"refusal","refusal":"no"}]"#), mr_json(r#"{}"#))
+    assert mr_error([ok.clone(), ref]) == "ModelRefusalError: Model refused to produce the requested output: no"
+    let req = deepagents.langchain.ChatRequest { model: .Null, messages: [] }
+    let response = model_refusal_hook(req, |_r| .Ok(deepagents.langchain.ChatResponse { messages: [ok.clone()] }))?
+    assert response.messages.len() == 1
+    let ref2 = mr_ai(mr_json(r#"[{"type":"refusal","refusal":"no"}]"#), mr_json(r#"{}"#))
+    let req2 = deepagents.langchain.ChatRequest { model: .Null, messages: [] }
+    let .Err(e) = try model_refusal_hook(req2, |_r| .Ok(deepagents.langchain.ChatResponse { messages: [ref2.clone()] })) else { assert false; return }
+    assert e.kind == "ModelRefusalError"
+}

@@ -1,0 +1,48 @@
+namespace deepagents.middleware
+
+fn te_tool(name: str) -> deepagents.langchain.ToolSpec { deepagents.langchain.ToolSpec { name: name.clone() } }
+
+test "the tool exclusion spec carries the names it removes" {
+    let spec = tool_exclusion_spec(["drop", "gone"])
+    assert spec.name == TOOL_EXCLUSION
+    assert spec.hooks.contains(.WrapModelCall) && spec.hooks.contains(.WrapToolCall)
+    assert excluded_of(spec.config) == ["drop", "gone"]
+    assert filter_tools([te_tool("keep"), te_tool("drop"), te_tool("mid")], ["drop"]).len() == 2
+    assert filter_tools([te_tool("keep")], ["drop"]).len() == 1
+}
+
+test "a rejection errors with upstream's text and an empty id when the call has none" {
+    let .Some(message) = rejection(["drop"], "drop", .None) else { assert false; return }
+    assert message.kind == .Tool && message.name == .Some("drop") && message.failed
+    assert message.tool_call_id == .Some("")
+    assert message.content.as_str() == .Some("Error: drop is not available.")
+    let .Some(message2) = rejection(["drop"], "drop", .Some("c1")) else { assert false; return }
+    assert message2.tool_call_id == .Some("c1")
+    assert rejection(["drop"], "keep", .Some("c1")).is_none()
+    assert rejection([], "drop", .Some("c1")).is_none()
+}
+
+test "the model hook filters tools only when names are excluded, and the tool hook stops a refused call" {
+    let request = deepagents.langchain.ChatRequest { model: .Null, tools: [te_tool("keep"), te_tool("drop")] }
+    let kept = tool_exclusion_model_hook(std.json.Value.parse(r#"{"excluded": ["drop"]}"#)?, request.clone(),
+        |r| .Ok(deepagents.langchain.ChatResponse { messages: [deepagents.langchain.Message.system(if r.tools.len() == 1 { "one" } else { "bad" })] }))?
+    assert kept.messages[0].content.as_str() == .Some("one")
+    let same = tool_exclusion_model_hook(.Null, request, |r| .Ok(deepagents.langchain.ChatResponse { messages: [deepagents.langchain.Message.system(if r.tools.len() == 2 { "two" } else { "bad" })] }))?
+    assert same.messages[0].content.as_str() == .Some("two")
+    let call = deepagents.langchain.ToolCall { id: .None, name: "drop", args: .Null }
+    let reply = tool_exclusion_tool_hook(std.json.Value.parse(r#"{"excluded": ["drop"]}"#)?,
+        deepagents.langchain.ToolRequest { call: call, tool: .None }, |_r| .Ok(.Message(deepagents.langchain.Message.system("ran"))))?
+    match reply {
+        .Message { message } => {
+            assert message.failed && message.content.as_str() == .Some("Error: drop is not available.")
+        },
+        _ => assert false,
+    }
+    let allowed = deepagents.langchain.ToolCall { id: .Some("c"), name: "keep", args: .Null }
+    let ran = tool_exclusion_tool_hook(std.json.Value.parse(r#"{"excluded": ["drop"]}"#)?,
+        deepagents.langchain.ToolRequest { call: allowed, tool: .None }, |_r| .Ok(.Message(deepagents.langchain.Message.system("ran"))))?
+    match ran {
+        .Message { message } => assert message.content.as_str() == .Some("ran"),
+        _ => assert false,
+    }
+}

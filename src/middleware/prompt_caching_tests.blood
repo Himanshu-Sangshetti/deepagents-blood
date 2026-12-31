@@ -1,0 +1,146 @@
+namespace deepagents.middleware
+
+fn facts(json: str) -> std.json.Value {
+    match try std.json.Value.parse(json) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; .Null },
+    }
+}
+
+fn request(f: std.json.Value, settings: std.json.Value, system: Option<deepagents.langchain.Message>, messages: u64) -> deepagents.langchain.ChatRequest {
+    let msgs: Vec<deepagents.langchain.Message> = []
+    for _ in 0..messages { msgs.push(deepagents.langchain.Message.system("m")) }
+    deepagents.langchain.ChatRequest {
+        model: .Null,
+        model_facts: f.clone(),
+        settings: settings.clone(),
+        system: system.clone(),
+        messages: msgs,
+    }
+}
+
+fn settings_of(r: deepagents.langchain.ChatRequest) -> std.json.Value {
+    deepagents.py.field(r.settings, "cache_control")
+}
+
+fn ok(move option: Option<deepagents.langchain.ChatRequest>) -> deepagents.langchain.ChatRequest {
+    match option {
+        .Some(r) => r,
+        .None => { assert false; deepagents.langchain.ChatRequest { model: .Null } },
+    }
+}
+
+test "anthropic caching tags the settings, system block and last tool" {
+    let f = facts(r#"{"is_anthropic": true}"#)
+    let sys = deepagents.langchain.Message.system("rules")
+    let tool = deepagents.langchain.ToolSpec { name: "a" }
+    let tool2 = deepagents.langchain.ToolSpec { name: "b", extras: std.json.Value.parse(r#"{"x": 1}"#)? }
+    let r = request(f, .Null, .Some(sys.clone()), 1)
+    r.tools = [tool, tool2]
+    let out = ok(apply_anthropic(r, .Null))
+    assert deepagents.py.str_or(settings_of(out), "type", "") == "ephemeral"
+    assert deepagents.py.str_or(settings_of(out), "ttl", "") == "5m"
+    let .Some(tagged_system) = out.system else { assert false; return }
+    match tagged_system.content {
+        .List(items) => {
+            assert items.len() == 1
+            assert deepagents.py.str_or(items[0], "text", "") == "rules"
+            assert deepagents.py.str_or(deepagents.py.field(items[0], "cache_control"), "ttl", "") == "5m"
+        },
+        _ => assert false,
+    }
+    assert out.tools[0].extras.is_null()
+    assert deepagents.py.i64_or(out.tools[1].extras, "x", 0) == 1
+    assert deepagents.py.str_or(deepagents.py.field(out.tools[1].extras, "cache_control"), "type", "") == "ephemeral"
+}
+
+test "anthropic skips other providers and respects the minimum message count" {
+    let other = facts(r#"{"is_openai": true}"#)
+    assert apply_anthropic(request(other, .Null, .None, 0), .Null).is_none()
+    let f = facts(r#"{"is_anthropic": true}"#)
+    let cfg: std.json.Value = std.json.Value.parse(r#"{"min_messages_to_cache": 3, "ttl": "1h"}"#)?
+    let sys = deepagents.langchain.Message.system("s")
+    assert apply_anthropic(request(f, .Null, .Some(sys.clone()), 1), cfg).is_none()
+    let req = request(f, .Null, .Some(sys.clone()), 2)
+    let out = ok(apply_anthropic(req, cfg))
+    assert deepagents.py.str_or(settings_of(out), "ttl", "") == "1h"
+}
+
+test "an anthropic system list tags only its last block and replaces a non-dict block as upstream does" {
+    let f = facts(r#"{"is_anthropic": true}"#)
+    let parsed = std.json.Value.parse(r#"[{"type":"text","text":"one"},{"type":"text","text":"two"}]"#)?
+    let sys = deepagents.langchain.Message { kind: .System, content: parsed }
+    let out = ok(apply_anthropic(request(f, .Null, .Some(sys.clone()), 0), .Null))
+    let .Some(tagged) = out.system else { assert false; return }
+    match tagged.content {
+        .List { items } => {
+            assert items.len() == 2
+            assert items[0].get_view("cache_control").is_none()
+            assert deepagents.py.str_or(deepagents.py.field(items[1], "cache_control"), "ttl", "") == "5m"
+        },
+        _ => assert false,
+    }
+    let odd_content = std.json.Value.parse(r#"["plain"]"#)?
+    let odd = deepagents.langchain.Message { kind: .System, content: odd_content }
+    let out2 = ok(apply_anthropic(request(f, .Null, .Some(odd), 0), .Null))
+    let .Some(tagged2) = out2.system else { assert false; return }
+    match tagged2.content {
+        .List { items: xs } => {
+            assert xs.len() == 1 && xs[0].get_view("text").is_none()
+            assert deepagents.py.str_or(deepagents.py.field(xs[0], "cache_control"), "type", "") == "ephemeral"
+        },
+        _ => assert false,
+    }
+    let empty = deepagents.langchain.Message.system("")
+    let out3 = ok(apply_anthropic(request(f, .Null, .Some(empty), 0), .Null))
+    assert match out3.system { .Some(s3) => s3.content.as_str() == .Some(""), .None => false }
+}
+
+test "bedrock caches only supported model ids and passes settings through" {
+    let bed = facts(r#"{"is_bedrock": true, "model_id": "ANTHROPIC.Claude"}"#)
+    let out = ok(apply_bedrock(request(bed, std.json.Value.parse(r#"{"temperature": 1}"#)?, .None, 0), .Null))
+    assert deepagents.py.str_or(settings_of(out), "type", "") == "ephemeral"
+    assert deepagents.py.i64_or(out.settings, "temperature", 0) == 1
+    let nova = facts(r#"{"is_bedrock": true, "base_model_id": "amazon.nova-pro"}"#)
+    assert apply_bedrock(request(nova, .Null, .None, 0), .Null).is_some()
+    let llama = facts(r#"{"is_bedrock": true, "model_id": "meta.llama"}"#)
+    assert apply_bedrock(request(llama, .Null, .None, 0), .Null).is_none()
+    let other = facts(r#"{"is_anthropic": true, "model_id": "anthropic.claude"}"#)
+    assert apply_bedrock(request(other, .Null, .None, 0), .Null).is_none()
+}
+
+test "openai supplies the Gateway key only for its Responses Anthropic models" {
+    let gateway = r#"{"is_openai": true, "is_chat_openai": true, "use_responses_api": true, "use_responses_bool": true, "model_name": "anthropic/test-model", "root_urls": ["https://gateway.smith.langchain.com/v1"]}"#
+    let out = ok(apply_openai(request(facts(gateway), .Null, .None, 0), .Null)?)
+    assert deepagents.py.str_or(out.settings, "prompt_cache_key", "") == "deepagents"
+    let api = r#"{"is_openai": true, "is_chat_openai": true, "use_responses_api": true, "use_responses_bool": true, "model_name": "anthropic/test-model", "root_urls": ["https://api.openai.com/v1"]}"#
+    assert apply_openai(request(facts(api), .Null, .None, 0), .Null)?.is_none()
+    let no_responses = r#"{"is_openai": true, "is_chat_openai": true, "use_responses_api": false, "use_responses_bool": false, "model_name": "anthropic/test-model", "root_urls": ["https://gateway.smith.langchain.com/v1"]}"#
+    assert apply_openai(request(facts(no_responses), .Null, .None, 0), .Null)?.is_none()
+    let openai_model = r#"{"is_openai": true, "is_chat_openai": true, "use_responses_api": true, "use_responses_bool": true, "model_name": "openai/test-model", "root_urls": ["https://gateway.smith.langchain.com/v1"]}"#
+    assert apply_openai(request(facts(openai_model), .Null, .None, 0), .Null)?.is_none()
+}
+
+test "openai leaves explicit cache keys alone and requires every client to use a supported host" {
+    let gateway = facts(r#"{"is_openai": true, "is_chat_openai": true, "use_responses_api": true, "use_responses_bool": true, "model_name": "anthropic/test-model", "root_urls": ["https://gateway.smith.langchain.com/v1"]}"#)
+    assert apply_openai(request(gateway, std.json.Value.parse(r#"{"prompt_cache_key": "mine"}"#)?, .None, 0), .Null)?.is_none()
+    let kwargs_key = facts(r#"{"is_openai": true, "is_chat_openai": true, "use_responses_api": true, "use_responses_bool": true, "model_name": "anthropic/test-model", "root_urls": ["https://gateway.smith.langchain.com/v1"], "model_kwargs_has_prompt_cache_key": true}"#)
+    assert apply_openai(request(kwargs_key, .Null, .None, 0), .Null)?.is_none()
+    let body_key = facts(r#"{"is_openai": true, "is_chat_openai": true, "use_responses_api": true, "use_responses_bool": true, "model_name": "anthropic/test-model", "root_urls": ["https://gateway.smith.langchain.com/v1"]}"#)
+    let settings = std.json.Value.parse(r#"{"extra_body": {"prompt_cache_key": "mine"}}"#)?
+    assert apply_openai(request(body_key, settings, .None, 0), .Null)?.is_none()
+    let mixed = facts(r#"{"is_openai": true, "is_chat_openai": true, "use_responses_api": true, "use_responses_bool": true, "model_name": "anthropic/test-model", "root_urls": ["https://gateway.smith.langchain.com/v1", "http://gateway.smith.langchain.com/v1"]}"#)
+    assert apply_openai(request(mixed, .Null, .None, 0), .Null)?.is_none()
+    let azure = facts(r#"{"is_openai": true, "is_chat_openai": false, "use_responses_api": true, "use_responses_bool": true, "model_name": "anthropic/test-model", "root_urls": ["https://gateway.smith.langchain.com/v1"]}"#)
+    assert apply_openai(request(azure, .Null, .None, 0), .Null)?.is_none()
+}
+
+test "url host parsing matches urlparse for scheme, userinfo, port and case" {
+    assert match https_host("HTTPS://user:pw@Gateway.Smith.LangChain.com:443/v1") {
+        .Some(host) => host == "gateway.smith.langchain.com",
+        .None => false,
+    }
+    assert https_host("http://gateway.smith.langchain.com/v1") is .None
+    assert https_host("not a url") is .None
+    assert match https_host("https:///path") { .Some(host) => host == "", .None => false }
+}

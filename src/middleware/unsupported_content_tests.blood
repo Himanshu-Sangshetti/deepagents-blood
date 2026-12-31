@@ -1,0 +1,101 @@
+namespace deepagents.middleware
+
+fn uc_json(text: str) -> std.json.Value {
+    match try std.json.Value.parse(text) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; .Null },
+    }
+}
+
+fn uc_human(move content: std.json.Value) -> deepagents.langchain.Message {
+    deepagents.langchain.Message { kind: .Human, content: content }
+}
+
+fn uc_tool(move content: std.json.Value) -> deepagents.langchain.Message {
+    let rest = uc_json(r#"{"additional_kwargs": {"read_file_path": "/photo.png"}}"#)
+    deepagents.langchain.Message { kind: .Tool, content: content, tool_call_id: .Some("c"), rest: rest }
+}
+
+fn uc_first_text(out: Vec<deepagents.langchain.Message>, index: u64) -> str {
+    match out[0].content {
+        .List(items) => deepagents.py.str_or(items[index], "text", ""),
+        _ => "",
+    }
+}
+
+test "profile fields reject only an explicit false and tool messages have their own gates" {
+    let blocks = uc_json(r#"[{"type":"text","text":"see"},{"type":"image","base64":"AAAA","mime_type":"image/png"}]"#)
+    let f = uc_json(r#"{"profile": {"image_inputs": true, "image_tool_message": false}}"#)
+    assert !filter_messages([uc_human(blocks.clone())], f.clone()).0
+    let (changed, out) = filter_messages([uc_tool(blocks.clone())], f)
+    assert changed
+    assert uc_first_text(out.clone(), 0) == "see"
+    assert uc_first_text(out, 1) ==
+        "[read_file: /photo.png was not attached because this model does not support image content (image/png).]"
+    let off = uc_json(r#"{"profile": {"image_inputs": false}}"#)
+    let (changed2, out2) = filter_messages([uc_human(blocks)], off)
+    assert changed2 && out2.len() == 1
+}
+
+test "pdf blocks are gated only when they are inline base64 pdf files" {
+    let off = uc_json(r#"{"profile":{"pdf_inputs":false}}"#)
+    let (c1, _) = filter_messages([uc_human(uc_json(r#"[{"type":"file","file_id":"f"}]"#))], off.clone())
+    assert !c1
+    let (c2, out2) = filter_messages([uc_human(uc_json(r#"[{"type":"file","base64":"AAAA","mime_type":"text/plain"}]"#))], off.clone())
+    assert c2
+    assert uc_first_text(out2, 0).contains("does not support file content (text/plain)")
+    let (c3, out3) = filter_messages([uc_human(uc_json(r#"[{"type":"file","base64":"AAAA","mime_type":"application/pdf"}]"#))], off)
+    assert c3
+    assert uc_first_text(out3, 0).contains("application/pdf")
+}
+
+test "non-pdf inline documents are accepted only by an OpenAI Responses file model" {
+    let doc = uc_json(r#"[{"type":"file","base64":"AAAA","mime_type":"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}]"#)
+    let accepted = uc_json(r#"{"profile": {}, "openai_file_model": true, "use_responses_bool": true}"#)
+    assert !filter_messages([uc_human(doc.clone())], accepted).0
+    let no_responses = uc_json(r#"{"profile": {}, "openai_file_model": true, "use_responses_bool": false}"#)
+    assert filter_messages([uc_human(doc.clone())], no_responses).0
+    let other = uc_json(r#"{"profile": {}, "openai_file_model": false, "use_responses_bool": true}"#)
+    assert filter_messages([uc_human(doc)], other).0
+    let zip = uc_json(r#"[{"type":"file","base64":"A","mime_type":"application/zip"}]"#)
+    let model = uc_json(r#"{"profile": {}, "openai_file_model": true, "use_responses_bool": true}"#)
+    assert filter_messages([uc_human(zip)], model).0
+}
+
+test "the placeholder names an unknown or missing mime type and the default requested file" {
+    let off = uc_json(r#"{"profile":{"image_inputs":false}}"#)
+    let (changed, out) = filter_messages([uc_human(uc_json(r#"[{"type":"image","base64":"A"}]"#))], off.clone())
+    assert changed
+    assert uc_first_text(out, 0) ==
+        "[read_file: the requested file was not attached because this model does not support image content (unknown).]"
+    let null_mime = uc_json(r#"[{"type":"image","base64":"A","mime_type":null}]"#)
+    let (changed2, out2) = filter_messages([uc_human(null_mime)], off)
+    assert changed2
+    assert uc_first_text(out2, 0).contains("(None)")
+}
+
+test "only human and tool messages are filtered, and a supported list keeps the original message" {
+    let f = uc_json(r#"{"profile":{"image_inputs":false}}"#)
+    let ai = deepagents.langchain.Message { kind: .Ai, content: uc_json(r#"[{"type":"image","base64":"A"}]"#) }
+    let (c1, out1) = filter_messages([ai], f.clone())
+    assert !c1 && out1.len() == 1
+    let original = uc_human(uc_json(r#"[{"type":"text","text":"ok"}]"#))
+    let (c2, out2) = filter_messages([original], f.clone())
+    assert !c2 && out2.len() == 1
+    let (c3, out3) = filter_messages([deepagents.langchain.Message.system("x")], f.clone())
+    assert !c3 && out3.len() == 1
+    let (c4, out4) = filter_messages([uc_human(uc_json(r#""plain""#))], f)
+    assert !c4 && out4[0].content.as_str() == .Some("plain")
+    assert content_blocks(uc_json(r#"["a", 5, {"weird": 1}]"#)).len() == 2
+}
+
+test "the unsupported content hook forwards the filtered request" {
+    let req = deepagents.langchain.ChatRequest {
+        model: .Null,
+        model_facts: uc_json(r#"{"profile":{"audio_inputs":false}}"#),
+        messages: [uc_human(uc_json(r#"[{"type":"audio","base64":"A","mime_type":"audio/wav"}]"#))],
+    }
+    let response = unsupported_content_hook(req, |r| .Ok(deepagents.langchain.ChatResponse { messages: r.messages.clone() }))?
+    assert response.messages.len() == 1
+    assert uc_first_text(response.messages, 0).contains("audio content (audio/wav)")
+}
