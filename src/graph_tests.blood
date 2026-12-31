@@ -87,3 +87,8 @@ test "the general-purpose subagent has a place for skills only when the agent ha
     assert !subagent_slot_names([], false).contains("SkillsMiddleware")
     assert subagent_slot_names([], true).contains("SkillsMiddleware")
 }
+
+test "a run's defaults name the integration, the version and the agent" {
+    assert run_config(.Some("a"), "1.0").encode()
+        == "{\"recursion_limit\":9999,\"metadata\":{\"ls_integration\":\"deepagents\",\"lc_versions\":{\"deepagents\":\"1.0\"},\"lc_agent_name\":\"a\"}}"
+}

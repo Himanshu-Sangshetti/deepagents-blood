@@ -465,6 +465,20 @@ pub fn text_prompt(text: str) -> Option<deepagents.langchain.Message> {
     if text.is_empty() { .None } else { .Some(deepagents.langchain.Message.system(text)) }
 }
 
+/// The config `create_deep_agent` binds to the agent: every run's defaults, under what the caller passes.
+pub fn run_config(name: Option<str>, version: str) -> std.json.Value {
+    let versions = std.json.object()
+    versions.push("deepagents", deepagents.py.text(version))
+    let metadata = std.json.object()
+    metadata.push("ls_integration", .Str("deepagents"))
+    metadata.push("lc_versions", versions.finish())
+    metadata.push("lc_agent_name", deepagents.py.opt_text(name))
+    let o = std.json.object()
+    o.push("recursion_limit", deepagents.py.uint(9_999))
+    o.push("metadata", metadata.finish())
+    o.finish()
+}
+
 /// `create_deep_agent`, for the options Blood has so far.
 pub fn create_deep_agent(move options: Options) -> deepagents.langchain.Agent fails { deepagents.py.Raise } {
     let (agent, _) = create_deep_agent_with(move options, [])?

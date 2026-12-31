@@ -15,8 +15,8 @@ import deepagents._agent as _agent
 from deepagents import _blood, _stubs
 from deepagents._api.deprecation import deprecated, warn_deprecated
 from deepagents._models import resolve_model
-from deepagents._version import _lc_version
 from deepagents._tools import _apply_tool_description_overrides
+from deepagents._version import _lc_version
 from deepagents.backends.protocol import BackendConsumer
 from deepagents.backends.state import StateBackend
 from deepagents.middleware import filesystem as _filesystem
@@ -412,4 +412,5 @@ def create_deep_agent(
     video = _filesystem.video_dependencies_available()
     schemas = (state_keys, *(m.state_schema for m in middleware))
     rules = permissions if backend is None else None
-    return _agent.Agent(wire, agent, store, context_schema, checkpointer, video=video, rules=rules, schemas=schemas)
+    built = _agent.Agent(wire, agent, store, context_schema, checkpointer, video=video, rules=rules, schemas=schemas)
+    return built.with_config(_blood.call("graph.run_config", name=name, version=_lc_version()))
