@@ -6,10 +6,13 @@ from typing import Any
 
 import pytest
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
+from langchain.tools import ToolRuntime
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.tools import tool
 from langgraph.runtime import Runtime
+from langgraph.types import Command
 
 from deepagents import create_deep_agent
 from deepagents.backends import StateBackend
@@ -113,6 +116,42 @@ def test_a_lone_surrogate_does_not_stop_summarization() -> None:
     response = middleware.wrap_model_call(request, lambda _: ModelResponse(result=[AIMessage(content="reply")]))
 
     assert response.command.update["_summarization_event"]["file_path"] is not None
+
+
+@pytest.mark.parametrize("returns", ["a message", "files of its own"])
+def test_a_tool_keeps_what_it_wrote_beside_what_it_returns(returns: str) -> None:
+    @tool
+    def saver(runtime: ToolRuntime) -> Any:
+        """Save."""
+        StateBackend().write("/written.txt", "w")
+        if returns == "a message":
+            return "ok"
+        messages = [ToolMessage("ok", tool_call_id=runtime.tool_call_id)]
+        return Command(update={"files": {"/returned.txt": {"content": "r", "encoding": "utf-8"}}, "messages": messages})
+
+    model = Scripted(responses=["x"], script=[_call("saver")], seen=[])
+
+    result = create_deep_agent(model=model, tools=[saver]).invoke({"messages": ["hi"]})
+
+    expected = {"/written.txt"} | ({"/returned.txt"} if returns != "a message" else set())
+    assert set(result["files"]) == expected
+
+
+class Scripted(Model):
+    """Answers its turns from `script`, then plainly."""
+
+    script: list[Any]
+
+    def _generate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> ChatResult:
+        text = self._call(messages, stop, run_manager)
+        answer = AIMessage(text)
+        if "lc_source" not in self.seen[-1][2] and self.script:
+            answer = self.script.pop(0)
+        return ChatResult(generations=[ChatGeneration(message=answer)])
+
+
+def _call(name: str, call_id: str = "c", **args: Any) -> AIMessage:
+    return AIMessage(content="", tool_calls=[{"name": name, "id": call_id, "args": args}])
 
 
 class _Accepting:

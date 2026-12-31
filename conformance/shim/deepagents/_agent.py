@@ -561,15 +561,19 @@ class Session:
         return self.reply(self._with_sent(value, access))
 
     def _with_sent(self, value: Any, access: _StateAccess) -> Any:
-        """A tool's result, with what it wrote to the state besides."""
+        """A tool's result with what it wrote to the state besides. LangGraph applies those writes before the result's."""
         if not access.sent:
             return value
         if isinstance(value, BaseMessage):
             return Command(update={**access.sent, "messages": [value]})
         if isinstance(value, list):
-            return [*value, Command(update=access.sent)]
+            return [Command(update=access.sent), *value]
         if isinstance(value, Command) and isinstance(value.update, dict):
-            return replace(value, update={**access.sent, **value.update})
+            update = dict(value.update)
+            for channel, sent in access.sent.items():
+                given = update.get(channel, {})
+                update[channel] = {**sent, **given} if isinstance(given, dict) else given
+            return replace(value, update=update)
         return value
 
     def invalid(self, error: ValidationError) -> dict[str, Any]:
@@ -688,7 +692,7 @@ class Session:
         def answered(response: Any) -> dict[str, Any]:
             value = self.model_response_value(response)
             if access.sent:
-                value.setdefault("commands", []).append(self.command(Command(update=access.sent)))
+                value.setdefault("commands", []).insert(0, self.command(Command(update=access.sent)))
             return value
 
         if self.is_async:
