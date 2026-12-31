@@ -56,6 +56,8 @@ def _close(process: subprocess.Popen[bytes]) -> None:
     with process:
         process.kill()
         process.stdout.read()
+        with contextlib.suppress(OSError):  # What was still buffered for a process that is gone.
+            process.stdin.close()
 
 
 @atexit.register
@@ -156,8 +158,11 @@ class ProtocolError(RuntimeError):
 
 
 def _send(process: subprocess.Popen[bytes], frame: bytes) -> None:
-    process.stdin.write(frame)
-    process.stdin.flush()
+    try:
+        process.stdin.write(frame)
+        process.stdin.flush()
+    except (OSError, ValueError) as error:
+        raise ProtocolError("Blood closed its input") from error
 
 
 def _read(process: subprocess.Popen[bytes]) -> dict[str, Any]:
@@ -282,11 +287,13 @@ class _Connection:
         self.broken = self.broken or error
         self.process.kill()
 
-    def close(self) -> None:
+    def close(self, *, wait: bool) -> None:
+        """Stop the lanes. A thread cannot be stopped, so without `wait` one still in a tool is left to finish."""
         for lane in self.lanes.values():
             lane.inbox.put(None)
-        for lane in self.lanes.values():
-            lane.thread.join()
+        if wait:
+            for lane in self.lanes.values():
+                lane.thread.join()
 
 
 class _AsyncLane:
@@ -334,6 +341,8 @@ class _AsyncConnection:
         self.reader = ThreadPoolExecutor(1)
         self.writer = ThreadPoolExecutor(1)
         self.broken: BaseException | None = None
+        self.answering = 0
+        self.died = False
 
     encode = staticmethod(_encode)
 
@@ -369,6 +378,8 @@ class _AsyncConnection:
         async def handler(request: Any) -> Any:
             return _value(await self.converse(lane.encode({"next": request}), lane), self.host)
 
+        own = lane is self
+        self.answering += own
         try:
             result: Any | Awaitable[Any] = self.host.operations[call["callback"]](call["params"], handler)
             frame = lane.encode({"result": await result if inspect.isawaitable(result) else result})
@@ -376,7 +387,16 @@ class _AsyncConnection:
             raise
         except Exception as error:  # noqa: BLE001
             frame = lane.encode(self.host.failure(error))
+        finally:
+            self.answering -= own
         await lane.send(frame)
+
+    async def watch(self, caller: asyncio.Task[Any]) -> None:
+        """Cancel the caller if Blood dies while it awaits a callback of its own, when nothing reads the pipe."""
+        while not (self.answering and self.process.poll() is not None):
+            await asyncio.sleep(0.05)
+        self.died = True
+        caller.cancel()
 
     def abort(self, error: BaseException) -> None:
         self.broken = self.broken or error
@@ -429,13 +449,15 @@ def call(method: str, *, host: Host | None = None, **params: Any) -> Any:
     frame = _encode({"method": method, "params": params})
     with _borrowed() as process:
         connection = _Connection(process, host)
+        wait = True
         try:
             reply = connection.converse(frame, connection)
-        except BaseException:
+        except BaseException as error:
             process.kill()
+            wait = not isinstance(error, ProtocolError)
             raise
         finally:
-            connection.close()
+            connection.close(wait=wait)
     return _answered(reply, host)
 
 
@@ -445,11 +467,16 @@ async def acall(method: str, *, host: Host | None = None, **params: Any) -> Any:
     frame = _encode({"method": method, "params": params})
     with _borrowed() as process:
         connection = _AsyncConnection(process, host)
+        caller = asyncio.current_task()
+        watcher = asyncio.ensure_future(connection.watch(caller))
         try:
             reply = await connection.converse(frame, connection)
-        except BaseException:
+        except BaseException as error:
             process.kill()
+            if connection.died and not caller.uncancel() and isinstance(error, asyncio.CancelledError):
+                raise connection.broken or ProtocolError("Blood stopped before answering") from None
             raise
         finally:
+            watcher.cancel()
             await connection.close()
     return _answered(reply, host)

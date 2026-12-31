@@ -5,12 +5,20 @@ import subprocess
 import sys
 import threading
 import types
+import time
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent / "shim"))
 
+from langchain.agents.middleware import AgentMiddleware
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.tools import StructuredTool
+
 from deepagents import _blood
+from deepagents.graph import create_deep_agent
+from test_agent_semantics import REPLACED
 
 
 async def check_cancellation() -> None:
@@ -153,7 +161,78 @@ def check_references() -> None:
         sys.setswitchinterval(interval)
 
 
+def blood_dies_during(tool_calls: int, *, is_async: bool, model_hangs: bool = False) -> None:
+    """A dead Blood process ends the run at once, though a tool or the model has not answered."""
+    gate, started, processes = threading.Event(), threading.Event(), []
+
+    def wait() -> str:
+        """Wait."""
+        started.set()
+        gate.wait(20)
+        return "late"
+
+    async def await_() -> str:
+        started.set()
+        await asyncio.sleep(20)
+        return "late"
+
+    class Model(GenericFakeChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+        async def _agenerate(self, *args, **kwargs):
+            if model_hangs:
+                await await_()
+            return await super()._agenerate(*args, **kwargs)
+
+    replaced = [type(name, (AgentMiddleware,), {})() for name in REPLACED]
+    asked = AIMessage("", tool_calls=[{"name": "wait", "args": {}, "id": str(i)} for i in range(tool_calls)])
+    agent = create_deep_agent(
+        model=Model(messages=iter([asked, AIMessage("done")])),
+        middleware=replaced,
+        tools=[StructuredTool.from_function(wait, coroutine=await_)],
+    )
+    spawn = _blood._spawn
+
+    def spawned():
+        processes.append(spawn())
+        return processes[-1]
+
+    def kill() -> None:
+        assert started.wait(10)
+        processes[-1].kill()
+
+    _blood._shutdown()
+    with patch.object(_blood, "_spawn", spawned):
+        killer = threading.Thread(target=kill)
+        killer.start()
+        before = time.monotonic()
+        try:
+            if is_async:
+                asyncio.run(agent.ainvoke({"messages": ["hi"]}))
+            else:
+                agent.invoke({"messages": ["hi"]})
+        except _blood.ProtocolError:
+            pass
+        else:
+            raise AssertionError("the run outlived Blood")
+        finally:
+            took = time.monotonic() - before
+            gate.set()
+            killer.join()
+    assert took < 10, f"{took:.1f} s to notice"
+    assert _blood._idle.empty()
+
+
+def check_death() -> None:
+    for tool_calls in (1, 2):
+        for is_async in (False, True):
+            blood_dies_during(tool_calls, is_async=is_async)
+    blood_dies_during(1, is_async=True, model_hangs=True)
+
+
 if __name__ == "__main__":
+    check_death()
     check_surrogates()
     check_submodules()
     check_references()

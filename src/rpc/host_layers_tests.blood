@@ -96,7 +96,7 @@ test "a client's argument errors become LangGraph's text, without the arguments 
         let agent = hosted_agent([], [deepagents.langchain.ToolSpec { name: "strict", params: [deepagents.langchain.HiddenParam { name: "runtime", runtime: true }], tag: tag(2) }])?
         let (out, _) = run_hosted(agent, [
             r#"{"result": {"type": "ai", "content": "", "id": "a1", "tool_calls": [{"name": "strict", "args": {"n": "x"}, "id": "c1"}]}}"#,
-            r#"{"result": {"invalid": [{"loc": ["n"], "msg": "bad"}, {"loc": ["runtime"], "msg": "missing"}]}}"#,
+            r#"{"result": {"invalid": [{"loc": ["n"], "msg": "bad"}, {"loc": ["runtime"], "msg": "missing"}]}, "lane": 1}"#,
             r#"{"result": {"type": "ai", "content": "done", "id": "a2"}}"#,
         ])
         assert texts_of(out?) == "go /  / Error invoking tool 'strict' with kwargs {'n': 'x'} with error:\n n: bad\n Please fix the error and try again. / done"

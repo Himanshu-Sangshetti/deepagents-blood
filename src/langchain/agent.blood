@@ -279,7 +279,8 @@ fn tools_step(agent: Agent, state: State, run: Run) -> Vec<Update> needs { Middl
     let results: Vec<Vec<Command>> = []
     let together: Vec<u64> = []
     for i in 0..calls.len() {
-        let alone = calls.len() == 1
+        // A call alone gets a lane too: a host's tool then runs off the thread that reads the connection.
+        let alone = false
         for t in agent.node_tools { if t.name == calls[i].name && !t.concurrent { alone = true } }
         if !alone { together.push(i) }
         results.push(if alone { run_call(agent, calls[i], state)? } else { [] })
