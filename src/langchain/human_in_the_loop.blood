@@ -96,7 +96,7 @@ fn answer_message(call: ToolCall, kind: str, decision: std.json.Value) -> Messag
     kwargs.push("lc_data", data.finish())
     let rest = std.json.object()
     rest.push("additional_kwargs", kwargs.finish())
-    Message {
+    let answer = Message {
         kind: .Tool,
         content: move content,
         name: .Some(call.name.clone()),
@@ -104,6 +104,8 @@ fn answer_message(call: ToolCall, kind: str, decision: std.json.Value) -> Messag
         failed: kind != "respond",
         rest: rest.finish(),
     }
+    check_answered(answer)?
+    answer
 }
 
 /// The decisions a person took on the calls of a turn, as the turn's messages and the edits still to apply.

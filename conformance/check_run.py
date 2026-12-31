@@ -470,6 +470,7 @@ THREAD_CASES = {
     "approved": (ASK, [[GO, decide(YES)]], [DELETE]),
     "rejected": (ASK, [[GO, decide(NO)]], [DELETE]),
     "rejected with a reason": (ASK, [[GO, decide({**NO, "message": "it's \"mine\" é"})]], [DELETE]),
+    "rejected without an id": (ASK, [[GO, decide(NO)]], [no_id("delete", {"file_path": "/a.txt"})]),
     "answered in place of the tool": (ASK, [[GO, decide({"type": "respond", "message": "done by hand"})]], [DELETE]),
     "edited": (ASK, [[GO, decide({"type": "edit", "edited_action": {"name": "delete", "args": {"file_path": "/big.txt"}}})]], [DELETE]),
     "edited to another tool": (ASK, [[GO, decide({"type": "edit", "edited_action": {"name": "ls", "args": {"path": "/"}}})]], [DELETE]),
