@@ -10,17 +10,17 @@ It starts in milliseconds and uses about 20 times less memory per agent. It does
 
 Working today:
 
-- `deepagents run`: the ported `create_deep_agent` with file tools, subagents, optional planning and shell commands, and
-  conversations over several turns, against an OpenAI-compatible model
+- `deepagents run`: the ported `create_deep_agent` with file tools, subagents, summarization, optional planning, memory and
+  shell commands, and conversations over several turns, against an OpenAI-compatible model
 - the filesystem, state, store, sandbox and local shell backends, permission rules, and the glob, grep, path and pagination code all backends share
 
 Not ported yet:
 
 - the hosted backends
-- skills, memory, summarization, async subagents and the rubric
+- skills, async subagents and the rubric
 - checkpoints and resume, human approval, and streaming to the caller
 - the Anthropic model in `deepagents run`: its layer is in `src/model`, but the program only wires the OpenAI-compatible one
-- model profiles
+- model profiles, but for the context windows of OpenAI models
 
 [docs/COMPONENTS.md](docs/COMPONENTS.md) has the full list.
 
@@ -42,6 +42,8 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | `MODEL` | `gpt-4.1-mini` | the model's name |
 | `PROMPT` | `do the task` | what to ask |
 | `STREAM=1` | off | ask the model for streamed replies |
+| `MEMORY` | none | files whose text goes into the system prompt, as `/AGENTS.md:/notes.md` |
+| `CONTEXT_WINDOW` | what `langchain-openai` knows of the model | the tokens the model reads; near the limit older messages are summarized and kept in `/conversation_history` |
 | `TODOS=1` | off | add the `write_todos` tool |
 | `EXECUTE=1` | off | add the `execute` tool. **There is no sandbox:** commands run with your permissions and environment |
 | `THREAD=1` | off | one conversation: each stdin line `{"say": TEXT}` is answered by a line `{"answer": TEXT}`; `PROMPT` is not used |

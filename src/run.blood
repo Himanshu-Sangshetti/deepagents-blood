@@ -9,6 +9,10 @@ pub struct Settings {
     pub model: str
     pub stream: bool = false
     pub todos: bool = false
+    /// Files whose text goes into the system prompt, as `create_deep_agent(memory=...)`.
+    pub memory: Vec<str> = []
+    /// How many tokens the model reads, which decides when to summarize. What is known of the model when `.None`.
+    pub window: Option<i64> = .None
     /// Offer `execute`: commands run in the root with this process's permissions and environment, in no sandbox.
     pub execute: bool = false
     /// The tool definitions to send instead of the built-in ones.
@@ -16,11 +20,19 @@ pub struct Settings {
 }
 
 /// The facts the agent reads from a `ChatOpenAI`.
-fn openai_facts(url: str, model: str) -> std.json.Value {
+fn openai_facts(url: str, model: str, window: Option<i64>) -> std.json.Value {
     let o = std.json.object()
     for key in ["is_openai", "is_chat_openai", "openai_file_model"] { o.push(key, .Bool(true)) }
     o.push("model_name", deepagents.py.text(model))
     o.push("root_urls", deepagents.py.texts([url.clone()]))
+    o.push("ls_provider", .Str("openai"))
+    o.push("llm_type", .Str("openai-chat"))
+    let known = if window.is_some() { window } else { deepagents.model.openai_window(model) }
+    if known is .Some(n) {
+        let profile = std.json.object()
+        profile.push("max_input_tokens", deepagents.py.int(n))
+        o.push("profile", profile.finish())
+    }
     o.finish()
 }
 
@@ -31,6 +43,8 @@ layer deepagents.langchain.ChatModel.OwnTools(tools: Option<std.json.Value>, tod
     fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
         let r = request.clone()
         r.stream = stream
+        // A summary of its own is asked for without tools.
+        if r.summary && r.tools.len() == 0 { return deepagents.langchain.ChatModel.invoke(r, on_chunk)? }
         let .Some(own) = tools else { return deepagents.langchain.ChatModel.invoke(r, on_chunk)? }
         r.tools = []
         for i in 0..own.len() {
@@ -50,11 +64,6 @@ layer deepagents.langchain.Tools.Unknown: deepagents.langchain.Tools {
     }
 }
 
-/// Lets an agent run while summarization is not ported. Once its slot in the stack is filled this changes nothing.
-fn without_summarization(mut agent: deepagents.langchain.Agent) {
-    if agent.missing_middleware == .Some("SummarizationMiddleware") { agent.missing_middleware = .None }
-}
-
 struct Deep {
     agent: deepagents.langchain.Agent
     subagents: deepagents.middleware.Subagents
@@ -68,13 +77,12 @@ fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents
     let middleware: Vec<deepagents.langchain.MiddlewareSpec> = if s.todos { [deepagents.middleware.todo_list()] } else { [] }
     let (agent, subagents) = deepagents.graph.create_deep_agent_with(deepagents.graph.Options {
         model: deepagents.py.text(s.model),
-        model_facts: openai_facts(s.url, s.model),
+        model_facts: openai_facts(s.url, s.model, s.window),
         middleware,
         channels: [deepagents.langchain.Channel { key: "messages", kind: .MessagesDelta }],
         files: files.clone(),
+        memory: if s.memory.len() > 0 { .Some(s.memory.clone()) } else { .None },
     }, [])?
-    without_summarization(mut agent)
-    for i in 0..subagents.list.len() { without_summarization(mut subagents.list[i].agent) }
     Deep { agent, subagents, files }
 }
 
@@ -101,7 +109,7 @@ fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, next: () 
         deepagents.backends.DiskBackend(disk.clone()), deepagents.middleware.PermissionPaths.Disk(disk.clone()),
         deepagents.backends.SandboxLog.Logged, deepagents.middleware.FsRunner.Native(false),
         deepagents.langchain.Tools.Unknown, deepagents.langchain.Tools.Todos, deepagents.langchain.Tools.Filesystem(deep.files.clone()),
-        deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Todos,
+        deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.Todos,
         deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),
         deepagents.langchain.Tools.Task(deep.subagents.clone()),
     } {

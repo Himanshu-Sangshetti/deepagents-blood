@@ -18,9 +18,32 @@ fn own_tools() -> Option<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails
     }
 }
 
+/// The paths in `MEMORY`, one after another with `:` between them.
+fn memory_paths() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for path in (std.sys.Env.var("MEMORY") ?? "").split(":") { if !path.is_empty() { out.push(path.clone()) } }
+    out
+}
+
+/// `CONTEXT_WINDOW`, a number of tokens.
+fn context_window() -> Option<i64> needs { std.sys.Env } fails { py.Raise } {
+    let given = std.sys.Env.var("CONTEXT_WINDOW") ?? ""
+    if given.is_empty() { return .None }
+    let read: Option<i64> = try std.text.parse_i64(given)
+    if read is .Some(n) && n > 0 { return .Some(n) }
+    fail py.Raise.value_error("CONTEXT_WINDOW is not a number of tokens: $given")
+}
+
 fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
     let tools = match try own_tools() {
         .Ok(t) => t,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("deepagents: ${e.message}")
+            return 2
+        },
+    }
+    let window = match try context_window() {
+        .Ok(n) => n,
         .Err(e) => {
             std.sys.Stdio.eprintln("deepagents: ${e.message}")
             return 2
@@ -34,6 +57,8 @@ fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.
         model: std.sys.Env.var("MODEL") ?? "gpt-4.1-mini",
         stream: env_flag("STREAM"),
         todos: env_flag("TODOS"),
+        memory: memory_paths(),
+        window,
         execute: env_flag("EXECUTE"),
         tools: tools,
     }

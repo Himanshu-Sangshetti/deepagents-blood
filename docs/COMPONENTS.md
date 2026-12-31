@@ -134,9 +134,9 @@ Gaps:
 | `middleware/_video.py` | 404 | to do | |
 | `middleware/subagents.py` | 1191 | partial | specs, the `task` tool, isolated, forked and compiled subagents, parallel calls and the state that crosses are in `src/middleware/subagents.blood`; `Tools.Task` in `task_tool.blood` runs them with no host, as `deepagents run` does. Gaps below |
 | `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `_parent_notifier.py` is in the stack and passes through; it only reports on the async path of an Agent Server run |
-| `middleware/summarization.py` | 2715 | ported | in the stack. Not translated: the OpenAI Responses and Anthropic MCP server-tool blocks, citations. "deepagents run" does not use it yet |
+| `middleware/summarization.py` | 2715 | ported | in the stack. Not translated: the OpenAI Responses and Anthropic MCP server-tool blocks, citations. `Middleware.Summarization` keeps the history in the state, `Middleware.SummarizationOnBackend` in the agent's backend, as `deepagents run` does |
 | `middleware/skills.py`, `_skill_tools.py` | 1790 | ported | `src/middleware/skills*.blood`, `skill_tools.blood`, `skill_yaml*.blood`, `skill_chars.blood`: loading, `yaml.safe_load` as PyYAML reads it, the prompt, pinning, permission checks and skill tools, over any `BackendProtocol` layer. `create_deep_agent(skills=...)` fills the slot for the main, general-purpose, forked and declarative agents. Gaps below |
-| `middleware/memory.py` | 434 | ported | `src/middleware/memory.blood`, `memory_rpc.blood`: prompt, validation, HTML-comment stripping that keeps Markdown code, loading from a backend or state files, Anthropic cache breakpoint on the memory block, and the `create_deep_agent` memory slot (including forked subagent stacks). `memory_tests.blood` covers edge cases; the four `create_deep_agent` tests wait for `backend` and `checkpointer`, and invoking the main stack waits for summarization |
+| `middleware/memory.py` | 434 | ported | `src/middleware/memory.blood`, `memory_rpc.blood`: prompt, validation, HTML-comment stripping that keeps Markdown code, loading from a backend or state files, Anthropic cache breakpoint on the memory block, and the `create_deep_agent` memory slot (including forked subagent stacks). `memory_tests.blood` covers edge cases; the four `create_deep_agent` tests wait for `backend` and `checkpointer` |
 | `middleware/rubric.py` | 1439 | partial | `src/middleware/rubric*.blood`: the grading loop, verdict rules, transcript and payload, revision prompt, error text, and a `Middleware.Rubric` layer for Blood's runtime; of its 122 tests 93 are recorded `pass` and 29 `vacuous` (21 hollow, 8 that never reach Blood). The grader agent is LangChain's `create_agent`, see "`middleware/rubric.py`" below |
 | `middleware/patch_tool_calls.py` | 52 | ported | `src/middleware/patch_tool_calls.blood` |
 | `middleware/_prompt_caching.py` | 226 | partial | `src/middleware/prompt_caching.blood` and the default stack: Anthropic, Bedrock and OpenAI edits, including OpenAI gateway Anthropic `prompt_cache_key`. Fireworks is a no-op because the runtime carries no thread id; lazy provider discovery and provider SDK imports stay in the shim |
@@ -239,9 +239,8 @@ errors, invalid UTF-8, and the Anthropic block tag with and without a prompt.
 The 4 failing upstream tests are `test_create_deep_agent_with_memory_and_filesystem_backend`,
 `test_create_deep_agent_with_memory_missing_files`, `test_create_deep_agent_wires_cache_control_for_anthropic_memory`
 (they pass `backend=`, refused until the backend wiring lands) and `test_create_deep_agent_with_memory_default_backend`
-(it passes `checkpointer=`). The memory slot itself is covered by `memory_tests.blood`; full invocation through
-`create_deep_agent` still waits for summarization, and memory over a non-state backend waits for the backend wiring to
-turn off `MemoryConfig.in_state`.
+(it passes `checkpointer=`). The memory slot itself is covered by `memory_tests.blood`.
+`create_deep_agent` reads memory from the backend when `Options.files` names one, as `deepagents run` does.
 
 Gaps in subagents:
 

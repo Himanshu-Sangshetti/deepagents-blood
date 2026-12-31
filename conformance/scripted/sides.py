@@ -40,8 +40,6 @@ SUMMARY_TIME = re.compile(r"(## Summarized at )[0-9T:.+-]+")
 MISSING = {
     "mcp": "MCP tools",
     "skills": "skills",
-    "memory": "memory",
-    "summarization": "summarization",
     "approval": "approval interrupts",
     "checkpoints": "durable checkpoints",
 }
@@ -385,6 +383,10 @@ class Blood:
         settings = {"THREAD": "1"} if self.keeps(task) else {"PROMPT": step["say"]}
         if "shell" in task.needs:
             settings["EXECUTE"] = "1"
+        if "memory" in task.settings:
+            settings["MEMORY"] = ":".join(task.settings["memory"])
+        if "context_window" in task.settings:
+            settings["CONTEXT_WINDOW"] = str(task.settings["context_window"])
         env = {
             **run.env(self.bin),
             "ROOT": str(run.root),

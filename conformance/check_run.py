@@ -4,6 +4,7 @@ requests, leave the same files and end the same way."""
 import http.server
 import json
 import os
+import re
 import signal
 import ssl
 import subprocess
@@ -20,12 +21,14 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(REPO / "conformance"), str(REPO / "conformance/scripted"), str(REPO / ".upstream/repo/libs/deepagents")]
 
 import report  # noqa: E402
+import sides  # noqa: E402
 from deepagents import create_deep_agent  # noqa: E402
 from deepagents.backends import FilesystemBackend, LocalShellBackend  # noqa: E402
 from deepagents.middleware import filesystem  # noqa: E402
 from fake_model import server  # noqa: E402
 from langchain.agents.middleware import TodoListMiddleware  # noqa: E402
 from langchain_openai import ChatOpenAI  # noqa: E402
+from langchain_openai.data import _profiles  # noqa: E402
 from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 
 # Reading videos is not ported, so upstream runs as without its optional packages.
@@ -171,6 +174,32 @@ CASES |= {
     "arguments that are null": ({}, [odd_calls([{"id": "c", "type": "function", "function": {"name": "ls", "arguments": None}}])]),
 }
 
+BIG = "".join(f"line {i} of a long file that fills the window\n" for i in range(400))
+READS = [calls(call("read_file", {"file_path": "/big.txt", "offset": n, "limit": 100})) for n in (0, 100, 200, 300)]
+SMALL = {"CONTEXT_WINDOW": "9000"}
+OVERFLOW = (400, {"error": {"message": "This model's maximum context length is 9000 tokens.", "code": "context_length_exceeded"}})
+CASES |= {
+    "memory": ({"MEMORY": "/notes.md"}, [{"content": "ok"}]),
+    "two memories, one missing": ({"MEMORY": "/gone.md:/notes.md:/a.txt"}, [{"content": "ok"}]),
+    "memory outside the root": ({"MEMORY": "/../secret.txt"}, [{"content": "ok"}]),
+    "memory through a link": ({"MEMORY": "/out/secret.txt"}, [{"content": "ok"}]),
+    "memory that is not text": ({"MEMORY": "/raw.bin"}, [{"content": "ok"}]),
+    "memory over turns": ({"MEMORY": "/notes.md", "THREAD": "1"}, [calls(call("edit_file", {"file_path": "/notes.md", "old_string": "tea", "new_string": "coffee"})), {"content": "one"}]),
+    "memory and a subagent": ({"MEMORY": "/notes.md"}, [DELEGATE, {"content": "seen"}]),
+    "a full window": (SMALL, [*READS, {"content": "a summary"}]),
+    "a full window over turns": ({**SMALL, "THREAD": "1"}, [*READS, {"content": "a summary"}, {"content": "one"}, *READS, {"content": "another"}]),
+    "a full window in a subagent": (SMALL, [DELEGATE, *READS, {"content": "a summary"}, {"content": "seen"}]),
+    "a full window with memory and todos": ({**SMALL, "MEMORY": "/notes.md", "TODOS": "1"}, [*READS, {"content": "a summary"}]),
+    "a summary that fails": (SMALL, [*READS, (400, {"error": {"message": "bad"}}), {"content": "a summary"}]),
+    "a refused summary": (SMALL, [*READS, {"content": None, "refusal": "no"}]),
+    "an empty summary": (SMALL, [*READS, {"content": ""}, {"content": ""}]),
+    "a summary that calls a tool": (SMALL, [*READS, calls(call("ls", {"path": "/"})), {"content": "a summary"}]),
+    "an overflow the server reports": ({}, [*READS, OVERFLOW, {"content": "a summary"}]),
+    "an overflow on every call": ({}, [READS[0], OVERFLOW, OVERFLOW, OVERFLOW, OVERFLOW, OVERFLOW]),
+    "long arguments grow old": (SMALL, [calls(call("write_file", {"file_path": f"/w{n}.txt", "content": BIG[:3000]})) for n in range(14)]),
+    "a small window from the start": ({"CONTEXT_WINDOW": "50"}, [{"content": "a summary"}]),
+}
+
 
 def serve(replies: list) -> server.Model:
     model = server.start()
@@ -194,11 +223,14 @@ def serve(replies: list) -> server.Model:
 
 def python(root: Path, url: str, env: dict) -> list[str | None]:
     model = ChatOpenAI(model="gpt-4.1-mini", base_url=url, api_key="fake", streaming=env.get("STREAM") == "1")
+    if window := env.get("CONTEXT_WINDOW"):
+        model.profile = {**model.profile, "max_input_tokens": int(window)}
+    memory = env["MEMORY"].split(":") if "MEMORY" in env else None
     extra = [TodoListMiddleware()] if env.get("TODOS") == "1" else []
     shell = env.get("EXECUTE") == "1"
     backend = LocalShellBackend(root_dir=root, virtual_mode=True, inherit_env=True) if shell else FilesystemBackend(root_dir=root, virtual_mode=True)
     thread = env.get("THREAD") == "1"
-    agent = create_deep_agent(model=model, backend=backend, middleware=extra, checkpointer=InMemorySaver() if thread else None)
+    agent = create_deep_agent(model=model, backend=backend, middleware=extra, memory=memory, checkpointer=InMemorySaver() if thread else None)
     answers = []
     for prompt in TURNS if thread else TURNS[:1]:
         try:
@@ -296,6 +328,16 @@ def check_key_and_tls() -> None:
             assert seen == want and done.returncode == 1 and "sk-" not in done.stdout + done.stderr, (scheme, seen, done)
 
 
+def check_windows() -> None:
+    """The windows Blood knows are those of the installed langchain-openai's chat models."""
+    table = (REPO / "src/model/windows.blood").read_text()
+    known = {name: int(size.replace("_", "")) for names, size in re.findall(r"^ {8}(\"[^=]*?) => \.Some\(([0-9_]+)\)", table, re.M)
+             for name in re.findall(r"\"([^\"]+)\"", names)}
+    want = {name: p["max_input_tokens"] for name, p in _profiles._PROFILES.items() if p.get("text_outputs") and p["max_input_tokens"]}
+    want = {name: size for name, size in want.items() if not name.startswith("text-embedding")}
+    assert known == want, sorted(set(known.items()) ^ set(want.items()))
+
+
 def observe(side, env: dict, replies: list) -> dict:
     model = serve(replies)
     with tempfile.TemporaryDirectory() as tmp:
@@ -304,6 +346,9 @@ def observe(side, env: dict, replies: list) -> dict:
         root.mkdir()
         (base / "secret.txt").write_text("marker")
         (root / "a.txt").write_text("one\ntwo\nthree\n")
+        (root / "big.txt").write_text(BIG)
+        (root / "notes.md").write_text("<!-- hidden -->\nI like tea.\n```\n<!-- kept -->\n```\n")
+        (root / "raw.bin").write_bytes(b"\xff\xfe\x00")
         (root / "dot.png").write_bytes(PNG)
         (root / "doc.pdf").write_bytes(b"%PDF-1.4")
         (root / "out").symlink_to(base)
@@ -311,8 +356,8 @@ def observe(side, env: dict, replies: list) -> dict:
         answer = side(root, model.url, env)
         model.shutdown()
         model.server_close()
-        files = {str(p.relative_to(base)): p.read_bytes() for p in base.rglob("*") if p.is_file()}
-        requests = json.loads(json.dumps([entry["request"] for entry in model.log]).replace(tmp, "<tmp>"))
+        files = {sides.steady(str(p.relative_to(base))): sides.steady(p.read_bytes().decode("latin-1")).encode("latin-1") for p in base.rglob("*") if p.is_file()}
+        requests = json.loads(sides.steady(json.dumps([entry["request"] for entry in model.log])).replace(tmp, "<tmp>"))
     assert files["secret.txt"] == b"marker", "a file outside the root changed"
     assert "made.txt" not in files, "a file outside the root was made"
     return {"answer": answer, "files": files, "requests": requests}
@@ -322,6 +367,7 @@ def main() -> int:
     check_interrupt()
     check_steps()
     check_key_and_tls()
+    check_windows()
     bad = 0
     for name, (env, replies) in CASES.items():
         for stream in ({}, {"STREAM": "1"}):

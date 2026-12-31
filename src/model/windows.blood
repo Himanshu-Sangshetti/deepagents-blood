@@ -1,0 +1,18 @@
+/// How much OpenAI's models can read, from the profiles that come with `langchain-openai`.
+namespace deepagents.model
+
+/// `ChatOpenAI(model=...).profile["max_input_tokens"]`, or `.None` for a model without a profile.
+pub fn openai_window(model: str) -> Option<i64> {
+    match model {
+        "gpt-4.1" | "gpt-4.1-mini" => .Some(1_047_576),
+        "gpt-4o" | "gpt-4o-2024-08-06" | "gpt-4o-2024-11-20" | "gpt-4o-mini" => .Some(128_000),
+        "gpt-5.1" | "gpt-5.2" | "gpt-5.2-pro" => .Some(272_000),
+        "gpt-5.3-codex" | "gpt-5.4-mini" | "gpt-5.4-nano" | "gpt-daybreak-red-latest" => .Some(400_000),
+        "gpt-5.4" | "gpt-5.4-pro" | "gpt-5.5" | "gpt-5.5-pro" | "gpt-5.6" | "gpt-5.6-luna" | "gpt-5.6-sol" | "gpt-5.6-terra"
+        | "gpt-6-astra" | "gpt-6-astra-healthcare" | "gpt-6-luna" | "gpt-6-luna-healthcare" | "gpt-6-sol"
+        | "gpt-6.1-sol" | "gpt-6.1-sol-healthcare" | "gpt-6.1-terra" | "gpt-6.1-terra-healthcare"
+        | "gpt-6.2-astra" | "gpt-6.2-astra-healthcare" | "gpt-6.2-sol" | "gpt-6.2-sol-healthcare"
+        | "gpt-6.3-astra" | "gpt-6.3-astra-healthcare" | "gpt-daybreak-blue-latest" => .Some(1_050_000),
+        _ => .None,
+    }
+}
