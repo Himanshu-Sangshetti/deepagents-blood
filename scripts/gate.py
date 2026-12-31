@@ -123,6 +123,7 @@ STEPS = [
     check("check_containment"),
     check("check_profiles"),
     check("check_small_middleware"),
+    check("check_graph"),
     Step("check_long_run", ["python3", "conformance/check_long_run.py"]),
     Step("lint_shim", ["python3", "conformance/lint_shim.py"], needs=()),
     Step("test_e2e", ["python3", "conformance/scripted/test_e2e.py"], alone=True),
