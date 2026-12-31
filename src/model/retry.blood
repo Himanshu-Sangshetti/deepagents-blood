@@ -8,10 +8,10 @@ pub struct RetryConfig {
     pub max_ms: u64 = 8_000
 }
 
-/// Doubles from `initial_ms` up to `max_ms`, less up to a quarter at random. A wait of up to a minute that the server
-/// asked for is taken as it is.
-fn retry_delay_ms(config: RetryConfig, attempt: u64, asked: Option<f64>, chance: u64) -> u64 {
-    if asked is .Some(seconds) && seconds > 0.0 && seconds <= 60.0 { return (seconds * 1000.0).to_u64() }
+/// Doubles from `initial_ms` up to `max_ms`, less up to a quarter at random. A wait the server asked for, up to
+/// `longest` seconds, is taken as it is.
+fn retry_delay_ms(config: RetryConfig, attempt: u64, asked: Option<f64>, longest: f64, chance: u64) -> u64 {
+    if asked is .Some(seconds) && seconds > 0.0 && seconds <= longest { return (seconds * 1000.0).to_u64() }
     let wait = config.initial_ms
     for _ in 0..attempt {
         if wait >= config.max_ms { break }
@@ -47,7 +47,8 @@ fn retried_invoke(config: RetryConfig, request: deepagents.langchain.ChatRequest
             .Ok(message) => return message.clone(),
             .Err(e) => {
                 if heard || attempt >= config.max_retries || !retryable(e) { fail e.clone() }
-                pause(retry_delay_ms(config, attempt, deepagents.py.field(e.cause, "retry_after").as_f64(), chance()))
+                pause(retry_delay_ms(config, attempt, deepagents.py.field(e.cause, "retry_after").as_f64(),
+                    deepagents.py.field(e.cause, "longest_wait").as_f64() ?? 60.0, chance()))
                 attempt += 1
             },
         }

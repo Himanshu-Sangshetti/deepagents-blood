@@ -34,6 +34,7 @@ struct Verdict {
     status: u16 = 0
     /// Seconds the server asked to wait.
     retry_after: Option<f64> = .None
+    longest_wait: f64 = 60.0
 }
 
 fn raised(kind: str, classes: Vec<str>, message: str, verdict: Verdict) -> deepagents.py.Raise {
@@ -42,6 +43,7 @@ fn raised(kind: str, classes: Vec<str>, message: str, verdict: Verdict) -> deepa
     cause.push("retryable", .Bool(verdict.retryable))
     if verdict.status != 0 { cause.push("status", deepagents.py.int(verdict.status.to_i64())) }
     if verdict.retry_after is .Some(seconds) { cause.push("retry_after", std.json.Value.from_f64(seconds)) }
+    cause.push("longest_wait", std.json.Value.from_f64(verdict.longest_wait))
     deepagents.py.Raise { kind: kind.clone(), message: message.clone(), cause: cause.finish() }
 }
 
@@ -144,9 +146,14 @@ fn retry_after(headers: http.ClientHeaders, now_seconds: f64) -> Option<f64> {
     .Some(at - now_seconds)
 }
 
-/// The SDKs' `_should_retry`. OpenAI's gives up when asked to wait over a minute; Anthropic's does not.
+/// The longest wait a server may ask for that the SDK sits out.
+fn longest_wait(provider: Provider) -> f64 {
+    match provider { .OpenAI => 120.0, .Anthropic => 60.0 }
+}
+
+/// The SDKs' `_should_retry`. OpenAI's gives up when asked to wait longer than it sits out; Anthropic's does not.
 fn should_retry(provider: Provider, status: u16, headers: http.ClientHeaders, wait: Option<f64>) -> bool {
-    if provider == .OpenAI && wait is .Some(seconds) && seconds > 60.0 { return false }
+    if provider == .OpenAI && wait is .Some(seconds) && seconds > longest_wait(provider) { return false }
     match headers.get("x-should-retry") ?? "" {
         "true" => true,
         "false" => false,
@@ -158,7 +165,7 @@ fn status_error(endpoint: Endpoint, provider: Provider, status: u16, headers: ht
     needs { std.sys.Clock } {
     let message = scrub(endpoint, status_message(status, body))
     let wait = retry_after(headers, (std.sys.Clock.wall().ns / 1_000_000_000).to_f64())
-    let verdict = Verdict { retryable: should_retry(provider, status, headers, wait), status, retry_after: wait }
+    let verdict = Verdict { retryable: should_retry(provider, status, headers, wait), status, retry_after: wait, longest_wait: longest_wait(provider) }
     let (kind, classes) = status_classes(provider, status)
     if status == 400 && overflows(provider, message) {
         let prefix = provider.prefix()

@@ -45,15 +45,15 @@ test "the retry layer asks again only for a failure worth another try that said 
 
 test "the wait doubles up to the cap, and a short wait the server asked for is kept" {
     let config = RetryConfig {}
-    assert retry_delay_ms(config, 0, .None, 0) == 500
-    assert retry_delay_ms(config, 1, .None, 0) == 1000
-    assert retry_delay_ms(config, 4, .None, 0) == 8000
-    assert retry_delay_ms(config, 100000, .None, 0) == 8000
-    assert retry_delay_ms(config, 0, .None, 255) == 375
-    assert retry_delay_ms(config, 0, .Some(7.5), 0) == 7500
-    assert retry_delay_ms(config, 0, .Some(60.0), 0) == 60000
-    assert retry_delay_ms(config, 0, .Some(61.0), 0) == 500
-    assert retry_delay_ms(config, 0, .Some(-3.0), 0) == 500
+    assert retry_delay_ms(config, 0, .None, 60.0, 0) == 500
+    assert retry_delay_ms(config, 1, .None, 60.0, 0) == 1000
+    assert retry_delay_ms(config, 4, .None, 60.0, 0) == 8000
+    assert retry_delay_ms(config, 100000, .None, 60.0, 0) == 8000
+    assert retry_delay_ms(config, 0, .None, 60.0, 255) == 375
+    assert retry_delay_ms(config, 0, .Some(7.5), 60.0, 0) == 7500
+    assert retry_delay_ms(config, 0, .Some(60.0), 60.0, 0) == 60000
+    assert retry_delay_ms(config, 0, .Some(61.0), 60.0, 0) == 500
+    assert retry_delay_ms(config, 0, .Some(-3.0), 60.0, 0) == 500
 }
 
 test "retry-after is read as milliseconds, seconds or a date" {
@@ -136,4 +136,24 @@ test "no damaged reply or event crashes a parser" {
         let _ = try anthropic_streamed(stream)
     }
     assert damaged(reply).len() > 500
+}
+
+/// Whether a 429 with this `retry-after` is tried again, and after how many milliseconds.
+fn after_429(provider: Provider, seconds: str) -> (bool, u64) needs { std.sys.Clock } fails { http.InvalidHeader } {
+    let headers = http.ClientHeaders.new()
+    headers.set("retry-after", seconds)?
+    let e = status_error(Endpoint { base_url: "http://x", api_key: "k" }, provider, 429, headers, "")
+    let delay = retry_delay_ms(RetryConfig {}, 0, deepagents.py.field(e.cause, "retry_after").as_f64(),
+        deepagents.py.field(e.cause, "longest_wait").as_f64() ?? 0.0, 0)
+    (deepagents.py.bool_or(e.cause, "retryable", false), delay)
+}
+
+test "a wait of up to two minutes is kept for OpenAI, up to one for Anthropic" {
+    provide { std.sys.Clock.Fixed } {
+        assert after_429(.OpenAI, "90")? == (true, 90_000)
+        assert after_429(.OpenAI, "120")? == (true, 120_000)
+        assert after_429(.OpenAI, "121")?.0 == false
+        assert after_429(.Anthropic, "60")? == (true, 60_000)
+        assert after_429(.Anthropic, "90")? == (true, 500)
+    }
 }
