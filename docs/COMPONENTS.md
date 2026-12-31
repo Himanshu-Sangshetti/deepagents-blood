@@ -31,9 +31,9 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 |---|---|---|---|
 | `backends/utils.py` | 1353 | ported | `src/backends` |
 | `backends/protocol.py` | 1080 | ported | `src/backends/protocol*.blood`: result types, read window checks, the `BackendProtocol` and `SandboxBackendProtocol` services with unimplemented defaults, the async grep time limit and cap, support for backends with older signatures, and transfer error codes |
-| `backends/filesystem.py` | 1752 | ported | `src/backends/disk*.blood`; 33 tests out of reach, listed below, and 2 need the middleware |
-| `backends/state.py` | 380 | ported | `src/backends/state*.blood`; the `StateFiles` service stands in for LangGraph's state, which the agent runtime will provide. The 16 `StateBackend` tests in `test_file_format.py` also need `FilesystemState` from the middleware |
-| `backends/store.py` | 744 | ported | `src/backends/store*.blood`; the `Store` service has one layer, which calls the host's LangGraph `BaseStore`, so there is no Blood-native store yet. 3 tests need `FilesystemMiddleware`, and `test_store_backend_namespace_is_required` passes on Python's own argument check. `conformance/check_store.py` covers malformed items, odd namespaces and names that are not UTF-8 |
+| `backends/filesystem.py` | 1752 | ported | `src/backends/disk*.blood`; 33 tests out of reach, listed below |
+| `backends/state.py` | 380 | ported | `src/backends/state*.blood`; the `StateFiles` service stands in for LangGraph's state, which the agent runtime will provide. |
+| `backends/store.py` | 744 | ported | `src/backends/store*.blood`; the `Store` service has one layer, which calls the host's LangGraph `BaseStore`, so there is no Blood-native store yet. `test_store_backend_namespace_is_required` passes on Python's own argument check. `conformance/check_store.py` covers malformed items, odd namespaces and names that are not UTF-8 |
 | `backends/composite.py` | 1024 | to do | |
 | `backends/local_shell.py`, `_posix_process.py` | 820 | partial | `src/backends/local_shell*.blood`, `posix_process.blood`; 76 of 96 tests pass. Native commands run in their own session with bounded capture, and a guard process kills them if the Blood worker dies. The 20 other tests replace Python internals, see below. Gaps: see "Shell gaps". |
 | `backends/sandbox.py` | 2182 | ported | `src/backends/sandbox*.blood`: the remote scripts are upstream's text, the parsers and the capture wrapper are Blood, and a sandbox supplies `SandboxBackendProtocol` and `SandboxTransfers`; differences and unreached tests are listed below |
@@ -47,8 +47,8 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 |---|---|---|---|
 | `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` refuses `subagents`, `skills`, `memory`, `permissions`, `backend`, `interrupt_on`, `response_format`, `checkpointer` and model names. No `stream`, `get_state` or graph introspection |
 | `_models.py` | 212 | to do | |
-| `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | partial | the tools run in `src/agent/tools.blood`. The permission rules and approval predicates are ported in `src/middleware`, but no tool or graph uses them yet; gaps below. No eviction |
-| `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | to do | |
+| `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer. `deepagents run` still uses the simpler tools of `src/agent/tools.blood`. No videos; gaps below |
+| `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | partial | `src/middleware/message_eviction.blood`, `blob_offload.blood`; `_overflow_clip.py` waits for summarization |
 | `middleware/_video.py`, `unsupported_content.py` | 619 | to do | |
 | `middleware/subagents.py` | 1191 | partial | parallel `task` calls in the loop; one built-in subagent type |
 | `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `_parent_notifier.py` is in the stack and passes through; it only reports on the async path of an Agent Server run |
@@ -60,10 +60,26 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | `middleware/_tool_disclosure.py`, `_tool_exclusion.py`, `_prompt_caching.py` | 540 | to do | |
 | `middleware/_state.py`, `_utils.py` | 134 | to do | |
 
+### `middleware/filesystem.py`
+
+`conformance/check_filesystem.py` makes the same random calls to upstream and to Blood, on a disk, and compares tool
+definitions, results, refused arguments, model requests and stored messages. It finds no difference.
+
+The tests that still fail stop at something else. In `test_middleware.py`, 6 call `StoreBackend._search_store_paginated`,
+a private Python helper that Blood's store does not have, 4 need `CompositeBackend` and 2 `subagents.py`. Most of
+`test_end_to_end.py` waits for `SubAgentMiddleware` and options of `create_deep_agent`.
+
+Gaps:
+
+- `read_file` does not read videos, and its schema and description are those of upstream without the video packages.
+- A long message's media in the input formats of OpenAI's Responses API, Google or Bedrock comes back as LangChain's
+  `non_standard` block, where upstream converts it.
+- `ls` shows the entries it has next to an error, where upstream shows the error alone. See `DECISIONS.md`.
+
 Gaps in the permission rules:
 
-- The 134 tests of `test_permissions.py` that fail need `FilesystemMiddleware`, `StoreBackend`, `CompositeBackend`,
-  the sandbox backend, subagents or `create_deep_agent`. None fails on the rules themselves.
+- The 25 tests of `test_permissions.py` that fail need `CompositeBackend`, subagents or
+  `create_deep_agent(permissions=...)`. None fails on the rules themselves.
 - Nothing upstream runs here covers resolving links behind a composite backend, or the check for whether a delete target
   has descendants. `permissions_tests.blood` does.
 - Where wcmatch writes a regular expression that Python's `re` refuses, as for `[a-[:alpha:][:alpha:]]`, Blood fails with
@@ -133,8 +149,7 @@ checked by a Blood test instead, or named here as unchecked.
 
 Seven tests in `backends/test_sandbox_backend.py` pass without reaching Blood, so the scoreboard does not count them:
 they only inspect Python constants or classes. In `test_local_sandbox_operations.py`, 14 tests wait for
-`CompositeBackend` and one for `FilesystemMiddleware`. In `backends/test_glob_semantics.py`, 27 tests
-wait for `StoreBackend`.
+`CompositeBackend`.
 
 Values that upstream's own scripts and a sandbox that keeps its contract never produce are handled more strictly than in
 Python, because the results are typed:
