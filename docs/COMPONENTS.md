@@ -110,9 +110,9 @@ decided as upstream decides it.
 `conformance/check_skills.py` gives upstream and Blood the same frontmatter (1,500 random scalars among it), skill names,
 source paths and prompt templates, and finds no difference in the metadata, the warnings or the system prompt.
 
-The tests that still fail stop outside this module: the default `SummarizationMiddleware`, `checkpointer`, `permissions`
-and `interrupt_on` of `create_deep_agent`, and `CompositeBackend`. With the summarization slot left out, 151 of the 220
-tests in `test_skill_tools*.py`, `test_skill_tool_resolver.py` and `test_pinned_skills.py` pass.
+The tests that still fail stop outside this module, mostly at the `checkpointer`, `permissions` and `interrupt_on`
+options of `create_deep_agent`. 175 of the 220 tests in `test_skill_tools*.py`, `test_skill_tool_resolver.py` and
+`test_pinned_skills.py` pass; 24 of the 45 that do not are pinned-skill tests stopped by `checkpointer` or `permissions`.
 
 Gaps:
 
