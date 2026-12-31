@@ -18,6 +18,8 @@ SCOREBOARD_LINE = re.compile(r"^Scoreboard: \d+ -> \d+ of \d+", re.M)
 MAX_SUBJECT = 72
 MAX_CHANGED_LINES = 1500
 MAX_FILE_BYTES = 512 * 1024
+# The README's pictures, the only binaries a commit may carry. The size cap still applies.
+PICTURES = re.compile(r"^docs/assets/[^/]+\.(png|gif)$")
 # Lockfiles and data that a tool writes: exempt from the changed-lines cap only.
 GENERATED = re.compile(r"(^|/)(package\.lock|[^/]+\.json)$")
 JUNK = re.compile(r"(^|/)(__pycache__|\.venv|\.upstream|node_modules)/|\.(pyc|o|so|a|log|tmp)$|^deepagents$")
@@ -51,7 +53,8 @@ def lint_commit(sha: str) -> list[str]:
     for row in git("show", "--numstat", "--no-renames", "--format=", sha).splitlines():
         added, removed, path = row.split("\t", 2)
         if added == "-":
-            problems.append(f"binary file: {path}")
+            if not PICTURES.match(path):
+                problems.append(f"binary file: {path}")
             continue
         if JUNK.search(path) and int(added):
             problems.append(f"generated file: {path}")

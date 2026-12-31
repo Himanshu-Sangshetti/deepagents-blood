@@ -1,7 +1,8 @@
 /// `mimetypes.guess_type` for the name of a file that `read_file` returns as media.
 namespace deepagents.middleware
 
-/// Python 3.12's own table, in the format of the files below, whose entries win over it.
+/// Python's own table, with the markdown and reStructuredText types of 3.13, in the format of the files below, whose
+/// entries win over it.
 const PYTHON_MEDIA_TYPES: str = r"
 text/javascript js mjs
 application/json json

@@ -43,6 +43,8 @@ for chunk in agent.stream({"messages": [message]}, config, stream_mode="updates"
     print(chunk)
 ```
 
+The example calls OpenAI, so set `OPENAI_API_KEY` first.
+
 To install it, build the wheel once. This works on Linux and Apple Silicon Macs, with Python 3.11 or newer.
 
 ```sh
