@@ -230,6 +230,10 @@ Gaps in the small middleware:
   the model's name.
 - `create_deep_agent` resolves model names through provider profiles and applies the harness profile: base prompt, suffix, tool descriptions, excluded tools and middleware, extra middleware and the general-purpose subagent. Upstream tests that patch `deepagents.graph.create_agent` or the middleware classes cannot pass, because Blood runs the agent loop itself. `conformance/check_graph.py` checks what they read.
 
+### Flaky checks
+
+- Follow-up: `check_streaming.py` failed once in a full gate, on a race when a stream's reader leaves early.
+
 ### The native store
 
 - Follow-up from review: deleting a directory of 3000 files from the SQLite store is slow (2.9 s).
