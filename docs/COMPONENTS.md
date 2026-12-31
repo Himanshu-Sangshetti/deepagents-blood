@@ -124,6 +124,34 @@ Gaps:
 - One server's tool schemas may inline to at most 16 MiB of text and a million values, and its whole tool list may be
   no larger than one message. Upstream has no limit.
 
+## Packaging
+
+`pip install` of the wheel replaces PyPI's `deepagents` with no code change: the same import name, dependencies and
+extras, Python 3.11 and up. It holds the Python surface of `conformance/shim` and the Blood binary as
+`deepagents/_bin/deepagents`. Nothing is published.
+
+```sh
+scripts/build_wheels.sh                  # release wheels for Linux x86_64 and aarch64 into dist/ (Docker; glibc 2.34)
+blood build && scripts/build_wheel.py    # a wheel of this machine's own build, for trying it here
+pip install dist/deepagents-*.whl
+```
+
+`conformance/check_wheel.py`, run by `scripts/check.sh`, installs a wheel into a clean environment and runs
+`conformance/wheel_app.py` there and on upstream: the results and every model request must be the same.
+
+Gaps:
+
+- Linux with glibc only. There is no macOS, Windows or musl (Alpine) wheel.
+- The version is `0.7.58+blood`. It satisfies every specifier on upstream's `0.7.58`, and pip does not take it for the
+  build PyPI has. PyPI refuses such a version, so it goes to a private index or is installed from the file.
+- Names that are still stand-ins, raising `NotPortedError` when used: `TaskEvent`, the filesystem tools' argument
+  schemas, `ExecuteArtifact`, `normalize_read_bounds`, `build_grep_results_dict`, `MemoryStateUpdate`,
+  `private_state_field_names` and the two process readers.
+- A package root or ported module answers any other unknown name with a stand-in, where upstream raises
+  `AttributeError`. `import` of an unknown module fails as upstream's does.
+- Everything listed as partial or not ported in this file is so in the wheel too.
+- Each run starts or reuses a Blood process (see "Streaming"), about 44 MB on disk, 17 MB in the wheel.
+
 ## Backends
 
 | upstream module | lines | status | notes |
