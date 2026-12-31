@@ -1,0 +1,292 @@
+/// The twelve middlewares of the Nemotron 3 Ultra profile on Blood's own runtime, in upstream's order. What each
+/// decides is in `nemotron.blood` and `nemotron_guards.blood`.
+namespace deepagents.middleware
+
+const BUDGET: str = "NemotronProgressBudgetMiddleware"
+const POLICY: str = "NemotronPolicyNudgeMiddleware"
+const CALL_SHIM: str = "NemotronToolCallShim"
+const READ_NOTICE: str = "ReadFileContinuationNoticeMiddleware"
+const TOOL_RETRY: str = "ToolRetryMiddleware"
+const RATE_LIMIT: str = "ModelRateLimitRetryMiddleware"
+/// Mirrors fields into what only `ChatNVIDIA` sends, so it has no hook here.
+const NVIDIA_COMPAT: str = "ChatNVIDIAMessageCompatibilityMiddleware"
+const TAG_CLEANUP: str = "NemotronReasoningTagCleanupMiddleware"
+const TEXT_CALLS: str = "NemotronTextToolCallParser"
+const FOLLOWUP: str = "FollowupDisciplineMiddleware"
+const ENTITY: str = "EntityResolutionGuardMiddleware"
+const FINAL_ANSWER: str = "FinalAnswerGuardMiddleware"
+
+const RATE_LIMIT_DELAYS_MS: Vec<i64> = [4_000, 12_000]
+
+/// A channel of `PrivateStateAttr`.
+fn private_flag(key: str) -> deepagents.langchain.Channel {
+    deepagents.langchain.Channel { key: key.clone(), input: false, output: false, private: true }
+}
+
+fn nem_spec(name: str, move hooks: Vec<deepagents.langchain.Hook>, flags: Vec<str>) -> deepagents.langchain.MiddlewareSpec {
+    let channels: Vec<deepagents.langchain.Channel> = []
+    for key in flags { channels.push(private_flag(key)) }
+    let jumps: Vec<deepagents.langchain.Hook> = if hooks.contains(.AfterAgent) { [.AfterAgent] } else { [] }
+    deepagents.langchain.MiddlewareSpec { name: name.clone(), hooks: move hooks, jumps: move jumps, channels: move channels }
+}
+
+pub fn nemotron_middleware() -> Vec<deepagents.langchain.MiddlewareSpec> {
+    [
+        nem_spec(BUDGET, [.WrapModelCall], []),
+        nem_spec(POLICY, [.WrapModelCall, .BeforeModel], [
+            "nemotron_transition_nudged", "nemotron_action_nudged", "nemotron_tool_chain_nudged", "nemotron_domain_tool_nudged",
+        ]),
+        nem_spec(CALL_SHIM, [.WrapToolCall], []),
+        nem_spec(READ_NOTICE, [.WrapToolCall], []),
+        nem_spec(TOOL_RETRY, [.WrapToolCall], []),
+        nem_spec(RATE_LIMIT, [.WrapModelCall], []),
+        nem_spec(NVIDIA_COMPAT, [], []),
+        nem_spec(TAG_CLEANUP, [.WrapModelCall], []),
+        nem_spec(TEXT_CALLS, [.WrapModelCall], []),
+        nem_spec(FOLLOWUP, [.AfterAgent], ["nemotron_followup_guard_fired"]),
+        nem_spec(ENTITY, [.BeforeModel, .AfterAgent], ["nemotron_entity_pre_nudged", "nemotron_entity_guard_fired"]),
+        nem_spec(FINAL_ANSWER, [.AfterAgent], ["nemotron_final_guard_fired"]),
+    ]
+}
+
+/// `HumanMessage(content, name=source)`, marked as a notification of `source` when it is a nudge kept in the state.
+fn nudge_message(content: str, source: str, marked: bool) -> deepagents.langchain.Message {
+    let m = deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(content), name: .Some(source.clone()) }
+    if marked {
+        let kwargs = std.json.object()
+        kwargs.push("lc_source", deepagents.py.text(source))
+        let rest = std.json.object()
+        rest.push("additional_kwargs", kwargs.finish())
+        m.rest = rest.finish()
+    }
+    m
+}
+
+fn nudged(nudges: Vec<Nudge>) -> Option<deepagents.langchain.Update> {
+    if nudges.is_empty() { return .None }
+    let messages: Vec<deepagents.langchain.Message> = []
+    let values: Vec<(str, std.json.Value)> = []
+    for n in nudges {
+        messages.push(nudge_message(n.content, n.source, true))
+        for (key, value) in n.updates {
+            match values.find_index({ e => e.0 == key }) {
+                .Some(i) => values[i] = (key.clone(), value.clone()),
+                .None => values.push((key.clone(), value.clone())),
+            }
+        }
+    }
+    .Some(deepagents.langchain.Update { messages: move messages, values: move values })
+}
+
+fn one_nudge(found: Option<Nudge>) -> Option<deepagents.langchain.Update> {
+    let out: Vec<Nudge> = []
+    if found is .Some(n) { out.push(Nudge { content: n.content.clone(), source: n.source.clone(), updates: n.updates.clone() }) }
+    nudged(out)
+}
+
+fn flagged(state: deepagents.langchain.State, key: str) -> bool {
+    match state.get(key) { .Some(v) => deepagents.py.truthy(v.to_owned()), .None => false }
+}
+
+fn flagged_list(state: deepagents.langchain.State, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if state.get(key) is .Some(view) {
+        let held = view.to_owned()
+        for i in 0..held.len() { if held.at_view(i) is .Some(x) && x.as_str() is .Some(s) { out.push(s.clone()) } }
+    }
+    out
+}
+
+fn request_tool_names(request: deepagents.langchain.ChatRequest) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in request.tools { if !t.name.is_empty() { out.push(t.name.clone()) } }
+    out
+}
+
+/// The request with the nudges toward a kind of tool, which the conversation does not keep.
+fn preferred(request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State) -> deepagents.langchain.ChatRequest
+    fails { deepagents.py.Raise } {
+    let r = request.clone()
+    if nemotron_domain_preference(state.messages, request_tool_names(r))? is .Some(content) {
+        r.messages.push(nudge_message(content, "nemotron_domain_tool_preference", false))
+    }
+    if nemotron_filesystem_preference(state.messages, request_tool_names(r))? is .Some(content) {
+        r.messages.push(nudge_message(content, "nemotron_filesystem_request_nudge", false))
+    }
+    r
+}
+
+/// `_strip_reasoning_tags`.
+fn without_reasoning_tags(mut m: deepagents.langchain.Message) fails { deepagents.py.Raise } {
+    let .Some(content) = m.content.as_str() else { return }
+    let kwargs = additional_kwargs(m)
+    let .Some(cleaned) = nemotron_strip_reasoning(content, kwargs.get_view("reasoning_content").is_some())? else { return }
+    if cleaned.reasoning is .Some(reasoning) {
+        let held = if kwargs.is_null() { std.json.object().finish() } else { kwargs }
+        let rest = if m.rest.is_null() { std.json.object().finish() } else { m.rest.clone() }
+        m.rest = with_keys(rest, [("additional_kwargs", with_keys(held, [("reasoning_content", deepagents.py.text(reasoning))]))])
+    }
+    m.content = deepagents.py.text(cleaned.content)
+}
+
+/// `NemotronTextToolCallParser`: the calls a message wrote as text become its calls.
+fn with_text_calls(mut m: deepagents.langchain.Message, valid: Vec<str>) needs { std.sys.Random } fails { deepagents.py.Raise } {
+    if m.tool_calls.len() > 0 { return }
+    without_reasoning_tags(mut m)?
+    let text: str = ""
+    if m.content.as_str() is .Some(s) {
+        text = s.clone()
+    } else {
+        for i in 0..m.content.len() {
+            if m.content.at_view(i) is .Some(part) { text.push(deepagents.py.str_or(part.to_owned(), "text", "")) }
+        }
+    }
+    let .Some(found) = nemotron_text_calls(text, .Some(valid.clone()))? else { return }
+    for i in 0..found.calls.len() {
+        let .Some(view) = found.calls.at_view(i) else { continue }
+        let call = view.to_owned()
+        let id = match try std.Uuid.v4() {
+            .Ok(u) => u.text().replace("-", ""),
+            .Err(e) => fail deepagents.py.Raise.of("OSError", "no random bytes for a tool call id: $e"),
+        }
+        m.tool_calls.push(deepagents.langchain.ToolCall {
+            id: .Some(move id), name: deepagents.py.str_or(call, "name", ""), args: deepagents.py.field(call, "args"),
+        })
+    }
+    m.content = deepagents.py.text(found.content)
+}
+
+/// The text of a tool's answer, as `ToolMessage.text`.
+fn answer_text(content: std.json.Value) -> str {
+    if content.as_str() is .Some(s) { return s.clone() }
+    let out: str = ""
+    for i in 0..content.len() {
+        let .Some(view) = content.at_view(i) else { continue }
+        let block = view.to_owned()
+        if block.as_str() is .Some(s) {
+            out.push(s)
+        } else if deepagents.py.str_or(block, "type", "") == "text" {
+            out.push(deepagents.py.str_or(block, "text", ""))
+        }
+    }
+    out
+}
+
+/// The arguments the notice reads; upstream passes on only texts and numbers.
+fn window_args(args: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    for key in ["offset", "limit"] {
+        let value = deepagents.py.field(args, key)
+        match value { .Str(_) | .Number(_) | .Bool(_) => out.push(key, value.clone()), _ => {} }
+    }
+    out.finish()
+}
+
+fn repaired_request(request: deepagents.langchain.ToolRequest) -> deepagents.langchain.ToolRequest {
+    let r = request.clone()
+    let args = if deepagents.py.truthy(r.call.args) { r.call.args.clone() } else { std.json.object().finish() }
+    if nemotron_fix_args(r.call.name, args) is .Some(fixed) { r.call.args = fixed.clone() }
+    r
+}
+
+pub layer deepagents.langchain.Middleware.Nemotron: deepagents.langchain.Middleware
+    needs { deepagents.langchain.Middleware, std.sys.Clock, std.sys.Random } {
+    fn before_model(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        if name == POLICY {
+            let given = Nudged {
+                transition: flagged(state, "nemotron_transition_nudged"),
+                actions: flagged_list(state, "nemotron_action_nudged"),
+                tool_chain: flagged(state, "nemotron_tool_chain_nudged"),
+                domain_tool: flagged(state, "nemotron_domain_tool_nudged"),
+            }
+            return nudged(nemotron_policy_nudges(state.messages, given)?)
+        }
+        if name == ENTITY { return one_nudge(nemotron_entity_before(state.messages, flagged(state, "nemotron_entity_pre_nudged"))?) }
+        deepagents.langchain.Middleware.before_model(name, state)?
+    }
+    fn after_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        if name == FOLLOWUP { return one_nudge(nemotron_followup_nudge(state.messages, flagged(state, "nemotron_followup_guard_fired"))?) }
+        if name == ENTITY { return one_nudge(nemotron_entity_after(state.messages, flagged(state, "nemotron_entity_guard_fired"))?) }
+        if name == FINAL_ANSWER { return one_nudge(nemotron_final_nudge(state.messages, flagged(state, "nemotron_final_guard_fired"))?) }
+        deepagents.langchain.Middleware.after_agent(name, state)?
+    }
+    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+        -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+        if name == BUDGET {
+            let .Some(stop) = nemotron_budget(state.messages, NemotronBudget {})? else { return next(request)? }
+            let details = std.json.object()
+            details.push("nemotron_progress_budget_reason", deepagents.py.text(stop.reason))
+            let rest = std.json.object()
+            rest.push("response_metadata", details.finish())
+            return deepagents.langchain.ChatResponse { messages: [deepagents.langchain.Message {
+                kind: .Ai, content: deepagents.py.text(stop.content), name: .Some("nemotron_progress_budget"), rest: rest.finish(),
+            }] }
+        }
+        if name == POLICY { return next(preferred(request, state)?)? }
+        if name == RATE_LIMIT {
+            for delay in RATE_LIMIT_DELAYS_MS {
+                match next(request) {
+                    .Ok(response) => return response.clone(),
+                    .Err(e) => {
+                        if !nemotron_is_rate_limit(e.kind, deepagents.py.opt_i64(e.cause, "status"), e.message) { fail e.clone() }
+                        std.sys.Clock.sleep(std.time.Duration { ns: delay * 1_000_000 })
+                    },
+                }
+            }
+            return next(request)?
+        }
+        if name == TAG_CLEANUP || name == TEXT_CALLS {
+            let response = next(request)?
+            let valid = request_tool_names(request)
+            for i in 0..response.messages.len() {
+                if response.messages[i].kind != .Ai { continue }
+                let m = response.messages[i].clone()
+                if name == TAG_CLEANUP { without_reasoning_tags(mut m)? } else { with_text_calls(mut m, valid)? }
+                response.messages[i] = move m
+            }
+            return response
+        }
+        deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)?
+    }
+    fn wrap_tool_call(name: str, request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State,
+        next: deepagents.langchain.ToolRequest -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise>)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        if name == CALL_SHIM {
+            let reply = next(repaired_request(request))?
+            if reply is .Message(message) && nemotron_empty_content(message.content) {
+                let filled = message.clone()
+                filled.content = deepagents.py.text(NEMOTRON_EMPTY_TOOL)
+                return .Message(move filled)
+            }
+            return reply
+        }
+        if name == READ_NOTICE {
+            let reply = next(request)?
+            if reply is .Message(message) {
+                let text = answer_text(message.content)
+                if nemotron_read_notice(request.call.name, text, window_args(request.call.args))? is .Some(notice) {
+                    let noted = message.clone()
+                    noted.content = .Str("$text$notice")
+                    return .Message(move noted)
+                }
+            }
+            return reply
+        }
+        if name == TOOL_RETRY {
+            let tool = match request.tool { .Some(t) => t.name.clone(), .None => request.call.name.clone() }
+            if !FILESYSTEM_TOOL_NAMES.contains(tool) { return next(request)? }
+            match next(request) {
+                .Ok(reply) => return reply.clone(),
+                .Err(e) => if e.is_a("GraphBubbleUp") || e.is_a("GraphInterrupt") { fail e.clone() },
+            }
+            return match next(request) {
+                .Ok(reply) => reply.clone(),
+                .Err(e) => .Message(deepagents.langchain.Message.tool_error(
+                    "Tool '$tool' failed after 2 attempts with ${e.kind}: ${e.message}. Please try again.", tool, request.call.id)),
+            }
+        }
+        deepagents.langchain.Middleware.wrap_tool_call(name, request, state, next)?
+    }
+    ..
+}

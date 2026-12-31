@@ -244,6 +244,7 @@ CASES |= {
 }
 
 CLAUDE = {"MODEL": "anthropic:claude-sonnet-4-6"}
+NEMOTRON = {"MODEL": "nvidia:nvidia/nemotron-3-ultra-550b-a55b"}
 ON_CLAUDE = (
     "text blocks and escapes", "a tool that does not exist", "text next to calls", "an image and a document", "todos",
     "a subagent without todos", "a server error", "a key that is refused", "a link to a file outside", "three turns", "commands",
@@ -252,6 +253,35 @@ ON_CLAUDE = (
 )
 CASES |= {f"{name}, on Claude": ({**CASES[name][0], **CLAUDE}, CASES[name][1]) for name in ON_CLAUDE}
 
+
+def text_call(name: str, **arguments: object) -> dict:
+    """A call written into the answer, as Nemotron sometimes does."""
+    parameters = "".join(f"<parameter name={key}>{value}</parameter>" for key, value in arguments.items())
+    return {"content": f"<function={name}>{parameters}</function></tool_call>"}
+
+
+def domain(prompt: str, *replies: object) -> list:
+    return [calls(call("write_file", {"path": "/n.txt", "content": prompt})), *replies]
+
+
+ON_NEMOTRON = (
+    "text blocks and escapes", "no arguments", "a tool that does not exist", "a subagent without todos", "a subagent that does not exist",
+    "a dotted path", "a link to a file outside", "writing through a link", "three turns", "commands", "skills", "memory and a subagent",
+    "a full window",
+)
+CASES |= {f"{name}, on Nemotron": ({**CASES[name][0], **NEMOTRON}, CASES[name][1]) for name in ON_NEMOTRON}
+CASES |= {
+    "a path for a file path": (NEMOTRON, [calls(call("write_file", {"path": "/n.txt", "content": "x"})), calls(call("read_file", {"path": "/n.txt"}))]),
+    "an empty result": (NEMOTRON, [calls(call("read_file", {"file_path": "/empty.txt"})), calls(call("glob", {"pattern": "nothing"}))]),
+    "a full read": (NEMOTRON, [calls(call("read_file", {"file_path": "/big.txt", "limit": 3})), calls(call("read_file", {"file_path": "/big.txt", "offset": "5", "limit": "3"}))]),
+    "a budget of turns": (NEMOTRON, [calls(call("ls", {"path": "/"}))] * 3),
+    "a budget of model calls": (NEMOTRON, [calls(call("read_file", {"file_path": "/big.txt", "offset": n, "limit": 1})) for n in range(20)]),
+    "reasoning tags": (NEMOTRON, [{"content": "<think>hm</think>done"}]),
+    "a call written as text": (NEMOTRON, [text_call("ls", path="/"), {"content": '{"tool": "ls", "args": {"path": "/"}}'}, {"content": "<function><name>ls</name><parameter name=path>/</parameter></function>"}]),
+    "a follow-up already answered": (NEMOTRON, [{"content": "What day and timezone should the daily report use?"}, {"content": "Where should I send it?"}]),
+    "an exact title": (NEMOTRON, domain("v1.2.3", {"content": "done"}, {"content": "done, v1.2.3"})),
+    "a rate limit": (NEMOTRON, [(429, {"error": {"message": "slow down"}})] * 4 + [{"content": "ok"}]),
+}
 
 # A random id, as a tool call written as text gets and as messages have.
 MESSAGE_ID = re.compile(r"(?<![0-9a-f])(?:lc_)?[0-9a-f]{8}-?[0-9a-f]{4}-?4[0-9a-f]{3}-?[89ab][0-9a-f]{3}-?[0-9a-f]{12}(?![0-9a-f])")
@@ -328,11 +358,22 @@ def serve(replies: list, agents: agent_server.Server | None = None) -> server.Mo
     return model
 
 
+class ChatNvidia(ChatOpenAI):
+    """`ChatNVIDIA` is not installed. This speaks Chat Completions as it does and is known by its provider, which is what
+    picks the harness profile."""
+
+    def _get_ls_params(self, stop: list[str] | None = None, **kwargs: object) -> dict:
+        return {**super()._get_ls_params(stop=stop, **kwargs), "ls_provider": "nvidia"}
+
+
 def chat_model(env: dict, url: str) -> object:
     name = env.get("MODEL", "gpt-4.1-mini")
     streaming = env.get("STREAM") == "1"
     if name.startswith("anthropic:"):
         return ChatAnthropic(model=name.removeprefix("anthropic:"), base_url=url.removesuffix("/v1"), api_key="fake", streaming=streaming)
+    if name.startswith("nvidia:"):
+        headers = {"X-BILLING-INVOKE-ORIGIN": "DeepAgents"}
+        return ChatNvidia(model=name.removeprefix("nvidia:"), base_url=url, api_key="fake", streaming=streaming, default_headers=headers)
     return ChatOpenAI(model=name, base_url=url, api_key="fake", streaming=streaming)
 
 
@@ -976,6 +1017,7 @@ def observe(side, env: dict, replies: list, agents: agent_server.Server | None =
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             (root / name).write_text(text)
         (root / "raw.bin").write_bytes(b"\xff\xfe\x00")
+        (root / "empty.txt").write_text("")
         (root / "dot.png").write_bytes(PNG)
         (root / "doc.pdf").write_bytes(b"%PDF-1.4")
         (root / "out").symlink_to(base)
@@ -1027,6 +1069,7 @@ ASYNC_CASES: dict[str, tuple[dict, list]] = {
     "wrong arguments": ({}, [remote("start_async_task"), remote("update_async_task", task_id=1, message=None), remote("list_async_tasks", status_filter="x"), remote("check_async_task", task_id=[])]),
     "tasks over turns": ({"THREAD": "1"}, [START, {"content": "started"}, finished, {"content": "done"}, remote("list_async_tasks")]),
     "a subagent has no task tools": ({}, [DELEGATE, START, {"content": "seen"}]),
+    "tasks under a profile": (NEMOTRON, [START, finished, {"content": "found it"}]),
 }
 
 

@@ -4,11 +4,12 @@ namespace deepagents.run
 
 /// The API a model spec asks for. Any other spec is an OpenAI model's name, sent as it is.
 @derive(Copy, Eq)
-pub enum Api { OpenAI, Anthropic }
+pub enum Api { OpenAI, Anthropic, Nvidia }
 
 /// The API of `spec` and the name the model has there.
 pub fn model_spec(spec: str) -> (Api, str) {
     if (try std.text.strip_prefix(spec, "anthropic:")) is .Ok(name) { return (.Anthropic, name.clone()) }
+    if (try std.text.strip_prefix(spec, "nvidia:")) is .Ok(name) { return (.Nvidia, name.clone()) }
     (.OpenAI, spec.clone())
 }
 
@@ -86,11 +87,21 @@ fn model_facts(s: Settings) -> std.json.Value {
     match api {
         .Anthropic => anthropic_facts(name, s.window),
         .OpenAI => openai_facts(s.url, name, s.window),
+        .Nvidia => {
+            let o = std.json.object()
+            o.push("ls_provider", .Str("nvidia"))
+            if s.window is .Some(n) {
+                let profile = std.json.object()
+                profile.push("max_input_tokens", deepagents.py.int(n))
+                o.push("profile", profile.finish())
+            }
+            o.finish()
+        },
     }
 }
 
 fn provider_of(api: Api) -> str {
-    match api { .OpenAI => "openai", .Anthropic => "anthropic", }
+    match api { .OpenAI => "openai", .Anthropic => "anthropic", .Nvidia => "nvidia" }
 }
 
 /// Streams every call when asked to, a subagent's too, and sends a caller's tool definitions in place of the agent's
@@ -249,7 +260,7 @@ fn take_turns(s: Settings, mounted: Mounted, deep: Deep, threads: Option<deepage
         deepagents.langchain.Tools.OverState(mounted.mounts.clone(), deep.files.clone()),
         deepagents.langchain.ReviewRules.None, deepagents.langchain.ReviewRules.Permissions(deep.files.rules.clone()),
         deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.Todos,
-        deepagents.langchain.Middleware.AsyncTasks,
+        deepagents.langchain.Middleware.AsyncTasks, deepagents.langchain.Middleware.Nemotron,
         deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Skills(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),
         deepagents.langchain.Middleware.OverState(mounted.mounts.clone(), deep.files.clone(), deep.agent.middleware.clone()),
         deepagents.langchain.Middleware.HumanInTheLoop(deep.agent.clone()),

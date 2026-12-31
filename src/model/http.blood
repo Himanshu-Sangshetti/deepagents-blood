@@ -12,6 +12,8 @@ pub struct Endpoint {
     /// A whole call, a long stream included.
     pub total_timeout_ms: u64 = 3_600_000
     pub max_response_bytes: u64 = 67_108_864
+    /// Sent with every request, as `default_headers`.
+    pub headers: Vec<(str, str)> = []
 }
 
 /// Which SDK's names an error gets.
@@ -190,9 +192,11 @@ struct Outgoing {
 
 fn model_request(endpoint: Endpoint, path: str, headers: Vec<(str, str)>, body: str) -> Outgoing {
     let base = std.text.trim_matches(endpoint.base_url, "/")
+    let sent = headers.clone()
+    for h in endpoint.headers { sent.push(h.clone()) }
     Outgoing {
         url: "$base$path",
-        headers: headers.clone(),
+        headers: move sent,
         body: body.clone(),
         timeout: http.ClientTimeout {
             headers_ms: endpoint.headers_timeout_ms, idle_ms: endpoint.idle_timeout_ms, total_ms: endpoint.total_timeout_ms,

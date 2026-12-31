@@ -151,6 +151,7 @@ pub fn with_builtin(move options: Options, profile: std.json.Value) -> (Options,
     match deepagents.py.opt_str(profile, "extra_middleware") {
         .None => {},
         .Some("todo") => out.harness.extra.push(deepagents.middleware.todo_list()),
+        .Some("nemotron") => for spec in deepagents.middleware.nemotron_middleware() { out.harness.extra.push(spec.clone()) },
         .Some(name) => fail deepagents.py.Raise.not_ported("the $name profile's middleware without a Python client"),
     }
     let overrides = deepagents.py.field(profile, "tool_description_overrides")

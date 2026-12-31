@@ -172,8 +172,8 @@ test "a model's built-in profile shapes the agent, and one Blood cannot follow i
                 assert !answered_by(dir, name).seen[0].tools.any({ t => t.name == "write_todos" })
             }
             let nemotron = answered_by(dir, "nvidia:nvidia/nemotron-3-ultra-550b-a55b")
-            assert nemotron.answer is .Err(e) && e.message.contains("nemotron")
-            assert nemotron.seen.is_empty()
+            assert nemotron.answer is .Ok(_) && nemotron.seen[0].model == .Str("nvidia/nemotron-3-ultra-550b-a55b")
+            assert deepagents.middleware.message_text(nemotron.seen[0].system ?? deepagents.langchain.Message.system("")).contains("<state_changes>")
         })?
     }
 }
@@ -224,11 +224,33 @@ test "events of a subagent carry its namespace and its name" {
 
 test "a model spec names its API" {
     for (spec, api, name) in [
-        ("anthropic:claude-opus-4-7", Api.Anthropic, "claude-opus-4-7"),
+        ("anthropic:claude-opus-4-7", Api.Anthropic, "claude-opus-4-7"), ("nvidia:nvidia/x", .Nvidia, "nvidia/x"),
         ("gpt-4.1-mini", .OpenAI, "gpt-4.1-mini"), ("openai:gpt-5", .OpenAI, "openai:gpt-5"), ("claude-opus-4-7", .OpenAI, "claude-opus-4-7"),
         ("", .OpenAI, ""),
     ] {
         let (found, called) = model_spec(spec)
         assert found == api && called == name
+    }
+}
+
+fn nemotron_running(root: str, replies: Vec<deepagents.langchain.Message>) -> Ran
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } {
+    let s = settings_at(root)
+    s.model = "nvidia:nvidia/nemotron-3-ultra-550b-a55b"
+    talking(s, ["go"], replies)
+}
+
+test "Nemotron's middleware repairs calls and stops a loop" {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.Tasks.Deterministic, std.Log.Null } {
+        std.test.with_temp_dir("run-nemotron", |dir| {
+            let write = deepagents.middleware.turn("", [deepagents.middleware.calls_for("1", "write_file", "{\"path\": \"/n\", \"content\": \"x\"}")?])
+            let ran = nemotron_running(dir, [write, deepagents.middleware.turn("<function=ls><parameter name=path>/</parameter></function>", [])])
+            assert std.sys.Fs.read_text("$dir/n")? == "x"
+            assert ran.seen.len() == 3 && told(ran).contains("/n")
+            assert ran.seen[2].messages.any({ m => m.tool_calls.len() == 1 && m.tool_calls[0].name == "ls" })
+            let again = deepagents.middleware.turn("", [deepagents.middleware.calls_for("1", "ls", "{\"path\": \"/\"}")?])
+            let looped = nemotron_running(dir, [again.clone(), again.clone(), again.clone(), again])
+            assert looped.seen.len() == 3 && looped.answer is .Ok(text) && text.starts_with("Using the tool results gathered so far:")
+        })?
     }
 }

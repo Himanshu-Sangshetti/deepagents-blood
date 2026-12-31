@@ -191,7 +191,9 @@ fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u
         config,
         async_subagents: agents.clone(),
     }
-    let endpoint = model.Endpoint { base_url: base.clone(), api_key: key.clone() }
+    // `ChatNVIDIA` is given these by upstream's provider profile.
+    let headers: Vec<(str, str)> = if api == .Nvidia { [("X-BILLING-INVOKE-ORIGIN", "DeepAgents")] } else { [] }
+    let endpoint = model.Endpoint { base_url: base.clone(), api_key: key.clone(), headers: move headers }
     let done: Result<(), py.Raise> = if anthropic {
         let config = model.AnthropicConfig { endpoint: move endpoint, model: name.clone() }
         provide { langchain.ChatModel.Anthropic(config), langchain.ChatModel.Retry(model.RetryConfig {}) } {
