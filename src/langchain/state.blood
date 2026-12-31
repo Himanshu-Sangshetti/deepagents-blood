@@ -24,6 +24,8 @@ pub struct Channel {
     pub kind: ChannelKind = .Last
     /// The value before the first write, for a `.Fold` or `.Delta` channel: its type's empty value, if it has one.
     pub initial: Option<std.json.Value> = .None
+    /// For `.Ephemeral` and `.Untracked`: two writes in one step are an error. Without it the last one wins.
+    pub guard: bool = true
     /// Callers may set it.
     pub input: bool = true
     /// Callers get it back.
@@ -250,7 +252,7 @@ pub fn State.apply(mut s: State, move writes: Vec<Update>) needs { Middleware, s
             if c.kind == .Fold { fold(mut s, c, values)? } else { delta(mut s, c, values)? }
             continue
         }
-        if values.len() > 1 {
+        if values.len() > 1 && (c.guard || c.kind == .Last) {
             fail match c.kind {
                 .Ephemeral => deepagents.py.Raise.of("InvalidUpdateError",
                     "At key '${c.key}': EphemeralValue(guard=True) can receive only one value per step. Use guard=False if you want to store any one of multiple values."),
@@ -259,7 +261,7 @@ pub fn State.apply(mut s: State, move writes: Vec<Update>) needs { Middleware, s
                 _ => concurrent_error("At key '${c.key}': Can receive only one value per step. Use an Annotated key to handle multiple values."),
             }
         }
-        s.values.insert(c.key.clone(), values[0].clone())
+        s.values.insert(c.key.clone(), values[values.len() - 1].clone())
     }
     let kind: ChannelKind = .Messages
     for c in channels { if c.key == "messages" && c.kind == .MessagesDelta { kind = .MessagesDelta } }

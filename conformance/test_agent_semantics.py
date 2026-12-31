@@ -23,6 +23,8 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import InjectedToolCallId, tool
 from langgraph.channels.delta import DeltaChannel
+from langgraph.channels.ephemeral_value import EphemeralValue
+from langgraph.channels.untracked_value import UntrackedValue
 from langgraph.errors import EmptyInputError, GraphRecursionError, InvalidUpdateError
 from langgraph.graph.message import _messages_delta_reducer, add_messages
 from langgraph.types import Command, Overwrite
@@ -593,3 +595,13 @@ def test_a_key_is_input_and_output_if_any_schema_says_so():
 
     result = agent(middleware=[Hides()], state_schema=state(key=NotRequired[int])).invoke({**HELLO, "key": 1})
     assert result["key"] == 1
+
+
+@pytest.mark.parametrize("channel", [EphemeralValue, UntrackedValue])
+def test_an_unguarded_channel_keeps_the_last_write(channel):
+    schema = state(key=NotRequired[Annotated[int, channel(int, guard=False)]])
+    seen = []
+    watch = hook(lambda self, state: seen.append(state.get("key")), "before_model")
+    made = agent(calls("write", {"value": 1}, {"value": 2}), middleware=[watch], tools=[write], state_schema=schema)
+    made.invoke(HELLO)
+    assert seen == [None, 2]

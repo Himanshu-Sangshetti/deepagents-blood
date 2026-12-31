@@ -155,6 +155,7 @@ pub fn Channel.to_value(c: Channel) -> std.json.Value {
     o.push("key", deepagents.py.text(c.key))
     o.push("kind", .Str(kind_text(c.kind)))
     if c.initial is .Some(v) { o.push("initial", v) }
+    o.push("guard", .Bool(c.guard))
     o.push("input", .Bool(c.input))
     o.push("output", .Bool(c.output))
     o.push("tag", c.tag)
@@ -168,6 +169,7 @@ pub fn Channel.from_value(v: std.json.Value) -> Channel fails { deepagents.py.Ra
         key: deepagents.py.str_or(v, "key", ""),
         kind,
         initial: match v.get_view("initial") { .Some(x) => .Some(x.to_owned()), .None => .None },
+        guard: deepagents.py.bool_or(v, "guard", true),
         input: deepagents.py.bool_or(v, "input", true),
         output: deepagents.py.bool_or(v, "output", true),
         tag: deepagents.py.field(v, "tag"),

@@ -25,6 +25,7 @@ from langgraph._internal._config import ensure_config
 from langgraph._internal._fields import get_cached_annotated_keys, get_update_as_tuples
 from langgraph._internal._runnable import ANY_TYPE, KWARGS_CONFIG_KEYS, VALID_KINDS
 from langgraph._internal._typing import MISSING
+from langgraph.channels.any_value import AnyValue
 from langgraph.channels.binop import BinaryOperatorAggregate
 from langgraph.channels.delta import DeltaChannel
 from langgraph.channels.ephemeral_value import EphemeralValue
@@ -214,8 +215,13 @@ class Wire:
                 channel["initial"] = self.encode(built.get())
         elif isinstance(built, EphemeralValue):
             channel["kind"] = "ephemeral"
+            channel["guard"] = built.guard
         elif isinstance(built, UntrackedValue):
             channel["kind"] = "untracked"
+            channel["guard"] = built.guard
+        elif isinstance(built, AnyValue):
+            channel["kind"] = "ephemeral"
+            channel["guard"] = False
 
     def middleware(self, middleware: AgentMiddleware) -> dict[str, Any]:
         hooks = [h for h in HOOKS if _overrides(middleware, h) or _overrides(middleware, _async_name(h))]
