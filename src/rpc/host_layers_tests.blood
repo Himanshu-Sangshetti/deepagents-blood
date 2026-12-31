@@ -11,7 +11,7 @@ fn run_hosted(agent: deepagents.langchain.Agent, answers: Vec<str>) -> (Result<s
     let heard = std.sync.Shared.new(std.sync.Semaphore.new(0))
     let board = open_board()
     let out: Result<std.json.Value, deepagents.py.Raise> = provide {
-        Pipe.Script(script, heard), Lanes.Switched(board), Host.Client, deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host,
+        Pipe.Script(script, heard), Lanes.Switched(board), Host.Client, Kept.Whole, deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host,
         deepagents.langchain.Pace.Host,
         deepagents.langchain.Checkpoints.None, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Host(hosted),
     } {

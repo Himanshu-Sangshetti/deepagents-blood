@@ -8,6 +8,7 @@ namespace deepagents.langchain
 pub enum MessageKind { System, Human, Ai, Tool, Function, Remove }
 
 /// A request by the model to run a tool. `args` is an object.
+@derive(Eq)
 pub struct ToolCall {
     pub id: Option<str>
     pub name: str
@@ -15,6 +16,7 @@ pub struct ToolCall {
 }
 
 /// A tool call whose arguments the model got wrong; `args` is the text it wrote.
+@derive(Eq)
 pub struct InvalidToolCall {
     pub id: Option<str>
     pub name: Option<str>
@@ -22,6 +24,7 @@ pub struct InvalidToolCall {
     pub error: Option<str>
 }
 
+@derive(Eq)
 pub struct Message {
     pub kind: MessageKind
     /// Text, or a list of content blocks.

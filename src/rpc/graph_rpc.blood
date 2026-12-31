@@ -185,7 +185,7 @@ fn start_of(p: deepagents.py.Params) -> deepagents.langchain.Start fails { deepa
     .Input(deepagents.langchain.Update.from_value(p.raw("input"))?)
 }
 
-fn invoke(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchain.Checkpoints, Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+fn invoke(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchain.Checkpoints, Host, Kept, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let agent = deepagents.langchain.Agent.from_value(p.raw("agent"))?
     let config = p.raw("config")
     if deepagents.py.opt_i64(config, "recursion_limit") is .Some(n) {
@@ -230,7 +230,7 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchai
 }
 
 fn in_thread(name: str, p: deepagents.py.Params) -> std.json.Value
-    needs { deepagents.langchain.Checkpoints, Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    needs { deepagents.langchain.Checkpoints, Host, Kept, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     match name {
         "invoke" => invoke(p)?,
         _ => thread_rpc(name, p)?,
@@ -238,7 +238,7 @@ fn in_thread(name: str, p: deepagents.py.Params) -> std.json.Value
 }
 
 fn claimed(threads: deepagents.langchain.SqliteThreads, p: deepagents.py.Params) -> std.json.Value
-    needs { deepagents.langchain.Checkpoints, Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    needs { deepagents.langchain.Checkpoints, Host, Kept, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let .Some(thread) = thread_of(p)? else { return invoke(p)? }
     let claim = threads.claim(thread, !p.is_null("command"))?
     let out: Result<std.json.Value, deepagents.py.Raise> = try invoke(p)
@@ -247,8 +247,8 @@ fn claimed(threads: deepagents.langchain.SqliteThreads, p: deepagents.py.Params)
 }
 
 /// The methods that reach a thread, which the client's checkpointer keeps, or an SQLite file when the client names one.
-fn threaded(name: str, p: deepagents.py.Params) -> std.json.Value
-    needs { Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+fn with_thread(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { Host, Kept, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let .Some(path) = deepagents.py.opt_str(p.raw("thread"), "sqlite") else {
         return provide { deepagents.langchain.Checkpoints.Host } { in_thread(name, p)? }
     }
@@ -262,6 +262,16 @@ fn threaded(name: str, p: deepagents.py.Params) -> std.json.Value
         }
     }
     threads.close()
+    out?
+}
+
+/// Only a run gets messages by number. The other methods send a conversation at most once.
+fn threaded(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    if name != "invoke" { return provide { Kept.Whole } { with_thread(name, p)? } }
+    let table = open_table()
+    let out: Result<std.json.Value, deepagents.py.Raise> = provide { Kept.Once(table) } { try with_thread(name, p) }
+    std.sync.Shared.release_mutex(move table)
     out?
 }
 

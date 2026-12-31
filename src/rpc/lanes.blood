@@ -27,6 +27,8 @@ shareable service Lanes {
     fn leave()
     /// Sends `frame` on the calling job's lane.
     fn send(frame: std.json.Value) fails { deepagents.py.Raise }
+    /// Sends a frame that belongs to no lane and gets no answer.
+    fn announce(frame: std.json.Value) fails { deepagents.py.Raise }
     /// The next frame on the calling job's lane, or `.None` when the client has gone.
     fn receive() -> Option<Frame> fails { deepagents.py.Raise }
     /// Hands an incoming line to its lane.
@@ -130,6 +132,7 @@ layer Lanes.Switched(board: std.sync.Shared<std.sync.Mutex<Switch>>): Lanes need
         Pipe.write(on_lane(frame, id).encode())?
         if id != 0 { start(board) }
     }
+    fn announce(frame: std.json.Value) fails { deepagents.py.Raise } { Pipe.write(frame.encode())? }
     fn receive() -> Option<Frame> fails { deepagents.py.Raise } {
         let .Some((id, inbox)) = my_lane(board) else { fail given_up() }
         let got = std.sync.Shared.with(inbox) { ch => try std.sync.Channel.recv(ch) }

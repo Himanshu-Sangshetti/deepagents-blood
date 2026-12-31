@@ -7,13 +7,18 @@ results go back as JSON.
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import copy
+import functools
 import inspect
 import itertools
 import json
+import marshal
 import math
+import operator
 import sys
+import threading
 import types
 import typing
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -97,6 +102,150 @@ def load_message(raw: dict[str, Any]) -> BaseMessage:
     return messages_from_dict([{"type": raw["type"], "data": data}])[0]
 
 
+def _holds_reference(raw: Any) -> bool:
+    if isinstance(raw, dict):
+        return "__host__" in raw or any(_holds_reference(v) for v in raw.values())
+    return isinstance(raw, list) and any(_holds_reference(v) for v in raw)
+
+
+def _copy(value: Any) -> Any:
+    kind = type(value)
+    if kind is dict:
+        return {k: _copy(v) for k, v in value.items()}
+    if kind is list:
+        return [_copy(v) for v in value]
+    return value
+
+
+def _holds_number(value: Any) -> bool:
+    if isinstance(value, (dict, list)):
+        return any(map(_holds_number, value.values() if isinstance(value, dict) else value))
+    return isinstance(value, (int, float))
+
+
+def _exact(value: Any) -> bytes | None:
+    """Bytes that also tell what `==` does not: the order of keys, and `1` from `True` and `1.0`.
+
+    None for what a message from Blood never has.
+    """
+    try:
+        return marshal.dumps(value, 2)
+    except ValueError:
+        return None
+
+
+_set = object.__setattr__
+
+
+class _Kept:
+    """A message Blood sends once, as `load` read it."""
+
+    def __init__(self, message: BaseMessage) -> None:
+        self.kind = type(message)
+        self.fields = message.__dict__
+        self.fields_set = message.__pydantic_fields_set__
+        self.extra = message.__pydantic_extra__
+        self.nested = [(k, v) for k, v in self.fields.items() if isinstance(v, (dict, list))]
+        self.exact = [(k, _exact(v)) for k, v in self.fields.items() if (v and isinstance(v, (dict, list))) or _holds_number(v)]
+
+    def copy(self) -> BaseMessage:
+        """What `BaseModel.__copy__` does, with nothing shared that can change."""
+        fields = self.fields.copy()
+        for key, value in self.nested:
+            fields[key] = _copy(value) if value else type(value)()
+        message = self.kind.__new__(self.kind)
+        _set(message, "__dict__", fields)
+        _set(message, "__pydantic_extra__", _copy(self.extra))
+        _set(message, "__pydantic_fields_set__", self.fields_set.copy())
+        _set(message, "__pydantic_private__", None)
+        return message
+
+    def same_exactly(self, fields: dict[str, Any]) -> bool:
+        return all(_exact(fields[key]) == exact for key, exact in self.exact)
+
+    def equals(self, message: BaseMessage) -> bool:
+        if type(message) is not self.kind or message.__pydantic_extra__:
+            return False
+        try:
+            return message.__dict__ == self.fields and self.same_exactly(message.__dict__)
+        except Exception:  # noqa: BLE001  # An object that cannot be compared is not what Blood sent.
+            return False
+
+
+class _Copies:
+    """One callback's own messages, by number: a list of them, and lists of what they hold, to compare in one go."""
+
+    def __init__(self) -> None:
+        self.messages: list[BaseMessage | None] = []
+        self.fields: list[dict[str, Any] | None] = []
+        self.extras: list[dict[str, Any] | None] = []
+
+    def put(self, number: int, message: BaseMessage | None) -> None:
+        self.messages[number:number + 1] = [message]
+        self.fields[number:number + 1] = [message.__dict__ if message is not None else None]
+        self.extras[number:number + 1] = [message.__pydantic_extra__ if message is not None else None]
+
+
+class _Memory:
+    """The messages of one run that Blood keeps, and the ways to copy them, to compare them and to name them."""
+
+    def __init__(self) -> None:
+        # None for a message that must be read anew each time, because it holds an object of the host's.
+        self.kept: list[_Kept | None] = []
+        self.fields: list[dict[str, Any] | None] = []
+        self.extras: list[dict[str, Any] | None] = []
+        self.by_id: dict[str, list[int]] = {}
+        # The numbers that comparing the fields is not enough for.
+        self.special: list[int] = []
+        self.lock = threading.Lock()
+
+    def grow(self, raw: list[dict[str, Any]], end: int, load: Callable[[dict[str, Any]], BaseMessage]) -> None:
+        with self.lock:
+            for number in range(len(self.kept), end):
+                message = load(raw[number])
+                plain = not (_holds_reference(raw[number]) or message.__pydantic_extra__ or message.__pydantic_private__)
+                kept = _Kept(message) if plain else None
+                if kept is None or kept.exact:
+                    self.special.append(number)
+                if plain and isinstance(message.id, str):
+                    self.by_id.setdefault(message.id, []).append(number)
+                self.fields.append(kept.fields if kept else None)
+                self.extras.append(kept.extra if kept else None)
+                self.kept.append(kept)
+
+    def fill(self, copies: _Copies, end: int) -> None:
+        for number in range(len(copies.messages), end):
+            kept = self.kept[number]
+            copies.put(number, kept.copy() if kept else None)
+
+    def unchanged(self, copies: _Copies, first: int, end: int) -> bool:
+        """Whether all these copies still hold what Blood sent, and none has to be read anew."""
+        try:
+            if copies.fields[first:end] != self.fields[first:end] or copies.extras[first:end] != self.extras[first:end]:
+                return False
+        except Exception:  # noqa: BLE001  # As in `_Kept.equals`.
+            return False
+        for number in self.special[bisect.bisect_left(self.special, first) : bisect.bisect_left(self.special, end)]:
+            kept = self.kept[number]
+            if kept is None or not kept.same_exactly(copies.fields[number]):
+                return False
+        return True
+
+    def number(self, message: BaseMessage) -> int | None:
+        numbers = self.by_id.get(message.id, ()) if isinstance(message.id, str) else ()
+        return next((n for n in numbers if self.kept[n].equals(message)), None)
+
+    def run(self, messages: list[Any], copies: _Copies) -> tuple[int, int] | None:
+        """`[first, count]` for a whole conversation that is a run of these copies, untouched."""
+        head = messages[0].id if messages else None
+        for first in self.by_id.get(head, ()) if isinstance(head, str) else ():
+            end = first + len(messages)
+            own = copies.messages[first:end]
+            if len(own) == len(messages) and all(map(operator.is_, own, messages)) and self.unchanged(copies, first, end):
+                return first, len(messages)
+        return None
+
+
 def _loaded(module_name: str, attribute: str) -> type | None:
     """The class a module already loaded, without importing it: a model instance implies its module."""
     module = sys.modules.get(module_name)
@@ -114,12 +263,12 @@ def _attribute(model: Any, name: str, default: Any = None) -> Any:
 class _StateAccess:
     """What `StateBackend` reaches in a run of LangGraph, over the state a host object was given."""
 
-    def __init__(self, state: dict[str, Any]) -> None:
+    def __init__(self, state: Callable[[], dict[str, Any]]) -> None:
         self.state = state
         self.sent: dict[str, dict[str, Any]] = {}
 
     def read(self, channel: str, _fresh: bool) -> Any:  # noqa: FBT001
-        value = {**(self.state.get(channel) or {}), **self.sent.get(channel, {})}
+        value = {**(self.state().get(channel) or {}), **self.sent.get(channel, {})}
         return {k: v for k, v in value.items() if v is not None}
 
     def send(self, writes: list[tuple[str, Any]]) -> None:
@@ -145,6 +294,7 @@ class Wire:
         self.specs = specs or {}
         self.message_keys = {"messages"}
         self.own_tools: dict[str, BaseTool] = {}
+        self.memory = _Memory()
 
     def fork(self) -> Wire:
         wire = Wire(self.host.fork(), self.specs.copy())
@@ -214,20 +364,70 @@ class Wire:
     def interrupt_values(self, interrupts: Any) -> list[dict[str, Any]]:
         return [{"value": self.encode(i.value), "id": i.id} for i in interrupts]
 
-    def messages(self, raw: list[dict[str, Any]] | None) -> list[BaseMessage]:
-        return [self.load(m) for m in raw or []]
+    def messages(self, raw: list[dict[str, Any]] | dict[str, Any] | None, copies: _Copies | None = None) -> list[BaseMessage]:
+        """A conversation as Blood sent it. Kept messages come from `copies`, so the caller must be done with those."""
+        if not isinstance(raw, dict):
+            return [self.load(m) for m in raw or []]
+        copies = copies or _Copies()
+        out: list[BaseMessage] = []
+        used: set[int] = set()
+        for part in raw["__kept__"]:
+            if isinstance(part, dict):
+                out.append(self.load(part))
+                continue
+            first, count = part
+            end = first + count
+            self.memory.grow(self.host.messages, end, self.load)
+            self.memory.fill(copies, end)
+            numbers = range(first, end)
+            if used.isdisjoint(numbers) and self.memory.unchanged(copies, first, end):
+                out += copies.messages[first:end]
+            else:
+                # A message that is there twice is two objects, so the second one is not from `copies`.
+                out += [self.recall(number, None if number in used else copies) for number in numbers]
+            if len(raw["__kept__"]) > 1:
+                used.update(numbers)
+        return out
 
-    def state(self, raw: dict[str, Any]) -> dict[str, Any]:
-        state = {k: self.channel_messages(v) if k in self.message_keys else self.decode(v) for k, v in raw.items()}
+    def recall(self, number: int, copies: _Copies | None) -> BaseMessage:
+        """A kept message: the one in `copies` if nobody has changed it, or a new one."""
+        kept = self.memory.kept[number]
+        if kept is None:
+            return self.load(self.host.messages[number])
+        if copies is None:
+            return kept.copy()
+        if not kept.equals(copies.messages[number]):
+            copies.put(number, kept.copy())
+        return copies.messages[number]
+
+    def refer(self, messages: list[Any], copies: _Copies) -> dict[str, Any]:
+        """A conversation for Blood: `[first, count]` for messages it keeps, and the others in full."""
+        if (run := self.memory.run(messages, copies)) is not None:
+            return {"__kept__": [run]}
+        parts: list[Any] = []
+        for message in messages:
+            number = self.memory.number(message)
+            if number is None:
+                parts.append(self.dump(message))
+            elif parts and isinstance(parts[-1], list) and sum(parts[-1]) == number:
+                parts[-1][1] += 1
+            else:
+                parts.append([number, 1])
+        return {"__kept__": parts}
+
+    def state(self, raw: dict[str, Any], copies: _Copies | None = None) -> dict[str, Any]:
+        state = {k: self.channel_messages(v, copies) if k in self.message_keys else self.decode(v) for k, v in raw.items()}
         event = state.get(SUMMARIZATION_EVENT)
         if isinstance(event, dict) and isinstance(event.get("summary_message"), dict):
             state[SUMMARIZATION_EVENT] = {**event, "summary_message": load_message(event["summary_message"])}
         return state
 
-    def channel_messages(self, raw: Any) -> Any:
+    def channel_messages(self, raw: Any, copies: _Copies | None = None) -> Any:
         """The value of a channel of messages: the whole list, or what a command still has to write to one."""
         if isinstance(raw, list):
             return [self.channel_messages(v) for v in raw]
+        if isinstance(raw, dict) and "__kept__" in raw:
+            return self.messages(raw, copies)
         if isinstance(raw, dict) and "type" in raw:
             return self.load(raw)
         return self.decode(raw)
@@ -321,12 +521,12 @@ class Wire:
             "model": value if isinstance(value := _attribute(model, "model", None), str) else None,
         }
 
-    def request_value(self, request: Any) -> dict[str, Any]:
+    def request_value(self, request: Any, copies: _Copies | None = None) -> dict[str, Any]:
         return {
             "model": self.encode(request.model),
             "model_facts": self.model_facts(request.model),
             "system": self.dump(request.system_message) if request.system_message is not None else None,
-            "messages": [self.dump(m) for m in request.messages],
+            "messages": [self.dump(m) for m in request.messages] if copies is None else self.refer(request.messages, copies),
             "tools": [self.tool(t) for t in request.tools],
             "tool_choice": self.encode(request.tool_choice),
             "settings": self.encode(request.model_settings) if request.model_settings else None,
@@ -502,6 +702,10 @@ def _summary_config() -> dict[str, Any]:
     return _SUMMARY_CONFIG
 
 
+# A run uses about one set per wrapper it is inside of, and one more per stateful tool of a turn.
+SPARE_SETS = 8
+
+
 class Session:
     """What the operations Blood calls back into share during one run."""
 
@@ -515,6 +719,8 @@ class Session:
             context = schema(**context)
         self.context = context
         self.is_async = is_async
+        self.spare: list[_Copies] = []
+        self.turn = threading.Lock()
         self.configurable = self.config.get("configurable") or {}
         own = agent.checkpointer
         self.saver = self.configurable.get(CONFIG_KEY_CHECKPOINTER) if own is None or own is True else own or None
@@ -710,19 +916,39 @@ class Session:
             tools=[self.wire.decode(t["tag"]) for t in self.agent.agent["node_tools"]],
         )
 
-    # Callbacks. Each takes Blood's params and `next`.
+    def lent(self, operation: Callable[..., Any], count: int) -> Callable[..., Any]:
+        """`operation` with `count` sets of messages nobody else uses until it is done. Most of a conversation is the
+        same from one callback to the next, so the sets are used again instead of being built anew."""
 
-    def model_invoke(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
-        model, messages = self._bound(params)
+        def run(params: dict[str, Any], next_: Callable[..., Any]) -> Any:
+            with self.turn:
+                sets = [self.spare.pop() if self.spare else _Copies() for _ in range(count)]
+            result = operation(params, next_, *sets)
+            if inspect.isawaitable(result):
+                return self._then(result, lambda value: back(value, sets))
+            return back(result, sets)
+
+        def back(value: Any, sets: list[_Copies]) -> Any:
+            with self.turn:
+                self.spare += sets[::-1]
+                del self.spare[:-SPARE_SETS]
+            return value
+
+        return run
+
+    # Callbacks. Each takes Blood's params and `next`, and those that get messages the sets they come from.
+
+    def model_invoke(self, params: dict[str, Any], _next: Callable[..., Any], copies: _Copies) -> Any:
+        model, messages = self._bound(params, copies)
         # A middleware's own summary is not part of the conversation, so its call is tagged as upstream tags it.
         tagged = (_summary_config(),) if params.get("summary") else ()
         if self.is_async:
             return self._then(model.ainvoke(messages, *tagged), self.wire.dump)
         return self.wire.dump(model.invoke(messages, *tagged))
 
-    def _bound(self, params: dict[str, Any]) -> tuple[Any, list[BaseMessage]]:
+    def _bound(self, params: dict[str, Any], copies: _Copies) -> tuple[Any, list[BaseMessage]]:
         model = self.wire.decode(params["model"])
-        messages = self.wire.messages(params["messages"])
+        messages = self.wire.messages(params["messages"], copies)
         if params.get("system"):
             messages = [self.wire.load(params["system"]), *messages]
         settings = self.wire.decode(params.get("settings") or {})
@@ -733,19 +959,20 @@ class Session:
             model = model.bind(**settings)
         return model, messages
 
-    def tool_invoke(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+    def tool_invoke(self, params: dict[str, Any], _next: Callable[..., Any], copies: _Copies) -> Any:
         request = params["request"]
         tool = self.wire.decode(request["tool"]["tag"])
-        state = self.wire.state(params["state"])
+        # Few tools look at the state, and it holds the whole conversation.
+        state = functools.cache(lambda: self.wire.state(params["state"], copies))
         call = self.wire.decode(request["call"])
         args = dict(call.get("args") or {})
         for param in params["fill"]:
             if param["state"]:
-                args[param["name"]] = state if param["field"] is None else state[param["field"]]
+                args[param["name"]] = state() if param["field"] is None else state()[param["field"]]
             if param["store"]:
                 args[param["name"]] = self.agent.store
             if param["runtime"]:
-                args[param["name"]] = self.tool_runtime(state, call.get("id"))
+                args[param["name"]] = self.tool_runtime(state(), call.get("id"))
         call_args = {**call, "args": args, "type": "tool_call"}
         access = _StateAccess(state)
         if self.is_async:
@@ -810,9 +1037,9 @@ class Session:
         }
 
     def hook(self, hook: str) -> Callable[..., Any]:
-        def run(params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+        def run(params: dict[str, Any], _next: Callable[..., Any], copies: _Copies) -> Any:
             middleware = self.wire.decode(params["middleware"])
-            state = self.wire.state(params["state"])
+            state = self.wire.state(params["state"], copies)
             use_async = self.is_async and _overrides(middleware, _async_name(hook))
             method = getattr(middleware, _async_name(hook) if use_async else hook)
             # LangGraph reads one signature for both, the sync one if there is one.
@@ -848,10 +1075,10 @@ class Session:
             and (hints == (ANY_TYPE,) or parameters[name].annotation in hints)
         }
 
-    def model_request(self, raw: dict[str, Any], state: dict[str, Any]) -> ModelRequest:
+    def model_request(self, raw: dict[str, Any], state: dict[str, Any], copies: _Copies) -> ModelRequest:
         return ModelRequest(
             model=self.wire.decode(raw["model"]),
-            messages=self.wire.messages(raw["messages"]),
+            messages=self.wire.messages(raw["messages"], copies),
             system_message=self.wire.load(raw["system"]) if raw.get("system") else None,
             tools=self.wire.tools_from_specs(raw.get("tools")),
             tool_choice=self.wire.decode(raw.get("tool_choice")),
@@ -867,8 +1094,8 @@ class Session:
             return {}
         return {"state": {str(k): self.wire.write(k, v) for k, v in state.items()}}
 
-    def model_request_value(self, request: ModelRequest) -> dict[str, Any]:
-        return self.wire.request_value(request)
+    def model_request_value(self, request: ModelRequest, copies: _Copies) -> dict[str, Any]:
+        return self.wire.request_value(request, copies)
 
     def model_response(self, raw: dict[str, Any]) -> ModelResponse:
         return ModelResponse(result=self.wire.messages(raw.get("result")))
@@ -883,16 +1110,16 @@ class Session:
             response = response.model_response
         return {"result": [self.wire.dump(m) for m in response.result], "commands": commands}
 
-    def wrap_model_call(self, params: dict[str, Any], next_: Callable[..., Any]) -> Any:
+    def wrap_model_call(self, params: dict[str, Any], next_: Callable[..., Any], copies: _Copies, request_copies: _Copies) -> Any:
         middleware = self.wire.decode(params["middleware"])
-        state = self.wire.state(params["state"])
-        request = self.model_request(params["request"], state)
+        state = self.wire.state(params["state"], copies)
+        request = self.model_request(params["request"], state, request_copies)
         before = dict(state)
 
         def passed(req: ModelRequest) -> dict[str, Any]:
-            return self.model_request_value(req) | self.replaced_state(req, state, before)
+            return self.model_request_value(req, request_copies) | self.replaced_state(req, state, before)
 
-        access = _StateAccess(state)
+        access = _StateAccess(lambda: state)
 
         def answered(response: Any) -> dict[str, Any]:
             value = self.model_response_value(response)
@@ -933,9 +1160,9 @@ class Session:
         call = {**request.tool_call, "args": self.wire.encode(request.tool_call.get("args"))}
         return {"call": call, "tool": self.wire.tool(request.tool) if request.tool is not None else None}
 
-    def wrap_tool_call(self, params: dict[str, Any], next_: Callable[..., Any]) -> Any:
+    def wrap_tool_call(self, params: dict[str, Any], next_: Callable[..., Any], copies: _Copies) -> Any:
         middleware = self.wire.decode(params["middleware"])
-        state = self.wire.state(params["state"])
+        state = self.wire.state(params["state"], copies)
         request = self.tool_request(params["request"], state)
         before = dict(state)
 
@@ -981,10 +1208,10 @@ class Session:
 
     def operations(self) -> dict[str, Callable[..., Any]]:
         ops: dict[str, Callable[..., Any]] = {
-            "model.invoke": self.model_invoke,
-            "tool.invoke": self.in_task(self.tool_invoke),
-            "middleware.wrap_model_call": self.in_task(self.wrap_model_call),
-            "middleware.wrap_tool_call": self.in_task(self.wrap_tool_call),
+            "model.invoke": self.lent(self.model_invoke, 1),
+            "tool.invoke": self.in_task(self.lent(self.tool_invoke, 1)),
+            "middleware.wrap_model_call": self.in_task(self.lent(self.wrap_model_call, 2)),
+            "middleware.wrap_tool_call": self.in_task(self.lent(self.wrap_tool_call, 1)),
             "state.reduce": self.reduce,
             "review.when": self.in_task(self.review_when),
             "review.describe": self.in_task(self.review_describe),
@@ -995,7 +1222,7 @@ class Session:
             "video.extract": self.video_extract,
         }
         for hook in JUMPING_HOOKS:
-            ops[f"middleware.{hook}"] = self.in_task(self.hook(hook))
+            ops[f"middleware.{hook}"] = self.in_task(self.lent(self.hook(hook), 1))
         return ops
 
     def video_extract(self, params: dict[str, Any], _next: Any) -> dict[str, Any]:

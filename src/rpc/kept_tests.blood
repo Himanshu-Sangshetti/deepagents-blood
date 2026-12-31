@@ -1,0 +1,79 @@
+namespace deepagents.rpc
+
+fn said(id: str, content: str) -> deepagents.langchain.Message {
+    deepagents.langchain.Message { kind: .Human, content: .Str(content.clone()), id: .Some(id.clone()) }
+}
+
+/// What the client gets for each conversation, and every line Blood announced meanwhile.
+fn referred(conversations: Vec<Vec<deepagents.langchain.Message>>) -> (Vec<str>, Vec<str>) fails { deepagents.py.Raise } {
+    let script = std.sync.Shared.new_mutex(Script { answers: [], sent: [] })
+    let heard = std.sync.Shared.new(std.sync.Semaphore.new(0))
+    let board = open_board()
+    let table = open_table()
+    let out: Result<Vec<str>, deepagents.py.Raise> = provide { Pipe.Script(script, heard), Lanes.Switched(board), Kept.Once(table) } {
+        try refer_all(conversations)
+    }
+    std.sync.Shared.release_mutex(move table)
+    close_board(move board)
+    std.sync.Shared.release(move heard)
+    let sent = std.sync.Shared.with_mutex(script) { mut s => std.mem.take(mut s.sent) }
+    std.sync.Shared.release_mutex(move script)
+    (out?, move sent)
+}
+
+/// Every conversation as sent, checked to come back as the same messages.
+fn refer_all(conversations: Vec<Vec<deepagents.langchain.Message>>) -> Vec<str> needs { Kept } fails { deepagents.py.Raise } {
+    let out: Vec<str> = []
+    for c in conversations {
+        let v = Kept.refer(c)?
+        if deepagents.langchain.messages_value(Kept.recall(v)?) != deepagents.langchain.messages_value(c) { fail broken("another conversation came back") }
+        out.push(deepagents.py.field(v, "__kept__").encode())
+    }
+    out
+}
+
+test "a message is announced once, and a growing conversation is one run" {
+    let (a, b, c) = (said("a", "1"), said("b", "2"), said("c", "3"))
+    let (refs, sent) = referred([[a.clone(), b.clone()], [a.clone(), b.clone(), c.clone()], [a.clone(), c.clone()], []])?
+    assert refs == ["[[0,2]]", "[[0,3]]", "[[0,1],[2,1]]", "[]"]
+    assert sent.len() == 2
+    assert sent[0].starts_with("{\"keep\":[{\"type\":\"human\",\"content\":\"1\"")
+    assert !sent[1].contains("\"id\":\"a\"") && sent[1].contains("\"id\":\"c\"")
+}
+
+test "an edited message is another one, and both forms stay kept" {
+    let (a, edited) = (said("a", "1"), said("a", "2"))
+    let (refs, sent) = referred([[a.clone()], [edited.clone()], [a.clone()], [edited.clone(), a.clone()]])?
+    assert refs == ["[[0,1]]", "[[1,1]]", "[[0,1]]", "[[1,1],[0,1]]"]
+    assert sent.len() == 2
+}
+
+test "a message that keeps changing, or has no id, crosses in full" {
+    let turns: Vec<Vec<deepagents.langchain.Message>> = []
+    for i in 0..6 { turns.push([said("a", "$i")]) }
+    turns.push([deepagents.langchain.Message { kind: .Human, content: .Str("anonymous") }])
+    let (refs, sent) = referred(turns)?
+    assert sent.len() == FORMS
+    assert refs[3] == "[[3,1]]"
+    assert refs[4].starts_with("[{\"type\":\"human\",\"content\":\"4\"") && refs[6].contains("anonymous")
+}
+
+test "a client's reference to what was never kept is refused" {
+    let texts: Vec<str> = ["[[0,1]]", "[[1,0]]", "[[-1,1]]", "[[0]]", "[7]", "[[0,18446744073709551615]]"]
+    let table = open_table()
+    let script = std.sync.Shared.new_mutex(Script { answers: [], sent: [] })
+    let heard = std.sync.Shared.new(std.sync.Semaphore.new(0))
+    let board = open_board()
+    let kinds: Vec<str> = []
+    provide { Pipe.Script(script, heard), Lanes.Switched(board), Kept.Once(table) } {
+        for t in texts {
+            let v = deepagents.py.object("__kept__", std.json.Value.parse(t) ?? .Null)
+            match try Kept.recall(v) { .Ok(_) => kinds.push("ok"), .Err(e) => kinds.push(e.kind) }
+        }
+    }
+    std.sync.Shared.release_mutex(move table)
+    close_board(move board)
+    std.sync.Shared.release(move heard)
+    std.sync.Shared.release_mutex(move script)
+    assert kinds == Vec.filled(texts.len(), "ProtocolError")
+}

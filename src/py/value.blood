@@ -84,6 +84,13 @@ pub fn texts(items: Vec<str>) -> std.json.Value {
     list(move out)
 }
 
+/// An object with one key.
+pub fn object(key: str, move v: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push(key, v)
+    o.finish()
+}
+
 /// `type(x).__name__`.
 pub fn type_name(v: std.json.Value) -> str {
     match v {

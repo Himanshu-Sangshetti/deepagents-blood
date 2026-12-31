@@ -144,9 +144,12 @@ fn State.closed(s: State, key: str) -> bool {
 pub fn State.get(s: State, key: str) -> Option<view std.json.Value> { s.values.get_view(key) }
 
 /// Every value that is set, conversation included.
-pub fn State.to_value(s: State) -> std.json.Value {
+pub fn State.to_value(s: State) -> std.json.Value { s.with_messages(messages_value(s.messages)) }
+
+/// `to_value` with the conversation in the form given.
+pub fn State.with_messages(s: State, messages: std.json.Value) -> std.json.Value {
     let o = std.json.object()
-    o.push("messages", messages_value(s.messages))
+    o.push("messages", messages)
     s.values.for_each { k, v => o.push(k, v) }
     o.finish()
 }

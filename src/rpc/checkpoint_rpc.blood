@@ -284,7 +284,7 @@ fn snapshot_value(s: deepagents.langchain.Snapshot) -> std.json.Value {
 }
 
 /// `get_state`, `get_state_history` and `update_state`. The reducers of the middleware's channels run here as in a run.
-fn thread_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchain.Checkpoints, Host, std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
+fn thread_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchain.Checkpoints, Host, Kept, std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
     let agent = deepagents.langchain.Agent.from_value(p.raw("agent"))?
     let thread = state_thread(p)?
     let files = deepagents.middleware.FsConfig.in_state()

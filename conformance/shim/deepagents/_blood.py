@@ -142,6 +142,8 @@ class Host:
         self._objects: list[object] = []
         self._index: dict[int, int] = {}
         self._lock = threading.Lock()
+        # The messages Blood announced, in order. See src/rpc/kept.blood.
+        self.messages: list[dict[str, Any]] = []
 
     def fork(self) -> Host:
         """Keep the graph's reference numbers but own all objects added during a run."""
@@ -201,7 +203,7 @@ def _read(process: subprocess.Popen[bytes]) -> dict[str, Any]:
             return reply
         case {"callback": str(), "params": _, **rest} if not rest.keys() - {"lane"}:
             return reply
-        case {"cancel": int()} if len(reply) == 1:
+        case {"cancel": int()} | {"keep": list()} if len(reply) == 1:
             return reply
         case _:
             raise ProtocolError("Invalid RPC frame")
@@ -296,6 +298,9 @@ class _Connection:
                 if self.broken is not None:
                     raise self.broken from None
                 raise
+            if "keep" in reply:
+                self.host.messages += reply["keep"]
+                continue
             number = reply.get("lane", 0)
             if number == 0:
                 return reply
@@ -398,6 +403,9 @@ class _AsyncConnection:
                 if self.broken is not None:
                     raise self.broken from None
                 raise
+            if "keep" in reply:
+                self.host.messages += reply["keep"]
+                continue
             if "cancel" in reply:
                 if reply["cancel"] in self.lanes:
                     self.lanes[reply["cancel"]].cancel()
