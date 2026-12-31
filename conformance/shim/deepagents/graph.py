@@ -13,8 +13,10 @@ from langgraph.graph.message import _messages_delta_reducer
 
 import deepagents._agent as _agent
 from deepagents import _blood, _stubs
+from deepagents.backends.state import StateBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
-from deepagents.middleware.subagents import _DEEP_STACK_KEY, _FORK_INSTRUCTIONS_KEY, SubAgentMiddleware
+from deepagents.middleware.skills import SkillsMiddleware
+from deepagents.middleware.subagents import _DEEP_STACK_KEY, _FORK_INSTRUCTIONS_KEY, _SKILLS_KEY, SubAgentMiddleware
 
 __getattr__ = _stubs.attribute(__name__)
 
@@ -63,8 +65,30 @@ def _replace_by_name(base: list[Any], custom: list[Any]) -> list[Any]:
     return [(base if pick["from"] == "base" else custom)[pick["at"]] for pick in picks]
 
 
+def _on_backend(middleware: Sequence[Any], backend: Any, skills: Any) -> list[Any]:
+    """`middleware` with the stack's own middleware over `backend` for the names it does not already hold.
+
+    Blood's own middleware keeps files in the state; one over another backend is this package's.
+    """
+    if backend is None:
+        return list(middleware)
+    held = {m.name for m in middleware}
+    added: list[Any] = []
+    if "FilesystemMiddleware" not in held:
+        added.append(FilesystemMiddleware(backend=backend))
+    if skills is not None and "SkillsMiddleware" not in held:
+        added.append(SkillsMiddleware(backend=backend, sources=skills))
+    return [*added, *middleware]
+
+
 def _subagent_specs(
-    model: Any, tools: Any, system_prompt: Any, middleware: Sequence[Any], subagents: Sequence[Any] | None
+    model: Any,
+    tools: Any,
+    system_prompt: Any,
+    middleware: Sequence[Any],
+    subagents: Sequence[Any] | None,
+    backend: Any,
+    skills: list[str] | None,
 ) -> list[dict[str, Any]]:
     """The specs `SubAgentMiddleware` gets, each filled in as Blood's plan says."""
     plan = _blood.call(
@@ -86,7 +110,11 @@ def _subagent_specs(
     out = []
     if general := plan["general_purpose"]:
         inherited = [m for m in middleware if m.name in plan["general_purpose_inherits"]]
-        out.append({**general, "model": model, "tools": list(tools or []), "middleware": inherited, _DEEP_STACK_KEY: True})
+        inherited = _on_backend(inherited, backend, skills)
+        own_skills = None if backend is not None else skills
+        out.append(
+            {**general, "model": model, "tools": list(tools or []), "middleware": inherited, _DEEP_STACK_KEY: True, _SKILLS_KEY: own_skills}
+        )
     for entry in plan["subagents"]:
         spec = subagents[entry["at"]]
         if entry["compiled"]:
@@ -104,6 +132,10 @@ def _subagent_specs(
             filled["middleware"] = _replace_by_name(list(middleware), own) if middleware else own
             filled["system_prompt"] = system_prompt
             filled[_FORK_INSTRUCTIONS_KEY] = spec.get("system_prompt")
+        else:
+            filled["middleware"] = _on_backend(filled.get("middleware", []), backend, spec.get("skills") or None)
+        if backend is None:
+            filled[_SKILLS_KEY] = skills if entry["forked"] else spec.get("skills") or None
         out.append(filled)
     return out
 
@@ -132,9 +164,8 @@ def create_deep_agent(
     """Create a deep agent."""
     unported = {
         "model=None or a model name": model is None or isinstance(model, str),
-        "skills": skills is not None,
+        "memory with a backend": memory is not None and backend is not None and not isinstance(backend, StateBackend),
         "permissions": permissions is not None,
-        "backend": backend is not None,
         "interrupt_on": interrupt_on is not None,
         "response_format": response_format is not None,
         "checkpointer": checkpointer is not None,
@@ -143,12 +174,14 @@ def create_deep_agent(
         if given:
             raise _blood.NotPortedError(f"create_deep_agent({option}) is not ported to Blood")
     state_keys = state_schema if state_schema is not None else DeepAgentState
+    if isinstance(backend, StateBackend):
+        backend = None
     task = SubAgentMiddleware(
         backend=backend,
-        subagents=_subagent_specs(model, tools, system_prompt, middleware, subagents),
+        subagents=_subagent_specs(model, tools, system_prompt, _on_backend(middleware, backend, skills), subagents, backend, skills),
         state_schema=state_schema,
     )
-    middleware = [task, *middleware]
+    middleware = [task, *_on_backend(middleware, backend, skills)]
     wire = _agent.Wire(_blood.Host())
     schemas = [{"name": None, "channels": wire.channels(state_schema)}] if state_schema is not None else []
     schemas += [{"name": m.name, "channels": wire.channels(m.state_schema)} for m in middleware]
@@ -170,5 +203,6 @@ def create_deep_agent(
         name=name,
         has_store=store is not None,
         memory=None if memory is None else list(memory),
+        skills=None if backend is not None else skills,
     )
     return _agent.Agent(wire, agent, store, context_schema)

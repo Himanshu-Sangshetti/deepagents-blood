@@ -21,5 +21,6 @@
  "test_artifacts_root.py::TestCompositeBackendArtifactsRoot::test_default_artifacts_root": "It reads back the `artifacts_root` the shim stored from its own argument; Blood only orders no routes.",
  "test_artifacts_root.py::TestCompositeBackendArtifactsRoot::test_custom_artifacts_root": "It reads back the `artifacts_root` the shim stored from its own argument; Blood only orders no routes.",
  "test_end_to_end.py::TestArtifactsRoot::test_create_deep_agent_composite_backend_default_artifacts_root": "It reads back the `artifacts_root` the shim stored from its own argument; Blood only orders no routes.",
- "middleware/test_summarization_middleware.py::TestTokenCounterToolsProbe::test_returns_none_for_uninspectable_signature": "asserts the answer is None, which a binary that answers null also gives"
+ "middleware/test_summarization_middleware.py::TestTokenCounterToolsProbe::test_returns_none_for_uninspectable_signature": "asserts the answer is None, which a binary that answers null also gives",
+  "middleware/test_skills_middleware.py::test_modify_request_returns_unchanged_when_system_prompt_none": "With no template the shim returns the request itself; Blood only checks the constructor's arguments."
 }

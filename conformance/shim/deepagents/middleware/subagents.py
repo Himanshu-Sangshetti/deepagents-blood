@@ -25,6 +25,7 @@ from deepagents import _blood, _stubs
 SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY = "__deepagents_subagent_response_format"
 _FORK_INSTRUCTIONS_KEY = "_deepagents_fork_instructions"
 _DEEP_STACK_KEY = "_deepagents_deep_stack"
+_SKILLS_KEY = "_deepagents_skills"
 
 __getattr__ = _stubs.attribute(
     __name__,
@@ -156,6 +157,7 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
         interrupt_on=bool(spec.get("interrupt_on")),
         response_format=response_format is not None or spec.get("response_format") is not None,
         deep=bool(spec.get(_DEEP_STACK_KEY)),
+        skills=spec.get(_SKILLS_KEY),
     )
     return _agent.Agent(wire, agent, None, None)
 

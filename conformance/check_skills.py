@@ -1,0 +1,205 @@
+"""Compare skill loading and the skills prompt with upstream on the same inputs.
+
+The child process runs once against upstream and once against the Blood shim; the parent asserts they answer
+identically. YAML error texts are the parsers' own, so only that a skill was refused as invalid YAML is compared.
+
+    .venv/bin/python conformance/check_skills.py
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import random
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+UPSTREAM = REPO / ".upstream/repo/libs/deepagents"
+SHIM = HERE / "shim"
+
+SCALARS = [
+    "", "~", "null", "Null", "NULL", "nULL", "true", "True", "TRUE", "tRue", "yes", "No", "on", "OFF", "y", "n",
+    "0", "-0", "+1", "12", "1_000", "007", "08", "0x1F", "0b101", "0o17", "1:30", "190:20:30", "1:60", "1.0", "-1.50",
+    "1.", ".5", "+.5", "1e5", "1.0e5", "1.0e+5", "1.0E-7", "6.8523015e+5", ".inf", "-.Inf", ".nan", ".NaN", "100000000000000000.0",
+    "0.00001", "12345678901234567890123", "2024-01-31", "2024-1-3", "2024-01-31T10:20:30Z", "2024-01-31 10:20:30.5 +05:30",
+    "2024-01-31t1:02:03-7", "2024-13-01", "2023-02-29", "0000-01-01", "2024-01-01T25:00:00", "'quoted'", '"dq \\u00e9"',
+    "plain text", "a: b", "[a, b]", "{a: 1}", "[1, true, null, 'x', 1.5]", "{k: [2024-01-01]}", "|\n  block\n  text",
+    ">\n  folded\n  text", "!!str 12", "!!int '12'", "!!python/name:os.system", "&a x", "*missing", "é café", "- x",
+    "tab\there", "@bad", "`bad", "key:value", "#comment", "x # comment", "=", "<<",
+]
+
+FRONTMATTERS = [
+    "name: s\ndescription: d",
+    "name: s\ndescription: d\nname: t",
+    "base: &b {license: MIT, compatibility: py}\nname: s\ndescription: d\n<<: *b",
+    "name: s\ndescription: d\nlicense: A\n<<: {license: B, compatibility: C}",
+    "- name: s",
+    "just text",
+    "",
+    "name: s\ndescription: d\n---x: 1",
+    "name: s\ndescription: d\n...\nmore: 1",
+    "? [a]\n: b\nname: s\ndescription: d",
+    "name: s\ndescription: d\nmetadata:\n  1: a\n  '1': b\n  true: c\n  null: d\n  nested: {a: [1, 'b']}",
+    "name: s\ndescription: d\nmetadata: [a]",
+    "name: s\ndescription: d\nmetadata: text",
+    "name: s\ndescription: d\nmetadata: {include_tools: [a, b]}",
+    "name: s\ndescription: d\nmetadata: {include_tools: 'a, b'}",
+    "name: s\ndescription: d\nallowed-tools: a,  b\tc,,d",
+    "name: s\ndescription: d\nallowed-tools: [' a ', 1, '', b]",
+    "name: s\ndescription: d\nallowed-tools: {a: 1}",
+    "name: s\ndescription: d\nallowed-tools: 2024-01-01",
+    "name: Bad--Name\ndescription: d",
+    "name: '  s  '\ndescription: \"  d\\n  \"",
+    "name: s\ndescription: " + "é" * 1100,
+    "name: s\ndescription: d\ncompatibility: " + "x" * 600,
+    "\tname: s",
+    "name: s\n\tdescription: d",
+    "name: s\ndescription: d: e",
+    "name: s\ndescription: 'unclosed",
+]
+
+WRAPPERS = [
+    "---\n{}\n---\nbody",
+    "--- \t\n{}\n---  \n",
+    "---\n\n\n{}\n---\n\nbody",
+    "---\n{}\n---",
+    "\ufeff---\n{}\n---\n",
+    "---\r\n{}\r\n---\r\nbody",
+    "---\n{}\n--- x\n---\nbody",
+    "----\n{}\n---\n",
+]
+
+PATHS = [
+    "/skills/user/", "/skills/user", "skills", "/skills", "/", "", "~/.claude/skills", "/a/my_team-x/skills/", "/a/built_in_skills",
+    "/a/BUILT_IN_SKILLS/", "C:\\x\\y\\skills", "/x/éCOLE", "/x/o'neil's_2nd/skills", "./skills", "../skills", "a//b/./c/",
+]
+
+NAMES = ["a", "a-b", "-a", "a-", "a--b", "A", "é", "über-tool", "漢", "🎉", "ß", "²", "１", "ǅ", "ª", "a_b", "a b", "x" * 64, "x" * 65, ""]
+
+
+class Logs(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.lines: list[list[str]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        text = record.getMessage()
+        if text.startswith("Invalid YAML in "):
+            text = text.split(": ", 1)[0]
+        self.lines.append([record.levelname, text])
+
+
+def outcome(call: Any) -> Any:
+    try:
+        return call()
+    except Exception as error:  # noqa: BLE001
+        return {"raised": type(error).__name__, "message": str(error)}
+
+
+def frontmatters() -> list[str]:
+    fields = ["name", "description", "license", "compatibility", "allowed-tools", "metadata"]
+    out = list(FRONTMATTERS)
+    for scalar in SCALARS:
+        for field in fields:
+            base = {"name": "s", "description": "d"}
+            base[field] = scalar
+            out.append("\n".join(f"{k}: {v}" for k, v in base.items()))
+        out.append(f"name: s\ndescription: d\nmetadata:\n  k: {scalar}")
+    rng = random.Random(7)
+    alphabet = "0123456789._:+-eExbTtZ "
+    for _ in range(1500):
+        scalar = "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 12))).strip()
+        out.append(f"name: s\ndescription: d\nmetadata:\n  k: {scalar}")
+    return out
+
+
+def child() -> None:
+    from langchain.agents.middleware.types import ModelRequest
+    from langchain_core.messages import SystemMessage
+
+    from deepagents.backends.state import StateBackend
+    from deepagents.middleware import skills as module
+    from tests_stub import fake_model
+
+    handler = Logs()
+    log = logging.getLogger("deepagents.middleware.skills")
+    log.addHandler(handler)
+    log.setLevel(logging.DEBUG)
+    log.propagate = False
+
+    def logged(call: Any) -> Any:
+        handler.lines = []
+        return [outcome(call), handler.lines]
+
+    results: dict[str, Any] = {}
+    for at, front in enumerate(frontmatters()):
+        results[f"front {at} {front[:80]!r}"] = logged(lambda: module._parse_skill_metadata(f"---\n{front}\n---\n", "/s/s/SKILL.md", "s"))
+    for at, wrapper in enumerate(WRAPPERS):
+        content = wrapper.replace("{}", "name: s\ndescription: d")
+        results[f"wrapper {at}"] = logged(lambda: module._parse_skill_metadata(content, "/s/s/SKILL.md", "s"))
+    for name in NAMES:
+        results[f"name {name!r}"] = outcome(lambda: list(module._validate_skill_name(name, name)))
+
+    listed = [
+        {"name": "a", "description": "d", "path": "/p/a/SKILL.md", "license": "MIT", "compatibility": "py", "allowed_tools": ["x", "y"], "metadata": {}},
+        {"name": "b<", "description": "{brace}", "path": "/p/'b'/SKILL.md", "license": None, "compatibility": "", "allowed_tools": [], "metadata": {}},
+    ]
+    errors = ["Cannot load skills from '/bad': <&>\"' é 🎉 \x7f\n", "x" * 1200, *[f"e{i}" for i in range(22)]]
+    templates = [None, "{skills_locations}|{skills_load_warnings}|{skills_list}|{skill_script_usage}|{{literal}}", "{skills_locations}{skills_load_warnings}{skills_list}"]
+    for path in PATHS:
+        for sources in ([path], [path, (path, "Label")]):
+            for template in templates:
+
+                def section() -> Any:
+                    keep = {} if template is None else {"system_prompt": template}
+                    middleware = module.SkillsMiddleware(backend=StateBackend(), sources=sources, **keep)
+                    out = [middleware.sources, middleware.source_labels, middleware.format_skills_list([])]
+                    for state in ({}, {"skills_metadata": listed, "skills_load_errors": errors}, {"skills_load_errors": errors[:1]}):
+                        request = ModelRequest(model=fake_model(), messages=[], system_message=SystemMessage("base"), state={"messages": [], **state})
+                        out.append(middleware.modify_request(request).system_message.content_blocks)
+                    return out
+
+                results[f"section {path!r} {len(sources)} {template!r:.20}"] = outcome(section)
+    for bad in [("a",), ("a", 1), (1, "a"), ("a", "b", "c")]:
+        results[f"source {bad!r}"] = outcome(lambda: module.SkillsMiddleware(backend=StateBackend(), sources=[bad]) and None)
+    for template in [1, "{skills_list}", "{skills_locations}{skills_load_warnings}{skills_list}{other}", "{skills_locations}{skills_load_warnings}{skills_list}}"]:
+        def build() -> Any:
+            middleware = module.SkillsMiddleware(backend=StateBackend(), sources=["/s"], system_prompt=template)
+            request = ModelRequest(model=fake_model(), messages=[], state={"messages": []})
+            return middleware.modify_request(request).system_message.content_blocks
+
+        results[f"template {template!r}"] = outcome(build)
+    json.dump(results, sys.stdout, default=repr)
+
+
+def run(package: Path) -> dict[str, Any]:
+    stub = HERE / "out"
+    stub.mkdir(exist_ok=True)
+    (stub / "tests_stub.py").write_text(
+        "from langchain_core.language_models.fake_chat_models import FakeListChatModel\n"
+        "def fake_model():\n    return FakeListChatModel(responses=['x'])\n"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(package), str(stub)]), "PYTHONDONTWRITEBYTECODE": "1"}
+    done = subprocess.run([sys.executable, __file__, "--child"], env=env, capture_output=True, text=True, check=False)
+    if done.returncode:
+        sys.exit(f"check_skills: {package.name} failed:\n{done.stderr[-3000:]}")
+    return json.loads(done.stdout)
+
+
+def main() -> None:
+    upstream, blood = run(UPSTREAM), run(SHIM)
+    differ = [key for key in upstream if upstream[key] != blood.get(key)]
+    for key in differ[:15]:
+        print(key, "\n  upstream", json.dumps(upstream[key])[:300], "\n  blood   ", json.dumps(blood.get(key))[:300])
+    if differ or upstream.keys() != blood.keys():
+        sys.exit(f"check_skills: {len(differ)} of {len(upstream)} answers differ")
+    print(f"check_skills: {len(upstream)} answers match upstream")
+
+
+if __name__ == "__main__":
+    child() if "--child" in sys.argv else main()
