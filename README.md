@@ -110,6 +110,8 @@ is the agent's own overhead. Medians on a 16 vCPU Linux x86-64 machine at `0182c
 
 - With a model that takes 500 ms per call, one agent goes from 4.43 s to 2.52 s, nearly all of the latter the model wait.
 - The 800-turn Blood samples vary widely (5.3 to 8.0 s).
+- `6d2cb94` copies the conversation less. On a 4-core machine it takes 2.53 s / 2.20 s / 25 MB at 800 turns, where `0182c23`
+  takes 5.59 s / 5.21 s / 33 MB (medians of 9 alternating runs).
 - The same Python agent with an in-process model takes 9 s at 800 turns (below), so much of the 102 s is probably its HTTP model client.
 
 **Python SDK over Blood (preview, where we lose)**
