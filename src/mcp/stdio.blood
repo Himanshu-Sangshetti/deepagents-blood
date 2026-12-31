@@ -12,6 +12,8 @@ const PAUSE_NS: u64 = 1_000_000
 
 struct Process {
     child: std.sys.IoChild
+    /// Kills the server and its children when we die before `stop`.
+    guard: deepagents.backends.CommandGuard
     /// Read from stdout and not yet a whole line.
     pending: Vec<u8> = []
     /// How much of `pending` has been returned, so a flood of short lines is not copied over and over.
@@ -55,16 +57,28 @@ fn environment(configured: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
 
 /// `env` is the whole environment, as `environment` builds it.
 fn Process.start(command: str, args: Vec<str>, env: Vec<str>, cwd: str) -> Process
-    needs { std.sys.Process } fails { deepagents.py.Raise } {
+    needs { std.sys.Process, std.Log } fails { deepagents.py.Raise } {
     let spec = std.sys.command(command)
     for a in args { std.sys.arg(mut spec, a) }
     if !cwd.is_empty() { std.sys.in_dir(mut spec, cwd) }
     spec.env = .Some(env.clone())
+    let guarded: Result<deepagents.backends.CommandGuard, std.sys.IoError> = try deepagents.backends.CommandGuard.start()
+    let guard = match move guarded {
+        .Ok(g) => g,
+        .Err(e) => fail deepagents.py.Raise.from_io(e),
+    }
     match try std.sys.spawn_io(spec, std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: false,
     }) {
-        .Ok(child) => Process { child: child, scratch: std.bytes.Bytes.new() },
-        .Err(e) => fail deepagents.py.Raise.from_io(e),
+        .Ok(child) => {
+            let watched: Result<(), std.sys.IoError> = try guard.watch(child.pid())
+            if watched is .Err(e) { std.Log.warn("Failed to guard an MCP server: $e") }
+            Process { child: child, guard: move guard, scratch: std.bytes.Bytes.new() }
+        },
+        .Err(e) => {
+            guard.release()
+            fail deepagents.py.Raise.from_io(e)
+        },
     }
 }
 
@@ -143,9 +157,10 @@ fn Process.request(mut p: Process, id: u64, method: str, params: std.json.Value,
 
 /// Close stdin, give the server time to leave, then kill its process group.
 fn Process.stop(move p: Process) needs { std.sys.Process, std.Log } {
-    let Process { child, .. } = p
+    let Process { child, guard, .. } = p
     child.close_stdin()
     let left: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(EXIT_NS)
     if left is .Err(e) { std.Log.warn("Failed to wait for an MCP server: $e") }
     child.abort()
+    guard.release()
 }
