@@ -1,0 +1,63 @@
+/// The size of a tool as `count_tokens_approximately` takes it: from the pydantic schema, whose titles are not sent.
+namespace deepagents.middleware
+
+/// pydantic's title for a field: `file_path` is "File Path".
+fn field_title(name: str) -> str {
+    let words: Vec<str> = []
+    for word in name.split("_") {
+        if word.is_empty() { continue }
+        let rest: str = word[1..word.len()]
+        words.push("${word[0..1].upper()}$rest")
+    }
+    std.text.join(words, " ")
+}
+
+/// An object schema with the titles pydantic gives its fields. The schema of a list's items moves to `$defs`.
+fn titled(schema: std.json.Value) -> std.json.Value {
+    let fields = std.json.object()
+    let defs = std.json.object()
+    let nested = false
+    if deepagents.py.field(schema, "properties") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let value = values[i].clone()
+            let items = deepagents.py.field(value, "items")
+            if deepagents.py.field(items, "properties") is .Object { .. } {
+                let class = std.text.strip_suffix(field_title(keys[i]), "s") ?? field_title(keys[i])
+                nested = true
+                defs.push(class, with_field(titled(items), "title", .Str(class.clone())))
+                let link = std.json.object()
+                link.push("$$ref", .Str("#/$$defs/$class"))
+                value = with_field(value, "items", link.finish())
+            }
+            fields.push(keys[i], with_field(value, "title", .Str(field_title(keys[i]))))
+        }
+    }
+    let out = with_field(schema, "properties", fields.finish())
+    if nested { with_field(out, "$$defs", defs.finish()) } else { out }
+}
+
+/// The dictionary a tool is counted from. A tool with a `tag` is a client's, which gave the dictionary itself.
+fn counted_tool(tool: deepagents.langchain.ToolSpec, definition: std.json.Value) -> std.json.Value {
+    let function = deepagents.py.field(definition, "function")
+    if !tool.tag.is_null() || tool.hosted || !(function is .Object { .. }) { return definition.clone() }
+    let o = std.json.object()
+    o.push("name", deepagents.py.field(function, "name"))
+    o.push("description", deepagents.py.field(function, "description"))
+    o.push("parameters", titled(deepagents.py.field(function, "parameters")))
+    o.finish()
+}
+
+test "Blood's own tools count as many characters as upstream's" {
+    let sizes: Vec<(str, u64)> = [("ls", 273), ("read_file", 1627), ("write_file", 743), ("edit_file", 1133), ("delete", 624), ("glob", 1836)]
+    let specs = filesystem(FsConfig.in_state()).tools
+    for t in todo_list().tools { specs.push(t.clone()) }
+    let seen: u64 = 0
+    let dicts = tool_dicts(specs)
+    for i in 0..specs.len() {
+        let tool = specs[i]
+        let size_of = deepagents.py.dumps(dicts[i]).len()
+        for (name, size) in sizes { if name == tool.name { seen += 1; assert size_of == size } }
+        if tool.name == "write_todos" { seen += 1; assert size_of == 4462 }
+    }
+    assert seen == 7
+}

@@ -107,7 +107,7 @@ fn tool_dicts(tools: Vec<deepagents.langchain.ToolSpec>) -> Vec<std.json.Value> 
     let out: Vec<std.json.Value> = []
     for t in tools {
         match try std.json.Value.parse(t.definition) {
-            .Ok(v) => out.push(v.clone()),
+            .Ok(v) => out.push(counted_tool(t, v)),
             .Err(_) => {
                 let o = std.json.object()
                 o.push("name", deepagents.py.text(t.name))
