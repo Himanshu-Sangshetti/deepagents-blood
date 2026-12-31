@@ -103,6 +103,7 @@ STEPS = [
     pytest("test_parity", "test_parity", needs=("setup",), shim=False),
     check("check_shell"),
     check("fuzz_glob"),
+    check("fuzz_run"),
     pytest("test_runtime-semantics-checkpoints", "test_runtime", "test_agent_semantics", "test_checkpoints", "test_structured_output"),
     check("check_permissions"),
     check("check_filesystem"),
