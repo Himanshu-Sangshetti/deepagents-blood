@@ -768,8 +768,8 @@
     "get_default_model": "src/graph_deprecated.blood:DEFAULT_MODEL, src/graph_deprecated.blood:deprecation",
     "_merge_fs_interrupt_on": "src/graph.blood:apply_custom",
     "_passed_skills_sources": "src/rpc/graph_rpc.blood:skill_paths",
-    "_passed_tool_search": "not ported: tool search is not wired",
-    "_reject_fork_async_middleware": "not ported: async subagents are refused",
+    "_passed_tool_search": "src/graph.blood:tool_search_slot",
+    "_reject_fork_async_middleware": "src/rpc/subagents_rpc.blood:plan_subagents",
     "_bind_backend": "not ported: BackendConsumer binding is not ported",
     "_inherit_permissions": "src/graph.blood:inherits_rules",
     "_apply_custom_middleware": "src/rpc/graph_rpc.blood:apply_custom_middleware",
@@ -1720,7 +1720,7 @@
   },
   "middleware/subagents.py": {
    "status": "partial",
-   "reason": "no response_format on declarative specs, interrupt_on or profile overrides",
+   "reason": "no interrupt_on or profile overrides",
    "symbols": {
     "SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY": "not ported: the shim reads the configurable key; Blood only hears whether it is set",
     "_FORK_EXCLUDED_STATE_KEYS": "src/middleware/subagents.blood:fork_excluded",
@@ -1756,7 +1756,7 @@
     "_ForkTaskToolMiddleware.__init__": "src/middleware/task_tool.blood:fork_task_middleware",
     "_subagent_tracing_context": "n/a: LangSmith tracing context, declared in the shim",
     "create_sub_agent": "src/graph.blood:create_sub_agent",
-    "_get_subagent_response_format": "not ported: response_format on a declarative spec",
+    "_get_subagent_response_format": "src/rpc/subagents_rpc.blood:task",
     "_compiled_graph": "src/middleware/task_tool.blood:Subagent",
     "_SUBAGENT_STREAM_MODES": "n/a: LangGraph stream modes, used by the shim",
     "_run_subagent": "src/rpc/subagents_rpc.blood:task",
