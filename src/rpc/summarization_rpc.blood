@@ -1,0 +1,584 @@
+/// `middleware.summarization.*`: upstream's `SummarizationMiddleware` over RPC. The client keeps the messages, the
+/// models, the counter and the backend; Blood decides what happens to them.
+///
+/// Messages that come back unchanged cross as `{"ref": i}`, the client's own i-th message of this request.
+namespace deepagents.rpc
+
+/// The request's messages as they arrived, to recognize them on the way back.
+struct Pool { seen: Vec<str> }
+
+fn Pool.duplicate(pool: Pool) -> Pool { Pool { seen: pool.seen.clone() } }
+
+fn Pool.item(pool: Pool, m: deepagents.langchain.Message) -> std.json.Value {
+    let dumped = m.to_value()
+    let encoded = dumped.encode()
+    for i in 0..pool.seen.len() {
+        if pool.seen[i] == encoded {
+            let o = std.json.object()
+            o.push("ref", deepagents.py.uint(i))
+            return o.finish()
+        }
+    }
+    dumped
+}
+
+fn Pool.items(pool: Pool, messages: Vec<deepagents.langchain.Message>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for m in messages { out.push(pool.item(m)) }
+    deepagents.py.list(move out)
+}
+
+fn parse_messages(v: std.json.Value) -> Vec<deepagents.langchain.Message> fails { deepagents.py.Raise } {
+    if v.is_null() { return [] }
+    deepagents.langchain.coerce_messages(v)?
+}
+
+fn pool_of(messages: Vec<deepagents.langchain.Message>) -> Pool {
+    let seen: Vec<str> = []
+    for m in messages { seen.push(m.to_value().encode()) }
+    Pool { seen: move seen }
+}
+
+fn size_of(v: std.json.Value) -> Option<deepagents.langchain.ContextSize> {
+    if v.is_null() { .None } else { .Some(deepagents.langchain.ContextSize.from_value(v)) }
+}
+
+fn config_of(v: std.json.Value) -> deepagents.middleware.Summarization {
+    let clauses: Vec<deepagents.langchain.Clause> = []
+    let given = deepagents.py.field(v, "clauses")
+    for i in 0..given.len() {
+        if given.at_view(i) is .Some(c) { clauses.push(deepagents.langchain.Clause.from_value(c.to_owned())) }
+    }
+    let prompt = deepagents.py.opt_str(v, "summary_prompt") ?? deepagents.middleware.default_summary_prompt()
+    let limit = deepagents.py.field(v, "max_input_tokens")
+    let truncate = deepagents.py.field(v, "truncate")
+    let root = deepagents.py.rstrip(deepagents.py.str_or(v, "artifacts_root", "/"), '/')
+    let counts = deepagents.py.field(v, "counts_tools")
+    deepagents.middleware.Summarization {
+        clauses: move clauses,
+        keep: size_of(deepagents.py.field(v, "keep")) ?? deepagents.langchain.ContextSize { kind: "messages", value: 20.0 },
+        plan: deepagents.langchain.SummaryPlan {
+            prompt, trim_tokens: deepagents.py.opt_i64(v, "trim_tokens"),
+            has_summarizer: deepagents.py.bool_or(v, "has_summarizer", false), max_input_tokens: limit.clone(),
+        },
+        facts: deepagents.langchain.ModelFacts { max_input_tokens: move limit, ls_provider: deepagents.py.opt_str(v, "ls_provider") },
+        truncate: deepagents.middleware.TruncateArgs {
+            trigger: size_of(deepagents.py.field(truncate, "trigger")),
+            keep: size_of(deepagents.py.field(truncate, "keep")) ?? deepagents.langchain.ContextSize { kind: "messages", value: 20.0 },
+            max_length: deepagents.py.i64_or(truncate, "max_length", 2000),
+            text: deepagents.py.str_or(truncate, "truncation_text", "...(argument truncated)"),
+        },
+        history_prefix: "$root/conversation_history",
+        large_results_prefix: "$root/large_tool_results",
+        reuse_agent_prompt: deepagents.py.bool_or(v, "reuse_agent_prompt", true),
+        counts_tools: counts.as_bool(),
+    }
+}
+
+/// `_same_model`: the same object, or two of one type naming one model.
+fn same_model(v: std.json.Value) -> bool {
+    if deepagents.py.bool_or(v, "identical", false) { return true }
+    let names = deepagents.py.field(v, "names")
+    let first = names.at_view(0).map({ move n => n.to_owned().as_str() })
+    let second = names.at_view(1).map({ move n => n.to_owned().as_str() })
+    deepagents.py.bool_or(v, "same_type", false) && first is .Some(.Some(a)) && second is .Some(.Some(b)) && a == b
+}
+
+fn facts_of(v: std.json.Value) -> deepagents.middleware.AgentFacts {
+    deepagents.middleware.AgentFacts {
+        max_input_tokens: deepagents.py.field(v, "max_input_tokens"),
+        attributes: deepagents.py.field(v, "attributes"),
+        same_model: same_model(v),
+        has_response_format: deepagents.py.bool_or(v, "has_response_format", false),
+    }
+}
+
+/// The client's counter, or `count_tokens_approximately` in Blood when the client kept the default.
+layer deepagents.langchain.TokenCounter.Client(pool: Pool, custom: bool, per_token: f64): deepagents.langchain.TokenCounter needs { Host } {
+    fn count(messages: Vec<deepagents.langchain.Message>, tools: Option<Vec<std.json.Value>>) -> u64 fails { deepagents.py.Raise } {
+        if !custom {
+            return deepagents.langchain.count_tokens_approximately(messages, tools ?? [], per_token, true)
+        }
+        client_count(pool, messages, tools.is_some(), false)?
+    }
+    fn partial(messages: Vec<deepagents.langchain.Message>) -> u64 fails { deepagents.py.Raise } {
+        if !custom { return deepagents.langchain.count_tokens_approximately(messages, [], per_token, false) }
+        client_count(pool, messages, false, true)?
+    }
+}
+
+priv fn client_count(pool: Pool, messages: Vec<deepagents.langchain.Message>, with_tools: bool, partial: bool) -> u64
+    needs { Host } fails { deepagents.py.Raise } {
+    let o = std.json.object()
+    o.push("messages", pool.items(messages))
+    o.push("tools", .Bool(with_tools))
+    o.push("partial", .Bool(partial))
+    deepagents.py.to_int(Host.call("counter", o.finish())?)?.to_u64()
+}
+
+fn path_param(path: str) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    o.push("path", deepagents.py.text(path))
+    o
+}
+
+/// The error and path of a write or an edit. A backend that answers nothing has failed.
+fn write_reply(reply: std.json.Value) -> (Option<str>, Option<str>) {
+    if deepagents.py.bool_or(reply, "none", false) { return (.Some("backend returned None"), .None) }
+    (deepagents.py.opt_str(reply, "error"), deepagents.py.opt_str(reply, "path"))
+}
+
+layer deepagents.backends.BackendProtocol.Client: deepagents.backends.BackendProtocol needs { Host } {
+    fn write(file_path: str, content: str) -> deepagents.backends.WriteResult fails { deepagents.py.Raise } {
+        let o = path_param(file_path)
+        o.push("content", deepagents.py.text(content))
+        let (error, path) = write_reply(Host.call("backend.write", o.finish())?)
+        deepagents.backends.WriteResult { error: move error, path: move path }
+    }
+    fn edit(file_path: str, old_string: str, new_string: str, replace_all: bool) -> deepagents.backends.EditResult
+        fails { deepagents.py.Raise } {
+        let o = path_param(file_path)
+        o.push("old_string", deepagents.py.text(old_string))
+        o.push("new_string", deepagents.py.text(new_string))
+        let (error, path) = write_reply(Host.call("backend.edit", o.finish())?)
+        deepagents.backends.EditResult { error: move error, path: move path, occurrences: .None }
+    }
+    fn upload_files(files: Vec<(str, Vec<u8>)>) -> Vec<deepagents.backends.FileUploadResponse> fails { deepagents.py.Raise } {
+        let out: Vec<deepagents.backends.FileUploadResponse> = []
+        let list: Vec<std.json.Value> = []
+        for file in files {
+            let o = path_param(file.0)
+            o.push("content", .Str(std.enc.base64_str(file.1.view_of(), .Standard)))
+            list.push(o.finish())
+        }
+        let replies = Host.call("backend.upload", deepagents.py.list(move list))?
+        for i in 0..replies.len() {
+            let .Some(row) = replies.at_view(i) else { continue }
+            out.push(upload_response(row.to_owned()))
+        }
+        out
+    }
+    fn download_files(paths: Vec<str>) -> Vec<deepagents.backends.FileDownloadResponse> fails { deepagents.py.Raise } {
+        let replies = Host.call("backend.download", deepagents.py.texts(paths))?
+        let out: Vec<deepagents.backends.FileDownloadResponse> = []
+        for i in 0..replies.len() {
+            let .Some(row) = replies.at_view(i) else { continue }
+            let content: Option<Vec<u8>> = match deepagents.py.opt_str(row.to_owned(), "content") {
+                .Some(encoded) => .Some(deepagents.py.b64decode(encoded)?),
+                .None => .None,
+            }
+            out.push(deepagents.backends.FileDownloadResponse {
+                path: deepagents.py.str_or(row.to_owned(), "path", ""), content: move content,
+                error: deepagents.py.opt_str(row.to_owned(), "error"),
+            })
+        }
+        out
+    }
+}
+
+fn upload_response(row: std.json.Value) -> deepagents.backends.FileUploadResponse {
+    deepagents.backends.FileUploadResponse { path: deepagents.py.str_or(row, "path", ""), error: deepagents.py.opt_str(row, "error") }
+}
+
+layer deepagents.langchain.SummaryModel.Client(pool: Pool): deepagents.langchain.SummaryModel needs { Host } {
+    fn generate(prompt: str) -> str fails { deepagents.py.Raise } {
+        let reply = Host.call("summary.generate", deepagents.py.text(prompt))?
+        reply.as_str() ?? ""
+    }
+    fn custom(messages: Vec<deepagents.langchain.Message>) -> std.json.Value fails { deepagents.py.Raise } {
+        Host.call("summary.custom", pool.items(messages))?
+    }
+}
+
+fn step_params(pool: Pool, messages: Vec<deepagents.langchain.Message>) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    o.push("messages", pool.items(messages))
+    o
+}
+
+fn session_params(pool: Pool, messages: Vec<deepagents.langchain.Message>, session_id: str, create: bool) -> std.json.ObjectBuilder {
+    let o = step_params(pool, messages)
+    o.push("session_id", deepagents.py.text(session_id))
+    o.push("create", .Bool(create))
+    o
+}
+
+/// The agent's request as far as a summary that continues it needs.
+fn agent_params(pool: Pool, agent: Option<deepagents.langchain.ChatRequest>) -> std.json.Value {
+    let .Some(request) = agent else { return .Null }
+    pool.items(request.messages)
+}
+
+fn offloaded_of(reply: std.json.Value) -> Option<deepagents.middleware.Offloaded> fails { deepagents.py.Raise } {
+    let messages = deepagents.py.field(reply, "messages")
+    if messages.is_null() { return .None }
+    .Some(deepagents.middleware.Offloaded {
+        messages: parse_messages(messages)?, failed: deepagents.py.i64_or(reply, "failed", 0).to_u64(),
+    })
+}
+
+/// Each step is a method of the client's middleware, which asks Blood again unless a test replaced it.
+/// `custom_partition` is set when the client replaced `_partition_messages`; otherwise Blood partitions.
+layer deepagents.middleware.CompactionSteps.Client(pool: Pool, custom_partition: bool): deepagents.middleware.CompactionSteps needs { Host } {
+    fn determine_cutoff(messages: Vec<deepagents.langchain.Message>) -> u64 fails { deepagents.py.Raise } {
+        deepagents.py.to_int(Host.call("step.determine_cutoff", step_params(pool, messages).finish())?)?.to_u64()
+    }
+    fn partition(messages: Vec<deepagents.langchain.Message>, cutoff: u64) -> u64 fails { deepagents.py.Raise } {
+        if !custom_partition { return std.num.min(cutoff, messages.len()) }
+        let o = step_params(pool, messages)
+        o.push("cutoff", deepagents.py.uint(cutoff))
+        deepagents.py.to_int(Host.call("step.partition", o.finish())?)?.to_u64()
+    }
+    fn eligible(messages: Vec<deepagents.langchain.Message>) -> bool fails { deepagents.py.Raise } {
+        deepagents.py.truthy(Host.call("step.eligible", step_params(pool, messages).finish())?)
+    }
+    fn offload_media(messages: Vec<deepagents.langchain.Message>) -> Option<deepagents.middleware.Offloaded> fails { deepagents.py.Raise } {
+        offloaded_of(Host.call("step.offload_media", step_params(pool, messages).finish())?)?
+    }
+    fn offload(messages: Vec<deepagents.langchain.Message>, session_id: str, create: bool) -> Option<str>
+        fails { deepagents.py.Raise } {
+        Host.call("step.offload", session_params(pool, messages, session_id, create).finish())?.as_str()
+    }
+    fn summarize(messages: Vec<deepagents.langchain.Message>, agent: Option<deepagents.langchain.ChatRequest>,
+        handler: deepagents.middleware.AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> str
+        fails { deepagents.py.Raise } {
+        let o = step_params(pool, messages)
+        o.push("agent", agent_params(pool, agent))
+        Host.call("step.summarize", o.finish())?.as_str() ?? ""
+    }
+    fn offload_and_summarize(messages: Vec<deepagents.langchain.Message>, session_id: str, create: bool,
+        agent: Option<deepagents.langchain.ChatRequest>,
+        handler: deepagents.middleware.AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+        -> deepagents.middleware.Saved fails { deepagents.py.Raise } {
+        let o = session_params(pool, messages, session_id, create)
+        o.push("agent", agent_params(pool, agent))
+        let reply = Host.call("step.both", o.finish())?
+        deepagents.middleware.Saved {
+            file_path: deepagents.py.opt_str(reply, "file_path"), summary: deepagents.py.str_or(reply, "summary", ""),
+        }
+    }
+    fn warn(message: str) fails { deepagents.py.Raise } {
+        let _ = Host.call("step.warn", deepagents.py.text(message))?
+    }
+}
+
+fn run_handler(pool: Pool, call: deepagents.middleware.AgentCall, sent_settings: std.json.Value)
+    -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise> needs { Host } {
+    let o = std.json.object()
+    o.push("messages", pool.items(call.request.messages))
+    let changed = call.request.settings.encode() != sent_settings.encode()
+    o.push("settings", if changed { call.request.settings.clone() } else { .Null })
+    o.push("summary", .Bool(call.summary))
+    let reply = match try Host.call("handler", o.finish()) {
+        .Ok(reply) => reply.clone(),
+        .Err(e) => return .Err(e.clone()),
+    }
+    let messages = match try parse_messages(deepagents.py.field(reply, "messages")) {
+        .Ok(messages) => messages.clone(),
+        .Err(e) => return .Err(e.clone()),
+    }
+    let command = deepagents.langchain.Command { tag: deepagents.py.field(reply, "id") }
+    .Ok(deepagents.langchain.ChatResponse { messages: move messages, commands: [move command] })
+}
+
+fn event_reply(pool: Pool, event: deepagents.middleware.NewEvent) -> std.json.Value {
+    event.to_value(pool.item(event.summary_message))
+}
+
+fn wrap(p: deepagents.py.Params) -> std.json.Value needs { Host, std.Log, std.sys.Random } fails { deepagents.py.Raise } {
+    let cfg_value = p.raw("config")
+    let cfg = config_of(cfg_value)
+    let request = deepagents.langchain.ChatRequest.from_value(p.raw("request"))?
+    let state_messages = parse_messages(p.raw("state_messages"))?
+    let pool = pool_of(request.messages)
+    let custom = deepagents.py.bool_or(cfg_value, "custom_counter", false)
+    let per_token = deepagents.langchain.chars_per_token(deepagents.py.str_or(cfg_value, "llm_type", ""))
+    let sent = request.settings.clone()
+    let turn = deepagents.middleware.Turn {
+        request: move request,
+        facts: facts_of(p.raw("facts")),
+        event: deepagents.middleware.SummaryEvent.from_value(p.raw("event"))?,
+        session_id: p.opt_text("session_id"),
+        state_messages: move state_messages,
+        is_async: p.flag("is_async"),
+    }
+    let wrapped = provide {
+        deepagents.langchain.TokenCounter.Client(pool_of(turn.request.messages), custom, per_token),
+        deepagents.backends.BackendProtocol.Client,
+        deepagents.middleware.CompactionSteps.Client(pool_of(turn.request.messages), deepagents.py.bool_or(cfg_value, "custom_partition", false)),
+    } {
+        deepagents.middleware.wrap_model(cfg, turn, |c| run_handler(pool, c, sent))?
+    }
+    let o = std.json.object()
+    let id: std.json.Value = if wrapped.response.commands.len() > 0 { wrapped.response.commands[0].tag.clone() } else { .Null }
+    o.push("response", id)
+    o.push("event", match wrapped.event {
+        .Some(e) => event_reply(pool, e),
+        .None => .Null,
+    })
+    o.push("session_id", deepagents.py.opt_text(wrapped.session_id))
+    o.push("replacements", pool.items(wrapped.replacements))
+    o.finish()
+}
+
+/// `_create_summary`: continue the agent's prompt if `agent` allows it, else the client's LangChain helper.
+fn create_summary(p: deepagents.py.Params) -> std.json.Value needs { Host, std.Log, std.sys.Random } fails { deepagents.py.Raise } {
+    let cfg_value = p.raw("config")
+    let cfg = config_of(cfg_value)
+    let messages = parse_messages(p.raw("messages"))?
+    let agent = p.raw("agent")
+    if !agent.is_null() {
+        let request = deepagents.langchain.ChatRequest.from_value(deepagents.py.field(agent, "request"))?
+        let custom = deepagents.py.bool_or(cfg_value, "custom_counter", false)
+        let per_token = deepagents.langchain.chars_per_token(deepagents.py.str_or(cfg_value, "llm_type", ""))
+        let pool = pool_of(request.messages)
+        let sent = request.settings.clone()
+        let text = provide { deepagents.langchain.TokenCounter.Client(pool_of(request.messages), custom, per_token) } {
+            deepagents.middleware.agent_prompt_summary(cfg, facts_of(deepagents.py.field(agent, "facts")), request,
+                |c| run_handler(pool, c, sent))?
+        }
+        if text is .Some(summary) { return .Str(summary.clone()) }
+    }
+    Host.call("step.lc_summary", pool_of(messages).items(messages))?
+}
+
+/// The messages, and after them the event's summary.
+fn with_summary(messages: Vec<deepagents.langchain.Message>, event: Option<deepagents.middleware.SummaryEvent>)
+    -> Vec<deepagents.langchain.Message> {
+    let out = messages.clone()
+    if event is .Some(e) && e.summary_message is .Some(summary) { out.push(summary.clone()) }
+    out
+}
+
+fn helper(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { Host, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { deepagents.py.Raise } {
+    let cfg_value = p.raw("config")
+    let cfg = config_of(cfg_value)
+    let messages = parse_messages(p.raw("messages"))?
+    let pool = pool_of(with_summary(messages, deepagents.middleware.SummaryEvent.from_value(p.raw("event"))?))
+    let custom = deepagents.py.bool_or(cfg_value, "custom_counter", false)
+    let per_token = deepagents.langchain.chars_per_token(deepagents.py.str_or(cfg_value, "llm_type", ""))
+    provide {
+        deepagents.langchain.TokenCounter.Client(pool.duplicate(), custom, per_token),
+        deepagents.backends.BackendProtocol.Client,
+        deepagents.langchain.SummaryModel.Client(pool.duplicate()),
+        deepagents.middleware.CompactionSteps.Client(pool.duplicate(), deepagents.py.bool_or(p.raw("config"), "custom_partition", false)),
+    } {
+        with_services(name, p, cfg, messages, pool)?
+    }
+}
+
+fn with_services(name: str, p: deepagents.py.Params, cfg: deepagents.middleware.Summarization,
+    messages: Vec<deepagents.langchain.Message>, pool: Pool) -> std.json.Value
+    needs { deepagents.langchain.TokenCounter, deepagents.backends.BackendProtocol, deepagents.langchain.SummaryModel,
+        deepagents.middleware.CompactionSteps, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Random }
+    fails { deepagents.py.Raise } {
+    match name {
+        "count_tokens" => {
+            let system = p.raw("system")
+            let message: Option<deepagents.langchain.Message> = if system.is_null() { .None } else { .Some(deepagents.langchain.Message.coerce(system)?) }
+            let tools: Vec<deepagents.langchain.ToolSpec> = []
+            for t in p.items("tools") { tools.push(deepagents.langchain.ToolSpec.from_value(t)) }
+            deepagents.py.int(deepagents.middleware.count_request(cfg, messages, message, tools)?)
+        },
+        "determine_cutoff" => deepagents.py.uint(deepagents.langchain.determine_cutoff(messages, cfg.keep, cfg.facts)?),
+        "eligible" => .Bool(deepagents.middleware.eligible(cfg.clauses, messages, cfg.facts)),
+        "truncate_args" => {
+            let done = deepagents.middleware.truncate_args(cfg, messages, p.int("total", 0))?
+            let o = std.json.object()
+            o.push("messages", pool.items(done.messages))
+            o.push("modified", .Bool(done.modified))
+            o.finish()
+        },
+        "trim" => pool.items(deepagents.langchain.trim_for_summary(messages, cfg.plan.trim_tokens)),
+        "lc_summary" => {
+            // The trimmed history arrives in `messages`; `original` says how many there were before.
+            if p.int("original", 0) == 0 { return .Str("No previous conversation history.") }
+            .Str(deepagents.langchain.summarize_trimmed(messages, cfg.plan)?)
+        },
+        "offload_media" => {
+            let o = std.json.object()
+            match deepagents.middleware.offload_inline_media(messages, "${cfg.history_prefix}/media")? {
+                .Some(found) => {
+                    o.push("messages", pool.items(found.messages))
+                    o.push("failed", deepagents.py.uint(found.failed))
+                },
+                .None => o.push("messages", .Null),
+            }
+            o.finish()
+        },
+        "offload" => deepagents.py.opt_text(
+            deepagents.middleware.save_section(messages, cfg.history_path(p.text("session_id")), p.flag("create"))?),
+        "compact" => compact_reply(p, messages, pool)?,
+        _ => fail deepagents.py.Raise.not_ported("middleware.summarization.$name"),
+    }
+}
+
+fn compact_reply(p: deepagents.py.Params, messages: Vec<deepagents.langchain.Message>, pool: Pool) -> std.json.Value
+    needs { deepagents.middleware.CompactionSteps, std.Log, std.sys.Random } fails { deepagents.py.Raise } {
+    let call_id = p.text("tool_call_id")
+    let conversation = deepagents.middleware.Conversation {
+        messages: messages.clone(),
+        event: deepagents.middleware.SummaryEvent.from_value(p.raw("event"))?,
+        session_id: p.opt_text("session_id"),
+    }
+    let o = std.json.object()
+    o.push("tool_call_id", deepagents.py.text(call_id))
+    match deepagents.middleware.compact(conversation)? {
+        .Nothing => o.push("content", .Str(deepagents.middleware.NOTHING_TO_COMPACT)),
+        .Failed { message } => {
+            o.push("content", .Str(message.clone()))
+            o.push("status", .Str("error"))
+        },
+        .Done { event, session_id, count } => {
+            o.push("content", .Str(deepagents.middleware.compacted_message(count)))
+            o.push("event", event_reply(pool, event))
+            o.push("session_id", deepagents.py.text(session_id))
+        },
+    }
+    o.finish()
+}
+
+/// What the constructor decides: the trigger's clauses, the settings the deprecated arguments stand for, and whether
+/// the model says enough for fractions.
+fn init(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    if p.flag("has_history_path_prefix") {
+        fail deepagents.py.Raise.type_error(
+            "`history_path_prefix` was removed in deepagents 0.7. Configure `CompositeBackend.artifacts_root` instead.")
+    }
+    let warnings: Vec<str> = []
+    let trigger = p.raw("trigger")
+    let keep = p.raw("keep")
+    let deprecated = p.raw("deprecated")
+    if deprecated.get_view("max_tokens_before_summary") is .Some(v) {
+        warnings.push("max_tokens_before_summary is deprecated. Use trigger=('tokens', value) instead.")
+        if trigger.is_null() && !v.is_null() {
+            let o = std.json.object()
+            o.push("tuple", deepagents.py.list([.Str("tokens"), v.to_owned()]))
+            trigger = o.finish()
+        }
+    }
+    if deprecated.get_view("messages_to_keep") is .Some(v) {
+        warnings.push("messages_to_keep is deprecated. Use keep=('messages', value) instead.")
+        if keep.encode() == "[\"messages\",20]" { keep = deepagents.py.list([.Str("messages"), v.to_owned()]) }
+    }
+    let clauses = deepagents.langchain.normalize_trigger(trigger)?
+    let size = deepagents.langchain.ContextSize.from_value(keep)
+    deepagents.langchain.check_context_size(size.kind,
+        keep.at_view(1).map({ move n => n.to_owned() }) ?? .Null, "keep")?
+    let fractional = size.kind == "fraction" || clauses.any({ c => c.items.any({ i => i.0 == "fraction" }) })
+    if fractional && deepagents.langchain.profile_limit(p.raw("max_input_tokens")).is_none() {
+        fail deepagents.py.Raise.value_error("Model profile information is required to use fractional token limits, and is unavailable for the specified model. Please use absolute token counts instead, or pass `\n\nChatModel(..., profile={\"max_input_tokens\": ...})`.\n\nwith a desired integer value of the model's maximum input tokens.")
+    }
+    let out: Vec<std.json.Value> = []
+    for c in clauses { out.push(c.to_value()) }
+    let o = std.json.object()
+    o.push("trigger", trigger)
+    o.push("keep", keep)
+    o.push("clauses", deepagents.py.list(move out))
+    o.push("warnings", deepagents.py.texts(warnings))
+    o.finish()
+}
+
+/// `_token_counter_accepts_tools`, of a signature the client read as `[[name, kind]]`.
+fn accepts_tools(parameters: std.json.Value) -> std.json.Value {
+    if parameters.is_null() { return .Null }
+    for i in 0..parameters.len() {
+        let .Some(row) = parameters.at_view(i) else { continue }
+        let name = row.at_view(0).map({ move n => n.to_owned().as_str() ?? "" }) ?? ""
+        let kind = row.at_view(1).map({ move k => k.to_owned().as_str() ?? "" }) ?? ""
+        if kind == "VAR_KEYWORD" { return .Bool(true) }
+        if name == "tools" && (kind == "POSITIONAL_OR_KEYWORD" || kind == "KEYWORD_ONLY") { return .Bool(true) }
+    }
+    .Bool(false)
+}
+
+fn event_of(p: deepagents.py.Params) -> Option<deepagents.middleware.SummaryEvent> fails { deepagents.py.Raise } {
+    deepagents.middleware.SummaryEvent.from_value(p.raw("event"))?
+}
+
+/// The truncation settings with upstream's defaults for what was left out.
+fn truncate_settings(given: std.json.Value) -> std.json.Value {
+    let keep = deepagents.py.field(given, "keep")
+    let o = std.json.object()
+    o.push("trigger", deepagents.py.field(given, "trigger"))
+    o.push("keep", if keep.is_null() { deepagents.py.list([.Str("messages"), deepagents.py.int(20)]) } else { keep })
+    let length = deepagents.py.field(given, "max_length")
+    o.push("max_length", if length.is_null() { deepagents.py.int(2000) } else { length })
+    let text = deepagents.py.field(given, "truncation_text")
+    o.push("truncation_text", if text.is_null() { .Str("...(argument truncated)") } else { text })
+    o.finish()
+}
+
+pub fn summarization_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { Host, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { deepagents.py.Raise } {
+    match name {
+        "init" => init(p)?,
+        "truncate_settings" => truncate_settings(p.raw("truncate")),
+        "profile_limit" => match deepagents.langchain.profile_limit(p.raw("max_input_tokens")) {
+            .Some(limit) => deepagents.py.int(limit),
+            .None => .Null,
+        },
+        "partition" => deepagents.py.int(std.num.min(p.int("cutoff", 0), p.int("count", 0))),
+        "check_factory_model" => {
+            if !p.flag("is_chat_model") {
+                fail deepagents.py.Raise.type_error("`create_summarization_middleware` expects `model` to be a `BaseChatModel` instance.")
+            }
+            .Null
+        },
+        "check_system_prompt" => {
+            if !p.flag("is_text") {
+                fail deepagents.py.Raise.type_error("system_prompt must be str or None, got ${p.text("type_name")}")
+            }
+            .Null
+        },
+        "accepts_tools" => accepts_tools(p.raw("parameters")),
+        "defaults" => {
+            let d = deepagents.middleware.compute_defaults(p.raw("max_input_tokens"))
+            let o = std.json.object()
+            for (key, size) in [("trigger", d.trigger), ("keep", d.keep)] {
+                let value = if size.kind == "fraction" {
+                    std.json.Value.parse("${size.value}") ?? .Null
+                } else {
+                    deepagents.py.int(std.f64.to_i64(size.value))
+                }
+                o.push(key, deepagents.py.list([.Str(size.kind.clone()), value]))
+            }
+            o.finish()
+        },
+        "tool" => {
+            let o = std.json.object()
+            o.push("name", .Str(deepagents.middleware.COMPACT_TOOL))
+            o.push("description", .Str(deepagents.middleware.COMPACT_TOOL_DESCRIPTION))
+            o.finish()
+        },
+        "default_prompt" => .Str(deepagents.middleware.default_summary_prompt()),
+        "nudge" => {
+            let system = p.raw("system")
+            let message: Option<deepagents.langchain.Message> = if system.is_null() { .None } else { .Some(deepagents.langchain.Message.coerce(system)?) }
+            deepagents.middleware.append_to_system_message(message, p.text("text"))?.to_value()
+        },
+        "upload_error" => {
+            let responses: Vec<deepagents.backends.FileUploadResponse> = []
+            for row in p.items("responses") { responses.push(upload_response(row)) }
+            deepagents.py.opt_text(deepagents.middleware.upload_error(responses))
+        },
+        "apply_event" => {
+            let messages = parse_messages(p.raw("messages"))?
+            let event = event_of(p)?
+            pool_of(with_summary(messages, event)).items(deepagents.middleware.apply_event(messages, event))
+        },
+        "state_cutoff" => {
+            let ids = p.raw("messages")
+            let known: Option<Vec<Option<str>>> = if ids.is_null() {
+                .None
+            } else {
+                .Some(deepagents.middleware.message_ids(parse_messages(ids)?))
+            }
+            deepagents.py.int(deepagents.middleware.state_cutoff(event_of(p)?, p.int("effective", 0), known))
+        },
+        "wrap" => wrap(p)?,
+        "create_summary" => create_summary(p)?,
+        _ => helper(name, p)?,
+    }
+}
