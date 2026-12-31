@@ -15,7 +15,7 @@ import math
 import sys
 import types
 import typing
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import is_dataclass, replace
 from typing import Annotated, Any
 
@@ -56,7 +56,7 @@ from langgraph.errors import EmptyInputError, GraphInterrupt, GraphRecursionErro
 from langgraph.graph.message import _messages_delta_reducer, add_messages
 from langgraph.graph.state import _get_channel
 from langgraph.runtime import Runtime
-from langgraph.types import Command, Interrupt, Overwrite, PregelTask, StateSnapshot
+from langgraph.types import Command, GraphOutput, Interrupt, Overwrite, PregelTask, StateSnapshot
 from pydantic import BaseModel, ValidationError
 
 from deepagents import _blood
@@ -517,7 +517,7 @@ class Session:
         own = agent.checkpointer
         self.saver = self.configurable.get(CONFIG_KEY_CHECKPOINTER) if own is None or own is True else own or None
         self.pads: dict[str, PregelScratchpad] = {}
-        self.loaded: Any = None
+        self.loaded: dict[str, Any] = {}
 
     def thread(self) -> dict[str, Any]:
         """What the config says of the thread, and of the task this run is part of."""
@@ -605,7 +605,7 @@ class Session:
     # The checkpointer
 
     def saver_config(self, ns: str, checkpoint_id: str | None) -> dict[str, Any]:
-        configurable = {**self.configurable, CONFIG_KEY_CHECKPOINT_NS: ns}
+        configurable = {**self.configurable, CONFIG_KEY_THREAD_ID: str(self.configurable[CONFIG_KEY_THREAD_ID]), CONFIG_KEY_CHECKPOINT_NS: ns}
         configurable.pop(CONFIG_KEY_CHECKPOINT_ID, None)
         if checkpoint_id is not None:
             configurable[CONFIG_KEY_CHECKPOINT_ID] = checkpoint_id
@@ -630,15 +630,16 @@ class Session:
         return self.saved_value(self.saver.get_tuple(config))
 
     def saved_value(self, saved: Any) -> dict[str, Any] | None:
-        self.loaded = saved
         if saved is None:
             return None
         checkpoint = saved.checkpoint
+        self.loaded[checkpoint["id"]] = saved.metadata
         return {
             "checkpoint": {
                 "id": checkpoint["id"],
                 "ts": checkpoint["ts"],
                 "channel_values": {k: self.wire.write(k, v) for k, v in checkpoint["channel_values"].items()},
+                "channel_versions": checkpoint["channel_versions"],
                 "versions_seen": checkpoint["versions_seen"],
             },
             "parent": saved.parent_config["configurable"][CONFIG_KEY_CHECKPOINT_ID] if saved.parent_config else None,
@@ -647,6 +648,8 @@ class Session:
         }
 
     def saved_write(self, channel: str, value: Any) -> Any:
+        if channel == "__error__":
+            return value if isinstance(value, str) else repr(value)
         return self.wire.interrupt_values(value) if channel == "__interrupt__" else self.wire.write(channel, value)
 
     def checkpoint_save(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
@@ -999,14 +1002,16 @@ class Session:
             "thread": self.thread(),
         }
 
-    def result(self, answer: dict[str, Any]) -> dict[str, Any]:
+    def result(self, answer: dict[str, Any], version: str) -> Any:
         values = self.wire.state(answer["values"])
+        if version == "v2":
+            return GraphOutput(value=values, interrupts=self.wire.interrupts(answer["interrupts"]))
         return {**values, "__interrupt__": list(self.wire.interrupts(answer["interrupts"]))} if answer["interrupts"] else values
 
     def config_of(self, checkpoint_id: str | None) -> dict[str, Any] | None:
         if checkpoint_id is None:
             return None
-        keys = {CONFIG_KEY_THREAD_ID: self.configurable[CONFIG_KEY_THREAD_ID], CONFIG_KEY_CHECKPOINT_NS: "", CONFIG_KEY_CHECKPOINT_ID: checkpoint_id}
+        keys = {CONFIG_KEY_THREAD_ID: str(self.configurable[CONFIG_KEY_THREAD_ID]), CONFIG_KEY_CHECKPOINT_NS: "", CONFIG_KEY_CHECKPOINT_ID: checkpoint_id}
         return {"configurable": keys}
 
     def snapshot(self, answer: dict[str, Any] | None, config: dict[str, Any]) -> StateSnapshot:
@@ -1017,6 +1022,7 @@ class Session:
                 id=t["id"],
                 name=t["name"],
                 path=tuple(t["path"]),
+                error=t["error"],
                 interrupts=self.wire.interrupts(t["interrupts"]),
                 result=self.wire.state(t["result"]) if "result" in t else None,
             )
@@ -1026,7 +1032,7 @@ class Session:
             values=self.wire.state(answer["values"]),
             next=tuple(answer["next"]),
             config=self.config_of(answer["id"]),
-            metadata=self.loaded.metadata if self.loaded else answer["metadata"],
+            metadata=self.loaded.get(answer["id"], answer["metadata"]),
             created_at=answer["created_at"],
             parent_config=self.config_of(answer["parent"]),
             tasks=tasks,
@@ -1053,13 +1059,13 @@ class Agent:
         finally:
             session.wire.host.operations.clear()
 
-    def invoke(self, graph_input: Any, config: dict[str, Any] | None = None, *, context: Any = None, **_kwargs: Any) -> dict[str, Any]:
+    def invoke(self, graph_input: Any, config: dict[str, Any] | None = None, *, context: Any = None, version: str = "v1", **_kwargs: Any) -> Any:
         with self._session(config, context, is_async=False) as run:
-            return run.result(_blood.call("graph.invoke", host=run.wire.host, **run.params(graph_input)))
+            return run.result(_blood.call("graph.invoke", host=run.wire.host, **run.params(graph_input)), version)
 
-    async def ainvoke(self, graph_input: Any, config: dict[str, Any] | None = None, *, context: Any = None, **_kwargs: Any) -> dict[str, Any]:
+    async def ainvoke(self, graph_input: Any, config: dict[str, Any] | None = None, *, context: Any = None, version: str = "v1", **_kwargs: Any) -> Any:
         with self._session(config, context, is_async=True) as run:
-            return run.result(await _blood.acall("graph.invoke", host=run.wire.host, **run.params(graph_input)))
+            return run.result(await _blood.acall("graph.invoke", host=run.wire.host, **run.params(graph_input)), version)
 
     def get_state(self, config: dict[str, Any]) -> StateSnapshot:
         with self._session(config, is_async=False) as run:
@@ -1068,6 +1074,39 @@ class Agent:
     async def aget_state(self, config: dict[str, Any]) -> StateSnapshot:
         with self._session(config, is_async=True) as run:
             return run.snapshot(await _blood.acall("graph.get_state", host=run.wire.host, agent=self.agent, thread=run.thread()), config)
+
+    def _history_params(
+        self, run: Session, filter: dict[str, Any] | None, before: dict[str, Any] | None, limit: int | None  # noqa: A002
+    ) -> dict[str, Any]:
+        before_id = None if before is None else before["configurable"].get(CONFIG_KEY_CHECKPOINT_ID)
+        return {"agent": self.agent, "thread": run.thread(), "filter": run.wire.encode(filter), "before": before_id, "limit": limit}
+
+    def get_state_history(
+        self,
+        config: dict[str, Any],
+        *,
+        filter: dict[str, Any] | None = None,  # noqa: A002
+        before: dict[str, Any] | None = None,
+        limit: int | None = None,
+    ) -> Iterator[StateSnapshot]:
+        with self._session(config, is_async=False) as run:
+            params = self._history_params(run, filter, before, limit)
+            found = [run.snapshot(s, config) for s in _blood.call("graph.get_state_history", host=run.wire.host, **params)]
+        yield from found
+
+    async def aget_state_history(
+        self,
+        config: dict[str, Any],
+        *,
+        filter: dict[str, Any] | None = None,  # noqa: A002
+        before: dict[str, Any] | None = None,
+        limit: int | None = None,
+    ) -> AsyncIterator[StateSnapshot]:
+        with self._session(config, is_async=True) as run:
+            params = self._history_params(run, filter, before, limit)
+            found = [run.snapshot(s, config) for s in await _blood.acall("graph.get_state_history", host=run.wire.host, **params)]
+        for snapshot in found:
+            yield snapshot
 
     def update_state(self, config: dict[str, Any], values: Any, as_node: str | None = None) -> dict[str, Any] | None:
         with self._session(config, is_async=False) as run:

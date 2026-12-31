@@ -204,6 +204,41 @@ fn no_second_call() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails
     assert log.len() == 1 && log[0] == "tool boom()"
 }
 
+/// A run that is cut off after its only tool call ended, and before the step did, does not make the call again; nor does it
+/// ask the model again.
+fn cut_off_before_the_step_ends() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    for node in ["model", "tools"] {
+        let log: Vec<str> = []
+        let id = "cut $node"
+        assert turn(id, agent([], ["echo"]), go(), [asks([call("echo", "1", "hi")])], mut log) == "done"
+        let .Some(step) = Checkpoints.list(on(id), Listing {})?.find({ s => s.checkpoint.next == .Some(node.clone()) }) else { assert false; return }
+        let from = Thread { id: "$id again" }
+        Checkpoints.save(from, step.checkpoint)?
+        for t in step.tasks { Checkpoints.record(from, step.checkpoint.id, renamed(from, step.checkpoint, node, t))? }
+        log.clear()
+        assert turn(from.id, agent([], ["echo"]), .Continue, [], mut log) == "done"
+        assert !log.any({ l => l == "tool echo(hi)" })
+        assert log.any({ l => l.starts_with("model") }) == (node == "tools")
+    }
+}
+
+/// The record `t` as the same step of another thread would have it.
+fn renamed(thread: Thread, c: Checkpoint, node: str, t: TaskRecord) -> TaskRecord {
+    let r = t.clone()
+    r.id = task_id(Place { id: c.id.clone(), step: c.step, salt: "" }, thread.ns, node, 0)
+    r
+}
+
+/// The input is kept before it is taken in.
+fn cut_off_at_the_input() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let log: Vec<str> = []
+    let input = Update.messages([human("go")])
+    let first = Checkpoint { id: "00000000-0000-7000-8000-000000000001", step: -1, source: "input", next: .Some("__start__"), values: with_field(value("{}"), "__start__", input.to_value()) }
+    Checkpoints.save(on("i"), first)?
+    assert turn("i", agent([], ["echo"]), .Continue, [asks([call("echo", "1", "hi")])], mut log) == "done"
+    assert log.any({ l => l == "tool echo(hi)" })
+}
+
 /// An agent that lost the node a thread stopped at is done.
 fn lost_node() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let log: Vec<str> = []
@@ -218,6 +253,8 @@ fn every_check() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { 
     gives_back()?
     lists()?
     newest_record()?
+    cut_off_before_the_step_ends()?
+    cut_off_at_the_input()?
     approval_across_runs()?
     no_second_call()?
     lost_node()?

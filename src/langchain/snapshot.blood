@@ -9,6 +9,7 @@ pub struct TaskState {
     pub call: Option<u64> = .None
     pub interrupts: Vec<Interrupt> = []
     pub writes: Option<Vec<Update>> = .None
+    pub error: Option<str> = .None
 }
 
 /// `langgraph.types.StateSnapshot`.
@@ -17,56 +18,75 @@ pub struct Snapshot {
     /// Every channel, private ones too.
     pub values: std.json.Value = .Null
     pub tasks: Vec<TaskState> = []
+    pub live: bool = false
 }
 
-/// The nodes still to run.
+/// The nodes still to run. A finished task counts as one only in a snapshot of how its step began.
 pub fn Snapshot.next(s: Snapshot) -> Vec<str> {
     let out: Vec<str> = []
-    for t in s.tasks { if t.writes.is_none() { out.push(t.name.clone()) } }
+    for t in s.tasks { if !s.live || t.writes.is_none() { out.push(t.name.clone()) } }
     out
 }
 
-/// The newest checkpoint of `thread`, or the one it names; `.None` for a thread that never ran.
-pub fn get_state(agent: Agent, thread: Thread) -> Option<Snapshot> needs { Checkpoints } fails { deepagents.py.Raise } {
-    let .Some(saved) = Checkpoints.load(thread)? else { return .None }
+/// A live snapshot shows how things stand: what the finished tasks of the next step wrote, and the questions still open.
+/// Any other shows the checkpoint as the step began, and every question it led to.
+fn snapshot(agent: Agent, thread: Thread, saved: Saved, live: bool) -> Snapshot needs { Middleware, std.sys.Random } fails { deepagents.py.Raise } {
     let state = State.restored(agent.channels, saved.checkpoint.values)?
     let tasks: Vec<TaskState> = []
-    if saved.checkpoint.next is .Some(name) && node_named(agent, name) is .Some(node) {
-        let place = Place { id: saved.checkpoint.id.clone(), step: saved.checkpoint.step, salt: "" }
+    let done: Vec<Update> = []
+    if saved.checkpoint.next is .Some(name) && (name == START || node_named(agent, name).is_some()) {
+        let node = node_named(agent, name) ?? .End
         let count = if node == .Tools { pending_calls(state.messages).len() } else { 1 }
         let run = Run { thread: .Some(thread.clone()) }
         let i: u64 = 0
-        for t in plan(name, count, place, run, saved.tasks, Answers {}, false) {
+        for t in plan(name, count, Place.of(saved, state), run, saved.tasks, Answers {}, false) {
             let task = TaskState { id: t.id.clone(), name: name.clone(), call: if node == .Tools { .Some(i) } else { .None } }
             if find_record(saved.tasks, t.id) is .Some(r) {
                 task.writes = r.writes.clone()
-                if r.writes.is_none() { task.interrupts = r.interrupts.clone() }
+                task.error = r.error.clone()
+                if !live || r.writes.is_none() { task.interrupts = r.interrupts.clone() }
+                if live { for u in r.writes.clone() ?? [] { done.push(u.clone()) } }
             }
             tasks.push(move task)
             i += 1
         }
     }
-    .Some(Snapshot { checkpoint: saved.checkpoint.clone(), values: state.kept(), tasks: move tasks })
+    if done.len() > 0 { state.apply(move done)? }
+    Snapshot { checkpoint: saved.checkpoint.clone(), values: state.kept(), tasks: move tasks, live }
 }
 
-/// Write `update` to `thread` as if `as_node` had, or the node that ran last. Returns the id of the new checkpoint.
+/// The newest checkpoint of `thread`, or the one it names; `.None` for a thread that never ran.
+pub fn get_state(agent: Agent, thread: Thread) -> Option<Snapshot> needs { Checkpoints, Middleware, std.sys.Random } fails { deepagents.py.Raise } {
+    let .Some(saved) = Checkpoints.load(thread)? else { return .None }
+    .Some(snapshot(agent, thread, saved, thread.at.is_none())?)
+}
+
+/// The checkpoints of `thread`, newest first.
+pub fn get_state_history(agent: Agent, thread: Thread, listing: Listing) -> Vec<Snapshot>
+    needs { Checkpoints, Middleware, std.sys.Random } fails { deepagents.py.Raise } {
+    let out: Vec<Snapshot> = []
+    for saved in Checkpoints.list(thread, listing)? { out.push(snapshot(agent, thread, saved, false)?) }
+    out
+}
+
+/// Write `update` to `thread` as if `as_node` had, or the node that ran last, or the input if none has. Returns the id of the new checkpoint.
 pub fn update_state(agent: Agent, thread: Thread, move update: Update, as_node: Option<str>) -> str
     needs { Checkpoints, Middleware, std.sys.Random } fails { deepagents.py.Raise } {
     let saved = Checkpoints.load(thread)?
     let state = State.new(agent.channels)
-    let place = Place { id: "", step: -2, salt: "" }
-    let last = as_node.clone()
+    let place = Place { id: "", step: -1, salt: "" }
+    let last: Option<str> = .None
     if saved is .Some(s) {
         state = State.restored(agent.channels, s.checkpoint.values)?
-        place.id = s.checkpoint.id.clone()
-        place.step = s.checkpoint.step
-        if last.is_none() { last = s.checkpoint.last.clone() }
+        place = Place.of(s, state)
+        last = s.checkpoint.last.clone()
     }
-    let .Some(name) = last else { fail deepagents.py.Raise.of("InvalidUpdateError", "Ambiguous update, specify as_node") }
-    let .Some(node) = node_named(agent, name) else {
-        fail deepagents.py.Raise.of("InvalidUpdateError", "Node $name does not exist")
-    }
+    let name = as_node ?? last.clone() ?? START.clone()
+    let node = node_named(agent, name)
+    if node.is_none() && name != START { fail deepagents.py.Raise.of("InvalidUpdateError", "Node $name does not exist") }
     state.apply([move update])?
-    keep(agent, state, .Some(name.clone()), next_node(agent, node, state), "update", Run { thread: .Some(thread.clone()) }, mut place)?
+    let next = match node { .Some(n) => next_node(agent, n, state), .None => first(agent, .BeforeAgent) ?? loop_entry(agent) }
+    // LangGraph does not count this as a run of the node, so the next update without `as_node` is not taken for its.
+    keep(agent, state, last, next, "update", Run { thread: .Some(thread.clone()) }, mut place)?
     place.id.clone()
 }

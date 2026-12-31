@@ -1,5 +1,5 @@
-/// The runtime's threads kept by the client's checkpointer, in the shape LangGraph gives a checkpoint, and `get_state` and
-/// `update_state` over RPC.
+/// The runtime's threads kept by the client's checkpointer, in the shape LangGraph gives a checkpoint, and what a client
+/// asks of a thread over RPC.
 ///
 /// What LangGraph has no field for goes where its own runtime keeps the same thing: the next node in a `branch:to:`
 /// channel, the last one in `versions_seen`.
@@ -15,13 +15,13 @@ fn thread_value(t: deepagents.langchain.Thread) -> std.json.Value {
 }
 
 fn langgraph_checkpoint(c: deepagents.langchain.Checkpoint) -> std.json.Value {
-    let version = deepagents.py.int(c.step + 2)
+    let version = deepagents.py.text(c.id)
     let values = std.json.object()
     let versions = std.json.object()
     if c.values is .Object { keys, values: kept } {
         for i in 0..keys.len() {
             values.push(keys[i], kept[i])
-            versions.push(keys[i], version)
+            versions.push(keys[i], deepagents.py.opt_text(c.versions.get_cloned(keys[i])))
         }
     }
     if c.next is .Some(node) {
@@ -70,6 +70,9 @@ fn checkpoint_of(v: std.json.Value) -> deepagents.langchain.Checkpoint {
             if next is .Some(node) { c.next = .Some(node.clone()) } else { kept.push(keys[i], values[i]) }
         }
     }
+    if deepagents.py.field(raw, "channel_versions") is .Object { keys, values } {
+        for i in 0..keys.len() { if values[i].as_str() is .Some(v) { c.versions.insert(keys[i].clone(), v.clone()) } }
+    }
     if deepagents.py.field(raw, "versions_seen") is .Object { keys, .. } && keys.len() > 0 { c.last = .Some(keys[0].clone()) }
     c.values = kept.finish()
     c
@@ -87,10 +90,10 @@ fn pending_writes(task: deepagents.langchain.TaskRecord) -> std.json.Value {
         if out.len() == 0 { out.push(write_value("__no_writes__", .Null)) }
         return deepagents.py.list(move out)
     }
-    deepagents.py.list([
-        write_value("__interrupt__", deepagents.langchain.interrupts_value(task.interrupts)),
-        write_value("__resume__", deepagents.py.list(task.resume.clone())),
-    ])
+    if task.interrupts.len() > 0 { out.push(write_value("__interrupt__", deepagents.langchain.interrupts_value(task.interrupts))) }
+    if task.resume.len() > 0 { out.push(write_value("__resume__", deepagents.py.list(task.resume.clone()))) }
+    if task.error is .Some(e) { out.push(write_value("__error__", deepagents.py.text(e))) }
+    deepagents.py.list(move out)
 }
 
 fn records_of(v: std.json.Value) -> Vec<deepagents.langchain.TaskRecord> fails { deepagents.py.Raise } {
@@ -106,6 +109,7 @@ fn records_of(v: std.json.Value) -> Vec<deepagents.langchain.TaskRecord> fails {
             match deepagents.py.str_or(w, "channel", "") {
                 "__interrupt__" => out[k].interrupts = deepagents.langchain.interrupts_of(value),
                 "__resume__" => out[k].resume = deepagents.langchain.values_of(value),
+                "__error__" => out[k].error = value.as_str(),
                 "__no_writes__" => out[k].writes = .Some([]),
                 channel => {
                     let o = std.json.object()
@@ -251,6 +255,7 @@ fn task_state(t: deepagents.langchain.TaskState) -> std.json.Value {
         .None => [.Str("__pregel_pull"), deepagents.py.text(t.name)],
     }))
     o.push("interrupts", deepagents.langchain.interrupts_value(t.interrupts))
+    o.push("error", deepagents.py.opt_text(t.error))
     if t.writes is .Some(updates) {
         let result = std.json.object()
         for u in updates { if u.to_value() is .Object { keys, values } { for i in 0..keys.len() { result.push(keys[i], values[i]) } } }
@@ -259,10 +264,7 @@ fn task_state(t: deepagents.langchain.TaskState) -> std.json.Value {
     o.finish()
 }
 
-fn get_state(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchain.Checkpoints } fails { deepagents.py.Raise } {
-    let agent = deepagents.langchain.Agent.from_value(p.raw("agent"))?
-    let thread = state_thread(p)?
-    let .Some(s) = deepagents.langchain.get_state(agent, thread)? else { return .Null }
+fn snapshot_value(s: deepagents.langchain.Snapshot) -> std.json.Value {
     let tasks: Vec<std.json.Value> = []
     let asked: Vec<deepagents.langchain.Interrupt> = []
     for t in s.tasks {
@@ -281,17 +283,30 @@ fn get_state(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langc
     o.finish()
 }
 
-fn update_state(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchain.Checkpoints, Host, std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
+/// `get_state`, `get_state_history` and `update_state`. The reducers of the middleware's channels run here as in a run.
+fn thread_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchain.Checkpoints, Host, std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
     let agent = deepagents.langchain.Agent.from_value(p.raw("agent"))?
     let thread = state_thread(p)?
-    let update = deepagents.langchain.Update.from_value(p.raw("values"))?
     let files = deepagents.middleware.FsConfig.in_state()
-    let id = provide {
+    provide {
         deepagents.langchain.Middleware.None,
         deepagents.backends.BackendProtocol.Bare, deepagents.langchain.Middleware.Filesystem(files.clone()),
         deepagents.langchain.Middleware.Host(Hosted.of(agent)),
     } {
-        deepagents.langchain.update_state(agent, thread, move update, p.opt_text("as_node"))?
+        match name {
+            "get_state" => match deepagents.langchain.get_state(agent, thread)? { .Some(s) => snapshot_value(s), .None => .Null },
+            "get_state_history" => {
+                let limit = p.raw("limit").as_i64()
+                let listing = deepagents.langchain.Listing {
+                    before: p.opt_text("before"),
+                    limit: match limit { .Some(n) => .Some(std.num.clamp(n, 0, 1 << 40).to_u64()), .None => .None },
+                    filter: p.raw("filter"),
+                }
+                let out: Vec<std.json.Value> = []
+                for s in deepagents.langchain.get_state_history(agent, thread, listing)? { out.push(snapshot_value(s)) }
+                deepagents.py.list(move out)
+            },
+            _ => deepagents.py.text(deepagents.langchain.update_state(agent, thread, deepagents.langchain.Update.from_value(p.raw("values"))?, p.opt_text("as_node"))?),
+        }
     }
-    deepagents.py.text(id)
 }

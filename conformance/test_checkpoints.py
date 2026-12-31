@@ -18,7 +18,8 @@ from langchain_core.tools import tool
 from langgraph.channels.untracked_value import UntrackedValue
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import EmptyInputError, InvalidUpdateError
-from langgraph.types import Command, _interrupt_id, interrupt
+from langgraph.types import Command, GraphOutput, _interrupt_id, interrupt
+from pydantic import ValidationError
 
 from deepagents.graph import create_deep_agent
 from deepagents.middleware.subagents import SubAgentMiddleware
@@ -486,3 +487,203 @@ def test_a_subagent_goes_on_from_its_own_checkpoint(go):
     done = go(graph, "invoke", None, T1)
     assert bench.ran == ["send Ann", "flaky 1", "flaky 1"]
     assert done["messages"][2].content == "worked"
+
+
+def listed(go, graph, config=T1, **options):
+    """The history of a thread, newest first."""
+    return go(Listed(graph), "history", config, **options)
+
+
+class Listed:
+    def __init__(self, graph):
+        self.graph = graph
+
+    def history(self, config, **options):
+        return list(self.graph.get_state_history(config, **options))
+
+    async def ahistory(self, config, **options):
+        return [s async for s in self.graph.aget_state_history(config, **options)]
+
+
+def outline(snapshot):
+    tasks = [(t.name, t.path[:2], len(t.interrupts), t.error, sorted(t.result) if t.result else t.result) for t in snapshot.tasks]
+    return snapshot.next, snapshot.metadata["step"], snapshot.metadata["source"], len(snapshot.values["messages"]), tasks
+
+
+def pulled(name, result, asked=0):
+    return (name, ("__pregel_pull", name), asked, None, result)
+
+
+GATE = "HumanInTheLoopMiddleware.after_model"
+PATCH = "PatchToolCallsMiddleware.before_agent"
+NOTIFY = "_ParentNotifierMiddleware.after_agent"
+INTO_TOOLS = [
+    (("model",), 1, "loop", 1, [pulled("model", ["messages"])]),
+    ((PATCH,), 0, "loop", 1, [pulled(PATCH, {})]),
+    (("__start__",), -1, "input", 0, [pulled("__start__", ["messages"])]),
+]
+
+
+def test_what_finished_calls_wrote_shows_while_others_wait(go):
+    bench = Bench()
+    graph = agent(calls(("quiz", {"topic": "a"}), ("send", {"to": "Ann"}), ("quiz", {"topic": "b"})), tools=bench.tools)
+    asked = go(graph, "invoke", HELLO, T1)
+    assert texts(asked) == ["hello", "", "sent to Ann"]
+    state = go(graph, "get_state", T1)
+    assert texts(state.values) == ["hello", "", "sent to Ann"]
+    assert state.values["messages"][2].id == asked["messages"][2].id == go(graph, "get_state", T1).values["messages"][2].id
+    assert texts(go(graph, "get_state", state.config).values) == ["hello", ""], "a checkpoint that is named shows how its step began"
+    ids = {i.value["q"]: i.id for i in asked["__interrupt__"]}
+    go(graph, "invoke", Command(resume={ids["b"]: "1"}), T1)
+    [two] = [i for i in go(graph, "get_state", T1).interrupts if i.value["q"] == "b"]
+    part = go(graph, "invoke", Command(resume={two.id: "2"}), T1)
+    assert texts(part) == ["hello", "", "sent to Ann", "b: 1, 2"]
+    assert bench.ran.count("send Ann") == 1
+
+
+def test_a_failed_call_shows_its_error_and_what_the_others_wrote(go):
+    bench = Bench()
+    bench.broken = True
+    graph = agent(calls(("send", {"to": "Ann"}), ("flaky", {"n": 1})), tools=bench.tools)
+    with pytest.raises(ConnectionError):
+        go(graph, "invoke", HELLO, {**T1, "max_concurrency": 1})
+    state = go(graph, "get_state", T1)
+    assert texts(state.values) == ["hello", "", "sent to Ann"]
+    assert [t.error for t in state.tasks] == [None, "ConnectionError('cut')"]
+    assert state.next == ("tools",)
+    bench.broken = False
+    assert texts(go(graph, "invoke", None, T1)) == ["hello", "", "sent to Ann", "worked", "done 0"]
+    assert bench.ran.count("send Ann") == 1
+
+
+def test_a_model_that_failed_shows_its_error(go):
+    graph = agent(ValueError("no message"))
+    with pytest.raises(ValidationError) as raised:
+        go(graph, "invoke", HELLO, T1)
+    [task] = go(graph, "get_state", T1).tasks
+    assert (task.name, task.error, task.result) == ("model", repr(raised.value), None)
+
+
+def test_history(go):
+    bench = Bench()
+    graph = agent(calls(("send", {"to": "Ann"})), tools=bench.tools, interrupt_on={"send": True})
+    go(graph, "invoke", HELLO, T1)
+    asked = ((GATE,), 2, "loop", 2, [pulled(GATE, None, 1)])
+    assert [outline(s) for s in listed(go, graph)] == [asked, *INTO_TOOLS]
+    go(graph, "invoke", decide({"type": "approve"}), T1)
+    found = listed(go, graph)
+    assert [outline(s) for s in found] == [
+        ((), 7, "loop", 4, []),
+        ((NOTIFY,), 6, "loop", 4, [pulled(NOTIFY, {})]),
+        ((GATE,), 5, "loop", 4, [pulled(GATE, {})]),
+        (("model",), 4, "loop", 3, [pulled("model", ["messages"])]),
+        (("tools",), 3, "loop", 2, [("tools", ("__pregel_push", 0), 0, None, ["messages"])]),
+        ((GATE,), 2, "loop", 2, [pulled(GATE, ["hitl_edited_tool_calls", "messages"], 1)]),
+        *INTO_TOOLS,
+    ]
+    assert [s.parent_config for s in found] == [*[s.config for s in found[1:]], None]
+
+
+def test_history_options(go):
+    graph = agent(AIMessage("hi"))
+    go(graph, "invoke", HELLO, T1)
+    every = listed(go, graph)
+    assert listed(go, graph, limit=2) == every[:2]
+    assert listed(go, graph, limit=0) == []
+    assert listed(go, graph, before=every[1].config) == every[2:]
+    assert listed(go, graph, filter={"source": "input"}) == every[-1:]
+    assert listed(go, graph, filter={"step": 1}) == [s for s in every if s.metadata["step"] == 1]
+    assert listed(go, graph, filter={"other": 1}) == []
+    assert listed(go, graph, every[2].config) == [every[2]]
+    assert list(graph.get_state_history({"configurable": {"thread_id": "none"}})) == []
+
+
+def test_a_replay_from_history(go):
+    bench = Bench()
+    graph = agent(calls(("send", {"to": "Ann"})), tools=bench.tools, interrupt_on={"send": True})
+    go(graph, "invoke", HELLO, T1)
+    go(graph, "invoke", decide({"type": "approve"}), T1)
+    found = listed(go, graph)
+    [tools] = [s for s in found if s.next == ("tools",)]
+    [gate] = [s for s in found if s.next == (GATE,) and s.interrupts]
+    assert texts(go(graph, "invoke", None, tools.config))[2] == "sent to Ann"
+    assert bench.ran == ["send Ann"] * 2
+    assert len(go(graph, "invoke", None, gate.config)["__interrupt__"]) == 1, "a replay asks again"
+    assert bench.ran == ["send Ann"] * 2
+
+
+def test_an_answer_to_an_older_checkpoint(go):
+    bench = Bench()
+    graph = agent(calls(("send", {"to": "Ann"})), tools=bench.tools, interrupt_on={"send": True})
+    go(graph, "invoke", HELLO, T1)
+    paused = go(graph, "get_state", T1).config
+    go(graph, "update_state", T1, {"messages": [HumanMessage("note")]})
+    done = go(graph, "invoke", decide({"type": "approve"}), paused)
+    assert texts(done) == ["hello", "", "sent to Ann", "done 0"]
+    assert bench.ran == ["send Ann"]
+    assert texts(go(graph, "get_state", T1).values) == texts(done), "the branch is the thread now"
+
+
+def test_the_first_answer_to_an_older_checkpoint_stands(go):
+    bench = Bench()
+    graph = agent(calls(("send", {"to": "Ann"})), tools=bench.tools, interrupt_on={"send": True})
+    go(graph, "invoke", HELLO, T1)
+    paused = go(graph, "get_state", T1).config
+    go(graph, "invoke", decide({"type": "approve"}), T1)
+    again = go(graph, "invoke", decide({"type": "reject"}), paused)
+    assert texts(again) == ["hello", "", "sent to Ann", "done 1"]
+    assert bench.ran == ["send Ann"] * 2
+
+
+def test_a_branch_leaves_the_other_one_whole(go):
+    graph = agent(AIMessage("one", id="one"), AIMessage("two", id="two"))
+    go(graph, "invoke", HELLO, T1)
+    tip = go(graph, "get_state", T1).config
+    [before] = [s for s in listed(go, graph) if s.next == ("model",)]
+    go(graph, "update_state", before.config, {"messages": [AIMessage("other", id="other")]}, as_node="model")
+    for i in range(3):
+        go(graph, "update_state", T1, {"messages": [AIMessage(f"more {i}", id=f"more{i}")]}, as_node="model")
+    assert texts(go(graph, "get_state", tip).values) == ["hello", "one"]
+
+
+def test_version_two(go):
+    graph = agent(calls(("send", {"to": "Ann"})), tools=Bench().tools, interrupt_on={"send": True})
+    asked = go(graph, "invoke", HELLO, T1, version="v2")
+    assert (type(asked), len(asked.interrupts), texts(asked.value)) == (GraphOutput, 1, ["hello", ""])
+    assert "__interrupt__" not in asked.value
+    done = go(graph, "invoke", decide({"type": "approve"}), T1, version="v2")
+    assert (done.interrupts, texts(done.value)) == ((), ["hello", "", "sent to Ann", "done 0"])
+
+
+def test_a_thread_id_that_is_a_number(go):
+    graph = agent(calls(("send", {"to": "Ann"})), tools=Bench().tools, interrupt_on={"send": True})
+    go(graph, "invoke", HELLO, {"configurable": {"thread_id": 5}})
+    five = {"configurable": {"thread_id": "5"}}
+    assert texts(go(graph, "invoke", decide({"type": "approve"}), five))[2] == "sent to Ann"
+    assert go(graph, "get_state", {"configurable": {"thread_id": 5}}).config["configurable"]["thread_id"] == "5"
+
+
+def test_update_state_without_a_node(go):
+    graph = agent(AIMessage("hi"))
+    go(graph, "update_state", T1, {"messages": [HumanMessage("first")]})
+    state = go(graph, "get_state", T1)
+    assert (state.next, state.metadata["step"], state.metadata["source"]) == ((PATCH,), 0, "update")
+    go(graph, "update_state", T1, {"messages": [AIMessage("made up")]}, as_node="model")
+    go(graph, "update_state", T1, {"messages": [HumanMessage("second")]})
+    assert go(graph, "get_state", T1).next == (PATCH,), "an update is not a run of the node it names"
+    assert texts(go(graph, "invoke", None, T1)) == ["first", "made up", "second", "hi"]
+
+
+@pytest.mark.parametrize(("given", "error", "text"), [
+    ("a", TypeError, "string indices must be integers, not 'str'"),
+    ("abc", ValueError, "Number of human decisions (3) does not match number of hanging tool calls (1)."),
+    ({"type": "approve"}, KeyError, "0"),
+])
+def test_decisions_that_are_no_list(go, given, error, text):
+    bench = Bench()
+    graph = agent(calls(("send", {"to": "Ann"})), tools=bench.tools, interrupt_on={"send": True})
+    go(graph, "invoke", HELLO, T1)
+    with pytest.raises(error) as raised:
+        go(graph, "invoke", Command(resume={"decisions": given}), T1)
+    assert text in str(raised.value)
+    assert bench.ran == []

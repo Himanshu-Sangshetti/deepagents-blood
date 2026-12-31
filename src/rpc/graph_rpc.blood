@@ -221,9 +221,8 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchai
 fn in_thread(name: str, p: deepagents.py.Params) -> std.json.Value
     needs { deepagents.langchain.Checkpoints, Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     match name {
-        "get_state" => get_state(p)?,
-        "update_state" => update_state(p)?,
-        _ => invoke(p)?,
+        "invoke" => invoke(p)?,
+        _ => thread_rpc(name, p)?,
     }
 }
 
@@ -286,7 +285,7 @@ pub fn graph_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { H
         "create_deep_agent" => create_deep_agent(p)?,
         "create_sub_agent" => create_sub_agent(p)?,
         "private_state_keys" => private_state_keys(p)?,
-        "invoke" | "get_state" | "update_state" => threaded(name, p)?,
+        "invoke" | "get_state" | "get_state_history" | "update_state" => threaded(name, p)?,
         "main_prompt" => main_prompt(p)?,
         "general_purpose" => general_purpose(p),
         "tool_overrides" => tool_overrides(p),

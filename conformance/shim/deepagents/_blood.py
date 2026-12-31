@@ -164,7 +164,8 @@ class Host:
 
     def failure(self, error: Exception) -> dict[str, Any]:
         """`is` names the classes `error` derives from, so Blood can tell what an `except` would catch."""
-        cause = {**self.keep(error), "is": [base.__name__ for base in type(error).__mro__], **getattr(error, "blood_cause", {})}
+        described = _well_formed(repr(error))
+        cause = {**self.keep(error), "is": [base.__name__ for base in type(error).__mro__], "repr": described, **getattr(error, "blood_cause", {})}
         status = getattr(error, "status_code", None)
         if isinstance(status, int):
             cause["status_code"] = status

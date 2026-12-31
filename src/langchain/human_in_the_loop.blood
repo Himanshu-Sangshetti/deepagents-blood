@@ -109,10 +109,18 @@ fn answer_message(call: ToolCall, kind: str, decision: std.json.Value) -> Messag
 /// The decisions a person took on the calls of a turn, as the turn's messages and the edits still to apply.
 fn decided(calls: Vec<ToolCall>, gated: Vec<u64>, configs: std.json.Value, decisions: std.json.Value) -> (Vec<Message>, std.json.Value)
     fails { deepagents.py.Raise } {
-    if !(decisions is .List(_)) { fail deepagents.py.Raise.type_error("object of type '${deepagents.py.type_name(decisions)}' has no len()") }
-    if decisions.len() != gated.len() {
-        fail deepagents.py.Raise.value_error("Number of human decisions (${decisions.len()}) does not match number of hanging tool calls (${gated.len()}).")
+    // Python takes the length of a string or an object too, and only then finds that it holds no decisions.
+    let given: u64 = match decisions {
+        .List(xs) => xs.len(),
+        .Object { keys, .. } => keys.len(),
+        .Str(text) => deepagents.py.char_len(text),
+        _ => fail deepagents.py.Raise.type_error("object of type '${deepagents.py.type_name(decisions)}' has no len()"),
     }
+    if given != gated.len() {
+        fail deepagents.py.Raise.value_error("Number of human decisions ($given) does not match number of hanging tool calls (${gated.len()}).")
+    }
+    if decisions is .Str(_) { fail deepagents.py.Raise.type_error("string indices must be integers, not 'str'") }
+    if decisions is .Object { .. } { fail deepagents.py.Raise.of("KeyError", "0") }
     let messages: Vec<Message> = []
     let edits = std.json.object()
     for i in 0..gated.len() {

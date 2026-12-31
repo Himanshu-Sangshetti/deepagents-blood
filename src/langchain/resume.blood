@@ -16,6 +16,8 @@ pub struct Task {
     pub step: i64 = 0
     /// Answers to this task's questions, in the order it asks.
     pub resume: Vec<std.json.Value> = []
+    /// The questions it stopped at last.
+    pub asked: Vec<Interrupt> = []
     /// The answer of a caller that named no question, when none was open.
     pub loose: Option<std.json.Value> = .None
     /// Answers by question, for an agent this task runs.
@@ -62,14 +64,21 @@ pub fn ask(task: Option<Task>, asked: u64, value: std.json.Value) -> std.json.Va
     fail interrupted([Interrupt { id: interrupt_id(t.ns, answers.len()), value: value.clone() }], answers)
 }
 
-/// The record of a task that stopped with `e`, or `.None` when `e` is no interrupt.
-fn record_of(task: Task, e: deepagents.py.Raise) -> Option<TaskRecord> {
-    if !e.is_a("GraphInterrupt") { return .None }
-    .Some(TaskRecord {
-        id: task.id.clone(),
-        interrupts: interrupts_of(deepagents.py.field(e.cause, "interrupts")),
-        resume: match e.cause.get_view("resume") { .Some(v) => values_of(v.to_owned()), .None => task.resume.clone() },
-    })
+/// What is known of a task that has not ended.
+fn Task.record(t: Task) -> TaskRecord { TaskRecord { id: t.id.clone(), interrupts: t.asked.clone(), resume: t.resume.clone() } }
+
+/// The record of a task that ended with `e`: the questions it asks, or how it failed.
+fn record_of(task: Task, e: deepagents.py.Raise) -> TaskRecord {
+    let r = task.record()
+    if e.is_a("GraphInterrupt") {
+        r.interrupts = interrupts_of(deepagents.py.field(e.cause, "interrupts"))
+        if e.cause.get_view("resume") is .Some(v) { r.resume = values_of(v.to_owned()) }
+    } else {
+        // `str` of a `KeyError` is already the `repr` of its key.
+        let own = deepagents.py.opt_str(e.cause, "repr")
+        r.error = .Some(own ?? "${e.kind}(${if e.kind == "KeyError" { e.message.clone() } else { deepagents.py.repr(e.message) }})")
+    }
+    r
 }
 
 /// The answers a run starts with.
@@ -109,6 +118,9 @@ struct Place {
     step: i64
     /// Sets the tasks of a run without checkpoints apart from those of any other.
     salt: str
+    /// The values it keeps, and the version of each.
+    values: std.json.Value = .Null
+    versions: Map<str, str> = Map.new()
 }
 
 fn task_id(place: Place, ns: str, node: str, index: u64) -> str {
@@ -138,7 +150,10 @@ fn plan(node: str, count: u64, place: Place, run: Run, records: Vec<TaskRecord>,
             resuming,
         }
         let record = find_record(records, task.id)
-        if record is .Some(r) { task.resume = r.resume.clone() }
+        if record is .Some(r) {
+            task.resume = r.resume.clone()
+            task.asked = r.interrupts.clone()
+        }
         if answers.by_id.get_view(interrupt_id(task.ns, task.resume.len())) is .Some(v) { task.resume.push(v.to_owned()) }
         let done = record is .Some(r) && r.writes.is_some()
         if !done { task.loose = std.mem.take(mut loose) }
@@ -153,6 +168,6 @@ fn keep_answers(tasks: Vec<Task>, records: Vec<TaskRecord>, run: Run) needs { Ch
     for t in tasks {
         let had: u64 = match find_record(records, t.id) { .Some(r) => r.resume.len(), .None => 0 }
         if t.resume.len() == had { continue }
-        Checkpoints.record(thread, t.checkpoint_id, TaskRecord { id: t.id.clone(), resume: t.resume.clone() })?
+        Checkpoints.record(thread, t.checkpoint_id, t.record())?
     }
 }
