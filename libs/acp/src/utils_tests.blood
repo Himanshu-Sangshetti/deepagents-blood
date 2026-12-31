@@ -1,0 +1,29 @@
+namespace deepagents_acp
+
+fn only_text(blocks: std.json.Value) -> str {
+    let items: Vec<std.json.Value> = deepagents.py.Params.of(deepagents.py.object("x", blocks.clone())).items("x")
+    assert items.len() == 1
+    deepagents.py.str_or(items[0], "text", "")
+}
+
+test "a resource keeps its file prefix and drops every slash after the root" {
+    assert only_text(convert_resource_block("f", .Some("file:///root//a/b"), .None, .None, "/root")) == "[Resource: f\nURI: file://a/b]"
+    assert only_text(convert_resource_block("f", .Some("/elsewhere/a"), .Some("d"), .Some("text/plain"), "/root")) == "[Resource: f\nURI: /elsewhere/a\nDescription: d\nMIME type: text/plain]"
+    assert only_text(convert_resource_block("f", .Some(""), .Some(""), .None, "/root")) == "[Resource: f]"
+}
+
+test "an embedded resource needs text or a blob" {
+    let blob = std.json.object()
+    blob.push("blob", deepagents.py.text("AA=="))
+    assert only_text(convert_embedded_resource_block(blob.finish())?) == "[Embedded resource: data:application/octet-stream;base64,AA==]"
+    let text = std.json.object()
+    text.push("text", deepagents.py.text("hi"))
+    text.push("mime_type", .Null)
+    assert only_text(convert_embedded_resource_block(text.finish())?) == "[Embedded None resource: hi"
+    let failed = try convert_embedded_resource_block(std.json.object().finish())
+    assert failed is .Err(_)
+}
+
+test "an image without data is text" {
+    assert only_text(convert_image_block(.Some("image/png"), .Some(""))) == "[Image: no data available]"
+}

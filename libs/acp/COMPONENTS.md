@@ -9,6 +9,8 @@ Upstream's `libs/acp` (`deepagents_acp`) and where it stands in Blood. Tests:
 
 | upstream module | Blood | status | notes |
 |---|---|---|---|
+| `utils.py` | `src/utils.blood` | partial | the content-block converters; `contains_dangerous_patterns`, `extract_command_types`, `truncate_execute_command_for_display` and `format_execute_result` are to do |
+| `server.py` | | to do | |
 
 ## Tests out of reach
 

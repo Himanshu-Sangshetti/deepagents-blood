@@ -1,0 +1,68 @@
+/// `deepagents_acp.utils`: ACP content blocks as LangChain content blocks.
+namespace deepagents_acp
+
+fn text_block(text: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", deepagents.py.text("text"))
+    o.push("text", deepagents.py.text(text))
+    deepagents.py.list([o.finish()])
+}
+
+/// `f"{value}"` of an optional string attribute: `None` prints as `None`.
+fn shown(v: std.json.Value, key: str) -> str { deepagents.py.opt_str(v, key) ?? "None" }
+
+pub fn convert_text_block(text: str) -> std.json.Value { text_block(text) }
+
+pub fn convert_image_block(mime_type: Option<str>, data: Option<str>) -> std.json.Value {
+    let .Some(bytes) = data else { return text_block("[Image: no data available]") }
+    if bytes.is_empty() { return text_block("[Image: no data available]") }
+    let url = std.json.object()
+    url.push("url", deepagents.py.text("data:${mime_type ?? "None"};base64,$bytes"))
+    let o = std.json.object()
+    o.push("type", deepagents.py.text("image_url"))
+    o.push("image_url", url.finish())
+    deepagents.py.list([o.finish()])
+}
+
+pub fn convert_audio_block() -> std.json.Value fails { deepagents.py.Raise } {
+    fail deepagents.py.Raise.of("NotImplementedError", "Audio is not currently supported.")
+}
+
+/// The URI without `root_dir`, keeping a `file://` prefix.
+fn relative_uri(uri: str, root_dir: str) -> str {
+    let file_prefix = "file://"
+    let has_file_prefix = uri.starts_with(file_prefix)
+    let path = if has_file_prefix { deepagents.py.cut(uri, file_prefix.len(), uri.len()) } else { uri.clone() }
+    if path.starts_with(root_dir) {
+        let rest = deepagents.py.cut(path, root_dir.len(), path.len())
+        while rest.starts_with("/") { rest = deepagents.py.cut(rest, 1, rest.len()) }
+        path = rest
+    }
+    if has_file_prefix { "file://$path" } else { path }
+}
+
+pub fn convert_resource_block(name: str, uri: Option<str>, description: Option<str>, mime_type: Option<str>, root_dir: str) -> std.json.Value {
+    let text = "[Resource: $name"
+    if uri is .Some(u) && !u.is_empty() { text = "$text\nURI: ${relative_uri(u, root_dir)}" }
+    if description is .Some(d) && !d.is_empty() { text = "$text\nDescription: $d" }
+    if mime_type is .Some(m) && !m.is_empty() { text = "$text\nMIME type: $m" }
+    text_block("$text]")
+}
+
+fn has(v: std.json.Value, key: str) -> bool {
+    let got: Option<std.json.Value> = try v.get(key)
+    got is .Some(_)
+}
+
+/// `resource` holds the attributes the embedded resource has, of `text`, `blob` and `mime_type`.
+pub fn convert_embedded_resource_block(resource: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    if has(resource, "text") {
+        let mime_type = if has(resource, "mime_type") { shown(resource, "mime_type") } else { "application/text" }
+        return text_block("[Embedded $mime_type resource: ${shown(resource, "text")}")
+    }
+    if has(resource, "blob") {
+        let mime_type = if has(resource, "mime_type") { shown(resource, "mime_type") } else { "application/octet-stream" }
+        return text_block("[Embedded resource: data:$mime_type;base64,${shown(resource, "blob")}]")
+    }
+    fail deepagents.py.Raise.value_error("Could not parse embedded resource block. Block expected either a `text` or `blob` property.")
+}

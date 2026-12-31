@@ -3,6 +3,11 @@ namespace deepagents_acp
 
 pub fn utils_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     match name {
+        "convert_text_block_to_content_blocks" => convert_text_block(p.text("text")),
+        "convert_image_block_to_content_blocks" => convert_image_block(p.opt_text("mime_type"), p.opt_text("data")),
+        "convert_audio_block_to_content_blocks" => convert_audio_block()?,
+        "convert_resource_block_to_content_blocks" => convert_resource_block(p.text("name"), p.opt_text("uri"), p.opt_text("description"), p.opt_text("mime_type"), p.text("root_dir")),
+        "convert_embedded_resource_block_to_content_blocks" => convert_embedded_resource_block(p.raw("resource"))?,
         _ => fail deepagents.py.Raise.not_ported("deepagents_acp.utils:$name"),
     }
 }
