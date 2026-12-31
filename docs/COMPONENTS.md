@@ -138,7 +138,7 @@ Gaps:
 
 | upstream module | lines | status | notes |
 |---|---|---|---|
-| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), fills the `SkillsMiddleware` slot for `skills`, and refuses async subagents. `interrupt_on` goes to the main agent and to subagents without their own. It resolves model names and applies harness profiles. No `stream` or graph introspection |
+| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), fills the `SkillsMiddleware` slot for `skills`, and refuses async subagents. `interrupt_on` goes to the main agent and to subagents without their own. It resolves model names and applies harness profiles. A `ToolSearchMiddleware` of the caller's runs after the skills and reaches the general-purpose subagent, forks and subagents without tools of their own; `bind_backend` middleware get the backend; the agent carries upstream's default run metadata. `conformance/check_graph.py` compares every stack, the offered tools and the system prompt with upstream on 45 sets of options. `agent` answers `config`, `nodes` and `stream_channels`, but has no `stream` or graph object |
 | `_models.py` | 212 | ported | `src/_models.blood`: model resolution specs, identifiers, providers, Bedrock detection and spec matching. The client reads the model object and calls LangChain's `init_chat_model` |
 | `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer; gaps below |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | ported | `src/middleware/message_eviction.blood`, `overflow_clip.blood`, `blob_offload.blood` |
@@ -191,7 +191,7 @@ Gaps in the small middleware:
 - Tool disclosure schema conversion uses the host's provider converters in the shim; Blood decides placement, binding, rejected root combinators and inline block shape. 
 - `deepagents run` applies the built-in harness profile of `MODEL` (`graph.with_builtin`). It refuses Nemotron 3 Ultra's, whose
   middleware has no Blood layer yet, and it has no Responses API, which LangChain picks for Codex and GPT-6 models.
-- `create_deep_agent` resolves model names through provider profiles and applies the harness profile: base prompt, suffix, tool descriptions, excluded tools and middleware, extra middleware and the general-purpose subagent. Upstream tests that patch `deepagents.graph.create_agent` or the middleware classes cannot pass, because Blood runs the agent loop itself.
+- `create_deep_agent` resolves model names through provider profiles and applies the harness profile: base prompt, suffix, tool descriptions, excluded tools and middleware, extra middleware and the general-purpose subagent. Upstream tests that patch `deepagents.graph.create_agent` or the middleware classes cannot pass, because Blood runs the agent loop itself. `conformance/check_graph.py` checks what they read.
 
 ### `backends/composite.py`
 
@@ -210,8 +210,7 @@ Gaps in `BackendProtocol.Composite`, which no program wires yet:
 definitions, results, refused arguments, model requests and stored messages. It finds no difference.
 
 The tests that still fail stop at something else. In `test_middleware.py`, 6 call `StoreBackend._search_store_paginated`,
-a private Python helper that Blood's store does not have. Most of
-`test_end_to_end.py` waits for the rest of the default middleware and options of `create_deep_agent`.
+a private Python helper that Blood's store does not have.
 
 Gaps:
 
@@ -331,10 +330,10 @@ checked by a Blood test instead, or named here as unchecked.
 |---|---|---|
 | `test_ripgrep_*`, `test_resolve_ripgrep_*`, `test_grep_ignore_case_passes_dash_i_to_ripgrep` | `subprocess.Popen` | `disk_tests.blood`, with a script in ripgrep's place; log messages are unchecked |
 | `test_python_search_*error*`, `*_open_failure_*` | `Path.open` | `disk_tests.blood`: "a file that stops being text halfway" |
-| `*_mid_iteration_*`, `*_mid_walk`, `test_grep_virtual_mode_sanitizes_*` | `_walk_tree` | unchecked; the Blood walk skips what it cannot list |
-| `test_glob_returns_matches_gathered_before_deadline`, `*_per_line_timeout` | `time.monotonic` | unchecked |
+| `*_mid_iteration_*`, `*_mid_walk`, `test_grep_virtual_mode_sanitizes_*` | `_walk_tree` | `disk_tests.blood`: "a directory that cannot be listed is passed over", and the virtual path check of "a file that stops being text halfway". A walk that fails halfway for another reason is unchecked |
+| `test_glob_returns_matches_gathered_before_deadline`, `*_per_line_timeout` | `time.monotonic` | `disk_tests.blood`: "a glob or a built-in search that runs out of time"; that earlier matches are kept is unchecked for `glob` |
 | 8 in `TestFilesystemGrepContext`, `test_grep_flags_timeout_*` | methods of the backend | `disk_tests.blood`: the two context tests and the time limit test |
-| `test_delete_resolve_failure_*`, `test_delete_unlink_failure_*` | `_resolve_path`, `Path.unlink` | unchecked |
+| `test_delete_resolve_failure_*`, `test_delete_unlink_failure_*` | `_resolve_path`, `Path.unlink` | `disk_tests.blood`: a symlink loop and a read-only directory, with upstream's messages |
 
 | upstream tests, in `_api/test_deprecation.py` | what they replace | covered by |
 |---|---|---|
@@ -352,12 +351,32 @@ checked by a Blood test instead, or named here as unchecked.
 | `*_unexpected_failure_is_reported_and_logged` | `subprocess.Popen` | `local_shell_tests.blood`: "the backend's own failures come back as text", and the timeout messages; logging is unchecked |
 | `*_cancellation_after_output_stops_descendant`, `*_async_execute_wrapper_keeps_legacy_behavior*`, `*_repeated_cancellation_still_tracks_the_worker` | `_communicate`, `threading.Event.is_set`, `_ASYNC_CANCELLATION_GRACE_PERIOD` | `local_shell_tests.blood`: "cancellation stops the command and its descendants"; `conformance/check_shell.py`: one and repeated cancellations of `aexecute`, and an event set while the command runs. The warnings upstream logs when cleanup outlasts the grace period are not ported |
 
-| upstream tests, in `test_graph.py`, `test_subagent_refusal.py`, `test_end_to_end.py`, `middleware/test_skill_tools_payload.py` | what they replace or wait for | covered by |
+| upstream tests, in `test_subagent_refusal.py`, `test_end_to_end.py`, `middleware/test_skill_tools_payload.py` | what they replace or wait for | covered by |
 |---|---|---|---|
-| `TestPromptCachingWiring` tests that patch `_prompt_caching.import_module`, `deepagents.graph.resolve_model` or `create_agent`, or inspect import-time provider SDKs | Python provider-module discovery and upstream's graph builder | `prompt_caching_tests.blood` covers the Anthropic, Bedrock, OpenAI and Fireworks decisions and edits; the upstream model-type and gateway tests that reach Blood count as passes |
 | `test_subagent_refusal.py` | `SubAgentMiddleware`, declarative subagents and structured output | `model_refusal_tests.blood` covers refusal detection and the exact `ModelRefusalError` text |
 | `TestMultimodalProfileScrub*` and other binary/image tests in `test_end_to_end.py` | profile-to-middleware wiring and subagents | `unsupported_content_tests.blood` covers block normalization, profile gates, OpenAI file MIME gates and placeholders |
 | `middleware/test_skill_tools_payload.py` | `SkillsMiddleware`, the skill tool resolver and skill tools | `tool_disclosure_tests.blood` and `skills_tests.blood`; upstream's end-to-end ones wait for summarization |
+
+In `test_graph.py`, the failing tests read what upstream hands to its own Python, which Blood does not call:
+
+| upstream tests | what they replace or read | covered by |
+|---|---|---|
+| `TestSystemPromptAssembly`, `TestUserMiddlewareOverride`, `TestSubagentMiddlewareIsolation`, `TestSkillsMiddlewarePlacement`, `TestToolExclusionWiring`, `TestExtraMiddlewareWiring`, `TestMiddlewareExclusionWiring`, `TestStringFormExcludedMiddleware`, `TestInheritedSubagentExclusionCoverage`, the three `TestSubagent*Resolution`/`*Overrides` classes, `TestBackendBinding`, `TestStateSchema`, `TestToolDescriptionOverrideWiring`, `TestDuplicateToolPromptTrimming` | patch `deepagents.graph.create_agent`, `SubAgentMiddleware` or other middleware classes, and read the mock's arguments | `conformance/check_graph.py`, run by `scripts/check.sh`, compares the same facts with upstream without patching Blood; `graph_tests.blood`. Async subagent exclusion is unchecked, as `create_deep_agent` does not wire them |
+| `TestStateSchema::test_declarative_subagent_compiles_with_custom_state_schema` | `get_input_jsonschema` of a LangGraph graph | `check_graph.py`: the custom key is a channel; the graph object is not ported |
+| `TestPromptCachingWiring` | `_prompt_caching.import_module`, `resolve_model` and `create_agent`: upstream imports provider middleware lazily, Blood makes the edits itself | `prompt_caching_tests.blood`, `conformance/check_small_middleware.py`, and the class and name exclusions in `check_graph.py`. What upstream does when a provider package lacks its caching module has no counterpart |
+| `TestBuildDefaultModelContract::test_get_default_model_emits_langchain_deprecation_warning` | upstream's conftest resets `langchain_core`'s warn-once closure between tests; the shim's reset does nothing | passes run alone; unchecked in a whole run |
+
+No test among these is Windows only.
+
+In `test_end_to_end.py` and `test_middleware.py`:
+
+| upstream tests | why they fail | covered by |
+|---|---|---|
+| `test_main_agent_streaming_metadata_*` | `stream` is not ported | unchecked |
+| `test_messages_uses_delta_channel` | reads LangGraph's `DeltaChannel` object out of the compiled graph | `state_tests.blood`: the delta reducer |
+| `test_files_not_in_channel_values` | a real difference in what a client's checkpointer is given, see "Threads" | `conformance/test_checkpoints.py` checks what is read back |
+| `test_tool_command_parent_handoff_preserved` | **open gap**: the agent cannot be a node of a LangGraph parent, and a tool's `Command` with `goto` or `graph` raises `NotPortedError` | `agent_tests.blood` checks the refusal, not the handoff |
+| `test_search_store_paginated_*` (6) | call `StoreBackend._search_store_paginated`, a private Python helper. Its `filter` argument has no caller | `store_tests.blood`: "a store listing reads every page" and "store deletion spans pages" |
 
 ### Shell gaps
 
