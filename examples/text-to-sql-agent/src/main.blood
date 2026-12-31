@@ -1,0 +1,93 @@
+/// Upstream's `examples/text-to-sql-agent/agent.py`: a deep agent that answers questions about the Chinook database. Run
+/// it in this folder, which holds the agent's memory, its skills and `chinook.db`.
+///
+///     text-to-sql-agent "How many customers are from Canada?"
+///
+/// The model is an OpenAI-compatible one: `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `MODEL`.
+namespace text_to_sql_agent
+
+const DATABASE: str = "chinook.db"
+
+fn answer(question: str, model: deepagents.model.OpenAIConfig, db: std.sync.Shared<std.sync.Mutex<bsqlite.Database>>) -> str
+    needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+    fails { deepagents.py.Raise } {
+    let settings = deepagents.run.Settings {
+        root: ".",
+        url: model.endpoint.base_url.clone(),
+        model: model.model.clone(),
+        memory: ["./AGENTS.md"],
+        skills: ["./skills/"],
+        given: sql_tools(),
+    }
+    let name = model.model.clone()
+    let asked = false
+    let out = ""
+    provide {
+        deepagents.run.Stops.None, deepagents.langchain.Stream.None, deepagents.langchain.ChatModel.OpenAI(model),
+        deepagents.langchain.ChatModel.Retry(deepagents.model.RetryConfig {}), deepagents.langchain.Tools.Unhandled,
+    } {
+        provide { deepagents.langchain.Tools.Sql(db, name) } {
+            deepagents.run.converse(settings, || {
+                if asked { return .Ok(.None) }
+                asked = true
+                .Ok(.Some(.Say { prompt: question.clone() }))
+            }, |reply| {
+                if reply is .Answer { text } { out = text.clone() }
+                .Ok(())
+            })?
+        }
+    }
+    out
+}
+
+fn ask(question: str) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
+    let done: Result<str, deepagents.py.Raise> = try answer_from_environment(question)
+    match done {
+        .Ok(text) => match try std.sys.Stdio.write_out("$text\n") {
+            .Ok(_) => 0,
+            .Err(_) => 1,
+        },
+        .Err(e) => {
+            std.sys.Stdio.eprintln("Error: ${e.message}")
+            1
+        },
+    }
+}
+
+fn answer_from_environment(question: str) -> str
+    needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+    fails { deepagents.py.Raise } {
+    let model = deepagents.model.OpenAIConfig.from_env(std.sys.Env.var("MODEL") ?? "gpt-4.1")?
+    model.temperature = .Some(0.0)
+    // SQLAlchemy would make an empty database where there is none, and the agent would find no tables.
+    let found: Result<bool, std.sys.IoError> = try std.sys.Fs.exists(DATABASE)
+    if !(found is .Ok(there) && there) { fail deepagents.py.Raise.value_error("$DATABASE is not here: download it as README.md says, and run in this folder") }
+    let opened: Result<bsqlite.Database, bsqlite.Error> = try bsqlite.Database.open_rw(DATABASE)
+    let database = match move opened {
+        .Ok(d) => move d,
+        .Err(e) => fail deepagents.py.Raise.value_error("cannot open $DATABASE: ${bsqlite.error_text(e)}"),
+    }
+    let db = std.sync.Shared.new_mutex(move database)
+    let done: Result<str, deepagents.py.Raise> = try answer(question, model, db)
+    deepagents.backends.close_items(move db)
+    done?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let .Some(question) = std.sys.Env.arg(0) else {
+        std.sys.Stdio.eprintln("usage: text-to-sql-agent QUESTION")
+        return 2
+    }
+    let client = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+    if (std.sys.Env.var("OPENAI_BASE_URL") ?? std.sys.Env.var("OPENAI_API_BASE") ?? "https:").lower().starts_with("https:") {
+        provide { tls.awslc.Sys } {
+            provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.awslc.Live, http.Client.Reactor(client), std.tasks.PoolTasks } {
+                ask(question)
+            }
+        }
+    } else {
+        provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client), std.tasks.PoolTasks } {
+            ask(question)
+        }
+    }
+}

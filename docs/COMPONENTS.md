@@ -489,6 +489,22 @@ because the replaced name can belong to another file:
 `test_messages_reducer.py` builds a `StateGraph` of LangGraph's own and never calls the SDK, so its 6 tests stay
 `vacuous`. `src/langchain/state_tests.blood` checks the same message ids and removals on Blood's reducer.
 
+## Examples
+
+Upstream's `examples/`, each a package of the workspace under `examples/`, with its assets.
+`conformance/check_examples.py` compares each with upstream's program on the fake model.
+
+| upstream example | status | notes |
+|---|---|---|
+| `text-to-sql-agent` | ported | with `SQLDatabaseToolkit` over `bsqlite`; differences in its README |
+| the others | to do | |
+
+SDK gaps the ports met:
+
+- `run.converse` builds its agent with OpenAI's model facts and profiles, so an example cannot run on Anthropic's
+  models, which most of upstream's use.
+- There is no public way to give `run.converse` subagents, a system prompt or middleware.
+
 ## Phase 2
 
 Deep Agents Code (`libs/code`), the terminal agent of about 255,000 lines, starts after the SDK reaches parity.

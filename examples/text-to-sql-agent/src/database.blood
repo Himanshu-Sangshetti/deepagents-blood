@@ -1,0 +1,412 @@
+/// `langchain_community.utilities.SQLDatabase` for SQLite, over Blood's `bsqlite`: the table list, the `CREATE TABLE` and
+/// sample rows that SQLAlchemy would write, and query results as Python prints them.
+namespace text_to_sql_agent
+
+const SAMPLE_ROWS: u64 = 3
+const MAX_STRING_LENGTH: u64 = 300
+
+/// SQLite's words that SQLAlchemy quotes.
+const RESERVED: Vec<str> = [
+    "add", "after", "all", "alter", "analyze", "and", "as", "asc", "attach", "autoincrement", "before", "begin", "between",
+    "by", "cascade", "case", "cast", "check", "collate", "column", "commit", "conflict", "constraint", "create", "cross",
+    "current_date", "current_time", "current_timestamp", "database", "default", "deferrable", "deferred", "delete",
+    "desc", "detach", "distinct", "drop", "each", "else", "end", "escape", "except", "exclusive", "exists", "explain",
+    "fail", "false", "for", "foreign", "from", "full", "glob", "group", "having", "if", "ignore", "immediate", "in",
+    "index", "indexed", "initially", "inner", "insert", "instead", "intersect", "into", "is", "isnull", "join", "key",
+    "left", "like", "limit", "match", "natural", "not", "notnull", "null", "of", "offset", "on", "or", "order", "outer",
+    "plan", "pragma", "primary", "query", "raise", "references", "reindex", "rename", "replace", "restrict", "right",
+    "rollback", "row", "select", "set", "table", "temp", "temporary", "then", "to", "transaction", "trigger", "true",
+    "union", "unique", "update", "using", "vacuum", "values", "view", "virtual", "when", "where",
+]
+
+/// How SQLAlchemy converts a column's values in the sample rows.
+enum Convert {
+    Keep
+    Fixed { scale: u64 }
+    Float
+    Bool
+    DateTime
+    Date
+}
+
+struct Column {
+    name: str
+    kind: str
+    convert: Convert
+    default: Option<str>
+    not_null: bool
+    key: i64
+}
+
+/// The message SQLAlchemy would give for a statement that fails.
+fn failure(e: bsqlite.Error, sql: str) -> str {
+    let (kind, code) = match e {
+        .Constraint | .Mismatch => ("IntegrityError", "gkpj"),
+        _ => ("OperationalError", "e3q8"),
+    }
+    "(sqlite3.$kind) ${bsqlite.error_text(e)}\n[SQL: $sql]\n(Background on this error at: https://sqlalche.me/e/20/$code)"
+}
+
+fn rows(mut db: bsqlite.Database, sql: str) -> bsqlite.RowSet needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    match try db.query(sql) {
+        .Ok(set) => move set,
+        .Err(e) => fail deepagents.py.Raise.of("OperationalError", failure(e, sql)),
+    }
+}
+
+fn utf8(bytes: Vec<u8>) -> str { std.text.from_utf8_lossy(bytes.view_of()) }
+
+fn cell_text(set: bsqlite.RowSet, row: u64, column: u64) -> str {
+    match set.cell(row, column) {
+        .Some(v) => match v {
+            .Text(b) => utf8(b),
+            .Int(n) => "$n",
+            _ => "",
+        },
+        .None => "",
+    }
+}
+
+fn cell_int(set: bsqlite.RowSet, row: u64, column: u64) -> i64 {
+    match set.cell(row, column) {
+        .Some(v) => match v { .Int(n) => n, _ => 0 },
+        .None => 0,
+    }
+}
+
+/// An identifier as SQLite reads it, whatever it holds.
+fn always_quoted(name: str) -> str { "\"${name.replace("\"", "\"\"")}\"" }
+
+/// An identifier as SQLAlchemy writes it: quoted only when it has to be.
+fn quoted(name: str) -> str {
+    let plain = !name.is_empty() && !(name.byte(0) >= 48 && name.byte(0) <= 57)
+        && name.byte(0) != 36
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 36) { plain = false }
+    }
+    if plain && !RESERVED.contains(name) { name.clone() } else { always_quoted(name) }
+}
+
+/// The `sorted` names of the tables, without SQLite's own.
+pub fn table_names(mut db: bsqlite.Database) -> Vec<str> needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let set = rows(mut db, "SELECT name FROM sqlite_master WHERE type = 'table'")?
+    let out: Vec<str> = []
+    for i in 0..set.len() {
+        let name = cell_text(set, i, 0)
+        if !name.starts_with("sqlite_") { out.push(move name) }
+    }
+    out.sort()
+    out
+}
+
+/// The whole numbers in a type's parentheses.
+fn type_args(decl: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let digits = ""
+    for i in 0..decl.len() {
+        let b = decl.byte(i)
+        if b >= 48 && b <= 57 {
+            digits = "$digits${b - 48}"
+        } else if !digits.is_empty() {
+            out.push(digits.clone())
+            digits = ""
+        }
+    }
+    if !digits.is_empty() { out.push(digits) }
+    out
+}
+
+/// The type SQLAlchemy reads from a declared one, or `.None` for a column it leaves out.
+fn column_type(declared: str) -> Option<(str, Convert)> {
+    let upper = declared.upper()
+    let none: Vec<str> = []
+    let (head, args) = match deepagents.py.partition(upper, "(") {
+        .Some((head, rest)) => (deepagents.py.strip_space(head), type_args(rest)),
+        .None => (deepagents.py.strip_space(upper), move none),
+    }
+    let name = match head {
+        "BIGINT" | "BLOB" | "BOOLEAN" | "CHAR" | "DATE" | "DATETIME" | "DECIMAL" | "DOUBLE" | "FLOAT" | "INTEGER" | "JSON"
+            | "NCHAR" | "NUMERIC" | "NVARCHAR" | "REAL" | "SMALLINT" | "TEXT" | "TIME" | "TIMESTAMP" | "VARCHAR" => head.clone(),
+        "BOOL" => "BOOLEAN",
+        "INT" => "INTEGER",
+        _ => if head.contains("INT") {
+            "INTEGER"
+        } else if head.contains("CHAR") || head.contains("CLOB") || head.contains("TEXT") {
+            "TEXT"
+        } else if head.contains("BLOB") || head.is_empty() {
+            return .None
+        } else if head.contains("REAL") || head.contains("FLOA") || head.contains("DOUB") {
+            "REAL"
+        } else {
+            "NUMERIC"
+        },
+    }
+    let sized = match name {
+        "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" => args.len() == 1,
+        "NUMERIC" | "DECIMAL" => args.len() == 1 || args.len() == 2,
+        _ => false,
+    }
+    let shown = if sized { "$name(${std.text.join(args, ", ")})" } else { name.clone() }
+    let convert: Convert = match name {
+        "NUMERIC" | "DECIMAL" => {
+            let scale: u64 = 10
+            if args.len() == 2 {
+                let given: Option<u64> = try std.num.parse_u64(args[1])
+                if given is .Some(n) { scale = std.num.min(n, 18) }
+            }
+            .Fixed { scale }
+        },
+        "FLOAT" | "REAL" | "DOUBLE" => .Float,
+        "BOOLEAN" => .Bool,
+        "DATETIME" | "TIMESTAMP" => .DateTime,
+        "DATE" => .Date,
+        _ => .Keep,
+    }
+    .Some((shown, convert))
+}
+
+fn columns(mut db: bsqlite.Database, table: str) -> Vec<Column> needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let set = rows(mut db, "PRAGMA table_xinfo(${always_quoted(table)})")?
+    let out: Vec<Column> = []
+    for i in 0..set.len() {
+        if cell_int(set, i, 6) != 0 { continue }
+        let .Some((kind, convert)) = column_type(cell_text(set, i, 2)) else { continue }
+        let default: Option<str> = .None
+        if set.cell(i, 4) is .Some(v) && !(v is .Null) { default = .Some(cell_text(set, i, 4)) }
+        out.push(Column { name: cell_text(set, i, 1), kind, convert, default, not_null: cell_int(set, i, 3) != 0, key: cell_int(set, i, 5) })
+    }
+    out
+}
+
+fn key_names(cols: Vec<Column>) -> Vec<str> {
+    let out: Vec<str> = []
+    let place: i64 = 1
+    while true {
+        let found = false
+        for c in cols {
+            if c.key == place {
+                out.push(c.name.clone())
+                found = true
+            }
+        }
+        if !found { return out }
+        place += 1
+    }
+    out
+}
+
+fn names_in(names: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for n in names { out.push(quoted(n)) }
+    std.text.join(out, ", ")
+}
+
+fn foreign_keys(mut db: bsqlite.Database, table: str) -> Vec<str> needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let set = rows(mut db, "PRAGMA foreign_key_list(${always_quoted(table)})")?
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < set.len() {
+        let id = cell_int(set, i, 0)
+        let parent = cell_text(set, i, 2)
+        let local: Vec<str> = []
+        let remote: Vec<str> = []
+        while i < set.len() && cell_int(set, i, 0) == id {
+            local.push(cell_text(set, i, 3))
+            let to = cell_text(set, i, 4)
+            if !to.is_empty() { remote.push(move to) }
+            i += 1
+        }
+        if remote.len() == 0 { remote = key_names(columns(mut db, parent)?) }
+        out.push("FOREIGN KEY(${names_in(local)}) REFERENCES ${quoted(parent)} (${names_in(remote)})")
+    }
+    out
+}
+
+fn create_table(mut db: bsqlite.Database, table: str, cols: Vec<Column>) -> str needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let lines: Vec<str> = []
+    for c in cols {
+        let line = "${quoted(c.name)} ${c.kind}"
+        if c.default is .Some(d) {
+            let bare = deepagents.py.strip_space(d)
+            let wrapped = !(bare.starts_with("'") || bare.starts_with("\"") || bare.starts_with("(")) && has_symbol(d)
+            line = if wrapped { "$line DEFAULT ($d)" } else { "$line DEFAULT $d" }
+        }
+        if c.not_null { line = "$line NOT NULL" }
+        lines.push(move line)
+    }
+    let key = key_names(cols)
+    if key.len() > 0 { lines.push("PRIMARY KEY (${names_in(key)})") }
+    for f in foreign_keys(mut db, table)? { lines.push(f.clone()) }
+    "\nCREATE TABLE ${quoted(table)} (\n\t${std.text.join(lines, ", \n\t")}\n)"
+}
+
+/// Whether Python's `\W` matches anything in `s`.
+fn has_symbol(s: str) -> bool {
+    for c in s.chars() {
+        let u: u32 = c
+        if u < 128 && !((u >= 97 && u <= 122) || (u >= 65 && u <= 90) || (u >= 48 && u <= 57) || u == 95) { return true }
+    }
+    false
+}
+
+fn bytes_repr(bytes: Vec<u8>) -> str {
+    let single = false
+    let double = false
+    for i in 0..bytes.len() {
+        if bytes[i] == 39 { single = true }
+        if bytes[i] == 34 { double = true }
+    }
+    let quote: u8 = if single && !double { 34 } else { 39 }
+    let out = std.text.Builder.with_capacity(bytes.len() + 3)
+    out.push_str(if quote == 34 { "b\"" } else { "b'" })
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == 92 { out.push_str("\\\\") }
+        else if b == quote { out.push_str("\\'") }
+        else if b == 9 { out.push_str("\\t") }
+        else if b == 10 { out.push_str("\\n") }
+        else if b == 13 { out.push_str("\\r") }
+        else if b >= 32 && b < 127 { out.push_str(std.text.from_utf8_lossy(bytes.view_of()[i..i + 1])) }
+        else { out.push_str("\\x${std.text.fmt_hex_u64(b.to_u64(), 2)}") }
+    }
+    out.push_str(if quote == 34 { "\"" } else { "'" })
+    out.finish()
+}
+
+/// `repr(value)` of what `sqlite3` gives for a cell. Long text is cut at a word, as `truncate_word` does.
+fn value_repr(v: bsqlite.OwnedVal) -> str {
+    match v {
+        .Null => "None",
+        .Int(n) => "$n",
+        .Real(f) => deepagents.middleware.py_float(f),
+        .Text(b) => deepagents.py.repr(truncated(utf8(b))),
+        .Blob(b) => bytes_repr(b),
+    }
+}
+
+fn truncated(text: str) -> str {
+    if deepagents.py.char_len(text) <= MAX_STRING_LENGTH { return text.clone() }
+    let head = deepagents.py.char_slice(text, 0, MAX_STRING_LENGTH - 3)
+    let at = head.len()
+    while at > 0 && head.byte(at - 1) != 32 { at -= 1 }
+    let kept = if at == 0 { head.clone() } else { deepagents.py.cut(head, 0, at - 1) }
+    "$kept..."
+}
+
+/// Whether `bsqlite`'s query reads this statement; a statement that writes is run another way.
+fn reads(sql: str) -> bool {
+    let start = deepagents.py.strip_space(sql).lower()
+    for word in ["select", "values", "with", "pragma", "--", "/*"] { if start.starts_with(word) { return true } }
+    false
+}
+
+/// `SQLDatabase.run`: the rows as a list of tuples, or nothing when there are none.
+pub fn run(mut db: bsqlite.Database, sql: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
+    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    if !reads(sql) {
+        match try db.exec_params(sql, []) {
+            .Ok(_) => return "",
+            .Err(e) => fail deepagents.py.Raise.of("OperationalError", failure(e, sql)),
+        }
+    }
+    let set = rows(mut db, sql)?
+    if set.len() == 0 || set.columns.len() == 0 { return "" }
+    let out: Vec<str> = []
+    for r in 0..set.len() {
+        let row: Vec<str> = []
+        for c in 0..set.columns.len() {
+            row.push(match set.cell(r, c) { .Some(v) => value_repr(v.to_owned()), .None => "None" })
+        }
+        out.push(if row.len() == 1 { "(${row[0]},)" } else { "(${std.text.join(row, ", ")})" })
+    }
+    "[${std.text.join(out, ", ")}]"
+}
+
+/// The first `n` whole numbers in `s`, which is how SQLAlchemy reads a date.
+fn numbers(s: str) -> Vec<str> { type_args(s) }
+
+fn padded(n: str, width: u64) -> str {
+    let out = n.clone()
+    while out.len() < width { out = "0$out" }
+    out
+}
+
+fn date_text(text: str, time: bool) -> str {
+    let n = numbers(text)
+    if n.len() < 3 { return text.clone() }
+    let day = "${padded(n[0], 4)}-${padded(n[1], 2)}-${padded(n[2], 2)}"
+    if !time { return day }
+    let clock: Vec<str> = []
+    for i in 3..6 { clock.push(padded(if i < n.len() { n[i] } else { "0" }, 2)) }
+    let micro = if n.len() > 6 { n[6].clone() } else { "0" }
+    while micro.len() < 6 { micro = "${micro}0" }
+    let fraction = if micro == "000000" { "" } else { ".$micro" }
+    "$day ${std.text.join(clock, ":")}$fraction"
+}
+
+/// `str(value)` of a cell once SQLAlchemy has converted it for its column's type.
+fn sample_text(v: bsqlite.OwnedVal, convert: Convert) -> str {
+    match v {
+        .Null => "None",
+        .Int(n) => match convert {
+            .Fixed { scale } => std.text.fmt_f64_fixed_ties_even(n.to_f64(), scale),
+            .Float => deepagents.middleware.py_float(n.to_f64()),
+            .Bool => if n == 0 { "False" } else { "True" },
+            _ => "$n",
+        },
+        .Real(f) => match convert {
+            .Fixed { scale } => std.text.fmt_f64_fixed_ties_even(f, scale),
+            _ => deepagents.middleware.py_float(f),
+        },
+        .Text(b) => match convert {
+            .DateTime => date_text(utf8(b), true),
+            .Date => date_text(utf8(b), false),
+            _ => utf8(b),
+        },
+        .Blob(b) => bytes_repr(b),
+    }
+}
+
+fn sample_rows(mut db: bsqlite.Database, table: str, cols: Vec<Column>) -> str needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let names: Vec<str> = []
+    let selected: Vec<str> = []
+    for c in cols {
+        names.push(c.name.clone())
+        selected.push(always_quoted(c.name))
+    }
+    let out: Vec<str> = []
+    if cols.len() > 0 {
+        let set = rows(mut db, "SELECT ${std.text.join(selected, ", ")} FROM ${always_quoted(table)} LIMIT $SAMPLE_ROWS")?
+        for r in 0..set.len() {
+            let row: Vec<str> = []
+            for c in 0..cols.len() {
+                let value = match set.cell(r, c) { .Some(v) => sample_text(v.to_owned(), cols[c].convert), .None => "None" }
+                row.push(deepagents.py.char_slice(value, 0, 100))
+            }
+            out.push(std.text.join(row, "\t"))
+        }
+    }
+    "$SAMPLE_ROWS rows from $table table:\n${std.text.join(names, "\t")}\n${std.text.join(out, "\n")}"
+}
+
+/// `get_table_info_no_throw`: the schema and sample rows of the named tables, or the error that names the missing ones.
+pub fn table_info(mut db: bsqlite.Database, wanted: Vec<str>) -> str needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let known = table_names(mut db)?
+    let missing: Vec<str> = []
+    for name in wanted { if !known.contains(name) && !missing.contains(name) { missing.push(name.clone()) } }
+    if missing.len() > 0 {
+        let shown: Vec<str> = []
+        for m in missing { shown.push(deepagents.py.repr(m)) }
+        return "Error: table_names {${std.text.join(shown, ", ")}} not found in database"
+    }
+    let tables: Vec<str> = []
+    for name in known {
+        if !wanted.contains(name) { continue }
+        let cols = columns(mut db, name)?
+        let ddl = create_table(mut db, name, cols)?
+        tables.push("$ddl\n\n/*\n${sample_rows(mut db, name, cols)?}\n*/")
+    }
+    tables.sort()
+    std.text.join(tables, "\n\n")
+}

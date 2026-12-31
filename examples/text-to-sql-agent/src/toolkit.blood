@@ -1,0 +1,100 @@
+/// `langchain_community`'s `SQLDatabaseToolkit`: the four tools upstream's example gives its agent, as a `Tools` layer.
+namespace text_to_sql_agent
+
+const QUERY_TOOL: str = "sql_db_query"
+const SCHEMA_TOOL: str = "sql_db_schema"
+const LIST_TOOL: str = "sql_db_list_tables"
+const CHECKER_TOOL: str = "sql_db_query_checker"
+
+const QUERY_CHECKER: str = "\n{query}\nDouble check the sqlite query above for common mistakes, including:\n- Using NOT IN with NULL values\n- Using UNION when UNION ALL should have been used\n- Using BETWEEN for exclusive ranges\n- Data type mismatch in predicates\n- Properly quoting identifiers\n- Using the correct number of arguments for functions\n- Casting to the correct data type\n- Using the proper columns for joins\n\nIf there are any of the above mistakes, rewrite the query. If there are no mistakes, just reproduce the original query.\n\nOutput the final SQL query only.\n\nSQL Query: "
+
+fn spec(name: str, description: str, argument: str, about: str, optional: bool) -> deepagents.langchain.ToolSpec {
+    let kind = std.json.object()
+    if optional { kind.push("default", .Str("")) }
+    kind.push("description", deepagents.py.text(about))
+    kind.push("type", .Str("string"))
+    let properties = std.json.object()
+    properties.push(argument, kind.finish())
+    let parameters = std.json.object()
+    parameters.push("properties", properties.finish())
+    if !optional { parameters.push("required", deepagents.py.texts([argument.clone()])) }
+    parameters.push("type", .Str("object"))
+    let function = std.json.object()
+    function.push("name", deepagents.py.text(name))
+    function.push("description", deepagents.py.text(description))
+    function.push("parameters", parameters.finish())
+    let o = std.json.object()
+    o.push("type", .Str("function"))
+    o.push("function", function.finish())
+    deepagents.langchain.ToolSpec { name: name.clone(), description: description.clone(), definition: o.finish().encode() }
+}
+
+/// The tools, in the toolkit's order.
+pub fn sql_tools() -> Vec<deepagents.langchain.ToolSpec> {
+    [
+        spec(QUERY_TOOL, "Input to this tool is a detailed and correct SQL query, output is a result from the database. If the query is not correct, an error message will be returned. If an error is returned, rewrite the query, check the query, and try again. If you encounter an issue with Unknown column 'xxxx' in 'field list', use $SCHEMA_TOOL to query the correct table fields.",
+            "query", "A detailed and correct SQL query.", false),
+        spec(SCHEMA_TOOL, "Input to this tool is a comma-separated list of tables, output is the schema and sample rows for those tables. Be sure that the tables actually exist by calling $LIST_TOOL first! Example Input: table1, table2, table3",
+            "table_names", "A comma-separated list of the table names for which to return the schema. Example input: 'table1, table2, table3'", false),
+        spec(LIST_TOOL, "Input is an empty string, output is a comma-separated list of tables in the database.", "tool_input", "An empty string", true),
+        spec(CHECKER_TOOL, "Use this tool to double check if your query is correct before executing it. Always use this tool before executing a query with $QUERY_TOOL!",
+            "query", "A detailed and SQL query to be checked.", false),
+    ]
+}
+
+/// The string argument `name`, or pydantic's complaint about it.
+fn argument(args: std.json.Value, name: str, fallback: Option<str>) -> str fails { deepagents.py.Raise } {
+    if args.get_view(name) is .None {
+        if fallback is .Some(f) { return f.clone() }
+        fail deepagents.py.Raise.of("ValidationError", "$name: Field required")
+    }
+    let value = deepagents.py.field(args, name)
+    let .Some(text) = value.as_str() else { fail deepagents.py.Raise.of("ValidationError", "$name: Input should be a valid string") }
+    text.clone()
+}
+
+/// The model's opinion of a query, which is all `sql_db_query_checker` is.
+fn checked(query: str, model: str) -> str needs { deepagents.langchain.ChatModel } fails { deepagents.py.Raise } {
+    let prompt = QUERY_CHECKER.replace("{query}", query)
+    let request = deepagents.langchain.ChatRequest {
+        model: deepagents.py.text(model),
+        messages: [deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(prompt) }],
+    }
+    let reply = deepagents.langchain.ChatModel.invoke(request, { _ => true })?
+    deepagents.middleware.ai_text(reply.content)
+}
+
+fn use_database(mut db: bsqlite.Database, name: str, args: std.json.Value) -> str needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
+    if name == QUERY_TOOL {
+        let query = argument(args, "query", .None)?
+        return match try run(mut db, query) {
+            .Ok(out) => out.clone(),
+            .Err(e) => "Error: ${e.message}",
+        }
+    }
+    if name == SCHEMA_TOOL {
+        let wanted: Vec<str> = []
+        for part in argument(args, "table_names", .None)?.split(",") { wanted.push(deepagents.py.strip_space(part)) }
+        return table_info(mut db, wanted)?
+    }
+    let _ = argument(args, "tool_input", .Some(""))?
+    std.text.join(table_names(mut db)?, ", ")
+}
+
+/// Runs the SQL tools on `db`, and asks `model` to check queries. Every other call goes to the layer below.
+pub layer deepagents.langchain.Tools.Sql(db: std.sync.Shared<std.sync.Mutex<bsqlite.Database>>, model: str): deepagents.langchain.Tools
+    needs { deepagents.langchain.Tools, deepagents.langchain.ChatModel, std.sys.Clock, std.sys.Fs } {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        let name = request.call.name.clone()
+        if request.is_foreign() || !sql_tools().any({ t => t.name == name }) {
+            return deepagents.langchain.Tools.call(request, state)?
+        }
+        let out: str = if name == CHECKER_TOOL {
+            checked(argument(request.call.args, "query", .None)?, model)?
+        } else {
+            std.sync.Shared.with_mutex(db) { mut d => try use_database(mut d, name, request.call.args) }?
+        }
+        .Message(deepagents.langchain.Message.tool_reply(out, name, request.call.id))
+    }
+}

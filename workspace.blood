@@ -1,6 +1,6 @@
 // The library and its examples. The toolchain pin and the grants are the workspace's.
 Workspace {
-    members: ["."]
+    members: [".", "examples/text-to-sql-agent"]
     toolchain: "0.0.28"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }

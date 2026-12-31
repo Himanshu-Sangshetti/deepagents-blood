@@ -131,7 +131,7 @@ fn PyDict.put(mut d: PyDict, move key: PyVal, move value: PyVal) {
 
 fn invalid(why: str) -> YamlFailure { .Invalid(why.clone()) }
 
-fn py_float(f: f64) -> str {
+pub fn py_float(f: f64) -> str {
     if f != f { return "nan" }
     if f > 1.7976931348623157e308 { return "inf" }
     if f < -1.7976931348623157e308 { return "-inf" }

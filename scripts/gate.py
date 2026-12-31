@@ -86,6 +86,8 @@ STEPS = [
     Step("build", ["blood", "build"], needs=(), weight=2, compiles=True),
     Step("probes", ["sh", "-c", " && ".join(f"blood build deepagents.{n}_probe.main -o '{probe(n)}'" for n in PROBES)],
          needs=("build",), compiles=True),
+    Step("examples", ["blood", "build", "text_to_sql_agent.main", "-o", str(LOGS / "text-to-sql-agent")],
+         needs=("build",), compiles=True),
     # pytest's own count of processors does not see a quota.
     Step("conformance", ["python3", "conformance/run.py"], weight=max(1, JOBS // 2), show=True,
          env={"CONFORMANCE_JOBS": os.environ.get("CONFORMANCE_JOBS") or str(JOBS)} if JOBS < CPUS else None),
@@ -101,6 +103,7 @@ STEPS = [
     check("check_async_subagents", ("build", "probes", "setup"), env={"DEEPAGENTS_ASYNC_PROBE": probe("async")}),
     check("check_chat_models", ("build", "probes", "setup"), env={"DEEPAGENTS_CHAT_PROBE": probe("chat")}),
     pytest("test_parity", "test_parity", needs=("setup",), shim=False),
+    check("check_examples", ("build", "examples", "setup")),
     check("check_shell"),
     check("fuzz_glob"),
     check("fuzz_run"),

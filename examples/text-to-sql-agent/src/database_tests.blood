@@ -1,0 +1,26 @@
+namespace text_to_sql_agent
+
+test "names are quoted as SQLAlchemy quotes them for SQLite" {
+    assert quoted("parent") == "parent"
+    assert quoted("Album") == "\"Album\""
+    assert quoted("order") == "\"order\""
+    assert quoted("1st") == "\"1st\""
+    assert quoted("a b") == "\"a b\""
+}
+
+test "declared types follow SQLite's affinity, and a column without one is left out" {
+    for (declared, shown) in [("nvarchar(160)", "NVARCHAR(160)"), ("NUMERIC(10, 2)", "NUMERIC(10, 2)"), ("int", "INTEGER"),
+        ("unsigned big int", "INTEGER"), ("integer(11)", "INTEGER"), ("double precision", "REAL"), ("money", "NUMERIC")] {
+        assert column_type(declared) is .Some((kind, _)) && kind == shown
+    }
+    assert column_type("") is .None
+}
+
+test "values print as Python prints them" {
+    assert value_repr(.Null) == "None"
+    assert value_repr(.Real(1e20)) == "1e+20"
+    assert value_repr(.Blob([0, 39, 92, 255])) == "b\"\\x00'\\\\\\xff\""
+    assert truncated("word ${"x".repeat(400)}") == "word..."
+    assert date_text("2009-01-02 10:11:12.5", true) == "2009-01-02 10:11:12.500000"
+    assert date_text("2009-01-03", true) == "2009-01-03 00:00:00"
+}
