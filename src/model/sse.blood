@@ -1,0 +1,58 @@
+/// Server-sent events. `http.SseParser` refuses a line over 1 MiB, which one large delta or result block exceeds, so this
+/// one has no limit of its own: the reply as a whole is bounded by `Endpoint.max_response_bytes`.
+namespace deepagents.model
+
+struct Sse {
+    line: Vec<u8> = []
+    data: Vec<str> = []
+    name: str = ""
+    /// A carriage return ended the last line, so a line feed that follows belongs to it.
+    after_return: bool = false
+    started: bool = false
+}
+
+struct SseEvent {
+    name: str
+    data: str
+}
+
+/// The event a finished line completes, if it is the blank line after one with data.
+fn Sse.line_end(mut s: Sse) -> Option<SseEvent> {
+    let text = std.text.from_utf8_lossy(s.line)
+    s.line.clear()
+    if !s.started {
+        s.started = true
+        if text.starts_with("\u{feff}") { text = text[3..text.len()].clone() }
+    }
+    if text.is_empty() {
+        let event: Option<SseEvent> = if s.data.len() == 0 {
+            .None
+        } else {
+            .Some(SseEvent { name: if s.name.is_empty() { "message" } else { s.name.clone() }, data: std.text.join(s.data, "\n") })
+        }
+        s.data.clear()
+        s.name = ""
+        return event
+    }
+    let (field, value) = deepagents.py.partition(text, ":") ?? (text.clone(), "")
+    let value = if value.starts_with(" ") { value[1..value.len()].clone() } else { value.clone() }
+    if field == "data" { s.data.push(move value) } else if field == "event" { s.name = move value }
+    .None
+}
+
+/// Takes the next bytes of the stream. False once `on_event` asks for no more.
+fn Sse.feed(mut s: Sse, bytes: [u8], on_event: SseEvent -> bool) -> bool {
+    for b in bytes {
+        if s.after_return {
+            s.after_return = false
+            if b == 10 { continue }
+        }
+        if b != 10 && b != 13 {
+            s.line.push(b)
+            continue
+        }
+        s.after_return = b == 13
+        if s.line_end() is .Some(event) && !on_event(event) { return false }
+    }
+    true
+}

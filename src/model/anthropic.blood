@@ -821,7 +821,7 @@ fn anthropic_invoke(config: AnthropicConfig, request: deepagents.langchain.ChatR
     let plain = !deepagents.py.truthy(deepagents.py.field(payload, "tools")) && !deepagents.py.truthy(deepagents.py.field(payload, "thinking"))
         && !body.contains("\"type\":\"document\"")
     let reply = AnthropicStream { plain }
-    stream_events(endpoint, .Anthropic, http_request, |event| anthropic_event(config, mut reply, event.event, event.data, on_chunk))?
+    stream_events(endpoint, .Anthropic, http_request, |event| anthropic_event(config, mut reply, event.name, event.data, on_chunk))?
     if reply.failure is .Some(e) { fail e.clone() }
     anthropic_streamed(reply)?
 }

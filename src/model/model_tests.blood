@@ -170,3 +170,30 @@ test "token counts too large to add stop at the largest number" {
         "{\"input_tokens\": $huge, \"output_tokens\": $huge, \"cache_read_input_tokens\": $huge, \"cache_creation\": {\"ephemeral_5m_input_tokens\": $huge, \"ephemeral_1h_input_tokens\": $huge}}")?)
     assert deepagents.py.i64_or(anthropic, "total_tokens", 0) == std.i64.MAX
 }
+
+/// The events of `text` given to the parser `step` bytes at a time.
+fn events_of(text: str, step: u64) -> Vec<str> {
+    let bytes = std.bytes.of_str(text)
+    let parser = Sse {}
+    let out: Vec<str> = []
+    let at = 0u64
+    while at < bytes.len() {
+        let end = if at + step > bytes.len() { bytes.len() } else { at + step }
+        let _ = parser.feed(bytes[at..end], |e| {
+            out.push("${e.name}|${e.data}")
+            true
+        })
+        at = end
+    }
+    out
+}
+
+test "events are read across any split, line ending and length" {
+    let text = "\u{feff}: hi\r\nevent: a\r\ndata: 1\r\ndata:é\r\n\r\nevent: empty\n\ndata: 2\r\rdata: unfinished\n"
+    for step in [1u64, 2, 3, 1000] {
+        assert events_of(text, step) == ["a|1\né", "message|2"]
+    }
+    let long = std.text.repeat("x", 5_000_000)
+    let events = events_of("data: $long\n\n", 65_536)
+    assert events.len() == 1 && events[0].len() == 5_000_008
+}

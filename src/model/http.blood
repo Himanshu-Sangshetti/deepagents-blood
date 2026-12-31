@@ -212,7 +212,7 @@ fn send(endpoint: Endpoint, provider: Provider, request: http.ClientRequest) -> 
 /// Sends the request and hands each server-sent event to `on_event` until it returns false or the reply ends.
 ///
 /// Only a failure before the reply starts may be retried, as in the SDKs.
-fn stream_events(endpoint: Endpoint, provider: Provider, request: http.ClientRequest, on_event: http.SseEvent -> bool)
+fn stream_events(endpoint: Endpoint, provider: Provider, request: http.ClientRequest, on_event: SseEvent -> bool)
     needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
     let opened = match try http.Client.open(request) {
         .Ok(r) => r,
@@ -220,7 +220,7 @@ fn stream_events(endpoint: Endpoint, provider: Provider, request: http.ClientReq
     }
     let (status, headers, handle) = opened.into_parts()
     let ok = status >= 200 && status < 300
-    let parser = http.SseParser.new()
+    let parser = Sse {}
     let errored: Vec<u8> = []
     let seen = 0u64
     let failure: Option<deepagents.py.Raise> = .None
@@ -240,18 +240,8 @@ fn stream_events(endpoint: Endpoint, provider: Provider, request: http.ClientReq
         }
         if !ok {
             for b in chunk.data { errored.push(b) }
-        } else if chunk.data.len() > 0 {
-            let done = chunk.done
-            let bytes = std.bytes.Bytes.from_vec(chunk.data.clone())
-            let fed = try parser.feed(bytes, 0, bytes.len(), |event| {
-                going = on_event(event)
-                going
-            })
-            if fed is .Err(_) {
-                failure = .Some(raised("ValueError", [], "The model's event stream is malformed.", Verdict {}))
-                break
-            }
-            if done { break }
+        } else {
+            going = parser.feed(chunk.data, on_event)
         }
         if chunk.done { break }
     }
