@@ -74,6 +74,8 @@ def _subagent_specs(
                 "name": s["name"],
                 "mode": s.get("mode"),
                 "compiled": "runnable" in s,
+                "has_model": "model" in s,
+                "has_tools": "tools" in s,
                 "graph_id": "graph_id" in s,
                 "permissions": "permissions" in s,
                 "skills": bool(s.get("skills")),
@@ -92,8 +94,8 @@ def _subagent_specs(
             continue
         filled = {
             **spec,
-            "model": spec.get("model", model),
-            "tools": list((spec["tools"] if "tools" in spec else tools) or []),
+            "model": model if entry["inherit_model"] else spec["model"],
+            "tools": list((tools if entry["inherit_tools"] else spec["tools"]) or []),
             "system_prompt": spec.get("system_prompt", ""),
             _DEEP_STACK_KEY: True,
         }

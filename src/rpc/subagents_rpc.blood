@@ -18,6 +18,16 @@ fn subagent_specs(p: deepagents.py.Params) -> Vec<deepagents.middleware.Subagent
     out
 }
 
+/// What a caller's runnable is bound with, so its runs carry the subagent's name.
+fn runnable_config(name: str) -> std.json.Value {
+    let metadata = std.json.object()
+    metadata.push("lc_agent_name", deepagents.py.text(name))
+    let o = std.json.object()
+    o.push("metadata", metadata.finish())
+    o.push("run_name", deepagents.py.text(name))
+    o.finish()
+}
+
 /// What `SubAgentMiddleware` is made of.
 fn declare_subagents(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     let specs = subagent_specs(p)
@@ -26,6 +36,9 @@ fn declare_subagents(p: deepagents.py.Params) -> std.json.Value fails { deepagen
     o.push("description", deepagents.py.text(deepagents.middleware.task_description(specs, p.opt_text("task_description"))?))
     o.push("system_prompt", deepagents.py.opt_text(deepagents.middleware.subagent_prompt(p.opt_text("system_prompt"), specs)))
     o.push("forked", .Bool(specs.any({ s => s.forked() })))
+    let configs: Vec<std.json.Value> = []
+    for s in specs { configs.push(if s.compiled { runnable_config(s.name) } else { .Null }) }
+    o.push("configs", deepagents.py.list(move configs))
     o.finish()
 }
 
@@ -63,6 +76,18 @@ fn refused(e: deepagents.py.Raise) -> std.json.Value needs { Host } fails { deep
     let out = std.json.object()
     out.push("text", deepagents.py.text(deepagents.middleware.refusal_notice(block)))
     out.finish()
+}
+
+/// Stamped on a subagent's run: tracing knows it for one, and its checkpoints name the call.
+fn task_config(call_id: str) -> std.json.Value {
+    let configurable = std.json.object()
+    configurable.push("ls_agent_type", .Str("subagent"))
+    let metadata = std.json.object()
+    metadata.push("lc_subagent_tool_call_id", deepagents.py.text(call_id))
+    let o = std.json.object()
+    o.push("configurable", configurable.finish())
+    o.push("metadata", metadata.finish())
+    o.finish()
 }
 
 /// One `task` call: `subagent.run` invokes the runnable with the state named here and describes what it returned.
@@ -109,6 +134,7 @@ fn task(p: deepagents.py.Params) -> std.json.Value needs { Host } fails { deepag
     run.push("from", deepagents.py.uint(from))
     run.push("to", deepagents.py.uint(to))
     run.push("task", deepagents.py.text(said))
+    run.push("config", task_config(call_id ?? ""))
     let done = match try Host.call("subagent.run", run.finish()) {
         .Ok(v) => v.clone(),
         .Err(e) => return refused(e)?,
@@ -152,6 +178,8 @@ fn plan_subagents(p: deepagents.py.Params) -> std.json.Value fails { deepagents.
         o.push("at", deepagents.py.uint(at))
         o.push("compiled", .Bool(spec.compiled))
         o.push("forked", .Bool(spec.forked()))
+        o.push("inherit_model", .Bool(!deepagents.py.bool_or(v, "has_model", false)))
+        o.push("inherit_tools", .Bool(!deepagents.py.bool_or(v, "has_tools", false)))
         entries.push(o.finish())
         at += 1
     }

@@ -263,7 +263,7 @@ class _Call:
         inputs["messages"] = [*history, HumanMessage(content=params["task"])]
         self.inputs = inputs
         runnable = self.variant(params["index"]) if params["variant"] else self.runnables[params["index"]]
-        config = {"configurable": {"ls_agent_type": "subagent"}, "metadata": {"lc_subagent_tool_call_id": self.runtime.tool_call_id}}
+        config = params["config"]
         fallback = (self.runtime.config.get("configurable") or {}).get("checkpoint_ns")
         return runnable, inputs, config, fallback
 
@@ -315,12 +315,13 @@ def _build_task_tool(
     private_state_keys: frozenset[str] = frozenset(),
     state_schema: type | None = None,
 ) -> BaseTool:
-    description = _blood.call(
+    declared = _blood.call(
         "middleware.subagents.declare",
         specs=[_summary(s) for s in subagents],
         task_description=task_description,
         system_prompt=None,
-    )["description"]
+    )
+    description = declared["description"]
 
     def make_tool() -> BaseTool:
         return StructuredTool.from_function(
@@ -335,15 +336,15 @@ def _build_task_tool(
         middleware.insert(at, _ForkTaskToolMiddleware(make_tool()))
         return {**{k: v for k, v in spec.items() if k != "mode"}, "middleware": middleware}
 
-    def compile_spec(spec: dict[str, Any], response_format: Any = None) -> Any:
-        if "runnable" in spec:
-            return spec["runnable"].with_config({"metadata": {"lc_agent_name": spec["name"]}, "run_name": spec["name"]})
+    def compile_spec(spec: dict[str, Any], config: dict[str, Any] | None, response_format: Any = None) -> Any:
+        if config is not None:
+            return spec["runnable"].with_config(config)
         return create_sub_agent(resolved(spec), state_schema=state_schema, response_format=response_format)
 
     def call_for(runtime: ToolRuntime) -> _Call:
         def variant(index: int) -> Any:
             response_format = runtime.config["configurable"][SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY]
-            return compile_spec(subagents[index], response_format)
+            return compile_spec(subagents[index], declared["configs"][index], response_format)
 
         return _Call(subagents, runnables, variant, runtime)
 
@@ -357,7 +358,7 @@ def _build_task_tool(
         params = call.params(description, subagent_type, private_state_keys)
         return call.answer(await _blood.acall("middleware.subagents.task", host=call.host(call.arun), **params))
 
-    runnables = [compile_spec(spec) for spec in subagents]
+    runnables = [compile_spec(spec, config) for spec, config in zip(subagents, declared["configs"], strict=True)]
     return make_tool()
 
 
