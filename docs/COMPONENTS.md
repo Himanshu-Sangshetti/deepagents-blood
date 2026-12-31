@@ -585,8 +585,7 @@ in its `COMPONENTS.md`: [code](../libs/code/COMPONENTS.md), [acp](../libs/acp/CO
 [evals](../libs/evals/COMPONENTS.md), [talon](../libs/talon/COMPONENTS.md), and the partners
 [daytona](../libs/partners/daytona/COMPONENTS.md), [modal](../libs/partners/modal/COMPONENTS.md),
 [quickjs](../libs/partners/quickjs/COMPONENTS.md), [runloop](../libs/partners/runloop/COMPONENTS.md) and
-[vercel](../libs/partners/vercel/COMPONENTS.md). `conformance/packages.py summary` gives their test counts;
-[`libs/README.md`](../libs/README.md) says how they are laid out.
+[vercel](../libs/partners/vercel/COMPONENTS.md). `conformance/packages.py summary` gives their test counts.
 
 ## `middleware/async_subagents.py`
 

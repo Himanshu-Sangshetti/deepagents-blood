@@ -1,6 +1,6 @@
 # Benchmarks
 
-Upstream Python deepagents 0.7.58 against this port, at `af0ccb1`. It compares two implementations, not two languages.
+Upstream Python deepagents 0.7.58 against this port, at `f1dce7c`. It compares two implementations, not two languages.
 
 - Both sides run the same scripted conversation against the same local model server. No real model is called.
 - Medians; the two sides alternate. 16 vCPU Linux x86-64, Python 3.12.3.
