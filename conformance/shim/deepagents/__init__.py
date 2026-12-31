@@ -6,9 +6,12 @@ This is a test harness, not a product: it lets upstream's Python tests run unmod
 from deepagents import _stubs
 
 _stubs.install()
-from deepagents.graph import create_deep_agent
-from deepagents.middleware.filesystem import FilesystemPermission, FsToolName
+from deepagents.graph import DeepAgentState, create_deep_agent
+from deepagents.middleware.async_subagents import AsyncSubAgent, AsyncSubAgentMiddleware
+from deepagents.middleware.filesystem import FilesystemMiddleware, FilesystemPermission, FsToolName
+from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.rubric import RubricMiddleware
+from deepagents.middleware.subagents import CompiledSubAgent, SubAgent, SubAgentMiddleware
 from deepagents.profiles import (
     GeneralPurposeSubagentProfile,
     HarnessProfile,

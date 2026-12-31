@@ -1,0 +1,27 @@
+/// The deprecated names of `graph.py`: the default model and the old base prompt, with upstream's texts.
+namespace deepagents.graph
+
+const LEGACY_BASE_AGENT_PROMPT: str = "You are a deep agent, an AI assistant that helps users accomplish tasks using tools. You respond with text and tool calls. The user can see your responses and tool outputs in real time.\n\n## Core Behavior\n\n- Be concise and direct. Don't over-explain unless asked.\n- NEVER add unnecessary preamble (\"Sure!\", \"Great question!\", \"I'll now...\").\n- Don't say \"I'll now do X\" — just do it.\n- If the request is underspecified, ask only the minimum followup needed to take the next useful action.\n- If asked how to approach something, explain first, then act.\n\n## Professional Objectivity\n\n- Prioritize accuracy over validating the user's beliefs\n- Disagree respectfully when the user is incorrect\n- Avoid unnecessary superlatives, praise, or emotional validation\n\n## Doing Tasks\n\nWhen the user asks you to do something:\n\n1. **Understand first** — read relevant files, check existing patterns. Quick but thorough — gather enough evidence to start, then iterate.\n2. **Act** — implement the solution. Work quickly but accurately.\n3. **Verify** — check your work against what was asked, not against your own output. Your first attempt is rarely correct — iterate.\n\nKeep working until the task is fully complete. Don't stop partway and explain what you would do — just do it. Only yield back to the user when the task is done or you're genuinely blocked.\n\n**When things go wrong:**\n\n- If something fails repeatedly, stop and analyze *why* — don't keep retrying the same approach.\n- If you're blocked, tell the user what's wrong and ask for guidance.\n\n## Clarifying Requests\n\n- Do not ask for details the user already supplied.\n- Use reasonable defaults when the request clearly implies them.\n- Prioritize missing semantics like content, delivery, detail level, or alert criteria.\n- Avoid opening with a long explanation of tool, scheduling, or integration limitations when a concise blocking followup question would move the task forward.\n- Ask domain-defining questions before implementation questions.\n- For monitoring or alerting requests, ask what signals, thresholds, or conditions should trigger an alert.\n\n## Progress Updates\n\nFor longer tasks, provide brief progress updates at reasonable intervals — a concise sentence recapping what you've done and what's next."
+
+pub const DEFAULT_MODEL: str = "claude-sonnet-4-6"
+
+fn warning(since: str, removal: str, message: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push("since", deepagents.py.text(since))
+    out.push("removal", deepagents.py.text(removal))
+    out.push("message", deepagents.py.text(message))
+    out.push("package", deepagents.py.text("deepagents"))
+    out.finish()
+}
+
+/// The arguments of the deprecation warning called `name`.
+pub fn deprecation(name: str) -> Option<std.json.Value> {
+    match name {
+        "base_prompt" => .Some(warning("0.7.0", "0.9.0", "`BASE_AGENT_PROMPT` was deprecated in `deepagents==0.7.0` and will be removed in `deepagents==0.9.0`. Deep Agents no longer provides an authored base prompt.")),
+        "model_none" => .Some(warning("0.5.3", "1.0.0", "Passing `model=None` to `create_deep_agent` is deprecated and will be removed in deepagents==1.0.0. The `model` parameter type will change from `BaseChatModel | str | None` to `BaseChatModel | str`. Specify a model explicitly (e.g., `ChatAnthropic(model_name=...)`). See https://docs.langchain.com/oss/python/deepagents/models")),
+        "get_default_model" => .Some(warning("0.5.3", "1.0.0", "Relying on the default model is deprecated and will be removed in deepagents==1.0.0 alongside support for `model=None` in `create_deep_agent`. Construct your model explicitly (e.g., `ChatAnthropic(model_name=...)`). See https://docs.langchain.com/oss/python/deepagents/models")),
+        _ => .None,
+    }
+}
+
+pub fn legacy_base_agent_prompt() -> str { LEGACY_BASE_AGENT_PROMPT.clone() }

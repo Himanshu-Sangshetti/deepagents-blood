@@ -189,7 +189,7 @@ fn plan_subagents(p: deepagents.py.Params) -> std.json.Value fails { deepagents.
     general.push("system_prompt", deepagents.py.text(deepagents.middleware.DEFAULT_SUBAGENT_PROMPT))
     let o = std.json.object()
     o.push("general_purpose", if named_general { .Null } else { general.finish() })
-    o.push("general_purpose_inherits", deepagents.py.texts(deepagents.graph.subagent_slot_names()))
+    o.push("general_purpose_inherits", deepagents.py.texts(deepagents.graph.subagent_slot_names(p.texts("extra"))))
     o.push("subagents", deepagents.py.list(move entries))
     o.finish()
 }
@@ -208,6 +208,7 @@ pub fn subagents_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs
             for i in 0..names.len() { if names[i] == "FilesystemMiddleware" && at == 0 { at = i + 1 } }
             deepagents.py.uint(at)
         },
+        "inherited_names" => deepagents.py.texts(deepagents.graph.subagent_slot_names(p.texts("extra"))),
         "task_tool_description" => deepagents.py.text(deepagents.middleware.TASK_TOOL_DESCRIPTION),
         "general_purpose_description" => deepagents.py.text(deepagents.middleware.DEFAULT_GENERAL_PURPOSE_DESCRIPTION),
         "general_purpose" => {

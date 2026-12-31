@@ -13,13 +13,77 @@ from langgraph.graph.message import _messages_delta_reducer
 
 import deepagents._agent as _agent
 from deepagents import _blood, _stubs
+from deepagents._api.deprecation import deprecated, warn_deprecated
+from deepagents._models import resolve_model
+from deepagents._tools import _apply_tool_description_overrides
 from deepagents.backends.state import StateBackend
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
-from deepagents.middleware.summarization import create_summarization_middleware
 from deepagents.middleware.subagents import _DEEP_STACK_KEY, _FORK_INSTRUCTIONS_KEY, _SKILLS_KEY, SubAgentMiddleware
+from deepagents.middleware.summarization import create_summarization_middleware
+from deepagents.profiles.harness.harness_profiles import _apply_profile_prompt, _harness_profile_for_model, _pack
 
-__getattr__ = _stubs.attribute(__name__)
+_missing = _stubs.attribute(__name__)
+
+
+def __getattr__(name):
+    if name == "BASE_AGENT_PROMPT":
+        warn_deprecated(**_blood.call("graph.deprecation", name="base_prompt"))
+        return _blood.call("graph.base_agent_prompt")
+    return _missing(name)
+
+
+_REQUIRED_MIDDLEWARE_CLASSES = frozenset({FilesystemMiddleware, SubAgentMiddleware})
+_REQUIRED_MIDDLEWARE_NAMES = frozenset(cls.__name__ for cls in _REQUIRED_MIDDLEWARE_CLASSES)
+
+
+def _build_default_model():
+    from langchain_anthropic import ChatAnthropic
+
+    return ChatAnthropic(model_name=_blood.call("graph.default_model"))
+
+
+@deprecated(**_blood.call("graph.deprecation", name="get_default_model"))
+def get_default_model():
+    """Get the default model for Deep Agents."""
+    return _build_default_model()
+
+
+_SDK_PACKAGES = ("deepagents", "langchain", "langchain_anthropic", "langchain_aws", "langchain_openai")
+
+
+def _class_key(cls):
+    """How an exclusion by class names `cls`: the SDK's own by name, any other one by identity too."""
+    return cls.__name__ if cls.__module__.split(".")[0] in _SDK_PACKAGES else f"{cls.__name__}#{id(cls)}"
+
+
+def _middleware_class(middleware):
+    excluded_as = getattr(middleware, "excluded_as", None)
+    return _class_key(excluded_as if isinstance(excluded_as, type) else type(middleware))
+
+
+def _excluded(profile):
+    entries = profile.excluded_middleware
+    return {
+        "excluded_names": sorted(e for e in entries if isinstance(e, str)),
+        "excluded_classes": sorted(_class_key(e) for e in entries if isinstance(e, type)),
+    }
+
+
+def _harness(wire, profile, extra):
+    """What a harness profile does to one stack, for Blood."""
+    return {
+        **_excluded(profile),
+        "descriptions": dict(profile.tool_description_overrides),
+        "extra": [wire.middleware(m) for m in extra],
+        "extra_classes": [_middleware_class(m) for m in extra],
+        "excluded_tools": sorted(profile.excluded_tools),
+    }
+
+
+def _stack(profile, main, *, general=False):
+    """What `create_sub_agent` needs to build a deep agent's subagent."""
+    return {"profile": profile, "main": main, "general": general, "extra": profile.materialize_extra_middleware()}
 
 
 class DeepAgentState(AgentState):
@@ -66,7 +130,7 @@ def _replace_by_name(base: list[Any], custom: list[Any]) -> list[Any]:
     return [(base if pick["from"] == "base" else custom)[pick["at"]] for pick in picks]
 
 
-def _on_backend(middleware: Sequence[Any], model: Any, backend: Any, skills: Any) -> list[Any]:
+def _on_backend(middleware: Sequence[Any], model: Any, backend: Any, skills: Any, profile: Any) -> list[Any]:
     """`middleware` with the stack's own middleware over `backend` for the names it does not already hold.
 
     Blood's own middleware keeps files in the state; one over another backend is this package's.
@@ -76,7 +140,7 @@ def _on_backend(middleware: Sequence[Any], model: Any, backend: Any, skills: Any
     held = {m.name for m in middleware}
     added: list[Any] = []
     if "FilesystemMiddleware" not in held:
-        added.append(FilesystemMiddleware(backend=backend))
+        added.append(FilesystemMiddleware(backend=backend, custom_tool_descriptions=dict(profile.tool_description_overrides)))
     if "SummarizationMiddleware" not in held:
         added.append(create_summarization_middleware(model, backend))
     if skills is not None and "SkillsMiddleware" not in held:
@@ -86,6 +150,7 @@ def _on_backend(middleware: Sequence[Any], model: Any, backend: Any, skills: Any
 
 def _subagent_specs(
     model: Any,
+    profile: Any,
     tools: Any,
     system_prompt: Any,
     middleware: Sequence[Any],
@@ -94,6 +159,7 @@ def _subagent_specs(
     skills: list[str] | None,
 ) -> list[dict[str, Any]]:
     """The specs `SubAgentMiddleware` gets, each filled in as Blood's plan says."""
+    main_excluded = _excluded(profile)
     plan = _blood.call(
         "middleware.subagents.plan",
         specs=[
@@ -109,37 +175,59 @@ def _subagent_specs(
             }
             for s in subagents or []
         ],
+        extra=[],
     )
     out = []
-    if general := plan["general_purpose"]:
-        inherited = [m for m in middleware if m.name in plan["general_purpose_inherits"]]
-        inherited = _on_backend(inherited, model, backend, skills)
-        own_skills = None if backend is not None else skills
-        out.append(
-            {**general, "model": model, "tools": list(tools or []), "middleware": inherited, _DEEP_STACK_KEY: True, _SKILLS_KEY: own_skills}
-        )
     for entry in plan["subagents"]:
         spec = subagents[entry["at"]]
         if entry["compiled"]:
             out.append(spec)
             continue
+        raw_model = model if entry["inherit_model"] else spec["model"]
+        sub_model = resolve_model(raw_model)
+        sub_profile = _harness_profile_for_model(sub_model, raw_model if isinstance(raw_model, str) else None)
+        own_tools = tools if entry["inherit_tools"] else spec["tools"]
         filled = {
             **spec,
-            "model": model if entry["inherit_model"] else spec["model"],
-            "tools": list((tools if entry["inherit_tools"] else spec["tools"]) or []),
-            "system_prompt": spec.get("system_prompt", ""),
-            _DEEP_STACK_KEY: True,
+            "model": sub_model,
+            "tools": _apply_tool_description_overrides(own_tools, sub_profile.tool_description_overrides) or [],
+            "system_prompt": _apply_profile_prompt(sub_profile, spec.get("system_prompt", "")),
+            _DEEP_STACK_KEY: _stack(sub_profile, main_excluded),
         }
         if entry["forked"]:
             own = list(spec.get("middleware", []))
-            filled["middleware"] = _replace_by_name(list(middleware), own) if middleware else own
+            own = _replace_by_name(list(middleware), own) if middleware else own
+            filled["middleware"] = _on_backend(own, sub_model, backend, skills, sub_profile)
             filled["system_prompt"] = system_prompt
             filled[_FORK_INSTRUCTIONS_KEY] = spec.get("system_prompt")
         else:
-            filled["middleware"] = _on_backend(filled.get("middleware", []), filled["model"], backend, spec.get("skills") or None)
+            filled["middleware"] = _on_backend(filled.get("middleware", []), sub_model, backend, spec.get("skills") or None, sub_profile)
         if backend is None:
             filled[_SKILLS_KEY] = skills if entry["forked"] else spec.get("skills") or None
         out.append(filled)
+    if general := plan["general_purpose"]:
+        sub = profile.general_purpose_subagent
+        changes = _blood.call(
+            "graph.general_purpose",
+            profile=_pack(profile, {}),
+            subagent={} if sub is None else {"enabled": sub.enabled, "description": sub.description, "system_prompt": sub.system_prompt},
+        )
+        if changes["enabled"]:
+            stack = _stack(profile, main_excluded, general=True)
+            names = _blood.call("middleware.subagents.inherited_names", extra=[m.name for m in stack["extra"]])
+            out.insert(
+                0,
+                {
+                    **general,
+                    "description": changes["description"] or general["description"],
+                    "system_prompt": changes["system_prompt"],
+                    "model": model,
+                    "tools": list(tools or []),
+                    "middleware": _on_backend([m for m in middleware if m.name in names], model, backend, skills, profile),
+                    _DEEP_STACK_KEY: stack,
+                    _SKILLS_KEY: None if backend is not None else skills,
+                },
+            )
     return out
 
 
@@ -166,7 +254,6 @@ def create_deep_agent(
 ) -> _agent.Agent:
     """Create a deep agent."""
     unported = {
-        "model=None or a model name": model is None or isinstance(model, str),
         "memory with a backend": memory is not None and backend is not None and not isinstance(backend, StateBackend),
         "permissions": permissions is not None,
         "interrupt_on": interrupt_on is not None,
@@ -179,13 +266,34 @@ def create_deep_agent(
     state_keys = state_schema if state_schema is not None else DeepAgentState
     if isinstance(backend, StateBackend):
         backend = None
-    task = SubAgentMiddleware(
-        backend=backend,
-        subagents=_subagent_specs(model, tools, system_prompt, _on_backend(middleware, model, backend, skills), subagents, backend, skills),
-        state_schema=state_schema,
-    )
-    middleware = [task, *_on_backend(middleware, model, backend, skills)]
+    model_spec = model if isinstance(model, str) else None
+    if model is None:
+        warn_deprecated(**_blood.call("graph.deprecation", name="model_none"))
+        model = _build_default_model()
+    else:
+        model = resolve_model(model) if isinstance(model, str) else model
+    profile = _harness_profile_for_model(model, model_spec)
     wire = _agent.Wire(_blood.Host())
+    tools = _apply_tool_description_overrides(tools, profile.tool_description_overrides)
+    prompt = _blood.call(
+        "graph.main_prompt",
+        profile=_pack(profile, {}),
+        system_prompt=wire.dump(system_prompt) if isinstance(system_prompt, SystemMessage) else system_prompt,
+    )
+    if prompt["changed"] or system_prompt == "":
+        system_prompt = None if prompt["message"] is None else wire.load(prompt["message"])
+    specs = _subagent_specs(model, profile, tools, system_prompt, middleware, subagents, backend, skills)
+    middleware = _on_backend(middleware, model, backend, skills, profile)
+    main = _harness(wire, profile, profile.materialize_extra_middleware())
+    general_purpose = any(s.get(_DEEP_STACK_KEY, {}) and s[_DEEP_STACK_KEY]["general"] for s in specs)
+    if specs:
+        task = SubAgentMiddleware(
+            backend=backend,
+            subagents=specs,
+            task_description=profile.tool_description_overrides.get("task"),
+            state_schema=state_schema,
+        )
+        middleware = [task, *middleware]
     schemas = [{"name": None, "channels": wire.channels(state_schema)}] if state_schema is not None else []
     schemas += [{"name": m.name, "channels": wire.channels(m.state_schema)} for m in middleware]
     private = frozenset(
@@ -207,5 +315,9 @@ def create_deep_agent(
         has_store=store is not None,
         memory=None if memory is None else list(memory),
         skills=None if backend is not None else skills,
+        harness=main,
+        middleware_classes=[_middleware_class(m) for m in middleware],
+        no_subagents=not specs,
+        general_purpose=general_purpose,
     )
     return _agent.Agent(wire, agent, store, context_schema)

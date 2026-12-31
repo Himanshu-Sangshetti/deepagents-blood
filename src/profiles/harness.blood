@@ -13,7 +13,7 @@ fn runtime_profile(config: std.json.Value) -> std.json.Value fails { deepagents.
     out.finish()
 }
 
-fn apply_prompt(profile: std.json.Value, base: str) -> str {
+pub fn apply_prompt(profile: std.json.Value, base: str) -> str {
     let prompt = deepagents.py.str_or(profile, "base_system_prompt", base)
     let .Some(suffix) = deepagents.py.opt_str(profile, "system_prompt_suffix") else { return prompt }
     if prompt.is_empty() { suffix } else { "$prompt\n\n$suffix" }

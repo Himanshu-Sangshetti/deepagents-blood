@@ -142,6 +142,17 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
     import deepagents._agent as _agent
 
     wire = _agent.Wire(_blood.Host())
+    stack = spec.get(_DEEP_STACK_KEY)
+    profiled = {}
+    if isinstance(stack, dict):
+        from deepagents.graph import _harness, _middleware_class
+
+        profiled = {
+            "harness": _harness(wire, stack["profile"], stack["extra"]),
+            "main": stack["main"],
+            "general": stack["general"],
+            "middleware_classes": [_middleware_class(m) for m in spec.get("middleware", [])],
+        }
     agent = _blood.call(
         "graph.create_sub_agent",
         host=wire.host,
@@ -156,8 +167,9 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
         channels=wire.channels(state_schema if state_schema is not None else AgentState),
         interrupt_on=bool(spec.get("interrupt_on")),
         response_format=response_format is not None or spec.get("response_format") is not None,
-        deep=bool(spec.get(_DEEP_STACK_KEY)),
+        deep=bool(stack),
         skills=spec.get(_SKILLS_KEY),
+        **profiled,
     )
     return _agent.Agent(wire, agent, None, None)
 

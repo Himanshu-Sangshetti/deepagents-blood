@@ -32,6 +32,26 @@ fn skill_paths(p: deepagents.py.Params) -> Option<Vec<str>> {
     if p.is_list("skills") { .Some(p.texts("skills")) } else { .None }
 }
 
+fn exclusion(v: std.json.Value) -> deepagents.graph.Exclusion {
+    deepagents.graph.Exclusion {
+        names: deepagents.py.str_list(v, "excluded_names"),
+        classes: deepagents.py.str_list(v, "excluded_classes"),
+    }
+}
+
+fn harness(v: std.json.Value) -> deepagents.graph.Harness fails { deepagents.py.Raise } {
+    let out = deepagents.graph.Harness {
+        excluded: exclusion(v),
+        excluded_tools: deepagents.py.str_list(v, "excluded_tools"),
+        extra_classes: deepagents.py.str_list(v, "extra_classes"),
+    }
+    if deepagents.py.field(v, "descriptions") is .Object { keys, values } {
+        for i in 0..keys.len() { out.descriptions.push((keys[i].clone(), values[i].as_str() ?? "")) }
+    }
+    for spec in deepagents.py.Params.of(v).items("extra") { out.extra.push(deepagents.langchain.MiddlewareSpec.from_value(spec)?) }
+    out
+}
+
 fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     let options = deepagents.graph.Options {
         model: p.raw("model"),
@@ -42,7 +62,11 @@ fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagen
         channels: channel_specs(p)?,
         name: p.opt_text("name"),
         has_store: p.flag("has_store"),
-        excluded_tools: p.texts("excluded_tools"),
+        excluded_tools: deepagents.py.str_list(p.raw("harness"), "excluded_tools"),
+        harness: harness(p.raw("harness"))?,
+        middleware_classes: p.texts("middleware_classes"),
+        no_subagents: p.flag("no_subagents"),
+        general_purpose: p.flag("general_purpose"),
         memory: if p.raw("memory").is_null() { .None } else { .Some(p.texts("memory")) },
         skills: skill_paths(p),
     }
@@ -66,6 +90,10 @@ fn create_sub_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagent
         interrupt_on: p.flag("interrupt_on"),
         deep: p.flag("deep"),
         skills: skill_paths(p),
+        harness: harness(p.raw("harness"))?,
+        main_excluded: exclusion(p.raw("main")),
+        middleware_classes: p.texts("middleware_classes"),
+        general: p.flag("general"),
     })?.to_value()
 }
 
@@ -90,6 +118,45 @@ fn private_state_keys(p: deepagents.py.Params) -> std.json.Value fails { deepage
         for k in deepagents.graph.private_keys(specs) { if !keys.contains(k) { keys.push(k.clone()) } }
     }
     deepagents.py.texts(keys)
+}
+
+/// The system prompt with the profile's base prompt and suffix, as a dumped message, or null for none.
+fn main_prompt(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let base = deepagents.profiles.apply_prompt(p.raw("profile"), "")
+    let out = std.json.object()
+    let composed = deepagents.graph.compose_prompt(system_prompt(p.raw("system_prompt"))?, base)
+    out.push("message", match composed { .Some(m) => m.to_value(), .None => .Null })
+    out.push("changed", deepagents.py.flag(!base.is_empty()))
+    out.finish()
+}
+
+/// What a profile changes about the general-purpose subagent. `description` is null to keep the default.
+fn general_purpose(p: deepagents.py.Params) -> std.json.Value {
+    let profile = p.raw("profile")
+    let sub = p.raw("subagent")
+    let out = std.json.object()
+    out.push("enabled", deepagents.py.flag(deepagents.py.bool_or(sub, "enabled", true)))
+    out.push("description", deepagents.py.opt_text(deepagents.py.opt_str(sub, "description")))
+    let prompt = match deepagents.py.opt_str(sub, "system_prompt") {
+        .Some(own) => match deepagents.py.opt_str(profile, "system_prompt_suffix") {
+            .Some(suffix) => "$own\n\n$suffix",
+            .None => own,
+        },
+        .None => deepagents.profiles.apply_prompt(profile, deepagents.middleware.DEFAULT_SUBAGENT_PROMPT),
+    }
+    out.push("system_prompt", deepagents.py.text(prompt))
+    out.finish()
+}
+
+/// For each tool name, the description that replaces its own, or null.
+fn tool_overrides(p: deepagents.py.Params) -> std.json.Value {
+    let overrides = p.raw("overrides")
+    let out: Vec<std.json.Value> = []
+    for name in p.items("names") {
+        let found = if name.as_str() is .Some(n) { deepagents.py.field(overrides, n) } else { std.json.Value.Null }
+        out.push(found)
+    }
+    deepagents.py.list(move out)
 }
 
 fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
@@ -156,6 +223,12 @@ pub fn graph_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { H
         "create_sub_agent" => create_sub_agent(p)?,
         "private_state_keys" => private_state_keys(p)?,
         "invoke" => invoke(p)?,
+        "main_prompt" => main_prompt(p)?,
+        "general_purpose" => general_purpose(p),
+        "tool_overrides" => tool_overrides(p),
+        "base_agent_prompt" => deepagents.py.text(deepagents.graph.legacy_base_agent_prompt()),
+        "default_model" => deepagents.py.text(deepagents.graph.DEFAULT_MODEL),
+        "deprecation" => deepagents.graph.deprecation(p.text("name")) ?? std.json.Value.Null,
         "apply_custom_middleware" => apply_custom_middleware(p)?,
         _ => fail deepagents.py.Raise.not_ported("graph.$name"),
     }

@@ -1,0 +1,131 @@
+/// What a harness profile does to the stacks `create_deep_agent` builds: `_excluded_middleware.py` and the profile's part
+/// of `graph.py`.
+namespace deepagents.graph
+
+/// The middleware a profile leaves out, by `.name` or by class.
+pub struct Exclusion {
+    pub names: Vec<str> = []
+    pub classes: Vec<str> = []
+}
+
+fn Exclusion.is_empty(e: Exclusion) -> bool { e.names.is_empty() && e.classes.is_empty() }
+
+fn Exclusion.without(e: Exclusion, other: Exclusion) -> Exclusion {
+    let out = Exclusion {}
+    for n in e.names { if !other.names.contains(n) { out.names.push(n.clone()) } }
+    for c in e.classes { if !other.classes.contains(c) { out.classes.push(c.clone()) } }
+    out
+}
+
+pub struct Harness {
+    /// Tool descriptions by tool name.
+    pub descriptions: Vec<(str, str)> = []
+    /// The profile's extra middleware, after the core of every stack.
+    pub extra: Vec<deepagents.langchain.MiddlewareSpec> = []
+    pub extra_classes: Vec<str> = []
+    pub excluded: Exclusion = Exclusion {}
+    pub excluded_tools: Vec<str> = []
+}
+
+/// What the exclusions have matched so far.
+struct Matched {
+    names: Vec<str> = []
+    classes: Vec<str> = []
+}
+
+/// `__name__` of a class as the client names it, which tags the ones that are not the SDK's with `#`.
+fn class_name(class: str) -> str {
+    let at: Option<u64> = try class.find("#")
+    match at { .Some(i) => deepagents.py.cut(class, 0, i), .None => class.clone() }
+}
+
+fn check_required(excluded: Exclusion) fails { deepagents.py.Raise } {
+    let labels: Vec<str> = []
+    for c in excluded.classes { if is_required(class_name(c)) { labels.push(class_name(c)) } }
+    for n in excluded.names { if is_required(n) { labels.push("${deepagents.py.repr(n)} (string)") } }
+    if labels.is_empty() { return }
+    labels.sort()
+    fail deepagents.py.Raise.value_error("HarnessProfile.excluded_middleware is invalid:\n  - required scaffolding cannot be excluded: ${std.text.join(labels, ", ")} (back filesystem tools, subagent dispatch, and permission enforcement — use excluded_tools for per-tool visibility or adjust profile settings instead of stripping scaffolding)")
+}
+
+fn is_required(name: str) -> bool { name == "FilesystemMiddleware" || name == "SubAgentMiddleware" }
+
+/// `_apply_excluded_middleware`. A name that drops two classes at once is refused.
+fn without_excluded(move stack: Vec<Slot>, excluded: Exclusion, mut matched: Matched) -> Vec<Slot> fails { deepagents.py.Raise } {
+    if excluded.is_empty() { return move stack }
+    let out: Vec<Slot> = []
+    let named: Vec<(str, str)> = []
+    for s in move stack {
+        let class = s.class()
+        let name = s.name()
+        if excluded.classes.contains(class) {
+            if !matched.classes.contains(class) { matched.classes.push(class.clone()) }
+            continue
+        }
+        if excluded.names.contains(name) {
+            if !named.any({ e => e.0 == name && e.1 == class }) { named.push((name.clone(), class.clone())) }
+            if !matched.names.contains(name) { matched.names.push(name.clone()) }
+            continue
+        }
+        out.push(s.clone())
+    }
+    let collisions: Vec<str> = []
+    for (name, _) in named {
+        let classes: Vec<str> = []
+        for (other, class) in named { if other == name { classes.push(class_name(class)) } }
+        if classes.len() < 2 { continue }
+        classes.sort()
+        let label = "${deepagents.py.repr(name)} matched ${deepagents.py.repr_list(classes)}"
+        if !collisions.contains(label) { collisions.push(move label) }
+    }
+    if !collisions.is_empty() {
+        collisions.sort()
+        fail deepagents.py.Raise.value_error("HarnessProfile.excluded_middleware name entry matched multiple distinct middleware classes within a single stack: ${std.text.join(collisions, "; ")}. Use a class-form exclusion via the runtime `HarnessProfile` to disambiguate.")
+    }
+    move out
+}
+
+/// `_verify_excluded_middleware_coverage`.
+fn verify_coverage(excluded: Exclusion, matched: Matched) fails { deepagents.py.Raise } {
+    let labels: Vec<str> = []
+    for c in excluded.classes {
+        let name = class_name(c)
+        if !matched.classes.contains(c) && !is_required(name) && !labels.contains(name) { labels.push(move name) }
+    }
+    for n in excluded.names {
+        if matched.names.contains(n) || is_required(n) || n.starts_with("_") { continue }
+        let label = "${deepagents.py.repr(n)} (string)"
+        if !labels.contains(label) { labels.push(move label) }
+    }
+    if labels.is_empty() { return }
+    labels.sort()
+    fail deepagents.py.Raise.value_error("HarnessProfile.excluded_middleware entries matched no middleware across any assembled stack: ${std.text.join(labels, ", ")}. Typo or stale profile — every exclusion must correspond to a middleware actually present at runtime. (Tip: use class-form exclusion when the class is available to catch typos at import time.)")
+}
+
+/// `create_deep_agent`'s system prompt: the caller's, then the profile's base prompt and suffix after a blank line.
+pub fn compose_prompt(system: Option<deepagents.langchain.Message>, base: str) -> Option<deepagents.langchain.Message> {
+    let .Some(given) = system else { return text_prompt(base) }
+    if base.is_empty() { return .Some(given.clone()) }
+    let out = given.clone()
+    let blocks: Vec<std.json.Value> = []
+    match given.content {
+        .Str(s) => if !s.is_empty() { blocks.push(text_block(s)) },
+        .List(_) => for i in 0..given.content.len() {
+            if given.content.at_view(i) is .Some(block) {
+                let owned = block.to_owned()
+                blocks.push(if owned.as_str() is .Some(s) { text_block(s) } else { owned })
+            }
+        },
+        _ => {},
+    }
+    blocks.push(text_block("\n\n$base"))
+    out.content = deepagents.py.list(move blocks)
+    .Some(out)
+}
+
+fn text_block(text: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", deepagents.py.text("text"))
+    o.push("text", deepagents.py.text(text))
+    o.finish()
+}

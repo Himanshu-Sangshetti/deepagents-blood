@@ -39,6 +39,13 @@ fn FsConfig.description(c: FsConfig, tool: str) -> str {
     }
 }
 
+/// The config with the descriptions of `custom_tool_descriptions`.
+pub fn FsConfig.described(c: FsConfig, descriptions: Vec<(str, str)>) -> FsConfig {
+    let out = c.clone()
+    for (tool, description) in descriptions { out.descriptions.insert(tool.clone(), description.clone()) }
+    out
+}
+
 fn FsConfig.tool_names(c: FsConfig) -> Vec<str> {
     match c.enabled {
         .Some(names) => FS_TOOLS.clone().filter({ t => names.contains(t) }),
