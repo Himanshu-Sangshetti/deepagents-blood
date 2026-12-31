@@ -1,8 +1,100 @@
 /// `deepagents_code.command_registry` over RPC.
 namespace deepagents_code
 
+fn command_value(c: SlashCommand) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", deepagents.py.text(c.name))
+    o.push("description", deepagents.py.text(c.description))
+    o.push("bypass_tier", deepagents.py.text(c.tier.value()))
+    o.push("immediate_args", deepagents.py.texts(c.immediate_args.clone()))
+    o.push("hidden_keywords", deepagents.py.text(c.hidden_keywords))
+    o.push("argument_hint", deepagents.py.text(c.argument_hint))
+    o.push("aliases", deepagents.py.texts(c.aliases.clone()))
+    o.push("experimental", deepagents.py.flag(c.experimental))
+    o.push("session", deepagents.py.text(c.session))
+    o.push("hosted_description", deepagents.py.text(c.hosted_description))
+    o.push("hosted_argument_hint", deepagents.py.opt_text(c.hosted_argument_hint.clone()))
+    o.finish()
+}
+
+fn command_of(v: std.json.Value) -> SlashCommand {
+    SlashCommand {
+        name: deepagents.py.str_or(v, "name", ""),
+        description: deepagents.py.str_or(v, "description", ""),
+        tier: tier_of(deepagents.py.str_or(v, "bypass_tier", "")),
+        immediate_args: deepagents.py.str_list(v, "immediate_args"),
+        hidden_keywords: deepagents.py.str_or(v, "hidden_keywords", ""),
+        argument_hint: deepagents.py.str_or(v, "argument_hint", ""),
+        aliases: deepagents.py.str_list(v, "aliases"),
+        experimental: deepagents.py.bool_or(v, "experimental", false),
+        session: deepagents.py.str_or(v, "session", "any"),
+        hosted_description: deepagents.py.str_or(v, "hosted_description", ""),
+        hosted_argument_hint: deepagents.py.opt_str(v, "hosted_argument_hint"),
+    }
+}
+
+fn entry_value(e: CommandEntry) -> std.json.Value {
+    let o = std.json.object()
+    o.push("name", deepagents.py.text(e.name))
+    o.push("description", deepagents.py.text(e.description))
+    o.push("hidden_keywords", deepagents.py.text(e.hidden_keywords))
+    o.push("argument_hint", deepagents.py.text(e.argument_hint))
+    o.push("display_name", deepagents.py.text(e.display_name))
+    o.push("aliases", deepagents.py.texts(e.aliases.clone()))
+    o.finish()
+}
+
+fn entries_value(entries: Vec<CommandEntry>) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for e in entries { out.push(entry_value(e)) }
+    deepagents.py.list(move out)
+}
+
+fn tables() -> std.json.Value {
+    let all: Vec<std.json.Value> = []
+    for c in commands() { all.push(command_value(c)) }
+    let forms = std.json.object()
+    for pair in immediate_ui_arg_forms() {
+        let (form, canonical) = pair
+        forms.push(form, deepagents.py.text(canonical))
+    }
+    let o = std.json.object()
+    o.push("commands", deepagents.py.list(move all))
+    o.push("always", deepagents.py.texts(bypass_set(.Always)))
+    o.push("connecting", deepagents.py.texts(bypass_set(.Connecting)))
+    o.push("immediate_ui", deepagents.py.texts(bypass_set(.ImmediateUi)))
+    o.push("side_effect_free", deepagents.py.texts(bypass_set(.SideEffectFree)))
+    o.push("queued", deepagents.py.texts(bypass_set(.Queued)))
+    o.push("arg_forms", forms.finish())
+    o.push("hidden", deepagents.py.texts(hidden_commands()))
+    o.push("startup_recovery", deepagents.py.texts(startup_recovery_commands()))
+    o.finish()
+}
+
+/// `is_env_truthy` for a flag that is off by default.
+fn truthy_setting(raw: Option<str>) -> bool {
+    let v = std.text.lower(deepagents.py.strip_space(raw ?? ""))
+    v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
 pub fn command_registry_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     match name {
+        "tables" => tables(),
+        "resolve" => match resolve_slash_command(p.text("name")) { .Some(c) => deepagents.py.text(c.name), .None => .Null },
+        "to_entry" => entry_value(command_of(p.raw("command")).to_entry(p.opt_text("hosted"))),
+        "get_slash_commands" => entries_value(get_slash_commands(p.opt_text("hosted"), truthy_setting(p.opt_text("experimental")))),
+        "parse_skill_command" => {
+            let (skill, args) = parse_skill_command(p.text("command"))
+            deepagents.py.texts([skill, args])
+        },
+        "build_skill_commands" => {
+            let skills: Vec<(str, str, str)> = []
+            for s in p.items("skills") {
+                skills.push((deepagents.py.str_or(s, "name", ""), deepagents.py.str_or(s, "description", ""),
+                    deepagents.py.str_or(s, "source", "")))
+            }
+            entries_value(build_skill_commands(skills))
+        },
         _ => fail deepagents.py.Raise.not_ported("deepagents_code.command_registry:$name"),
     }
 }

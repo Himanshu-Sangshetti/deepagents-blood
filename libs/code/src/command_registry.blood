@@ -1,0 +1,245 @@
+/// `deepagents_code/command_registry.py`: every slash command, declared once, and what derives from the list.
+namespace deepagents_code
+
+@derive(Copy)
+pub enum BypassTier { Always, Connecting, ImmediateUi, SideEffectFree, Queued }
+
+pub fn BypassTier.value(t: BypassTier) -> str {
+    match t {
+        .Always => "always",
+        .Connecting => "connecting",
+        .ImmediateUi => "immediate_ui",
+        .SideEffectFree => "side_effect_free",
+        .Queued => "queued",
+    }
+}
+
+fn tier_of(value: str) -> BypassTier {
+    match value {
+        "always" => .Always,
+        "connecting" => .Connecting,
+        "immediate_ui" => .ImmediateUi,
+        "side_effect_free" => .SideEffectFree,
+        _ => .Queued,
+    }
+}
+
+pub struct SlashCommand {
+    pub name: str
+    pub description: str
+    pub tier: BypassTier
+    /// Exact arguments that show UI or local state, including for aliases.
+    pub immediate_args: Vec<str> = []
+    pub hidden_keywords: str = ""
+    pub argument_hint: str = ""
+    pub aliases: Vec<str> = []
+    pub experimental: bool = false
+    /// `any`, `local` or `hosted`: the kind of session autocomplete offers it in.
+    pub session: str = "any"
+    /// `{service}` stands for the hosting service's name.
+    pub hosted_description: str = ""
+    pub hosted_argument_hint: Option<str> = .None
+}
+
+pub struct CommandEntry {
+    pub name: str
+    pub description: str
+    pub hidden_keywords: str
+    pub argument_hint: str
+    pub display_name: str = ""
+    pub aliases: Vec<str> = []
+}
+
+pub fn commands() -> Vec<SlashCommand> {
+    [
+        SlashCommand { name: "/agents", description: "Browse and switch between available agents", tier: .ImmediateUi, hidden_keywords: "switch profile persona" },
+        SlashCommand { name: "/auto", description: "Switch to Auto approval mode or manage its classifier model", tier: .ImmediateUi, immediate_args: ["model"], hidden_keywords: "approval mode classifier automatic auto-approve shift+tab model", argument_hint: "[model [<spec>|clear]]" },
+        SlashCommand { name: "/manual", description: "Switch to Manual approval mode", tier: .SideEffectFree, hidden_keywords: "approval mode approve prompt review shift+tab" },
+        SlashCommand { name: "/yolo", description: "Switch to YOLO approval mode (no review)", tier: .SideEffectFree, hidden_keywords: "approval mode unrestricted auto-approve dangerous shift+tab" },
+        SlashCommand { name: "/auth", description: "Connect and manage provider and service credentials", tier: .ImmediateUi, hidden_keywords: "key keys credential credentials login token api tracing langsmith", aliases: ["/connect"] },
+        SlashCommand { name: "/btw", description: "Ask a side question without changing the conversation", tier: .SideEffectFree, hidden_keywords: "aside question background", argument_hint: "[question]" },
+        SlashCommand { name: "/clear", description: "Start a fresh thread", tier: .Queued, hidden_keywords: "reset" },
+        SlashCommand { name: "/copy", description: "Copy the latest assistant message to clipboard", tier: .Queued },
+        SlashCommand { name: "/context", description: "Show current context window usage", tier: .Queued, hidden_keywords: "tokens window usage remaining offload compact" },
+        SlashCommand { name: "/context-doctor", description: "Audit what a session injects and its estimated token cost", tier: .Queued, hidden_keywords: "tokens prompt skills memory mcp schemas bloat" },
+        SlashCommand { name: "/cost", description: "Show estimated thread cost", tier: .ImmediateUi, hosted_description: "Show what this thread has cost", hidden_keywords: "price spend usage tokens dollars usd" },
+        SlashCommand { name: "/force-clear", description: "Recover a stuck session with a fresh thread", tier: .Always, hidden_keywords: "reset interrupt" },
+        SlashCommand { name: "/goal", description: "Set and manage a persistent objective with acceptance criteria", tier: .ImmediateUi, immediate_args: ["model", "show", "status"], hidden_keywords: "objective criteria acceptance amend pause resume rubric grader grading model iterations", argument_hint: "[<objective>|amend <feedback>|pause|resume|show|clear|model|max-iterations]" },
+        SlashCommand { name: "/editor", description: "Open prompt in an external editor ($$EDITOR)", tier: .ImmediateUi },
+        SlashCommand { name: "/effort", description: "Set reasoning effort for the current model", tier: .ImmediateUi, hidden_keywords: "reasoning thinking level", argument_hint: "[<level>|clear]", hosted_argument_hint: .Some("[<level>]") },
+        SlashCommand { name: "/mcp", description: "Manage MCP servers and authentication", tier: .SideEffectFree, hidden_keywords: "servers oauth authenticate reconnect disable enable", argument_hint: "[login <server> | reconnect]" },
+        SlashCommand { name: "/plugins", description: "Manage plugins", tier: .ImmediateUi, hidden_keywords: "plugin marketplace skills mcp enable disable install" },
+        SlashCommand { name: "/prompts", description: "Search and reuse a previous prompt", tier: .ImmediateUi, hidden_keywords: "history clipboard recent recall submitted" },
+        SlashCommand { name: "/model", description: "Switch models or edit model settings", tier: .ImmediateUi, hosted_description: "Choose the model {service} runs this thread with", hosted_argument_hint: .Some("[<model>]") },
+        SlashCommand { name: "/notifications", description: "Review notifications and configure warning settings", tier: .ImmediateUi, hidden_keywords: "warnings alerts suppress startup yolo" },
+        SlashCommand { name: "/compact", description: "Summarize older messages or choose the summarization model", tier: .Queued, immediate_args: ["model"], hidden_keywords: "summary summarize model", argument_hint: "[model [<spec>|clear]]", aliases: ["/offload"] },
+        SlashCommand { name: "/remember", description: "Save useful context to memory or skills", tier: .Queued, argument_hint: "[context]" },
+        SlashCommand { name: "/reload", description: "Reload environment and config", tier: .Queued, hidden_keywords: "refresh plugin plugins marketplace" },
+        SlashCommand { name: "/recap", description: "Summarize this session and its next step", tier: .Queued, hidden_keywords: "summary summarize catch up" },
+        SlashCommand { name: "/skill-creator", description: "Create or refine agent skills", tier: .Queued, argument_hint: "[task]" },
+        SlashCommand { name: "/rename", description: "Rename this thread with a supplied or generated name", tier: .SideEffectFree, hidden_keywords: "title name", argument_hint: "[name]", hosted_description: "Rename this thread" },
+        SlashCommand { name: "/resume", description: "Browse and resume past threads", tier: .ImmediateUi, hidden_keywords: "continue history sessions back previous", argument_hint: "[-r [ID]]", aliases: ["/threads"], hosted_description: "Browse your {service} threads and open one", hosted_argument_hint: .Some("") },
+        SlashCommand { name: "/robin", description: "Move this session to a Robin thread in the cloud", tier: .Queued, hidden_keywords: "cloud remote hosted background agent langsmith", argument_hint: "[owner/repo | thread | deployment URL]", session: "local" },
+        SlashCommand { name: "/local", description: "Leave a Robin thread for a session on this machine", tier: .Always, hidden_keywords: "back return robin leave", session: "hosted" },
+        SlashCommand { name: "/open", description: "Open this Robin thread or a pull request outside the terminal", tier: .SideEffectFree, hidden_keywords: "browser link url share view robin pull request github", argument_hint: "[web|desktop|pr]", session: "hosted" },
+        SlashCommand { name: "/trace", description: "Open this thread in LangSmith", tier: .SideEffectFree },
+        SlashCommand { name: "/tokens", description: "Show token usage", tier: .Queued, hidden_keywords: "cost" },
+        SlashCommand { name: "/extensions", description: "List loaded Python extensions and their provenance", tier: .Queued, experimental: true },
+        SlashCommand { name: "/tools", description: "List the tools available to the agent", tier: .Queued, hidden_keywords: "mcp functions capabilities builtin built-in" },
+        SlashCommand { name: "/rubric", description: "Set explicit acceptance criteria for rubric grading", tier: .ImmediateUi, immediate_args: ["model", "show", "status"], hidden_keywords: "criteria acceptance grader grading evaluation iterations", argument_hint: "[set|next|file|show|clear|model|max-iterations]", aliases: ["/criteria"] },
+        SlashCommand { name: "/restart", description: "Restart the agent server", tier: .Always, hidden_keywords: "respawn server reconnect connect" },
+        SlashCommand { name: "/theme", description: "Change color theme", tier: .ImmediateUi, hidden_keywords: "dark light color appearance" },
+        SlashCommand { name: "/scrollbar", description: "Show or hide the chat scrollbar", tier: .SideEffectFree, hidden_keywords: "scroll scroller bar vertical" },
+        SlashCommand { name: "/timestamps", description: "Show or hide message timestamps", tier: .SideEffectFree, hidden_keywords: "time footer footers date dates" },
+        SlashCommand { name: "/line-numbers", description: "Show or hide line numbers in file diffs", tier: .SideEffectFree, hidden_keywords: "diff gutter numbers lines" },
+        SlashCommand { name: "/vim", description: "Toggle Vim keybindings for input prompts", tier: .SideEffectFree, hidden_keywords: "vi keybindings modal normal insert" },
+        SlashCommand { name: "/update", description: "Check for and install updates", tier: .Queued, hidden_keywords: "upgrade dependencies deps refresh", argument_hint: "[--deps] [--prerelease]" },
+        SlashCommand { name: "/install", description: "Install an optional integration", tier: .Queued, hidden_keywords: "extra extras add provider sandbox dependency", argument_hint: "<extra> [--force]" },
+        SlashCommand { name: "/uninstall", description: "Remove an installed optional extra", tier: .Queued, hidden_keywords: "extra extras remove delete provider sandbox dependency", argument_hint: "<extra>" },
+        SlashCommand { name: "/auto-update", description: "Turn automatic updates on or off", tier: .SideEffectFree },
+        SlashCommand { name: "/changelog", description: "Open the changelog in a browser", tier: .SideEffectFree },
+        SlashCommand { name: "/version", description: "Show version information", tier: .Connecting, aliases: ["/about"] },
+        SlashCommand { name: "/feedback", description: "Send feedback or report an issue", tier: .SideEffectFree },
+        SlashCommand { name: "/docs", description: "Open the docs", tier: .SideEffectFree },
+        SlashCommand { name: "/help", description: "Show help and available commands", tier: .ImmediateUi },
+        SlashCommand { name: "/quit", description: "Exit app", tier: .Always, hidden_keywords: "close leave", aliases: ["/q"] },
+    ]
+}
+
+fn SlashCommand.spellings(c: SlashCommand) -> Vec<str> {
+    let out = [c.name.clone()]
+    for a in c.aliases { out.push(a.clone()) }
+    out
+}
+
+/// The command a slash token names, by its name or an alias, in any case.
+pub fn resolve_slash_command(name: str) -> Option<SlashCommand> {
+    let wanted = std.text.lower(name)
+    for c in commands() {
+        if c.spellings().contains(wanted) { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// Every name and alias of the commands in `tier`.
+pub fn bypass_set(tier: BypassTier) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in commands() {
+        if c.tier.value() == tier.value() {
+            for name in c.spellings() { out.push(name.clone()) }
+        }
+    }
+    out
+}
+
+/// Exact read-only forms, each with its canonical spelling.
+pub fn immediate_ui_arg_forms() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for c in commands() {
+        for args in c.immediate_args {
+            for name in c.spellings() { out.push(("$name $args", "${c.name} $args")) }
+        }
+    }
+    out
+}
+
+/// Power-user commands kept out of autocomplete and help.
+pub fn hidden_commands() -> Vec<str> { ["/debug", "/debug-error"] }
+
+/// Queued commands that must still run when startup has failed.
+pub fn startup_recovery_commands() -> Vec<str> { ["/install", "/reload", "/update"] }
+
+/// The autocomplete entry, worded for a hosted thread when `hosted` names the service.
+pub fn SlashCommand.to_entry(c: SlashCommand, hosted: Option<str>) -> CommandEntry {
+    let description = c.description.clone()
+    let argument_hint = c.argument_hint.clone()
+    if hosted is .Some(service) {
+        if c.hosted_description != "" { description = c.hosted_description.replace("{service}", service) }
+        if c.hosted_argument_hint is .Some(hint) { argument_hint = hint.clone() }
+    }
+    CommandEntry { name: c.name.clone(), description, hidden_keywords: c.hidden_keywords.clone(), argument_hint,
+        aliases: c.aliases.clone() }
+}
+
+pub fn get_slash_commands(hosted: Option<str>, experimental: bool) -> Vec<CommandEntry> {
+    let kind = if hosted is .None { "local" } else { "hosted" }
+    let out: Vec<CommandEntry> = []
+    for c in commands() {
+        if (experimental || !c.experimental) && (c.session == "any" || c.session == kind) {
+            out.push(c.to_entry(hosted.clone()))
+        }
+    }
+    out
+}
+
+/// The skill name, lowercased, and the arguments of `/skill:<name> args`; both empty without a name.
+pub fn parse_skill_command(command: str) -> (str, str) {
+    let after = deepagents.py.strip_space(deepagents.py.cut(command, deepagents.py.char_offset(command, 7), command.len()))
+    if after == "" { return ("", "") }
+    let at = after.len()
+    for (i, c) in std.text.char_indices(after) {
+        let u: u32 = c
+        if deepagents.py.is_space(u) {
+            at = i
+            break
+        }
+    }
+    let args = deepagents.py.lstrip_space(deepagents.py.cut(after, at, after.len()))
+    (std.text.lower(deepagents.py.cut(after, 0, at)), args)
+}
+
+/// Built-in skills with a top-level command of their own, so `/skill:<name>` would be a duplicate.
+fn static_skill_alias(name: str) -> bool { name == "remember" || name == "skill-creator" }
+
+fn skill_command_entry(name: str, description: str, source: str) -> CommandEntry {
+    let shown = description.clone()
+    let display_name = ""
+    if source == "plugin" {
+        let parts = name.split(":")
+        display_name = "/skill:${parts[parts.len() - 1]}"
+        shown = "(${parts[0]}) $description"
+    }
+    CommandEntry { name: "/skill:$name", description: shown, hidden_keywords: name.replace(":", " "), argument_hint: "",
+        display_name }
+}
+
+/// One autocomplete entry per discovered skill, given as `(name, description, source)`.
+pub fn build_skill_commands(skills: Vec<(str, str, str)>) -> Vec<CommandEntry> {
+    let out: Vec<CommandEntry> = []
+    for s in skills {
+        let (name, description, source) = s
+        if !static_skill_alias(name) { out.push(skill_command_entry(name, description, source)) }
+    }
+    out
+}
+
+test "every spelling resolves, in any case, to its command" {
+    for c in commands() {
+        for name in c.spellings() {
+            let found = resolve_slash_command(std.text.ascii_lower_str(name))
+            assert match found { .Some(f) => f.name == c.name, .None => false }
+        }
+    }
+    assert resolve_slash_command("/Q") is .Some(_)
+    assert resolve_slash_command("/not-a-command") is .None
+    assert resolve_slash_command("") is .None
+}
+
+test "a skill command splits at the first run of whitespace" {
+    assert parse_skill_command("/skill:Web-Research  find  X ") == ("web-research", "find  X")
+    assert parse_skill_command("/skill:a\nb\nc") == ("a", "b\nc")
+    assert parse_skill_command("/skill:   ") == ("", "")
+    assert parse_skill_command("/s") == ("", "")
+    assert parse_skill_command("/skill:é\u{3000}ü") == ("é", "ü")
+}
+
+test "a plugin skill shows its last segment and its plugin" {
+    let entries = build_skill_commands([("tools:sub:review", "Reviews", "plugin"), ("remember", "x", "built-in"),
+        ("model", "y", "user")])
+    assert entries.len() == 2
+    assert entries[0].name == "/skill:tools:sub:review"
+    assert entries[0].display_name == "/skill:review"
+    assert entries[0].description == "(tools) Reviews"
+    assert entries[0].hidden_keywords == "tools sub review"
+    assert entries[1].display_name == ""
+}

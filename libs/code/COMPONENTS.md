@@ -12,6 +12,7 @@ Upstream's `libs/code` (`deepagents_code`) and where it stands in Blood. Tests:
 | `formatting` | `src/formatting.blood` | ported | month names and AM/PM are always English; the locale's clock is read with `locale t_fmt` |
 | `diff_utils` | `src/diff_utils.blood` | ported | hunk headers take ASCII digits only; `difflib` writes no others |
 | `unicode_security` | `src/unicode_security.blood`, `src/unicode_url.blood` | ported | tables from `scripts/gen_unicode_tables.py`; lowercasing, IDNA and `urlsplit` as Python 3.14 |
+| `command_registry.py` | `src/command_registry.blood` | ported | six upstream tests read only tables loaded at import, so the scoreboard has them as vacuous |
 
 ## Tests out of reach
 
