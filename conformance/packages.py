@@ -491,6 +491,11 @@ def lowered(base: str = "origin/main") -> list[str]:
         body, blobs = blobs[:size], blobs[size + 1 :]
         here = REPO / path
         now = json.loads(here.read_text()) if here.exists() else {}
+        # A pass only counts while the gate still runs it: its package has to be found.
+        config = REPO / path.split("/conformance/scoreboard/", 1)[0] / "conformance/package.json"
+        if not config.exists() and any(status == "pass" for status in json.loads(body).values()):
+            problems.append(f"{path}: holds passes but {config.relative_to(REPO)} is gone, so the gate no longer runs them")
+            continue
         for name, status in json.loads(body).items():
             if status == "pass" and now.get(name, "pass" if moved else "gone") != "pass":
                 problems.append(f"{path}: {name} was pass on {base}; the scoreboard only goes up")
