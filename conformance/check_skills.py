@@ -14,6 +14,7 @@ import os
 import random
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -171,6 +172,25 @@ def frontmatters() -> list[str]:
     return out
 
 
+def offloaded() -> list[str]:
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+
+    from deepagents.backends import FilesystemBackend
+    from deepagents.graph import create_deep_agent
+
+    class Model(GenericFakeChatModel):
+        def bind_tools(self, *args: Any, **kwargs: Any) -> Any:
+            return self
+
+    with tempfile.TemporaryDirectory() as root:
+        replies = iter([AIMessage("SUMMARY"), AIMessage("done"), AIMessage("done")])
+        model = Model(messages=replies, profile={"max_input_tokens": 40000})
+        agent = create_deep_agent(model=model, backend=FilesystemBackend(root_dir=root, virtual_mode=True))
+        agent.invoke({"messages": [("user", "x " * 60000), ("assistant", "y " * 20000), ("user", "hi")]})
+        return [path.parent.name for path in Path(root).rglob("*") if path.is_file()]
+
+
 def child() -> None:
     from langchain.agents.middleware.types import ModelRequest
     from langchain_core.messages import SystemMessage
@@ -227,6 +247,7 @@ def child() -> None:
             return middleware.modify_request(request).system_message.content_blocks
 
         results[f"template {template!r}"] = outcome(build)
+    results["history offload goes to the caller's backend"] = outcome(offloaded)
     json.dump(results, sys.stdout, default=repr)
 
 
