@@ -489,10 +489,115 @@ fn anthropic_payload(config: AnthropicConfig, request: deepagents.langchain.Chat
     if request.stream { o.push("stream", .Bool(true)) }
     let payload = o.finish()
     if request.settings is .Object { .. } { payload = update(payload, request.settings) }
+    check_model_settings(config.model, payload)?
     if always_thinks(model) {
         for key in ["temperature", "top_k", "top_p"] { payload = deepagents.middleware.without_field(payload, key.clone()) }
     }
-    payload
+    let betas = required_betas(payload)
+    if betas.len() > 0 {
+        let names: Vec<std.json.Value> = []
+        for name in betas { names.push(deepagents.py.text(name)) }
+        payload = update(payload, obj([("betas", deepagents.py.list(move names))]))
+    }
+    without_nulls(payload)
+}
+
+/// `_assert_valid_model_configuration`: settings some models refuse. It names the model the client was built with.
+fn check_model_settings(model: str, payload: std.json.Value) -> () fails { deepagents.py.Raise } {
+    let thinking = str_of(deepagents.py.field(payload, "thinking"), "type")
+    let fixed = always_thinks(model) || model.starts_with("claude-sonnet-5-5")
+    if fixed {
+        if !deepagents.py.field(payload, "top_k").is_null() {
+            fail deepagents.py.Raise.value_error("`top_k` is not supported for $model.")
+        }
+        for key in ["top_p", "temperature"] {
+            let value = deepagents.py.field(payload, key.clone())
+            if !value.is_null() && value.as_f64() != .Some(1.0) {
+                fail deepagents.py.Raise.value_error("`$key` is not supported for $model at non-default values.")
+            }
+        }
+        if thinking == "disabled" {
+            fail deepagents.py.Raise.value_error(
+                "`thinking={\"type\": \"disabled\"}` is not supported for $model; omit `thinking` to use adaptive thinking.")
+        }
+    }
+    let opus = model.starts_with("claude-opus-5")
+    if (opus || fixed) && thinking == "enabled" {
+        fail deepagents.py.Raise.value_error(
+            "`thinking={\"type\": \"enabled\", \"budget_tokens\": ...}` is not supported for $model; use adaptive thinking and `output_config.effort` instead.")
+    }
+    let named = str_of(payload, "effort")
+    let other = str_of(payload, "reasoning_effort")
+    let configured = str_of(deepagents.py.field(payload, "output_config"), "effort")
+    let effort = if !named.is_empty() { named } else if !other.is_empty() { other } else { configured }
+    if opus && thinking == "disabled" && (effort == "xhigh" || effort == "max") {
+        fail deepagents.py.Raise.value_error(
+            "`thinking={\"type\": \"disabled\"}` is not supported for $model with `output_config.effort='$effort'`; use adaptive thinking, omit `thinking`, or set effort to `high` or below.")
+    }
+}
+
+/// The `betas` the request already names, then those its tools, servers and settings need.
+fn required_betas(payload: std.json.Value) -> Vec<str> {
+    let names: Vec<str> = []
+    for b in list_items(deepagents.py.field(payload, "betas")) { if b.as_str() is .Some(name) { names.push(name) } }
+    let needed: Vec<str> = []
+    let examples = false
+    for t in list_items(deepagents.py.field(payload, "tools")) {
+        let beta = tool_beta(str_of(t, "type"))
+        if !beta.is_empty() { needed.push(beta.clone()) }
+        if deepagents.py.truthy(deepagents.py.field(t, "input_examples")) { examples = true }
+    }
+    if examples { needed.push("advanced-tool-use-2025-11-20") }
+    if deepagents.py.truthy(deepagents.py.field(payload, "mcp_servers")) { needed.push("mcp-client-2025-11-20") }
+    if deepagents.py.truthy(deepagents.py.field(deepagents.py.field(payload, "output_config"), "task_budget")) {
+        needed.push("task-budgets-2026-03-13")
+    }
+    if str_of(deepagents.py.field(payload, "thinking"), "display") == "updates" {
+        needed.push("thinking-display-updates-2026-08-18")
+    }
+    let changes = false
+    let defines = false
+    for m in list_items(deepagents.py.field(payload, "messages")) {
+        if str_of(m, "role") != "system" { continue }
+        for block in list_items(deepagents.py.field(m, "content")) {
+            let kind = str_of(deepagents.middleware.unwrap_block(block), "type")
+            if kind == "tool_addition" || kind == "tool_removal" { changes = true }
+            if str_of(block, "type") == "tool_addition" && str_of(deepagents.py.field(block, "tool"), "type") == "tool_definition" {
+                defines = true
+            }
+        }
+    }
+    let inline = "inline-tools-2026-09-15"
+    if defines {
+        needed.push(inline.clone())
+    } else if changes && !names.any({ n => n == inline }) {
+        needed.push("mid-conversation-tool-changes-2026-07-01")
+    }
+    for beta in needed { if !names.any({ n => n == beta }) { names.push(beta.clone()) } }
+    names
+}
+
+/// `_TOOL_TYPE_TO_BETA`.
+fn tool_beta(kind: str) -> str {
+    match kind {
+        "web_fetch_20250910" => "web-fetch-2025-09-10",
+        "code_execution_20250522" => "code-execution-2025-05-22",
+        "mcp_toolset" => "mcp-client-2025-11-20",
+        "memory_20250818" => "context-management-2025-06-27",
+        "computer_20250124" => "computer-use-2025-01-24",
+        "computer_20251124" => "computer-use-2025-11-24",
+        "tool_search_tool_regex_20251119" | "tool_search_tool_bm25_20251119" => "advanced-tool-use-2025-11-20",
+        "advisor_20260301" => "advisor-tool-2026-03-01",
+        _ => "",
+    }
+}
+
+fn without_nulls(payload: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    if payload is .Object { keys, values } {
+        for i in 0..keys.len() { if !values[i].is_null() { o.push(keys[i].clone(), values[i].clone()) } }
+    }
+    o.finish()
 }
 
 /// `anthropic-beta` for the `betas` a request names, which the SDK sends as a header.
@@ -869,7 +974,8 @@ fn anthropic_invoke(config: AnthropicConfig, request: deepagents.langchain.ChatR
     let payload = anthropic_payload(config, request)?
     let betas = deepagents.py.field(payload, "betas")
     let body = deepagents.middleware.without_field(payload, "betas").encode()
-    let http_request = model_request(endpoint, .Anthropic, "/v1/messages", anthropic_headers(config, betas), body)?
+    let path: str = if betas.is_null() { "/v1/messages" } else { "/v1/messages?beta=true" }
+    let http_request = model_request(endpoint, .Anthropic, path, anthropic_headers(config, betas), body)?
     if !request.stream {
         let text = send(endpoint, .Anthropic, http_request)?
         let outcome = try anthropic_reply(text)

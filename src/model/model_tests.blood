@@ -208,3 +208,12 @@ test "a legacy block without its source raises the missing key" {
         }
     }
 }
+
+test "a request names the betas its tools and servers need, once" {
+    let payload = obj([
+        ("betas", deepagents.py.list([.Str("mcp-client-2025-11-20")])),
+        ("tools", deepagents.py.list([obj([("type", .Str("memory_20250818"))])])),
+        ("mcp_servers", deepagents.py.list([.Str("x")])),
+    ])
+    assert required_betas(payload) == ["mcp-client-2025-11-20", "context-management-2025-06-27"]
+}
