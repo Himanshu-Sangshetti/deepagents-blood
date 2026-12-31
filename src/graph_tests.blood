@@ -22,11 +22,11 @@ test "a renamed filesystem middleware takes the agent's rules over and refuses o
     let none = std.json.Value.parse("[]")?
     let deny = std.json.Value.parse("[{\"operations\":[\"read\"],\"paths\":[\"/s\"],\"mode\":\"deny\"}]")?
     let other = std.json.Value.parse("[{\"operations\":[\"write\"],\"paths\":[\"/s\"],\"mode\":\"deny\"}]")?
-    assert inherits_rules(deny, none)?
-    assert inherits_rules(deny, deny)?
-    assert !inherits_rules(none, other)?
-    assert !inherits_rules(deny, .Null)?
-    let refused: Result<bool, deepagents.py.Raise> = try inherits_rules(deny, other)
+    assert inherits_rules("FilesystemMiddleware", deny, none)?
+    assert inherits_rules("FilesystemMiddleware", deny, deny)?
+    assert !inherits_rules("FilesystemMiddleware", none, other)?
+    assert !inherits_rules("FilesystemMiddleware", deny, .Null)?
+    let refused: Result<bool, deepagents.py.Raise> = try inherits_rules("FilesystemMiddleware", deny, other)
     assert refused is .Err(e) && e.kind == "ValueError"
 }
 

@@ -766,7 +766,7 @@
     "__getattr__": "src/graph_deprecated.blood:legacy_base_agent_prompt",
     "_build_default_model": "src/graph_deprecated.blood:DEFAULT_MODEL, src/graph_deprecated.blood:deprecation",
     "get_default_model": "src/graph_deprecated.blood:DEFAULT_MODEL, src/graph_deprecated.blood:deprecation",
-    "_merge_fs_interrupt_on": "not ported: permissions are refused by create_deep_agent",
+    "_merge_fs_interrupt_on": "src/graph.blood:apply_custom",
     "_passed_skills_sources": "src/rpc/graph_rpc.blood:skill_paths",
     "_passed_tool_search": "not ported: tool search is not wired",
     "_reject_fork_async_middleware": "not ported: async subagents are refused",

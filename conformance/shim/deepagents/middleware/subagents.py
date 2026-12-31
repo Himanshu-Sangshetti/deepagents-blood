@@ -361,7 +361,7 @@ def _build_task_tool(
             return spec["runnable"].with_config(config)
         return create_sub_agent(resolved(spec), state_schema=state_schema, response_format=response_format)
 
-    def call_for(runtime: ToolRuntime) -> _Call:
+    def call_for(runtime: ToolRuntime, runnables: list[Any]) -> _Call:
         def variant(index: int) -> Any:
             response_format = runtime.config["configurable"][SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY]
             return compile_spec(subagents[index], declared["configs"][index], response_format)
@@ -369,16 +369,16 @@ def _build_task_tool(
         return _Call(subagents, runnables, variant, runtime)
 
     def task(description: str, subagent_type: str, runtime: ToolRuntime) -> str | Command:
-        call = call_for(runtime)
+        call = call_for(runtime, list(graphs.values()))
         params = call.params(description, subagent_type, private_state_keys)
         return call.answer(_blood.call("middleware.subagents.task", host=call.host(call.run), **params))
 
     async def atask(description: str, subagent_type: str, runtime: ToolRuntime) -> str | Command:
-        call = call_for(runtime)
+        call = call_for(runtime, list(graphs.values()))
         params = call.params(description, subagent_type, private_state_keys)
         return call.answer(await _blood.acall("middleware.subagents.task", host=call.host(call.arun), **params))
 
-    runnables = [compile_spec(spec, config) for spec, config in zip(subagents, declared["configs"], strict=True)]
+    graphs = {spec["name"]: compile_spec(spec, config) for spec, config in zip(subagents, declared["configs"], strict=True)}
     return make_tool()
 
 

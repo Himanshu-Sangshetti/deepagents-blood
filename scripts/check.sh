@@ -36,6 +36,7 @@ python3 scripts/parity.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_summarization.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runtime.py
 .venv/bin/python conformance/check_filesystem.py
+.venv/bin/python conformance/check_permissions.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runtime.py conformance/test_agent_semantics.py \
     conformance/test_checkpoints.py
 .venv/bin/python conformance/fuzz_glob.py

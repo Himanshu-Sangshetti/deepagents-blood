@@ -281,8 +281,9 @@ Gaps in subagents:
 
 Gaps in the permission rules:
 
-- The 14 tests of `test_permissions.py` that fail need `create_deep_agent(permissions=...)` or `backend=...`. None fails
-  on the rules themselves.
+- `create_deep_agent(permissions=...)`, or a subagent with its own rules, keeps state files through the shim's
+  `FilesystemMiddleware` over `StateBackend`: the middleware `create_deep_agent` builds in Blood takes no rules from a
+  Python caller. `conformance/check_permissions.py`, run by `scripts/check.sh`, compares such runs with upstream.
 - Nothing upstream runs here covers resolving links behind a composite backend, or the check for whether a delete target
   has descendants. `permissions_tests.blood` does.
 - Where wcmatch writes a regular expression that Python's `re` refuses, as for `[a-[:alpha:][:alpha:]]`, Blood fails with

@@ -85,10 +85,10 @@ pub fn apply_custom(base: Vec<str>, custom: Vec<str>, core: Option<Vec<str>>) ->
 
 /// `_inherit_permissions`: whether a middleware with the rules `own` takes over the agent's. A middleware that knows no
 /// rules has `.Null`. One with other rules than the agent's is refused.
-pub fn inherits_rules(agent: std.json.Value, own: std.json.Value) -> bool fails { deepagents.py.Raise } {
+pub fn inherits_rules(kind: str, agent: std.json.Value, own: std.json.Value) -> bool fails { deepagents.py.Raise } {
     if agent.len() == 0 || own.is_null() { return false }
     if own.len() > 0 && own.encode() != agent.encode() {
-        fail deepagents.py.Raise.value_error("FilesystemMiddleware permissions conflict with the agent permissions; use the same rules or omit middleware permissions.")
+        fail deepagents.py.Raise.value_error("$kind permissions conflict with the agent permissions; use the same rules or omit middleware permissions.")
     }
     true
 }

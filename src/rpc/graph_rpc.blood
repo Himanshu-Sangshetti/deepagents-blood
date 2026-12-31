@@ -272,7 +272,8 @@ fn apply_custom_middleware(p: deepagents.py.Params) -> std.json.Value fails { de
                 o.push("from", .Str("custom"))
                 o.push("at", deepagents.py.uint(at))
                 let own: std.json.Value = match custom_rules.at_view(at) { .Some(rules) => rules.to_owned(), .None => .Null }
-                o.push("inherits", .Bool(deepagents.graph.inherits_rules(agent_rules, own)?))
+                let kind = match p.raw("custom_kinds").at_view(at) { .Some(k) => k.as_str() ?? "", .None => "" }
+                o.push("inherits", .Bool(deepagents.graph.inherits_rules(kind, agent_rules, own)?))
             },
         }
         picks.push(o.finish())
@@ -283,6 +284,7 @@ fn apply_custom_middleware(p: deepagents.py.Params) -> std.json.Value fails { de
 pub fn graph_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     match name {
         "create_deep_agent" => create_deep_agent(p)?,
+        "inherits_rules" => .Bool(deepagents.graph.inherits_rules(p.opt_text("kind") ?? "", p.raw("agent"), p.raw("own"))?),
         "create_sub_agent" => create_sub_agent(p)?,
         "private_state_keys" => private_state_keys(p)?,
         "invoke" | "get_state" | "get_state_history" | "update_state" => threaded(name, p)?,

@@ -17,6 +17,7 @@ import types
 import typing
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import is_dataclass, replace
+from types import SimpleNamespace
 from typing import Annotated, Any
 
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse, OmitFromSchema, PrivateStateAttr, ToolCallRequest
@@ -1049,6 +1050,12 @@ class Agent:
         self.store = store
         self.context_schema = context_schema
         self.checkpointer = checkpointer
+
+    @property
+    def nodes(self) -> dict[str, Any]:
+        """The tool node: the tools Blood's agent runs that are this package's objects, by name."""
+        tools = {t["name"]: self.wire.decode(t["tag"]) for t in self.agent["node_tools"] if t["tag"] is not None}
+        return {"tools": SimpleNamespace(bound=SimpleNamespace(_tools_by_name=tools))}
 
     @contextlib.contextmanager
     def _session(self, config: dict[str, Any] | None, context: Any = None, *, is_async: bool) -> Iterator[Session]:

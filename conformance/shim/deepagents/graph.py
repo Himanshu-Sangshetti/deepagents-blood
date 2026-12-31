@@ -17,6 +17,7 @@ from deepagents._api.deprecation import deprecated, warn_deprecated
 from deepagents._models import resolve_model
 from deepagents._tools import _apply_tool_description_overrides
 from deepagents.backends.state import StateBackend
+from deepagents.middleware._fs_interrupt import _build_interrupt_on_from_permissions
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
 from deepagents.middleware.subagents import _DEEP_STACK_KEY, _FORK_INSTRUCTIONS_KEY, _SKILLS_KEY, SubAgentMiddleware
@@ -92,9 +93,34 @@ class DeepAgentState(AgentState):
     messages: Required[Annotated[list[AnyMessage], DeltaChannel(_messages_delta_reducer, snapshot_frequency=50)]]  # ty: ignore[invalid-argument-type]
 
 
-def _rules(middleware: AgentMiddleware[Any, Any, Any]) -> list[dict[str, Any]] | None:
+def _kind(middleware: Any) -> str | None:
+    """The class that gives a middleware permission rules."""
+    return next((cls.__name__ for cls in (FilesystemMiddleware, SkillsMiddleware) if isinstance(middleware, cls)), None)
+
+
+def _rules(middleware: Any) -> list[dict[str, Any]] | None:
     """The permission rules of a middleware that takes them."""
-    return [vars(rule) for rule in middleware._permissions] if isinstance(middleware, FilesystemMiddleware) else None
+    return [vars(rule) for rule in middleware._permissions] if _kind(middleware) else None
+
+
+def _inherit(permissions: list[Any] | None, middleware: Sequence[Any]) -> list[Any]:
+    """`middleware`, giving the agent's rules to each one Blood says takes them over."""
+    out = []
+    for m in middleware:
+        kind = _kind(m)
+        rules = [vars(rule) for rule in permissions or []]
+        if kind and _blood.call("graph.inherits_rules", agent=rules, own=_rules(m), kind=kind):
+            m = m._with_permissions(list(permissions))
+        out.append(m)
+    return out
+
+
+def _interrupts(permissions: list[Any] | None, backend: Any, interrupt_on: Any) -> Any:
+    """`interrupt_on` with the entries the permission rules add; the caller's win."""
+    generated = _build_interrupt_on_from_permissions(permissions, backend) if permissions else {}
+    if not generated:
+        return interrupt_on
+    return dict(_replace_by_name(list(generated.items()), list((interrupt_on or {}).items()), name=lambda item: item[0]))
 
 
 def _apply_custom_middleware(
@@ -109,28 +135,30 @@ def _apply_custom_middleware(
         base=[m.name for m in base],
         custom=[m.name for m in custom],
         core_names=None if core_names is None else sorted(core_names),
-        base_rules=[_rules(m) for m in base],
+        base_rules=[_rules(m) if isinstance(m, FilesystemMiddleware) else None for m in base],
         custom_rules=[_rules(m) for m in custom],
+        custom_kinds=[_kind(m) for m in custom],
     )
     merged = [(base if pick["from"] == "base" else custom)[pick["at"]] for pick in picks]
-    rules = next((m._permissions for m in base if _rules(m)), [])
+    rules = next((m._permissions for m in base if isinstance(m, FilesystemMiddleware) and m._permissions), [])
     return [m._with_permissions(rules) if pick.get("inherits") else m for m, pick in zip(merged, picks, strict=True)]
 
 
-def _replace_by_name(base: list[Any], custom: list[Any]) -> list[Any]:
-    """A fork's middleware: the agent's, its own replacing those of the same name. No permission rules pass over."""
+def _replace_by_name(base: list[Any], custom: list[Any], *, name: Any = lambda m: m.name) -> list[Any]:
+    """`base`, those of `custom` replacing the ones of the same name. No permission rules pass over."""
     picks = _blood.call(
         "graph.apply_custom_middleware",
-        base=[m.name for m in base],
-        custom=[m.name for m in custom],
+        base=[name(m) for m in base],
+        custom=[name(m) for m in custom],
         core_names=None,
         base_rules=[],
         custom_rules=[],
+        custom_kinds=[],
     )
     return [(base if pick["from"] == "base" else custom)[pick["at"]] for pick in picks]
 
 
-def _on_backend(middleware: Sequence[Any], model: Any, backend: Any, skills: Any, profile: Any) -> list[Any]:
+def _on_backend(middleware: Sequence[Any], model: Any, backend: Any, skills: Any, profile: Any, permissions: Any) -> list[Any]:
     """`middleware` with the stack's own middleware over `backend` for the names it does not already hold.
 
     Blood's own middleware keeps files in the state; one over another backend is this package's.
@@ -139,12 +167,15 @@ def _on_backend(middleware: Sequence[Any], model: Any, backend: Any, skills: Any
         return list(middleware)
     held = {m.name for m in middleware}
     added: list[Any] = []
+    # Made even when replaced, so a backend that cannot take the rules is refused.
+    files = FilesystemMiddleware(backend=backend, custom_tool_descriptions=dict(profile.tool_description_overrides), permissions=permissions)
+    middleware = _inherit(permissions, middleware)
     if "FilesystemMiddleware" not in held:
-        added.append(FilesystemMiddleware(backend=backend, custom_tool_descriptions=dict(profile.tool_description_overrides)))
+        added.append(files)
     if "SummarizationMiddleware" not in held:
         added.append(create_summarization_middleware(model, backend))
     if skills is not None and "SkillsMiddleware" not in held:
-        added.append(SkillsMiddleware(backend=backend, sources=skills))
+        added.append(SkillsMiddleware(backend=backend, sources=skills, permissions=permissions))
     return [*added, *middleware]
 
 
@@ -159,6 +190,7 @@ def _subagent_specs(
     backend: Any,
     skills: list[str] | None,
     memory: list[str] | None,
+    permissions: list[Any] | None,
 ) -> list[dict[str, Any]]:
     """The specs `SubAgentMiddleware` gets, each filled in as Blood's plan says."""
     main_excluded = _excluded(profile)
@@ -172,7 +204,6 @@ def _subagent_specs(
                 "has_model": "model" in s,
                 "has_tools": "tools" in s,
                 "graph_id": "graph_id" in s,
-                "permissions": "permissions" in s,
                 "skills": bool(s.get("skills")),
             }
             for s in subagents or []
@@ -189,22 +220,25 @@ def _subagent_specs(
         sub_model = resolve_model(raw_model) if isinstance(raw_model, str) else raw_model
         sub_profile = _harness_profile_for_model(sub_model, raw_model if isinstance(raw_model, str) else None)
         own_tools = tools if entry["inherit_tools"] else spec["tools"]
+        sub_permissions = spec.get("permissions", permissions)
         filled = {
             **spec,
             "model": sub_model,
             "tools": _apply_tool_description_overrides(own_tools, sub_profile.tool_description_overrides) or [],
             "system_prompt": _apply_profile_prompt(sub_profile, spec.get("system_prompt", "")),
-            "interrupt_on": spec.get("interrupt_on", interrupt_on),
+            "interrupt_on": _interrupts(sub_permissions, backend, spec.get("interrupt_on", interrupt_on)),
             _DEEP_STACK_KEY: _stack(sub_profile, main_excluded, memory=list(memory) if entry["forked"] and memory is not None else None),
         }
         if entry["forked"]:
             own = list(spec.get("middleware", []))
             own = _replace_by_name(list(middleware), own) if middleware else own
-            filled["middleware"] = _on_backend(own, sub_model, backend, skills, sub_profile)
+            filled["middleware"] = _on_backend(own, sub_model, backend, skills, sub_profile, sub_permissions)
             filled["system_prompt"] = system_prompt
             filled[_FORK_INSTRUCTIONS_KEY] = spec.get("system_prompt")
         else:
-            filled["middleware"] = _on_backend(filled.get("middleware", []), sub_model, backend, spec.get("skills") or None, sub_profile)
+            filled["middleware"] = _on_backend(
+                filled.get("middleware", []), sub_model, backend, spec.get("skills") or None, sub_profile, sub_permissions
+            )
         if backend is None:
             filled[_SKILLS_KEY] = skills if entry["forked"] else spec.get("skills") or None
         out.append(filled)
@@ -226,8 +260,8 @@ def _subagent_specs(
                     "system_prompt": changes["system_prompt"],
                     "model": model,
                     "tools": _apply_tool_description_overrides(tools, profile.tool_description_overrides) or [],
-                    "middleware": _on_backend([m for m in middleware if m.name in names], model, backend, skills, profile),
-                    "interrupt_on": interrupt_on,
+                    "middleware": _on_backend([m for m in middleware if m.name in names], model, backend, skills, profile, permissions),
+                    "interrupt_on": _interrupts(permissions, backend, interrupt_on),
                     _DEEP_STACK_KEY: stack,
                     _SKILLS_KEY: None if backend is not None else skills,
                 },
@@ -259,14 +293,17 @@ def create_deep_agent(
     """Create a deep agent."""
     unported = {
         "memory with a backend": memory is not None and backend is not None and not isinstance(backend, StateBackend),
-        "permissions": permissions is not None,
         "response_format": response_format is not None,
     }
     for option, given in unported.items():
         if given:
             raise _blood.NotPortedError(f"create_deep_agent({option}) is not ported to Blood")
     state_keys = state_schema if state_schema is not None else DeepAgentState
-    if isinstance(backend, StateBackend):
+    # Blood's own middleware holds no rules, so an agent with any keeps its state files through this package's.
+    ruled = permissions or any(s.get("permissions") for s in subagents or [])
+    if backend is None and ruled:
+        backend = StateBackend()
+    elif isinstance(backend, StateBackend) and not ruled:
         backend = None
     model_spec = model if isinstance(model, str) else None
     if model is None:
@@ -284,8 +321,9 @@ def create_deep_agent(
     )
     if prompt["changed"] or system_prompt == "":
         system_prompt = None if prompt["message"] is None else wire.load(prompt["message"])
-    specs = _subagent_specs(model, profile, tools, system_prompt, middleware, interrupt_on, subagents, backend, skills, memory)
-    middleware = _on_backend(middleware, model, backend, skills, profile)
+    specs = _subagent_specs(model, profile, tools, system_prompt, middleware, interrupt_on, subagents, backend, skills, memory, permissions)
+    middleware = _on_backend(middleware, model, backend, skills, profile, permissions)
+    interrupt_on = _interrupts(permissions, backend, interrupt_on)
     main = _harness(wire, profile, profile.materialize_extra_middleware())
     general_purpose = any(s.get(_DEEP_STACK_KEY, {}) and s[_DEEP_STACK_KEY]["general"] for s in specs)
     if specs:
