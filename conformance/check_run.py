@@ -96,6 +96,7 @@ CASES |= {
         call("ls", {"path": TOO_LONG}), call("read_file", {"file_path": TOO_LONG}), call("write_file", {"file_path": TOO_LONG, "content": "x"}), call("edit_file", {"file_path": TOO_LONG, "old_string": "a", "new_string": "b"}),
         call("delete", {"file_path": TOO_LONG}), call("glob", {"pattern": "*", "path": TOO_LONG}), call("grep", {"pattern": "x", "path": TOO_LONG}), call("ls", {"path": f"{TOO_LONG}/a"}),
     )]),
+    "a task of the wrong types": ({}, [calls(call("task", {"description": 1.0, "subagent_type": "general-purpose"}), call("task", {"description": "look", "subagent_type": None}), call("task", {"subagent_type": []}))]),
 }
 
 TURNS = ("go", "and é\n\"then\"", "stop")

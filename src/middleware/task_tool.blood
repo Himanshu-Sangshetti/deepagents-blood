@@ -173,7 +173,10 @@ pub layer deepagents.langchain.Tools.Task(subagents: Subagents): deepagents.lang
         for (key, message) in unknown { errors.push("$key: Value error, $message") }
         if errors.len() == 0 {
             for required in ["description", "subagent_type"] {
-                if deepagents.py.opt_str(call.args, required).is_none() { errors.push("$required: Field required") }
+                match call.args.get_view(required) {
+                    .None => errors.push("$required: Field required"),
+                    .Some(v) => if !v.is_str() { errors.push("$required: Input should be a valid string") },
+                }
             }
         }
         if errors.len() > 0 { fail deepagents.py.Raise.of("ValidationError", std.text.join(errors, "\n")) }
