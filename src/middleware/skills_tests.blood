@@ -46,7 +46,21 @@ test "a date that does not exist raises as PyYAML does, and bad YAML only skips 
         .Err(e) => assert e.kind == "ValueError" && e.message == "day is out of range for month",
     }
     assert parsed("name: s\ndescription: 'unclosed")?.is_none()
-    assert parsed("a: &a [*a]\nname: s\ndescription: d")?.is_none() || parsed("a: &a [*a]\nname: s\ndescription: d")?.is_some()
+    assert parsed("a: &a [*a]\nname: s\ndescription: d")?.is_none()
+}
+
+test "aliases cannot build more text or values than the budget, and a modest reuse loads" {
+    let wide = "z".repeat(100_000)
+    let many = "*a,".repeat(200)
+    assert parsed("name: s\ndescription: d\na: &a $wide\nb: [$many]")?.is_none()
+    let thousand = "x,".repeat(1000)
+    assert parsed("name: s\ndescription: d\na: &a [$thousand]\nb: [$many$many$many]")?.is_none()
+    assert parsed("name: s\ndescription: d\na: &a $wide\nb: [*a, *a]")?.is_some()
+}
+
+test "a document nested past the limit is refused" {
+    let open = "[".repeat(5000)
+    assert parsed("name: s\ndescription: d\na: $open")?.is_none()
 }
 
 test "frontmatter ends at the first fence followed by a newline" {

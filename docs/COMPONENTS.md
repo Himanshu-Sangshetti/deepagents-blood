@@ -92,7 +92,7 @@ Gaps:
 | `middleware/subagents.py` | 1191 | partial | specs, the `task` tool, isolated, forked and compiled subagents, parallel calls and the state that crosses are in `src/middleware/subagents.blood`; `Tools.Task` in `task_tool.blood` runs them with no host, and no program wires it yet. Gaps below |
 | `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `_parent_notifier.py` is in the stack and passes through; it only reports on the async path of an Agent Server run |
 | `middleware/summarization.py` | 2715 | ported | in the stack. Not translated: the OpenAI Responses and Anthropic MCP server-tool blocks, citations. "deepagents run" does not use it yet |
-| `middleware/skills.py`, `_skill_tools.py` | 1790 | ported | `src/middleware/skills*.blood`, `skill_tools.blood`, `skill_yaml.blood`, `skill_chars.blood`: loading, `yaml.safe_load` as PyYAML reads it, the prompt, pinning, permission checks and skill tools, over any `BackendProtocol` layer. `create_deep_agent(skills=...)` fills the slot for the main, general-purpose, forked and declarative agents. Gaps below |
+| `middleware/skills.py`, `_skill_tools.py` | 1790 | ported | `src/middleware/skills*.blood`, `skill_tools.blood`, `skill_yaml*.blood`, `skill_chars.blood`: loading, `yaml.safe_load` as PyYAML reads it, the prompt, pinning, permission checks and skill tools, over any `BackendProtocol` layer. `create_deep_agent(skills=...)` fills the slot for the main, general-purpose, forked and declarative agents. Gaps below |
 | `middleware/memory.py` | 434 | ported | `src/middleware/memory.blood`, `memory_rpc.blood`: prompt, validation, HTML-comment stripping that keeps Markdown code, loading from a backend or state files, Anthropic cache breakpoint on the memory block, and the `create_deep_agent` memory slot (including forked subagent stacks). `memory_tests.blood` covers edge cases; the four `create_deep_agent` tests wait for `backend` and `checkpointer`, and invoking the main stack waits for summarization |
 | `middleware/rubric.py` | 1439 | to do | |
 | `middleware/patch_tool_calls.py` | 52 | ported | `src/middleware/patch_tool_calls.blood` |
@@ -104,6 +104,9 @@ Gaps:
 
 ### `middleware/skills.py`
 
+`skill_yaml_scan.blood` and `skill_yaml_parse.blood` are PyYAML's scanner, parser and composer, so what is YAML is
+decided as upstream decides it.
+
 `conformance/check_skills.py` gives upstream and Blood the same frontmatter (1,500 random scalars among it), skill names,
 source paths and prompt templates, and finds no difference in the metadata, the warnings or the system prompt.
 
@@ -113,8 +116,11 @@ tests in `test_skill_tools*.py`, `test_skill_tool_resolver.py` and `test_pinned_
 
 Gaps:
 
-- A YAML syntax error is logged in the words of Blood's parser. Where the two parsers disagree on what is YAML, other
-  than about tabs, the skill is loaded by one and skipped by the other.
+- A YAML error is logged in Blood's words, not PyYAML's.
+- Blood refuses some documents that PyYAML loads, and logs them as invalid YAML: nesting past 100 levels, more than
+  500,000 values or 16 MB of scalar text built through aliases, a recursive alias, a mapping read as a scalar
+  through its `=` key, a `%` escape in a tag that is not ASCII, a surrogate escape, and an integer past 64 bits.
+  A same-named skill from a lower-priority source is then used in its place.
 - `create_deep_agent(backend=...)` puts the shim's `FilesystemMiddleware` and `SkillsMiddleware` over that backend. A
   Blood caller's `Options.skills` reads the files in the state.
 - A Blood caller's skill tools are resolved by exact name only; a resolver function is the RPC client's.

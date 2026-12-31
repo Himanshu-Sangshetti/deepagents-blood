@@ -1,4 +1,4 @@
-/// `yaml.safe_load` as PyYAML does it, over Blood's parser: YAML 1.1 decides what a plain scalar is.
+/// `yaml.safe_load`: YAML 1.1 decides what a scalar is, and what the nodes of `skill_yaml_parse.blood` become.
 namespace deepagents.middleware
 
 /// A value `safe_load` can return.
@@ -21,9 +21,10 @@ enum YamlFailure {
     Raised(deepagents.py.Raise),
 }
 
-/// Recursive anchors make values without end.
-const YAML_MAX_DEPTH: u64 = 100
-const YAML_MAX_VALUES: u64 = 100_000
+/// Aliases name a node once and use it often, so what they build is bounded: values, and the bytes of their text.
+/// Past either the skill is refused, where upstream shares the objects.
+const YAML_MAX_VALUES: u64 = 500_000
+const YAML_MAX_TEXT: u64 = 16_777_216
 
 fn PyVal.type_name(v: PyVal) -> str {
     match v {
@@ -58,22 +59,37 @@ fn PyVal.display(v: PyVal) -> str {
 
 /// `repr(v)`.
 fn PyVal.repr(v: PyVal) -> str {
+    let out = std.text.Builder.with_capacity(32)
+    v.repr_into(mut out)
+    out.finish()
+}
+
+/// Written into one buffer, so that depth does not copy the text again at every level.
+fn PyVal.repr_into(v: PyVal, mut out: std.text.Builder) {
     match v {
-        .None => "None",
-        .Bool(b) => if b { "True" } else { "False" },
-        .Int(t) => t.clone(),
-        .Float(t) => t.clone(),
-        .Str(s) => deepagents.py.repr(s),
-        .Stamp { kind: _, text: _, shown } => shown.clone(),
+        .None => out.push_str("None"),
+        .Bool(b) => out.push_str(if b { "True" } else { "False" }),
+        .Int(t) => out.push_str(t),
+        .Float(t) => out.push_str(t),
+        .Str(s) => out.push_str(deepagents.py.repr(s)),
+        .Stamp { kind: _, text: _, shown } => out.push_str(shown),
         .List(items) => {
-            let parts: Vec<str> = []
-            for i in 0..items.len() { parts.push(items[i].repr()) }
-            "[${std.text.join(parts, ", ")}]"
+            out.push_str("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(", ") }
+                items[i].repr_into(mut out)
+            }
+            out.push_str("]")
         },
         .Dict(pairs) => {
-            let parts: Vec<str> = []
-            for i in 0..pairs.len() { parts.push("${pairs[i].0.repr()}: ${pairs[i].1.repr()}") }
-            "{${std.text.join(parts, ", ")}}"
+            out.push_str("{")
+            for i in 0..pairs.len() {
+                if i > 0 { out.push_str(", ") }
+                pairs[i].0.repr_into(mut out)
+                out.push_str(": ")
+                pairs[i].1.repr_into(mut out)
+            }
+            out.push_str("}")
         },
     }
 }
@@ -97,15 +113,20 @@ fn PyVal.key(v: PyVal) -> str {
     }
 }
 
-/// A later value of a key wins and keeps the place of the first, as in a `dict`.
-fn put_pair(mut pairs: Vec<(PyVal, PyVal)>, key: PyVal, value: PyVal) {
-    for i in 0..pairs.len() {
-        if pairs[i].0.key() == key.key() {
-            pairs[i] = (pairs[i].0.clone(), value.clone())
-            return
-        }
+/// A `dict` being built: a later value of a key wins and keeps the place of the first.
+struct PyDict {
+    pairs: Vec<(PyVal, PyVal)> = []
+    at: Map<str, u64> = Map.new()
+}
+
+fn PyDict.put(mut d: PyDict, move key: PyVal, move value: PyVal) {
+    let name = key.key()
+    if d.at.lookup(name) is .Some(i) {
+        d.pairs[i].1 = move value
+        return
     }
-    pairs.push((key.clone(), value.clone()))
+    d.at.insert(move name, d.pairs.len())
+    d.pairs.push((move key, move value))
 }
 
 fn invalid(why: str) -> YamlFailure { .Invalid(why.clone()) }
@@ -123,9 +144,21 @@ fn py_float(f: f64) -> str {
     "${bare}e$sign$padded"
 }
 
+/// `-value` of a value that is not negative, keeping the sign of zero.
+fn signed_float(negative: bool, value: f64) -> str {
+    let shown = py_float(value)
+    if negative { "-$shown" } else { shown }
+}
+
 fn all_in(s: str, allowed: str) -> bool {
-    for i in 0..s.len() { if !allowed.contains(deepagents.py.cut(s, i, i + 1)) { return false } }
+    for i in 0..s.len() { if !holds_byte(allowed, s.byte(i)) { return false } }
     true
+}
+
+/// Byte by byte: cutting one byte out of a scalar traps inside a wider character.
+fn holds_byte(set: str, b: u8) -> bool {
+    for i in 0..set.len() { if set.byte(i) == b { return true } }
+    false
 }
 
 const DIGITS_UNDER: str = "0123456789_"
@@ -143,32 +176,35 @@ fn sexagesimal_part(s: str) -> bool {
     (s.len() == 1 && starts_digit(s)) || (s.len() == 2 && s.byte(0) >= 48 && s.byte(0) <= 53 && s.byte(1) >= 48 && s.byte(1) <= 57)
 }
 
-/// The digits of `radix` as decimal text; one past 64 bits keeps its spelling.
-fn from_radix(digits: str, radix: u64) -> str {
+/// The digits of `radix` as decimal text. `int` refuses no digits at all; one past 64 bits is refused here.
+fn from_radix(digits: str, radix: u64) -> str fails { YamlFailure } {
+    if digits == "" { fail out_of_range("invalid literal for int() with base $radix: ''") }
     let n: u64 = 0
     for i in 0..digits.len() {
         let c = digits.byte(i)
         let d: u64 = if c >= 48 && c <= 57 { c.to_u64() - 48 } else { (c | 32).to_u64() - 87 }
-        if n > (std.u64.MAX - d) / radix { return digits.clone() }
+        if n > (std.u64.MAX - d) / radix { fail invalid("an integer past 64 bits") }
         n = n * radix + d
     }
     "$n"
 }
 
 /// The text of the `int` a plain scalar is, if it is one.
-fn yaml_int(s: str) -> Option<str> {
+fn yaml_int(s: str) -> Option<str> fails { YamlFailure } {
     let body = unsigned(s)
     let negative = s.starts_with("-")
     let digits: str = if body.starts_with("0b") && body.len() > 2 && all_in(deepagents.py.cut(body, 2, body.len()), "01_") {
-        from_radix(deepagents.py.cut(body, 2, body.len()).replace("_", ""), 2)
+        from_radix(deepagents.py.cut(body, 2, body.len()).replace("_", ""), 2)?
     } else if body.starts_with("0x") && body.len() > 2 && all_in(deepagents.py.cut(body, 2, body.len()), "0123456789abcdefABCDEF_") {
-        from_radix(deepagents.py.cut(body, 2, body.len()).replace("_", ""), 16)
+        from_radix(deepagents.py.cut(body, 2, body.len()).replace("_", ""), 16)?
     } else if body == "0" {
         "0"
     } else if body.starts_with("0") && body.len() > 1 && all_in(deepagents.py.cut(body, 1, body.len()), "01234567_") {
-        from_radix(body.replace("_", ""), 8)
+        from_radix(body.replace("_", ""), 8)?
     } else if digits_under(body) && !body.starts_with("0") {
-        body.replace("_", "")
+        let plain = body.replace("_", "")
+        if plain.len() > 4300 { fail invalid("an integer past Python's digit limit") }
+        plain
     } else if body.contains(":") {
         let parts = std.text.split(body, ":")
         if !digits_under(parts[0]) || parts[0].starts_with("0") { return .None }
@@ -177,6 +213,7 @@ fn yaml_int(s: str) -> Option<str> {
             if i > 0 && !sexagesimal_part(parts[i]) { return .None }
             let part: Option<i64> = try std.num.parse_i64(parts[i].replace("_", ""))
             let .Some(value) = part else { return .None }
+            if n > std.u64.MAX / 120 { fail invalid("an integer past 64 bits") }
             n = n * 60 + value.to_u64()
         }
         "$n"
@@ -196,7 +233,7 @@ fn exponent_ok(s: str) -> bool {
 /// The fraction after a `.`, then an optional exponent.
 fn fraction_ok(s: str) -> bool {
     let end: u64 = 0
-    while end < s.len() && DIGITS_UNDER.contains(deepagents.py.cut(s, end, end + 1)) { end += 1 }
+    while end < s.len() && holds_byte(DIGITS_UNDER, s.byte(end)) { end += 1 }
     exponent_ok(deepagents.py.cut(s, end, s.len()))
 }
 
@@ -226,11 +263,14 @@ fn yaml_float(s: str) -> Option<str> {
         if !digits_under(whole) || !fraction_ok(fraction) { return .None }
         let .Ok(v) = try std.num.parse_f64("${whole.replace("_", "")}.${fraction.replace("_", "")}".replace(".e", ".0e").replace(".E", ".0E")) else {
             let .Ok(plain) = try std.num.parse_f64(whole.replace("_", "")) else { return .None }
-            return .Some(py_float(if negative { 0.0 - plain } else { plain }))
+            let huge = fraction.contains("e+") || fraction.contains("E+")
+            let tiny = fraction.contains("e-") || fraction.contains("E-")
+            if plain != 0.0 && huge { return .Some(if negative { "-inf" } else { "inf" }) }
+            return .Some(signed_float(negative, if tiny { 0.0 } else { plain }))
         }
         value = v
     }
-    .Some(py_float(if negative { 0.0 - value } else { value }))
+    .Some(signed_float(negative, value))
 }
 
 /// The number the digits at `at` spell, at most `most` of them, and where they end.
@@ -356,111 +396,141 @@ fn resolve_plain(s: str) -> PyVal fails { YamlFailure } {
     if YAML_FALSE.contains(s) { return .Bool(false) }
     if s == "=" { fail invalid("could not determine a constructor for the tag 'tag:yaml.org,2002:value'") }
     if s == "<<" { fail invalid("could not determine a constructor for the tag 'tag:yaml.org,2002:merge'") }
-    if yaml_int(s) is .Some(n) { return .Int(n.clone()) }
+    if yaml_int(s)? is .Some(n) { return .Int(n.clone()) }
     if yaml_float(s) is .Some(f) { return .Float(f.clone()) }
     if yaml_stamp(s)? is .Some(stamp) { return stamp.clone() }
     .Str(s.clone())
 }
 
-fn tag_of(doc: yaml.Doc, id: yaml.NodeId) -> Option<str> {
-    let .Some(raw) = doc.tag(id) else { return .None }
-    .Some(std.text.from_utf8_lossy(raw))
+fn decimal(s: str) -> bool { s != "" && all_in(s, "0123456789") }
+
+/// What `construct_yaml_int` raises on text that is no YAML integer.
+fn int_failure(text: str) -> YamlFailure {
+    let value = unsigned(text.replace("_", ""))
+    if value == "" { return .Raised(deepagents.py.Raise.of("IndexError", "string index out of range")) }
+    let base: u64 = 10
+    let shown = value.clone()
+    if value.starts_with("0b") || value.starts_with("0x") {
+        base = if value.starts_with("0b") { 2 } else { 16 }
+        shown = deepagents.py.cut(value, 2, value.len())
+    } else if value.starts_with("0") {
+        base = 8
+    } else if value.contains(":") {
+        let parts = std.text.split(value, ":")
+        for i in 0..parts.len() {
+            if !decimal(parts[i]) {
+                shown = parts[i].clone()
+                break
+            }
+        }
+    }
+    out_of_range("invalid literal for int() with base $base: ${deepagents.py.repr(shown)}")
 }
 
-@derive(Copy)
-struct Budget { left: u64 }
-
+/// A scalar with a tag that names its type. Text the type cannot be read from raises, as PyYAML's constructor does.
 fn tagged_scalar(tag: str, text: str) -> PyVal fails { YamlFailure } {
     let short = tag.replace("tag:yaml.org,2002:", "")
-    if tag == "!" || short == "str" { return .Str(text.clone()) }
+    if short == "str" || short == "value" { return .Str(text.clone()) }
     if short == "null" { return .None }
     if short == "bool" {
         let lower = std.text.lower(text)
         if lower == "yes" || lower == "true" || lower == "on" { return .Bool(true) }
         if lower == "no" || lower == "false" || lower == "off" { return .Bool(false) }
+        fail .Raised(deepagents.py.Raise.of("KeyError", lower))
     }
-    if short == "int" && yaml_int(text) is .Some(n) { return .Int(n.clone()) }
+    if short == "int" {
+        if yaml_int(text)? is .Some(n) { return .Int(n.clone()) }
+        fail int_failure(text)
+    }
     if short == "float" {
         if yaml_float(text) is .Some(f) { return .Float(f.clone()) }
-        let .Ok(v) = try std.num.parse_f64(text) else { fail invalid("could not convert string to float") }
+        let bare = std.text.lower(text.replace("_", ""))
+        let .Ok(v) = try std.num.parse_f64(bare) else { fail out_of_range("could not convert string to float: ${deepagents.py.repr(unsigned(bare))}") }
         return .Float(py_float(v))
     }
-    if short == "timestamp" && yaml_stamp(text)? is .Some(stamp) { return stamp.clone() }
+    if short == "timestamp" {
+        if yaml_stamp(text)? is .Some(stamp) { return stamp.clone() }
+        fail .Raised(deepagents.py.Raise.of("AttributeError", "'NoneType' object has no attribute 'groupdict'"))
+    }
     fail invalid("could not determine a constructor for the tag '$tag'")
 }
 
-fn construct(doc: yaml.Doc, id: yaml.NodeId, depth: u64, mut budget: Budget) -> PyVal fails { YamlFailure } {
-    if depth > YAML_MAX_DEPTH || budget.left == 0 { fail invalid("found unconstructable recursive node") }
-    budget.left -= 1
-    let .Some(node) = doc.resolve(id) else { fail invalid("found undefined alias") }
-    let kind = doc.kind(node)
-    let tag = tag_of(doc, node)
+/// What is left to build of `YAML_MAX_VALUES` and `YAML_MAX_TEXT`.
+@derive(Copy)
+struct Budget { values: u64, text: u64 }
+
+const MERGE_TAG: str = "tag:yaml.org,2002:merge"
+
+fn is_merge(node: YamlNode) -> bool {
+    node.tag == .Some(MERGE_TAG.clone()) || (node.kind == .Scalar && node.implicit && node.value == "<<")
+}
+
+fn construct(nodes: Vec<YamlNode>, id: u64, depth: u64, mut budget: Budget) -> PyVal fails { YamlFailure } {
+    if depth > YAML_MAX_DEPTH || budget.values == 0 { fail invalid("the document builds too many values") }
+    budget.values -= 1
+    let kind = nodes[id].kind
     if kind == .Scalar {
-        let text = doc.as_str(node) ?? ""
-        if tag is .Some(t) { return tagged_scalar(t, text)? }
-        if doc.scalar_style(node) != .Plain { return .Str(text) }
-        // PyYAML takes a tab only inside quotes, block scalars and comments.
-        if text.contains("\t") { fail invalid("found character '\\t' that cannot start any token") }
-        return resolve_plain(text)?
+        let size = nodes[id].value.len()
+        if size > budget.text { fail invalid("the document builds too much text") }
+        budget.text -= size
+        if nodes[id].tag is .Some(t) { return tagged_scalar(t, nodes[id].value)? }
+        if !nodes[id].implicit { return .Str(nodes[id].value.clone()) }
+        return resolve_plain(nodes[id].value)?
     }
-    if tag is .Some(t) && t != "!" && !t.ends_with(if kind == .Seq { ":seq" } else { ":map" }) {
-        fail invalid("could not determine a constructor for the tag '$t'")
-    }
-    let children: Vec<yaml.NodeId> = []
-    let next = doc.first_child(node)
-    while next is .Some(child) {
-        children.push(child)
-        next = doc.next_child(node, child)
-    }
+    let expected = if kind == .Seq { "tag:yaml.org,2002:seq" } else { "tag:yaml.org,2002:map" }
+    if nodes[id].tag is .Some(t) && t != expected { fail invalid("could not determine a constructor for the tag '$t'") }
+    let count = nodes[id].items.len()
     if kind == .Seq {
         let items: Vec<PyVal> = []
-        for child in children { items.push(construct(doc, child, depth + 1, mut budget)?) }
+        for i in 0..count { items.push(construct(nodes, nodes[id].items[i], depth + 1, mut budget)?) }
         return .List(move items)
     }
-    let merged: Vec<(PyVal, PyVal)> = []
-    let own: Vec<(PyVal, PyVal)> = []
+    let built = PyDict {}
+    flatten(nodes, id, depth, mut budget, mut built)?
+    .Dict(move built.pairs)
+}
+
+/// `flatten_mapping` and `construct_mapping`: the merged mappings first, then the mapping's own keys.
+fn flatten(nodes: Vec<YamlNode>, id: u64, depth: u64, mut budget: Budget, mut into: PyDict) fails { YamlFailure } {
+    if depth > YAML_MAX_DEPTH || budget.values == 0 { fail invalid("the document builds too many values") }
+    budget.values -= 1
+    let count = nodes[id].items.len()
     let i: u64 = 0
-    while i + 1 < children.len() {
-        let is_merge = doc.kind(children[i]) == .Scalar && doc.scalar_style(children[i]) == .Plain && doc.as_str(children[i]) == .Some("<<")
-        if is_merge {
-            merge_into(mut merged, construct(doc, children[i + 1], depth + 1, mut budget)?)?
-        } else {
-            let key = construct(doc, children[i], depth + 1, mut budget)?
+    while i + 1 < count {
+        if is_merge(nodes[nodes[id].items[i]]) { merge_node(nodes, nodes[id].items[i + 1], depth + 1, mut budget, mut into)? }
+        i += 2
+    }
+    i = 0
+    while i + 1 < count {
+        let key_id = nodes[id].items[i]
+        if !is_merge(nodes[key_id]) {
+            // `=` as a key is text.
+            let value_key = nodes[key_id].kind == .Scalar && nodes[key_id].implicit && nodes[key_id].value == "="
+            let key: PyVal = if value_key { .Str("=") } else { construct(nodes, key_id, depth + 1, mut budget)? }
             if key is .List(_) || key is .Dict(_) { fail invalid("found unhashable key") }
-            own.push((key, construct(doc, children[i + 1], depth + 1, mut budget)?))
+            let value = construct(nodes, nodes[id].items[i + 1], depth + 1, mut budget)?
+            into.put(move key, move value)
         }
         i += 2
     }
-    let pairs: Vec<(PyVal, PyVal)> = []
-    for pair in merged { put_pair(mut pairs, pair.0, pair.1) }
-    for pair in own { put_pair(mut pairs, pair.0, pair.1) }
-    .Dict(move pairs)
 }
 
 /// The `<<` key: a mapping, or a list of mappings where an earlier one wins.
-fn merge_into(mut merged: Vec<(PyVal, PyVal)>, value: PyVal) fails { YamlFailure } {
-    match value {
-        .Dict(pairs) => for i in 0..pairs.len() { put_pair(mut merged, pairs[i].0, pairs[i].1) },
-        .List(items) => {
-            let n = items.len()
-            for i in 0..n {
-                let item = items[n - 1 - i].clone()
-                if !(item is .Dict(_)) { fail invalid("expected a mapping for merging") }
-                merge_into(mut merged, item)?
-            }
-        },
-        _ => fail invalid("expected a mapping or list of mappings for merging"),
+fn merge_node(nodes: Vec<YamlNode>, id: u64, depth: u64, mut budget: Budget, mut into: PyDict) fails { YamlFailure } {
+    if nodes[id].kind == .Map { return flatten(nodes, id, depth, mut budget, mut into)? }
+    if nodes[id].kind != .Seq { fail invalid("expected a mapping or list of mappings for merging") }
+    let count = nodes[id].items.len()
+    for i in 0..count {
+        let item = nodes[id].items[count - 1 - i]
+        if nodes[item].kind != .Map { fail invalid("expected a mapping for merging") }
+        flatten(nodes, item, depth, mut budget, mut into)?
     }
 }
 
 /// `yaml.safe_load(text)`.
 fn safe_load(text: str) -> PyVal fails { YamlFailure } {
-    let doc = match try yaml.parse_all(text) {
-        .Ok(d) => d,
-        .Err(e) => fail invalid("${e.msg} at line ${e.line}, column ${e.col}"),
-    }
-    if doc.doc_count() > 1 { fail invalid("expected a single document in the stream") }
-    let .Some(root) = doc.root_id() else { return .None }
-    let budget = Budget { left: YAML_MAX_VALUES }
-    construct(doc, root, 0, mut budget)?
+    let (nodes, root) = compose(text)?
+    let .Some(root) = root else { return .None }
+    let budget = Budget { values: YAML_MAX_VALUES, text: YAML_MAX_TEXT }
+    construct(nodes, root, 0, mut budget)?
 }

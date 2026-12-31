@@ -1,0 +1,238 @@
+/// PyYAML 6's parser and composer as one recursive descent over the scanner: the document as a graph of nodes, where an
+/// alias is the node it names, not a copy.
+namespace deepagents.middleware
+
+@derive(Copy, Eq)
+enum NodeKind { Scalar, Seq, Map }
+
+struct YamlNode {
+    kind: NodeKind
+    /// The explicit tag, expanded.
+    tag: Option<str> = .None
+    value: str = ""
+    /// A scalar whose type its text decides.
+    implicit: bool = false
+    /// A sequence's items; a mapping's keys and values in turn.
+    items: Vec<u64> = []
+}
+
+struct Composer {
+    scanner: Scanner
+    nodes: Vec<YamlNode> = []
+    anchors: Map<str, u64> = Map.new()
+    handles: Map<str, str> = Map.new()
+    /// The kind of the next token.
+    depth: u64 = 0
+}
+
+fn Composer.peek(mut c: Composer) -> TokenKind fails { YamlFailure } { c.scanner.peek_kind()? }
+
+fn Composer.take(mut c: Composer) -> Token fails { YamlFailure } { c.scanner.next()? }
+
+fn Composer.add(mut c: Composer, move node: YamlNode) -> u64 {
+    c.nodes.push(move node)
+    c.nodes.len() - 1
+}
+
+fn Composer.empty(mut c: Composer) -> u64 { c.add(YamlNode { kind: .Scalar, implicit: true }) }
+
+/// `process_directives`: the handles a tag of this document may use.
+fn Composer.directives(mut c: Composer) fails { YamlFailure } {
+    let versioned = false
+    while c.peek()? == .Directive {
+        let t = c.take()?
+        if t.value == "YAML" {
+            if versioned { fail scan_error("found duplicate YAML directive") }
+            if t.extra != "1" { fail scan_error("found incompatible YAML document (version 1.* is required)") }
+            versioned = true
+        } else if t.value == "TAG" {
+            let handle = t.handle ?? ""
+            if c.handles.contains_str(handle) { fail scan_error("duplicate tag handle") }
+            c.handles.insert(move handle, t.extra.clone())
+        }
+    }
+    if !c.handles.contains_str("!") { c.handles.insert("!", "!") }
+    if !c.handles.contains_str("!!") { c.handles.insert("!!", "tag:yaml.org,2002:") }
+}
+
+fn ends_block_entry(kind: TokenKind) -> bool { kind == .Key || kind == .Value || kind == .BlockEnd }
+
+/// `parse_node` and `compose_node`.
+priv fn Composer.node(mut c: Composer, block: bool, indentless: bool) -> u64 fails { YamlFailure } {
+    if c.depth >= YAML_MAX_DEPTH { fail scan_error("the document is nested too deeply") }
+    c.depth += 1
+    let found = c.content(block, indentless)?
+    c.depth -= 1
+    found
+}
+
+priv fn Composer.content(mut c: Composer, block: bool, indentless: bool) -> u64 fails { YamlFailure } {
+    if c.peek()? == .Alias {
+        let t = c.take()?
+        let .Some(node) = c.anchors.lookup(t.value) else { fail scan_error("found undefined alias") }
+        return node
+    }
+    let anchor: Option<str> = .None
+    let tag_token: Option<Token> = .None
+    if c.peek()? == .Anchor {
+        anchor = .Some(c.take()?.value)
+        if c.peek()? == .Tag { tag_token = .Some(c.take()?) }
+    } else if c.peek()? == .Tag {
+        tag_token = .Some(c.take()?)
+        if c.peek()? == .Anchor { anchor = .Some(c.take()?.value) }
+    }
+    let tag: Option<str> = .None
+    if tag_token is .Some(t) {
+        if t.handle is .Some(handle) {
+            let .Some(prefix) = c.handles.lookup(handle) else { fail scan_error("found undefined tag handle") }
+            tag = .Some("$prefix${t.value}")
+        } else {
+            tag = .Some(t.value.clone())
+        }
+    }
+    if anchor is .Some(name) && c.anchors.contains_str(name) { fail scan_error("found duplicate anchor") }
+    let non_specific = tag == .Some("!")
+    if non_specific { tag = .None }
+    let kind = c.peek()?
+    if kind == .Scalar && !(indentless && kind == .BlockEntry) {
+        let t = c.take()?
+        let node = c.add(YamlNode { kind: .Scalar, tag: tag.clone(), value: t.value.clone(), implicit: non_specific || (t.plain && tag.is_none()) })
+        if anchor is .Some(name) { c.anchors.insert(name.clone(), node) }
+        return node
+    }
+    let collection: Option<NodeKind> = .None
+    if (indentless && kind == .BlockEntry) || kind == .FlowSequenceStart || (block && kind == .BlockSequenceStart) {
+        collection = .Some(.Seq)
+    } else if kind == .FlowMappingStart || (block && kind == .BlockMappingStart) {
+        collection = .Some(.Map)
+    }
+    let .Some(shape) = collection else {
+        if anchor.is_none() && tag.is_none() && !non_specific { fail scan_error("expected the node content") }
+        let node = c.add(YamlNode { kind: .Scalar, tag: tag.clone(), implicit: non_specific || tag.is_none() })
+        if anchor is .Some(name) { c.anchors.insert(name.clone(), node) }
+        return node
+    }
+    let node = c.add(YamlNode { kind: shape, tag: tag.clone() })
+    if anchor is .Some(name) { c.anchors.insert(name.clone(), node) }
+    let items: Vec<u64> = []
+    if indentless && kind == .BlockEntry {
+        while c.peek()? == .BlockEntry {
+            let _ = c.take()?
+            let next = c.peek()?
+            items.push(if next == .BlockEntry || ends_block_entry(next) { c.empty() } else { c.node(true, false)? })
+        }
+    } else if kind == .BlockSequenceStart {
+        let _ = c.take()?
+        while c.peek()? == .BlockEntry {
+            let _ = c.take()?
+            let next = c.peek()?
+            items.push(if next == .BlockEntry || next == .BlockEnd { c.empty() } else { c.node(true, false)? })
+        }
+        if c.take()?.kind != .BlockEnd { fail scan_error("while parsing a block collection, expected <block end>") }
+    } else if kind == .BlockMappingStart {
+        let _ = c.take()?
+        while c.peek()? == .Key {
+            let _ = c.take()?
+            items.push(if ends_block_entry(c.peek()?) { c.empty() } else { c.node(true, true)? })
+            if c.peek()? != .Value {
+                items.push(c.empty())
+                continue
+            }
+            let _ = c.take()?
+            items.push(if ends_block_entry(c.peek()?) { c.empty() } else { c.node(true, true)? })
+        }
+        if c.take()?.kind != .BlockEnd { fail scan_error("while parsing a block mapping, expected <block end>") }
+    } else if kind == .FlowSequenceStart {
+        items = c.flow_sequence()?
+    } else {
+        items = c.flow_mapping()?
+    }
+    c.nodes[node].items = move items
+    node
+}
+
+fn Composer.separator(mut c: Composer, first: bool) fails { YamlFailure } {
+    if first { return }
+    if c.take()?.kind != .FlowEntry { fail scan_error("expected ',' in a flow collection") }
+}
+
+fn Composer.flow_sequence(mut c: Composer) -> Vec<u64> fails { YamlFailure } {
+    let _ = c.take()?
+    let items: Vec<u64> = []
+    let first = true
+    while c.peek()? != .FlowSequenceEnd {
+        c.separator(first)?
+        first = false
+        if c.peek()? == .Key {
+            let _ = c.take()?
+            let next = c.peek()?
+            let key = if next == .Value || next == .FlowEntry || next == .FlowSequenceEnd { c.empty() } else { c.node(false, false)? }
+            let value: u64 = 0
+            if c.peek()? == .Value {
+                let _ = c.take()?
+                let after = c.peek()?
+                value = if after == .FlowEntry || after == .FlowSequenceEnd { c.empty() } else { c.node(false, false)? }
+            } else {
+                value = c.empty()
+            }
+            items.push(c.add(YamlNode { kind: .Map, items: [key, value] }))
+        } else if c.peek()? != .FlowSequenceEnd {
+            items.push(c.node(false, false)?)
+        }
+    }
+    let _ = c.take()?
+    items
+}
+
+fn Composer.flow_mapping(mut c: Composer) -> Vec<u64> fails { YamlFailure } {
+    let _ = c.take()?
+    let items: Vec<u64> = []
+    let first = true
+    while c.peek()? != .FlowMappingEnd {
+        c.separator(first)?
+        first = false
+        if c.peek()? == .Key {
+            let _ = c.take()?
+            let next = c.peek()?
+            items.push(if next == .Value || next == .FlowEntry || next == .FlowMappingEnd { c.empty() } else { c.node(false, false)? })
+            if c.peek()? == .Value {
+                let _ = c.take()?
+                let after = c.peek()?
+                items.push(if after == .FlowEntry || after == .FlowMappingEnd { c.empty() } else { c.node(false, false)? })
+            } else {
+                items.push(c.empty())
+            }
+        } else if c.peek()? != .FlowMappingEnd {
+            items.push(c.node(false, false)?)
+            items.push(c.empty())
+        }
+    }
+    let _ = c.take()?
+    items
+}
+
+/// What PyYAML's reader refuses before it scans.
+fn printable(u: u32) -> bool {
+    u == 9 || u == 10 || u == 13 || (u >= 32 && u <= 126) || u == 0x85 || (u >= 0xA0 && u <= 0xD7FF) || (u >= 0xE000 && u <= 0xFFFD) || u >= 0x10000
+}
+
+/// The single document of a stream: its nodes and the root, or `.None` for an empty stream.
+fn compose(text: str) -> (Vec<YamlNode>, Option<u64>) fails { YamlFailure } {
+    let chars: Vec<std.text.Char> = []
+    for ch in text.chars() {
+        let u: u32 = ch
+        if !printable(u) { fail scan_error("unacceptable character: special characters are not allowed") }
+        chars.push(ch)
+    }
+    let c = Composer { scanner: Scanner { chars: move chars } }
+    if c.peek()? == .StreamEnd { return ([], .None) }
+    let explicit = c.peek()? == .Directive || c.peek()? == .DocumentStart
+    c.directives()?
+    if explicit && c.take()?.kind != .DocumentStart { fail scan_error("expected '<document start>'") }
+    let next = c.peek()?
+    let empty = explicit && (next == .Directive || next == .DocumentStart || next == .DocumentEnd || next == .StreamEnd)
+    let root = if empty { c.empty() } else { c.node(true, false)? }
+    while c.peek()? == .DocumentEnd { let _ = c.take()? }
+    if c.peek()? != .StreamEnd { fail scan_error("expected a single document in the stream") }
+    (move c.nodes, .Some(root))
+}

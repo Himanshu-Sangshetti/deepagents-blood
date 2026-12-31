@@ -1,0 +1,721 @@
+/// PyYAML 6's scanner (MIT, Kirill Simonov and contributors), ported so that what is YAML, and what is not, is decided as upstream's `yaml.safe_load` decides it.
+/// Names follow `yaml/scanner.py`.
+namespace deepagents.middleware
+
+/// Deeper flow or block nesting than this is refused.
+const YAML_MAX_DEPTH: u64 = 100
+
+@derive(Copy, Eq)
+enum TokenKind {
+    StreamEnd, Directive, DocumentStart, DocumentEnd, FlowSequenceStart, FlowSequenceEnd, FlowMappingStart, FlowMappingEnd,
+    BlockSequenceStart, BlockMappingStart, BlockEnd, BlockEntry, FlowEntry, Key, Value, Alias, Anchor, Tag, Scalar,
+}
+
+struct Token {
+    kind: TokenKind
+    /// A scalar's text, an anchor's name, a tag's suffix, a directive's name.
+    value: str = ""
+    /// A tag's handle, a `%TAG` directive's handle.
+    handle: Option<str> = .None
+    /// A `%TAG` directive's prefix, or a `%YAML` directive's major version.
+    extra: str = ""
+    plain: bool = false
+}
+
+fn token(kind: TokenKind) -> Token { Token { kind } }
+
+@derive(Copy)
+struct SimpleKey { number: u64, required: bool, index: u64, line: u64, column: i64 }
+
+struct Scanner {
+    chars: Vec<std.text.Char>
+    pos: u64 = 0
+    line: u64 = 0
+    column: i64 = 0
+    done: bool = false
+    flow_level: u64 = 0
+    /// The tokens not yet taken start at `head`.
+    tokens: Vec<Token> = []
+    head: u64 = 0
+    taken: u64 = 0
+    indent: i64 = -1
+    indents: Vec<i64> = []
+    allow_simple_key: bool = true
+    /// One place for each flow level.
+    keys: Vec<Option<SimpleKey>> = [.None]
+}
+
+fn scan_error(why: str) -> YamlFailure { .Invalid(why.clone()) }
+
+fn Scanner.peek(s: Scanner, k: u64) -> u32 {
+    if s.pos + k < s.chars.len() { let u: u32 = s.chars[s.pos + k]; u } else { 0 }
+}
+
+fn is_break(u: u32) -> bool { u == 10 || u == 13 || u == 0x85 || u == 0x2028 || u == 0x2029 }
+/// `\0`, or a line break.
+fn is_breakz(u: u32) -> bool { u == 0 || is_break(u) }
+/// `\0`, a space, or a line break; no tab.
+fn is_end(u: u32) -> bool { u == 32 || is_breakz(u) }
+/// `\0`, a blank, or a line break.
+fn is_blankz(u: u32) -> bool { u == 9 || is_end(u) }
+
+fn one_of(u: u32, set: str) -> bool {
+    for c in set.chars() {
+        let v: u32 = c
+        if u == v { return true }
+    }
+    false
+}
+
+fn is_word(u: u32) -> bool { (u >= 48 && u <= 57) || (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || u == 45 || u == 95 }
+
+fn hex_value(u: u32) -> Option<u64> {
+    if u >= 48 && u <= 57 { return .Some(u.to_u64() - 48) }
+    let lower = u | 32
+    if lower >= 97 && lower <= 102 { .Some(lower.to_u64() - 87) } else { .None }
+}
+
+fn Scanner.forward(mut s: Scanner, n: u64) {
+    for _ in 0..n {
+        let u = s.peek(0)
+        if s.pos >= s.chars.len() { return }
+        s.pos += 1
+        if u == 10 || u == 0x85 || u == 0x2028 || u == 0x2029 || (u == 13 && s.peek(0) != 10) {
+            s.line += 1
+            s.column = 0
+        } else if u != 0xFEFF {
+            s.column += 1
+        }
+    }
+}
+
+/// The next `n` characters, which are taken.
+fn Scanner.take(mut s: Scanner, n: u64, mut out: std.text.Builder) {
+    for k in 0..n { if s.pos + k < s.chars.len() { out.push_char(s.chars[s.pos + k]) } }
+    s.forward(n)
+}
+
+fn Scanner.taken_text(mut s: Scanner, n: u64) -> str {
+    let out = std.text.Builder.with_capacity(n)
+    s.take(n, mut out)
+    out.finish()
+}
+
+fn Scanner.pending(s: Scanner) -> u64 { s.tokens.len() - s.head }
+
+fn Scanner.push(mut s: Scanner, move t: Token) { s.tokens.push(move t) }
+
+fn Scanner.stale_keys(mut s: Scanner) fails { YamlFailure } {
+    for level in 0..s.keys.len() {
+        let .Some(key) = s.keys[level] else { continue }
+        if key.line != s.line || s.pos - key.index > 1024 {
+            if key.required { fail scan_error("could not find expected ':'") }
+            s.keys[level] = .None
+        }
+    }
+}
+
+fn Scanner.next_key(s: Scanner) -> Option<u64> {
+    let found: Option<u64> = .None
+    for level in 0..s.keys.len() {
+        if s.keys[level] is .Some(key) && (found.is_none() || key.number < (found ?? 0)) { found = .Some(key.number) }
+    }
+    found
+}
+
+fn Scanner.need_more(mut s: Scanner) -> bool fails { YamlFailure } {
+    if s.done { return false }
+    if s.pending() == 0 { return true }
+    s.stale_keys()?
+    s.next_key() == .Some(s.taken)
+}
+
+fn Scanner.peek_kind(mut s: Scanner) -> TokenKind fails { YamlFailure } {
+    while s.need_more()? { s.fetch()? }
+    if s.pending() == 0 { .StreamEnd } else { s.tokens[s.head].kind }
+}
+
+fn Scanner.next(mut s: Scanner) -> Token fails { YamlFailure } {
+    while s.need_more()? { s.fetch()? }
+    if s.pending() == 0 { return token(.StreamEnd) }
+    let t = s.tokens[s.head].clone()
+    s.head += 1
+    s.taken += 1
+    if s.head == s.tokens.len() {
+        s.tokens = []
+        s.head = 0
+    }
+    t
+}
+
+fn Scanner.save_key(mut s: Scanner) fails { YamlFailure } {
+    let required = s.flow_level == 0 && s.indent == s.column
+    if s.allow_simple_key {
+        s.remove_key()?
+        s.keys[s.flow_level] = .Some(SimpleKey { number: s.taken + s.pending(), required, index: s.pos, line: s.line, column: s.column })
+    }
+}
+
+fn Scanner.remove_key(mut s: Scanner) fails { YamlFailure } {
+    if s.keys[s.flow_level] is .Some(key) {
+        if key.required { fail scan_error("could not find expected ':'") }
+        s.keys[s.flow_level] = .None
+    }
+}
+
+fn Scanner.unwind_indent(mut s: Scanner, column: i64) {
+    if s.flow_level > 0 { return }
+    while s.indent > column {
+        s.indent = s.indents.pop() ?? -1
+        s.push(token(.BlockEnd))
+    }
+}
+
+fn Scanner.add_indent(mut s: Scanner, column: i64) -> bool fails { YamlFailure } {
+    if s.indent >= column { return false }
+    if s.indents.len() >= YAML_MAX_DEPTH { fail scan_error("block collections are nested too deeply") }
+    s.indents.push(s.indent)
+    s.indent = column
+    true
+}
+
+fn Scanner.indicator(mut s: Scanner, kind: TokenKind) {
+    s.forward(1)
+    s.push(token(kind))
+}
+
+fn Scanner.document_indicator(s: Scanner, u: u32) -> bool {
+    s.column == 0 && s.peek(0) == u && s.peek(1) == u && s.peek(2) == u && is_blankz(s.peek(3))
+}
+
+fn Scanner.check_plain(s: Scanner) -> bool {
+    let u = s.peek(0)
+    if !(is_blankz(u) || one_of(u, "-?:,[]{}#&*!|>'\"%@`")) { return true }
+    !is_blankz(s.peek(1)) && (u == 45 || (s.flow_level == 0 && (u == 63 || u == 58)))
+}
+
+fn Scanner.fetch(mut s: Scanner) fails { YamlFailure } {
+    s.scan_to_next_token()
+    s.stale_keys()?
+    s.unwind_indent(s.column)
+    let u = s.peek(0)
+    if u == 0 {
+        s.unwind_indent(-1)
+        s.remove_key()?
+        s.allow_simple_key = false
+        for level in 0..s.keys.len() { s.keys[level] = .None }
+        s.push(token(.StreamEnd))
+        s.done = true
+    } else if u == 37 && s.column == 0 {
+        s.unwind_indent(-1)
+        s.remove_key()?
+        s.allow_simple_key = false
+        let t = s.scan_directive()?
+        s.push(move t)
+    } else if s.document_indicator(45) || s.document_indicator(46) {
+        s.unwind_indent(-1)
+        s.remove_key()?
+        s.allow_simple_key = false
+        s.forward(3)
+        s.push(token(if u == 45 { .DocumentStart } else { .DocumentEnd }))
+    } else if u == 91 || u == 123 {
+        s.save_key()?
+        if s.flow_level >= YAML_MAX_DEPTH { fail scan_error("flow collections are nested too deeply") }
+        s.flow_level += 1
+        if s.keys.len() <= s.flow_level { s.keys.push(.None) }
+        s.allow_simple_key = true
+        s.indicator(if u == 91 { .FlowSequenceStart } else { .FlowMappingStart })
+    } else if u == 93 || u == 125 {
+        s.remove_key()?
+        // A closer with nothing open is refused by the parser.
+        if s.flow_level > 0 { s.flow_level -= 1 }
+        s.allow_simple_key = false
+        s.indicator(if u == 93 { .FlowSequenceEnd } else { .FlowMappingEnd })
+    } else if u == 44 {
+        s.allow_simple_key = true
+        s.remove_key()?
+        s.indicator(.FlowEntry)
+    } else if u == 45 && is_blankz(s.peek(1)) {
+        if s.flow_level == 0 {
+            if !s.allow_simple_key { fail scan_error("sequence entries are not allowed here") }
+            if s.add_indent(s.column)? { s.push(token(.BlockSequenceStart)) }
+        }
+        s.allow_simple_key = true
+        s.remove_key()?
+        s.indicator(.BlockEntry)
+    } else if u == 63 && (s.flow_level > 0 || is_blankz(s.peek(1))) {
+        if s.flow_level == 0 {
+            if !s.allow_simple_key { fail scan_error("mapping keys are not allowed here") }
+            if s.add_indent(s.column)? { s.push(token(.BlockMappingStart)) }
+        }
+        s.allow_simple_key = s.flow_level == 0
+        s.remove_key()?
+        s.indicator(.Key)
+    } else if u == 58 && (s.flow_level > 0 || is_blankz(s.peek(1))) {
+        s.fetch_value()?
+    } else if u == 42 || u == 38 {
+        s.save_key()?
+        s.allow_simple_key = false
+        let t = s.scan_anchor()?
+        s.push(move t)
+    } else if u == 33 {
+        s.save_key()?
+        s.allow_simple_key = false
+        let t = s.scan_tag()?
+        s.push(move t)
+    } else if (u == 124 || u == 62) && s.flow_level == 0 {
+        s.allow_simple_key = true
+        s.remove_key()?
+        let t = s.scan_block_scalar(u == 62)?
+        s.push(move t)
+    } else if u == 39 || u == 34 {
+        s.save_key()?
+        s.allow_simple_key = false
+        let t = s.scan_flow_scalar(u == 34)?
+        s.push(move t)
+    } else if s.check_plain() {
+        s.save_key()?
+        s.allow_simple_key = false
+        let t = s.scan_plain()
+        s.push(move t)
+    } else {
+        fail scan_error("found a character that cannot start any token")
+    }
+}
+
+fn Scanner.fetch_value(mut s: Scanner) fails { YamlFailure } {
+    if s.keys[s.flow_level] is .Some(key) {
+        s.keys[s.flow_level] = .None
+        let at = s.head + (key.number - s.taken)
+        s.insert_token(at, token(.Key))?
+        if s.flow_level == 0 && s.add_indent(key.column)? { s.insert_token(at, token(.BlockMappingStart))? }
+        s.allow_simple_key = false
+    } else {
+        if s.flow_level == 0 {
+            if !s.allow_simple_key { fail scan_error("mapping values are not allowed here") }
+            if s.add_indent(s.column)? { s.push(token(.BlockMappingStart)) }
+        }
+        s.allow_simple_key = s.flow_level == 0
+        s.remove_key()?
+    }
+    s.indicator(.Value)
+}
+
+fn Scanner.insert_token(mut s: Scanner, at: u64, move t: Token) fails { YamlFailure } {
+    try { s.tokens.insert(at, move t)? } catch { std.NotFound { .. } => { fail scan_error("a simple key past the tokens") } }
+}
+
+fn Scanner.skip_comment(mut s: Scanner) {
+    while !is_breakz(s.peek(0)) { s.forward(1) }
+}
+
+fn Scanner.scan_to_next_token(mut s: Scanner) {
+    if s.pos == 0 && s.peek(0) == 0xFEFF { s.forward(1) }
+    while true {
+        while s.peek(0) == 32 { s.forward(1) }
+        if s.peek(0) == 35 { s.skip_comment() }
+        if s.scan_line_break() == 0 { break }
+        if s.flow_level == 0 { s.allow_simple_key = true }
+    }
+}
+
+/// The break taken, as it is kept in a scalar: 10 for most, the separator itself for U+2028 and U+2029, 0 for none.
+fn Scanner.scan_line_break(mut s: Scanner) -> u32 {
+    let u = s.peek(0)
+    if u == 13 || u == 10 || u == 0x85 {
+        s.forward(if u == 13 && s.peek(1) == 10 { 2 } else { 1 })
+        return 10
+    }
+    if u == 0x2028 || u == 0x2029 {
+        s.forward(1)
+        return u
+    }
+    0
+}
+
+fn push_break(mut out: std.text.Builder, b: u32) {
+    if b == 10 { out.push_str("\n") } else if b == 0x2028 { out.push_str("\u{2028}") } else if b == 0x2029 { out.push_str("\u{2029}") }
+}
+
+fn Scanner.spaces(mut s: Scanner) {
+    while s.peek(0) == 32 { s.forward(1) }
+}
+
+fn Scanner.scan_directive(mut s: Scanner) -> Token fails { YamlFailure } {
+    s.forward(1)
+    let length: u64 = 0
+    while is_word(s.peek(length)) { length += 1 }
+    if length == 0 { fail scan_error("expected a directive name") }
+    let t = Token { kind: .Directive, value: s.taken_text(length) }
+    if !is_end(s.peek(0)) { fail scan_error("expected a directive name") }
+    if t.value == "YAML" {
+        s.spaces()
+        t.extra = s.directive_number()?
+        if s.peek(0) != 46 { fail scan_error("expected a digit or '.'") }
+        s.forward(1)
+        let _ = s.directive_number()?
+        if !is_end(s.peek(0)) { fail scan_error("expected a digit or ' '") }
+    } else if t.value == "TAG" {
+        s.spaces()
+        t.handle = .Some(s.scan_tag_handle()?)
+        if s.peek(0) != 32 { fail scan_error("expected ' '") }
+        s.spaces()
+        t.extra = s.scan_tag_uri()?
+        if !is_end(s.peek(0)) { fail scan_error("expected ' '") }
+    } else {
+        s.skip_comment()
+    }
+    s.spaces()
+    if s.peek(0) == 35 { s.skip_comment() }
+    if !is_breakz(s.peek(0)) { fail scan_error("expected a comment or a line break") }
+    let _ = s.scan_line_break()
+    t
+}
+
+fn Scanner.directive_number(mut s: Scanner) -> str fails { YamlFailure } {
+    let length: u64 = 0
+    while s.peek(length) >= 48 && s.peek(length) <= 57 { length += 1 }
+    if length == 0 { fail scan_error("expected a digit") }
+    let digits = s.taken_text(length)
+    let trimmed = deepagents.py.lstrip(digits, '0')
+    if trimmed == "" { "0" } else { trimmed }
+}
+
+fn Scanner.scan_anchor(mut s: Scanner) -> Token fails { YamlFailure } {
+    let kind: TokenKind = if s.peek(0) == 42 { .Alias } else { .Anchor }
+    s.forward(1)
+    let length: u64 = 0
+    while is_word(s.peek(length)) { length += 1 }
+    if length == 0 { fail scan_error("expected an anchor name") }
+    let name = s.taken_text(length)
+    let u = s.peek(0)
+    if !(is_blankz(u) || one_of(u, "?:,]}%@`")) { fail scan_error("expected an anchor name") }
+    Token { kind, value: name }
+}
+
+fn Scanner.scan_tag(mut s: Scanner) -> Token fails { YamlFailure } {
+    let u = s.peek(1)
+    let t = token(.Tag)
+    if u == 60 {
+        s.forward(2)
+        t.value = s.scan_tag_uri()?
+        if s.peek(0) != 62 { fail scan_error("expected '>'") }
+        s.forward(1)
+    } else if is_blankz(u) {
+        t.value = "!"
+        s.forward(1)
+    } else {
+        let length: u64 = 1
+        let use_handle = false
+        let c = u
+        while !is_end(c) {
+            if c == 33 {
+                use_handle = true
+                break
+            }
+            length += 1
+            c = s.peek(length)
+        }
+        if use_handle {
+            t.handle = .Some(s.scan_tag_handle()?)
+        } else {
+            t.handle = .Some("!")
+            s.forward(1)
+        }
+        t.value = s.scan_tag_uri()?
+    }
+    if !is_end(s.peek(0)) { fail scan_error("expected ' ' after a tag") }
+    t
+}
+
+fn Scanner.scan_tag_handle(mut s: Scanner) -> str fails { YamlFailure } {
+    if s.peek(0) != 33 { fail scan_error("expected '!'") }
+    let length: u64 = 1
+    let u = s.peek(length)
+    if u != 32 {
+        while is_word(u) {
+            length += 1
+            u = s.peek(length)
+        }
+        if u != 33 { fail scan_error("expected '!'") }
+        length += 1
+    }
+    s.taken_text(length)
+}
+
+/// A tag's URI. A `%` escape of a byte that is not ASCII is refused.
+fn Scanner.scan_tag_uri(mut s: Scanner) -> str fails { YamlFailure } {
+    let out = std.text.Builder.with_capacity(16)
+    let any = false
+    while true {
+        let u = s.peek(0)
+        if !(is_word(u) || one_of(u, ";/?:@&=+$$,.!~*'()[]%")) { break }
+        if u == 37 {
+            let .Some(high) = hex_value(s.peek(1)) else { fail scan_error("expected a URI escape") }
+            let .Some(low) = hex_value(s.peek(2)) else { fail scan_error("expected a URI escape") }
+            let byte = high * 16 + low
+            if byte >= 128 { fail scan_error("a tag URI escape that is not ASCII") }
+            out.push_char(ascii_char(byte)?)
+            s.forward(3)
+        } else {
+            s.take(1, mut out)
+        }
+        any = true
+    }
+    if !any { fail scan_error("expected a URI") }
+    out.finish()
+}
+
+fn ascii_char(code: u64) -> std.text.Char fails { YamlFailure } { scalar_of(code)? }
+
+/// `chr(code)`; a surrogate is refused, since Blood text cannot hold one.
+fn scalar_of(code: u64) -> std.text.Char fails { YamlFailure } {
+    if code >= 0x80000000 { fail .Raised(deepagents.py.Raise.of("OverflowError", "Python int too large to convert to C int")) }
+    if code >= 0x110000 { fail .Raised(deepagents.py.Raise.value_error("chr() arg not in range(0x110000)")) }
+    if code >= 0xD800 && code <= 0xDFFF { fail scan_error("a surrogate escape") }
+    std.text.Char(code.to_u32())
+}
+
+fn Scanner.scan_block_scalar(mut s: Scanner, folded: bool) -> Token fails { YamlFailure } {
+    s.forward(1)
+    let keep = false
+    let strip = false
+    let increment: i64 = 0
+    let u = s.peek(0)
+    if u == 43 || u == 45 {
+        keep = u == 43
+        strip = u == 45
+        s.forward(1)
+        u = s.peek(0)
+        if u >= 48 && u <= 57 {
+            if u == 48 { fail scan_error("expected indentation indicator in the range 1-9, but found 0") }
+            increment = u.to_i64() - 48
+            s.forward(1)
+        }
+    } else if u >= 48 && u <= 57 {
+        if u == 48 { fail scan_error("expected indentation indicator in the range 1-9, but found 0") }
+        increment = u.to_i64() - 48
+        s.forward(1)
+        u = s.peek(0)
+        if u == 43 || u == 45 {
+            keep = u == 43
+            strip = u == 45
+            s.forward(1)
+        }
+    }
+    if !is_end(s.peek(0)) { fail scan_error("expected chomping or indentation indicators") }
+    s.spaces()
+    if s.peek(0) == 35 { s.skip_comment() }
+    if !is_breakz(s.peek(0)) { fail scan_error("expected a comment or a line break") }
+    let _ = s.scan_line_break()
+    let min_indent = if s.indent + 1 < 1 { 1 } else { s.indent + 1 }
+    let out = std.text.Builder.with_capacity(64)
+    let breaks: Vec<u32> = []
+    let indent = min_indent
+    if increment == 0 {
+        let max_indent: i64 = 0
+        while s.peek(0) == 32 || is_break(s.peek(0)) {
+            if s.peek(0) != 32 {
+                breaks.push(s.scan_line_break())
+            } else {
+                s.forward(1)
+                if s.column > max_indent { max_indent = s.column }
+            }
+        }
+        if max_indent > indent { indent = max_indent }
+    } else {
+        indent = min_indent + increment - 1
+        breaks = s.block_breaks(indent)
+    }
+    let line_break: u32 = 0
+    while s.column == indent && s.peek(0) != 0 {
+        for b in breaks { push_break(mut out, b) }
+        let leading_non_space = s.peek(0) != 32 && s.peek(0) != 9
+        let length: u64 = 0
+        while !is_breakz(s.peek(length)) { length += 1 }
+        s.take(length, mut out)
+        line_break = s.scan_line_break()
+        breaks = s.block_breaks(indent)
+        if s.column != indent || s.peek(0) == 0 { break }
+        if folded && line_break == 10 && leading_non_space && s.peek(0) != 32 && s.peek(0) != 9 {
+            if breaks.len() == 0 { out.push_str(" ") }
+        } else {
+            push_break(mut out, line_break)
+        }
+    }
+    if !strip { push_break(mut out, line_break) }
+    if keep { for b in breaks { push_break(mut out, b) } }
+    Token { kind: .Scalar, value: out.finish() }
+}
+
+fn Scanner.block_breaks(mut s: Scanner, indent: i64) -> Vec<u32> {
+    let breaks: Vec<u32> = []
+    while s.column < indent && s.peek(0) == 32 { s.forward(1) }
+    while is_break(s.peek(0)) {
+        breaks.push(s.scan_line_break())
+        while s.column < indent && s.peek(0) == 32 { s.forward(1) }
+    }
+    breaks
+}
+
+fn Scanner.scan_flow_scalar(mut s: Scanner, double: bool) -> Token fails { YamlFailure } {
+    let quote = s.peek(0)
+    s.forward(1)
+    let out = std.text.Builder.with_capacity(32)
+    s.flow_non_spaces(double, mut out)?
+    while s.peek(0) != quote {
+        s.flow_spaces(mut out)?
+        s.flow_non_spaces(double, mut out)?
+    }
+    s.forward(1)
+    Token { kind: .Scalar, value: out.finish() }
+}
+
+fn escape_of(u: u32) -> Option<str> {
+    if u == 48 { return .Some("\0") }
+    if u == 97 { return .Some("\u{7}") }
+    if u == 98 { return .Some("\u{8}") }
+    if u == 116 || u == 9 { return .Some("\t") }
+    if u == 110 { return .Some("\n") }
+    if u == 118 { return .Some("\u{b}") }
+    if u == 102 { return .Some("\u{c}") }
+    if u == 114 { return .Some("\r") }
+    if u == 101 { return .Some("\u{1b}") }
+    if u == 32 { return .Some(" ") }
+    if u == 34 { return .Some("\"") }
+    if u == 92 { return .Some("\\") }
+    if u == 47 { return .Some("/") }
+    if u == 78 { return .Some("\u{85}") }
+    if u == 95 { return .Some("\u{a0}") }
+    if u == 76 { return .Some("\u{2028}") }
+    if u == 80 { return .Some("\u{2029}") }
+    .None
+}
+
+fn Scanner.flow_non_spaces(mut s: Scanner, double: bool, mut out: std.text.Builder) fails { YamlFailure } {
+    while true {
+        let length: u64 = 0
+        while true {
+            let c = s.peek(length)
+            if c == 39 || c == 34 || c == 92 || c == 9 || is_end(c) { break }
+            length += 1
+        }
+        s.take(length, mut out)
+        let u = s.peek(0)
+        if !double && u == 39 && s.peek(1) == 39 {
+            out.push_str("'")
+            s.forward(2)
+        } else if (double && u == 39) || (!double && (u == 34 || u == 92)) {
+            s.take(1, mut out)
+        } else if double && u == 92 {
+            s.forward(1)
+            let c = s.peek(0)
+            if escape_of(c) is .Some(replacement) {
+                out.push_str(replacement)
+                s.forward(1)
+            } else if c == 120 || c == 117 || c == 85 {
+                let length: u64 = if c == 120 { 2 } else if c == 117 { 4 } else { 8 }
+                s.forward(1)
+                let code: u64 = 0
+                for k in 0..length {
+                    let .Some(digit) = hex_value(s.peek(k)) else { fail scan_error("expected a hexadecimal escape") }
+                    code = code * 16 + digit
+                }
+                out.push_char(scalar_of(code)?)
+                s.forward(length)
+            } else if is_break(c) {
+                let _ = s.scan_line_break()
+                for b in s.flow_breaks()? { push_break(mut out, b) }
+            } else {
+                fail scan_error("found unknown escape character")
+            }
+        } else {
+            return
+        }
+    }
+}
+
+fn Scanner.flow_spaces(mut s: Scanner, mut out: std.text.Builder) fails { YamlFailure } {
+    let length: u64 = 0
+    while s.peek(length) == 32 || s.peek(length) == 9 { length += 1 }
+    let whitespace = s.taken_text(length)
+    let u = s.peek(0)
+    if u == 0 { fail scan_error("found unexpected end of stream") }
+    if is_break(u) {
+        let line_break = s.scan_line_break()
+        let breaks = s.flow_breaks()?
+        if line_break != 10 { push_break(mut out, line_break) } else if breaks.len() == 0 { out.push_str(" ") }
+        for b in breaks { push_break(mut out, b) }
+    } else {
+        out.push_str(whitespace)
+    }
+}
+
+fn Scanner.flow_breaks(mut s: Scanner) -> Vec<u32> fails { YamlFailure } {
+    let breaks: Vec<u32> = []
+    while true {
+        let u = s.peek(0)
+        if (u == 45 || u == 46) && s.peek(1) == u && s.peek(2) == u && is_blankz(s.peek(3)) {
+            fail scan_error("found unexpected document separator")
+        }
+        while s.peek(0) == 32 || s.peek(0) == 9 { s.forward(1) }
+        if !is_break(s.peek(0)) { break }
+        breaks.push(s.scan_line_break())
+    }
+    breaks
+}
+
+fn Scanner.ends_plain(s: Scanner, at: u64) -> bool {
+    let u = s.peek(at)
+    if is_blankz(u) { return true }
+    if u == 58 {
+        let next = s.peek(at + 1)
+        if is_blankz(next) || (s.flow_level > 0 && one_of(next, ",[]{}")) { return true }
+    }
+    s.flow_level > 0 && one_of(u, ",?[]{}")
+}
+
+fn Scanner.scan_plain(mut s: Scanner) -> Token {
+    let out = std.text.Builder.with_capacity(32)
+    let indent = s.indent + 1
+    let spaces = ""
+    while s.peek(0) != 35 {
+        let length: u64 = 0
+        while !s.ends_plain(length) { length += 1 }
+        if length == 0 { break }
+        s.allow_simple_key = false
+        out.push_str(spaces)
+        s.take(length, mut out)
+        spaces = s.plain_spaces()
+        if spaces == "" || s.peek(0) == 35 || (s.flow_level == 0 && s.column < indent) { break }
+    }
+    Token { kind: .Scalar, value: out.finish(), plain: true }
+}
+
+fn Scanner.plain_spaces(mut s: Scanner) -> str {
+    let length: u64 = 0
+    while s.peek(length) == 32 { length += 1 }
+    let whitespace = s.taken_text(length)
+    if !is_break(s.peek(0)) { return whitespace }
+    let line_break = s.scan_line_break()
+    s.allow_simple_key = true
+    if s.separator_ahead() { return "" }
+    let breaks: Vec<u32> = []
+    while s.peek(0) == 32 || is_break(s.peek(0)) {
+        if s.peek(0) == 32 {
+            s.forward(1)
+        } else {
+            breaks.push(s.scan_line_break())
+            if s.separator_ahead() { return "" }
+        }
+    }
+    let out = std.text.Builder.with_capacity(breaks.len() + 1)
+    if line_break != 10 { push_break(mut out, line_break) } else if breaks.len() == 0 { out.push_str(" ") }
+    for b in breaks { push_break(mut out, b) }
+    out.finish()
+}
+
+fn Scanner.separator_ahead(s: Scanner) -> bool {
+    let u = s.peek(0)
+    (u == 45 || u == 46) && s.peek(1) == u && s.peek(2) == u && is_blankz(s.peek(3))
+}
