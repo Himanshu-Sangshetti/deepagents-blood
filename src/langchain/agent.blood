@@ -542,7 +542,7 @@ const START: str = "__start__"
 fn take_input(agent: Agent, mut state: State, input: Update, run: Run, mut place: Place) -> Begun
     needs { Checkpoints, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     let given = input.clone()
-    give_ids(mut given.messages)?
+    name_given(mut given.messages)?
     keep_values(with_field(state.kept(), START, given.to_value()), .None, .Some(START.clone()), "input", run, mut place)?
     if run.before.has(START) {
         emit_checkpoint(place, plan(START, 1, place, run, [], Answers {}, false), [], state, run)?
@@ -558,6 +558,7 @@ enum Begun { At { node: Node }, Stopped { shown: bool } }
 fn begin(agent: Agent, mut state: State, input: Update, run: Run, mut place: Place) -> Begun
     needs { Checkpoints, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     let given = state.input(input.clone())
+    name_given(mut given.messages)?
     let tasks = plan(START, 1, place, run, [], Answers {}, false)
     emit_checkpoint(place, tasks, [], state, run)?
     let written = given.keys()

@@ -8,9 +8,15 @@ fn new_id() -> str needs { std.sys.Random } fails { deepagents.py.Raise } {
     }
 }
 
+/// Ids for the caller's own messages, which LangGraph gives without the prefix.
+fn name_given(mut messages: Vec<Message>) needs { std.sys.Random } fails { deepagents.py.Raise } {
+    for i in 0..messages.len() { if messages[i].id.is_none() { messages[i].id = .Some(new_id()?) } }
+}
+
 fn give_ids(mut messages: Vec<Message>) needs { std.sys.Random } fails { deepagents.py.Raise } {
     for i in 0..messages.len() {
-        if messages[i].id.is_none() { messages[i].id = .Some(new_id()?) }
+        // LangChain's prefix for an id nobody chose, which its messages leave out when they are compared.
+        if messages[i].id.is_none() { messages[i].id = .Some("lc_${new_id()?}") }
     }
 }
 

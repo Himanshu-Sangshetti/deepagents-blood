@@ -84,6 +84,7 @@ pub fn update_state(agent: Agent, thread: Thread, move update: Update, as_node: 
     let name = as_node ?? last.clone() ?? START.clone()
     let node = node_named(agent, name)
     if node.is_none() && name != START { fail deepagents.py.Raise.of("InvalidUpdateError", "Node $name does not exist") }
+    name_given(mut update.messages)?
     state.apply([move update])?
     let next = match node { .Some(n) => next_node(agent, n, state), .None => first(agent, .BeforeAgent) ?? loop_entry(agent) }
     // LangGraph does not count this as a run of the node, so the next update without `as_node` is not taken for its.
