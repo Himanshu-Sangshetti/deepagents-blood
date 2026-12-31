@@ -137,7 +137,7 @@ TOKEN = re.compile(
 )
 PIECE = re.compile(
     r"""\\u\{(?P<code>[0-9a-fA-F]+)\} | \\x(?P<byte>[0-9a-fA-F]{2}) | \\(?P<escape>.) | (?P<dollar>\$\$)
-      | (?P<hole>\$\{(?:[^{}]|\{[^{}]*\})*\} | \$[A-Za-z_]\w*)""",
+      | (?P<hole>\$\{(?:[^{}"]|"(?:\\.|[^"\\])*"|\{[^{}]*\})*\} | \$[A-Za-z_]\w*)""",
     re.S | re.X,
 )
 

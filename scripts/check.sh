@@ -17,6 +17,7 @@ conformance/setup.sh
 python3 conformance/check_mcp.py
 .venv/bin/python conformance/check_run.py
 python3 scripts/parity.py
+.venv/bin/python -m pytest -q -p no:cacheprovider conformance/test_parity.py
 .venv/bin/python conformance/check_rpc.py
 .venv/bin/python conformance/check_shell.py
 .venv/bin/python conformance/check_sandbox.py
