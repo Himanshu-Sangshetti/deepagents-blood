@@ -13,7 +13,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 
 | part | status | notes |
 |---|---|---|
-| Model and tool loop | partial | `src/langchain`: `create_agent`'s graph, its model node and tool node, with LangChain's error texts; no structured output. `src/run.blood` runs it for `deepagents run`, with no host |
+| Model and tool loop | partial | `src/langchain`: `create_agent`'s graph, its model node and tool node, with LangChain's error texts. Structured output (`structured_output.blood`): tool, provider and auto strategies, retries and routing; Python schemas are checked by the client. `src/run.blood` runs it for `deepagents run`, with no host |
 | OpenAI-compatible chat model | partial | `src/model/openai.blood`: `ChatOpenAI`'s Chat Completions request, reply, stream, usage and errors. No Responses API or structured output. `deepagents run` uses it, with a fake key and no TLS unless `API_KEY` and an `https://` `URL` are given |
 | Anthropic chat model | partial | `src/model/anthropic.blood`: `ChatAnthropic`'s Messages request, reply, stream, usage and errors; gaps under "Chat models" |
 | Model retries | ported | `src/model/retry.blood`: the SDKs' rules for what to retry and how long to wait |
@@ -54,7 +54,7 @@ bases, `ContextOverflowError` included. The conformance shim does not map these 
 Gaps:
 
 - DNS is not guarded: Blood 0.0.28 cannot abandon a blocked `getaddrinfo`, so a lost DNS reply can hang a request.
-- No Responses API, structured output, `stop` sequences argument, proxies or redirect following.
+- No Responses API, provider-side structured output (a `response_format` setting is sent as given), `stop` sequences argument, proxies or redirect following.
 - Anthropic: system messages in mid-conversation and `output_version="v1"` content are not converted, tools with a
   top-level `oneOf`, `anyOf` or `allOf` are not dropped, and a forced tool choice is kept when thinking is on.
 - Anthropic: `user_profile_id` is sent in the body without its beta header. Settings the Python SDK refuses with a
@@ -125,7 +125,7 @@ Gaps:
 
 | upstream module | lines | status | notes |
 |---|---|---|---|
-| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), fills the `SkillsMiddleware` slot for `skills`, and refuses async subagents, `memory` with a `backend`, `response_format`. `interrupt_on` goes to the main agent and to subagents without their own. It resolves model names and applies harness profiles. No `stream` or graph introspection |
+| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), fills the `SkillsMiddleware` slot for `skills`, and refuses async subagents, `memory` with a `backend`. `interrupt_on` goes to the main agent and to subagents without their own. It resolves model names and applies harness profiles. No `stream` or graph introspection |
 | `_models.py` | 212 | ported | `src/_models.blood`: model resolution specs, identifiers, providers, Bedrock detection and spec matching. The client reads the model object and calls LangChain's `init_chat_model` |
 | `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer; gaps below |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | ported | `src/middleware/message_eviction.blood`, `overflow_clip.blood`, `blob_offload.blood` |
@@ -269,7 +269,7 @@ Gaps:
 
 Gaps in subagents:
 
-- Not ported: `response_format` on a declarative spec, async subagents on Blood's own graph (below), and a profile's `task` and
+- Not ported: async subagents on Blood's own graph (below), and a profile's `task` and
   general-purpose overrides.
 - A summarization event keeps the reasoning blocks of the messages after its cutoff; upstream drops the ones bound to
   the earlier conversation. Summarization ports that as `drop_bound_reasoning`; the fork does not call it yet.

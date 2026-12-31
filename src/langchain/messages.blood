@@ -53,6 +53,11 @@ pub fn Message.tool_error(content: str, name: str, call_id: Option<str>) -> Mess
     Message { tool_call_id: call_id.clone(), name: .Some(name.clone()), failed: true, ..plain(.Tool, content) }
 }
 
+/// A tool message that answers a call nothing runs.
+pub fn Message.tool_reply(content: str, name: str, call_id: Option<str>) -> Message {
+    Message { tool_call_id: call_id.clone(), name: .Some(name.clone()), ..plain(.Tool, content) }
+}
+
 pub fn Message.remove(id: str) -> Message { Message { id: .Some(id.clone()), ..plain(.Remove, "") } }
 
 pub fn Message.remove_all() -> Message { Message.remove(REMOVE_ALL) }

@@ -67,16 +67,18 @@ fn check_offered(agent: Agent, tools: Vec<ToolSpec>) fails { deepagents.py.Raise
     fail deepagents.py.Raise.value_error(unknown_tools(deepagents.py.repr_list(unknown), deepagents.py.repr_list(have)))
 }
 
-fn call_model(agent: Agent, request: ChatRequest) -> ChatResponse needs { ChatModel } fails { deepagents.py.Raise } {
+fn call_model(agent: Agent, request: ChatRequest) -> ChatResponse needs { ChatModel, Middleware } fails { deepagents.py.Raise } {
     check_offered(agent, request.tools)?
-    let m = ChatModel.invoke(request, |_| true)?
+    let (bound, format) = bound_request(agent.response_format, request)?
+    let m = ChatModel.invoke(bound, |_| true)?
     if agent.name is .Some(name) { m.name = .Some(name.clone()) }
-    ChatResponse { messages: [m] }
+    let (messages, structured) = handle_output(agent.response_format, format, m)?
+    ChatResponse { messages: move messages, structured: move structured }
 }
 
 /// Middleware from `at` inwards, then the model. `commands` gets the state changes of the attempt that counted,
 /// innermost first; the middleware outside only sees the messages.
-fn wrapped_model(agent: Agent, at: u64, request: ChatRequest, state: State, mut commands: Vec<Command>) -> Vec<Message>
+fn wrapped_model(agent: Agent, at: u64, request: ChatRequest, state: State, mut commands: Vec<Command>) -> ChatResponse
     needs { ChatModel, Middleware } fails { deepagents.py.Raise } {
     for i in at..agent.middleware.len() {
         let m = agent.middleware[i]
@@ -85,15 +87,15 @@ fn wrapped_model(agent: Agent, at: u64, request: ChatRequest, state: State, mut 
         let response = Middleware.wrap_model_call(m.name, request, state, |r| {
             inner.clear()
             match try wrapped_model(agent, i + 1, r, state, mut inner) {
-                .Ok(messages) => .Ok(ChatResponse { messages: messages.clone() }),
+                .Ok(inner_response) => .Ok(inner_response.clone()),
                 .Err(e) => .Err(e.clone()),
             }
         })?
         for c in move inner { commands.push(move c) }
         for c in response.commands { commands.push(c.clone()) }
-        return response.messages
+        return ChatResponse { messages: response.messages.clone(), structured: response.structured.clone() }
     }
-    call_model(agent, request)?.messages
+    call_model(agent, request)?
 }
 
 fn check_command(c: Command) fails { deepagents.py.Raise } {
@@ -119,6 +121,7 @@ fn model_step(agent: Agent, state: State, run: Run) -> Vec<Update> needs { ChatM
         tools: agent.tools.clone(),
         stream: run.stream,
         lane: run.lane.clone(),
+        response_format: agent.response_format.clone(),
     }
     let commands: Vec<Command> = []
     let reply = wrapped_model(agent, 0, request, state, mut commands)?
@@ -127,8 +130,14 @@ fn model_step(agent: Agent, state: State, run: Run) -> Vec<Update> needs { ChatM
         messages.push(Message.remove_all())
         for m in move whole { messages.push(move m) }
     }
-    for m in move reply { messages.push(move m) }
-    let out: Vec<Update> = [Update.messages(move messages)]
+    for m in reply.messages { messages.push(m.clone()) }
+    let first = Update.messages(move messages)
+    if reply.structured is .Some(v) {
+        first.values.push(("structured_response", v.clone()))
+    } else if !agent.response_format.is_null() {
+        first.values.push(("structured_response", .Null))
+    }
+    let out: Vec<Update> = [move first]
     for c in move commands {
         check_command(c)?
         out.push(move c.update)

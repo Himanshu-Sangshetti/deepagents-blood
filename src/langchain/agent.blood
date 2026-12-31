@@ -20,6 +20,8 @@ pub struct Agent {
     pub recursion_limit: u64 = 10_000
     /// Whether there is a store for the tools that ask for one.
     pub has_store: bool = false
+    /// The structured output the run ends with, as `structured_output.blood` describes it.
+    pub response_format: std.json.Value = .Null
 }
 
 /// Options of one run.
@@ -83,6 +85,11 @@ pub fn create_agent(move agent: Agent) -> Agent fails { deepagents.py.Raise } {
     }
     for t in agent.tools { if t.hosted { hosted.push(t.clone()) } else { put_tool(mut node, t) } }
     for c in agent.channels { put_channel(mut channels, c) }
+    if !agent.response_format.is_null() {
+        let declared = false
+        for c in channels { if c.key == "structured_response" { declared = true } }
+        if !declared { channels.push(Channel { key: "structured_response", input: false }) }
+    }
     for t in node { offered.push(t.clone()) }
     for t in move hosted { offered.push(move t) }
     agent.tools = move offered
@@ -130,6 +137,12 @@ fn pending_calls(messages: Vec<Message>) -> Vec<ToolCall> {
     out
 }
 
+fn has_structured_tools(agent: Agent) -> bool { structured_tool_names(agent.response_format).len() > 0 }
+
+fn has_structured_response(state: State) -> bool {
+    match state.get("structured_response") { .Some(v) => !v.is_null(), .None => false }
+}
+
 fn jump(state: State) -> str {
     match state.get("jump_to") { .Some(v) => v.as_str() ?? "", .None => "" }
 }
@@ -138,10 +151,14 @@ fn after_model(agent: Agent, state: State) -> Node {
     let to = jump(state)
     if to == "model" { return loop_entry(agent) }
     if to == "end" { return exit(agent) }
-    if !has_tools_node(agent) { return exit(agent) }
+    if !has_tools_node(agent) {
+        if !has_structured_tools(agent) || has_structured_response(state) { return exit(agent) }
+        return loop_entry(agent)
+    }
     let .Some(at) = last_ai(state.messages) else { return exit(agent) }
     if state.messages[at].tool_calls.len() == 0 { return exit(agent) }
     if pending_calls(state.messages).len() > 0 { return .Tools }
+    if has_structured_response(state) { return exit(agent) }
     // Every call was answered already, by a hook for example.
     loop_entry(agent)
 }
@@ -163,7 +180,13 @@ fn after_tools(agent: Agent, state: State) -> Node {
             }
         }
     }
-    if run > 0 && run == direct { exit(agent) } else { loop_entry(agent) }
+    if run > 0 && run == direct { return exit(agent) }
+    let structured = structured_tool_names(agent.response_format)
+    for i in at + 1..state.messages.len() {
+        let m = state.messages[i]
+        if m.kind == .Tool && !m.failed && m.name is .Some(n) && structured.contains(n) { return exit(agent) }
+    }
+    loop_entry(agent)
 }
 
 /// The next middleware with the same hook, in the hook's own direction: `before_*` go down the list, `after_*` up.
@@ -187,7 +210,9 @@ fn next_node(agent: Agent, node: Node, state: State) -> Node {
         .End => .End,
         .Hook { hook, at } => {
             let inner = neighbour(agent, hook, at)
-            if hook == .AfterModel && inner.is_none() && has_tools_node(agent) { return after_model(agent, state) }
+            if hook == .AfterModel && inner.is_none() && (has_tools_node(agent) || has_structured_tools(agent)) {
+                return after_model(agent, state)
+            }
             if agent.middleware[at].jumps.contains(hook) {
                 match jump(state) {
                     "model" => return loop_entry(agent),

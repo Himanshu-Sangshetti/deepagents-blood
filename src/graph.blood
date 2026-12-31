@@ -35,6 +35,8 @@ pub struct Options {
     pub files: deepagents.middleware.FsConfig = deepagents.middleware.FsConfig.in_state()
     /// The tools that wait for a person, for `HumanInTheLoopMiddleware`. Subagents get it unless they have their own.
     pub interrupt_on: std.json.Value = .Null
+    /// `create_deep_agent(response_format=...)`, the main agent's alone.
+    pub response_format: std.json.Value = .Null
 }
 
 /// One place in the stack.
@@ -288,6 +290,7 @@ pub struct SubAgentOptions {
     pub main_excluded: Exclusion = Exclusion {}
     pub middleware_classes: Vec<str> = []
     pub general: bool = false
+    pub response_format: std.json.Value = .Null
 }
 
 /// `create_sub_agent`: the agent of a declarative spec.
@@ -329,6 +332,7 @@ pub fn create_sub_agent(options: SubAgentOptions) -> deepagents.langchain.Agent 
         missing_middleware: move missing_middleware,
         channels: options.channels.clone(),
         has_store: options.has_store,
+        response_format: options.response_format.clone(),
     })?
 }
 
@@ -499,6 +503,7 @@ pub fn create_deep_agent_with(move options: Options, subagents: Vec<SubAgent>)
         channels: options.channels.clone(),
         recursion_limit: 9_999,
         has_store: options.has_store,
+        response_format: options.response_format.clone(),
     })?
     let keys = private_keys(agent.channels)
     (move agent, deepagents.middleware.Subagents { list: move list, private_keys: move keys })

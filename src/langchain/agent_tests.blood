@@ -334,3 +334,47 @@ test "with a limit, calls that wait when one fails do not run" {
         assert all.error() == "KeyError: 'boom'" && all.log.len() == 4
     }
 }
+
+fn weather_format(kind: str, handle: std.json.Value) -> std.json.Value {
+    let schema = std.json.object()
+    schema.push("name", .Str("Weather"))
+    schema.push("schema", deepagents.py.field(std.json.Value.Null, "none"))
+    schema.push("tool", tool("Weather").to_value())
+    let o = std.json.object()
+    o.push("kind", deepagents.py.text(kind))
+    o.push("schemas", deepagents.py.list([schema.finish()]))
+    o.push("handle_errors", handle)
+    o.finish()
+}
+
+fn structured_agent(kind: str, handle: std.json.Value) -> Agent {
+    Agent { response_format: weather_format(kind, handle), channels: [chat()] }
+}
+
+test "a structured tool call ends the run with its arguments, and no tool runs" {
+    provide { std.sys.Random.Live, std.tasks.Tasks.Deterministic } {
+        let seen = play(structured_agent("tool", .Bool(true)), [asks([call("Weather", "w1", "sunny")])])
+        assert seen.said() == " / Returning structured response: {'text': 'sunny'}"
+        assert !seen.log_text().contains("tool Weather(")
+        let .Ok(state) = seen.out else { assert false; return }
+        let .Some(answer) = state.get("structured_response") else { assert false; return }
+        assert deepagents.py.str_or(answer, "text", "") == "sunny"
+    }
+}
+
+test "two structured calls are told of and tried again, unless errors are not handled" {
+    provide { std.sys.Random.Live, std.tasks.Tasks.Deterministic } {
+        let twice: Vec<Message> = [asks([call("Weather", "w1", "a"), call("Weather", "w2", "b")]), asks([call("Weather", "w3", "c")])]
+        let seen = play(structured_agent("tool", .Str("once")), twice.clone())
+        assert seen.said() == " / once / once /  / Returning structured response: {'text': 'c'}"
+        let refused = play(structured_agent("tool", .Bool(false)), twice.clone())
+        assert refused.error() == "MultipleStructuredOutputsError: Model incorrectly returned multiple structured responses (Weather, Weather) when only one is expected."
+    }
+}
+
+test "a provider's answer that is not JSON fails the run" {
+    provide { std.sys.Random.Live, std.tasks.Tasks.Deterministic } {
+        let seen = play(structured_agent("provider", .Bool(true)), [ai("sunny")])
+        assert seen.error() == "StructuredOutputValidationError: Failed to parse structured output for tool 'Weather': Native structured output expected valid JSON for Weather, but parsing failed: Expecting value: line 1 column 1 (char 0).."
+    }
+}

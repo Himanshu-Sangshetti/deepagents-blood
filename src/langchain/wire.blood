@@ -249,6 +249,7 @@ pub fn Agent.to_value(a: Agent) -> std.json.Value {
     o.push("channels", channels_value(a.channels))
     o.push("recursion_limit", deepagents.py.uint(a.recursion_limit))
     o.push("has_store", .Bool(a.has_store))
+    o.push("response_format", a.response_format)
     o.finish()
 }
 
@@ -268,6 +269,7 @@ pub fn Agent.from_value(v: std.json.Value) -> Agent fails { deepagents.py.Raise 
         channels: channels_of(deepagents.py.field(v, "channels"))?,
         recursion_limit: match deepagents.py.opt_i64(v, "recursion_limit") { .Some(n) => n.to_u64(), .None => 10_000 },
         has_store: deepagents.py.bool_or(v, "has_store", false),
+        response_format: deepagents.py.field(v, "response_format"),
     }
 }
 
@@ -288,6 +290,7 @@ pub fn ChatRequest.with_messages(r: ChatRequest, messages: std.json.Value) -> st
     o.push("tools", tools_value(r.tools))
     o.push("tool_choice", r.tool_choice)
     o.push("settings", r.settings)
+    if !r.response_format.is_null() { o.push("response_format", r.response_format) }
     o.push("stream", .Bool(r.stream))
     o.push("lane", deepagents.py.text(r.lane))
     o.finish()
@@ -308,6 +311,7 @@ pub fn ChatRequest.of(v: std.json.Value, move messages: Vec<Message>) -> ChatReq
         tools: tools_of(deepagents.py.field(v, "tools")),
         tool_choice: deepagents.py.field(v, "tool_choice"),
         settings: deepagents.py.field(v, "settings"),
+        response_format: deepagents.py.field(v, "response_format"),
         stream: deepagents.py.bool_or(v, "stream", false),
         lane: deepagents.py.str_or(v, "lane", ""),
         state: state_of(v),
@@ -343,6 +347,7 @@ pub fn ChatResponse.to_value(r: ChatResponse) -> std.json.Value {
     let commands: Vec<std.json.Value> = []
     for c in r.commands { commands.push(c.to_value()) }
     o.push("commands", deepagents.py.list(move commands))
+    if r.structured is .Some(v) { o.push("structured", v.clone()) }
     o.finish()
 }
 
@@ -350,7 +355,9 @@ pub fn ChatResponse.from_value(v: std.json.Value) -> ChatResponse fails { deepag
     let commands: Vec<Command> = []
     let raw = deepagents.py.field(v, "commands")
     for i in 0..raw.len() { if raw.at_view(i) is .Some(c) { commands.push(Command.from_value(c)?) } }
-    ChatResponse { messages: coerce_messages(deepagents.py.field(v, "result"))?, commands: move commands }
+    let structured: Option<std.json.Value> = .None
+    if v.get_view("structured") is .Some(found) { structured = .Some(found.to_owned()) }
+    ChatResponse { messages: coerce_messages(deepagents.py.field(v, "result"))?, commands: move commands, structured: move structured }
 }
 
 pub fn ToolRequest.to_value(r: ToolRequest) -> std.json.Value {

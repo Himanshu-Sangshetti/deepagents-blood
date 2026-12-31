@@ -27,6 +27,14 @@ from types import SimpleNamespace
 from typing import Annotated, Any
 
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse, OmitFromSchema, PrivateStateAttr, ToolCallRequest
+from langchain.agents.structured_output import (
+    AutoStrategy,
+    MultipleStructuredOutputsError,
+    OutputToolBinding,
+    ProviderStrategy,
+    StructuredOutputValidationError,
+    ToolStrategy,
+)
 from langchain_core.exceptions import ModelRefusalError
 from langchain.tools import InjectedState, InjectedStore, ToolRuntime
 from langchain_core.messages import AIMessage, BaseMessage, BaseMessageChunk, message_chunk_to_message, messages_from_dict
@@ -64,11 +72,13 @@ from langgraph.graph.message import _messages_delta_reducer, add_messages
 from langgraph.graph.state import _get_channel
 from langgraph.runtime import Runtime
 from langgraph.types import Command, GraphOutput, Interrupt, Overwrite, PregelTask, StateSnapshot
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from deepagents import _blood
 
 _blood.raises(EmptyInputError)
+_blood.raises(MultipleStructuredOutputsError)
+_blood.raises(StructuredOutputValidationError)
 _blood.raises(ModelRefusalError)
 _blood.raises(GraphInterrupt)
 _blood.raises(GraphRecursionError)
@@ -295,6 +305,7 @@ class Wire:
         self.message_keys = {"messages"}
         self.own_tools: dict[str, BaseTool] = {}
         self.memory = _Memory()
+        self.formats: dict[int, tuple[Any, dict[str, Any]]] = {}
 
     def fork(self) -> Wire:
         wire = Wire(self.host.fork(), self.specs.copy())
@@ -521,8 +532,49 @@ class Wire:
             "model": value if isinstance(value := _attribute(model, "model", None), str) else None,
         }
 
+    def schema(self, spec: Any) -> dict[str, Any]:
+        """One schema of a structured output, with the tool LangChain makes of it."""
+        return {
+            "name": spec.name,
+            "schema": spec.json_schema,
+            "strict": spec.strict,
+            "tool": self.tool(OutputToolBinding.from_schema_spec(spec).tool),
+            "tag": None if spec.schema_kind == "json_schema" else self.host.keep(spec),
+        }
+
+    def response_format(self, value: Any) -> dict[str, Any] | None:
+        """A `response_format` as `structured_output.blood` reads it."""
+        if value is None:
+            return None
+        if id(value) in self.formats:
+            return self.formats[id(value)][1]
+        strategy = value if isinstance(value, (AutoStrategy, ToolStrategy, ProviderStrategy)) else AutoStrategy(schema=value)
+        described: dict[str, Any] = {"tag": self.host.keep(value)}
+        if isinstance(strategy, ProviderStrategy):
+            described |= {"kind": "provider", "schemas": [self.schema(strategy.schema_spec)]}
+        elif isinstance(strategy, ToolStrategy):
+            handle = strategy.handle_errors
+            described |= {
+                "kind": "tool",
+                "schemas": [self.schema(spec) for spec in strategy.schema_specs],
+                "tool_message_content": strategy.tool_message_content,
+                "handle_errors": handle if isinstance(handle, (bool, str)) else {"host": self.host.keep(handle)},
+            }
+        else:
+            whole = None
+            with contextlib.suppress(ValueError):
+                whole = self.schema(ProviderStrategy(schema=strategy.schema).schema_spec)
+            described |= {
+                "kind": "auto",
+                "schemas": [self.schema(spec) for spec in ToolStrategy(schema=strategy.schema).schema_specs],
+                "provider_schema": whole,
+            }
+        self.formats[id(value)] = (value, described)
+        return described
+
     def request_value(self, request: Any, copies: _Copies | None = None) -> dict[str, Any]:
         return {
+            "response_format": self.response_format(request.response_format),
             "model": self.encode(request.model),
             "model_facts": self.model_facts(request.model),
             "system": self.dump(request.system_message) if request.system_message is not None else None,
@@ -1082,6 +1134,7 @@ class Session:
             system_message=self.wire.load(raw["system"]) if raw.get("system") else None,
             tools=self.wire.tools_from_specs(raw.get("tools")),
             tool_choice=self.wire.decode(raw.get("tool_choice")),
+            response_format=self.wire.decode(raw["response_format"]["tag"]) if raw.get("response_format") else None,
             model_settings=self.wire.decode(raw.get("settings") or {}),
             state=state,
             runtime=self.runtime(),
@@ -1098,7 +1151,7 @@ class Session:
         return self.wire.request_value(request, copies)
 
     def model_response(self, raw: dict[str, Any]) -> ModelResponse:
-        return ModelResponse(result=self.wire.messages(raw.get("result")))
+        return ModelResponse(result=self.wire.messages(raw.get("result")), structured_response=self.wire.decode(raw.get("structured")))
 
     def model_response_value(self, response: Any) -> dict[str, Any]:
         if isinstance(response, AIMessage):
@@ -1108,7 +1161,10 @@ class Session:
             if response.command is not None:
                 commands.append(self.command(response.command))
             response = response.model_response
-        return {"result": [self.wire.dump(m) for m in response.result], "commands": commands}
+        value = {"result": [self.wire.dump(m) for m in response.result], "commands": commands}
+        if response.structured_response is not None:
+            value["structured"] = self.wire.encode(response.structured_response)
+        return value
 
     def wrap_model_call(self, params: dict[str, Any], next_: Callable[..., Any], copies: _Copies, request_copies: _Copies) -> Any:
         middleware = self.wire.decode(params["middleware"])
@@ -1206,6 +1262,27 @@ class Session:
     async def _then(self, pending: Any, then: Callable[[Any], Any]) -> Any:
         return then(await pending)
 
+    def structured_parse(self, params: dict[str, Any], _next: Callable[..., Any]) -> dict[str, Any]:
+        spec = self.wire.decode(params["schema"])
+        try:
+            value = TypeAdapter(spec.schema).validate_python(self.wire.decode(params["data"]))
+        except Exception as error:  # noqa: BLE001  # Whatever the schema's validators raise refuses the arguments.
+            return {"error": str(error)}
+        return {"value": self.wire.encode(value), "text": f"{value}"}
+
+    def structured_error(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+        """Whether the class in `handle_errors` matches the failure, or what its function answers."""
+        handler = self.wire.decode(params["handler"])
+        details = params["details"]
+        reply = self.wire.load(details["ai_message"])
+        if params["kind"] == "MultipleStructuredOutputsError":
+            error: Exception = MultipleStructuredOutputsError(details["tool_names"], reply)
+        else:
+            error = StructuredOutputValidationError(details["tool_names"][0], ValueError(details["source"]), reply)
+        if isinstance(handler, (type, tuple)):
+            return isinstance(error, handler)
+        return handler(error)
+
     def operations(self) -> dict[str, Callable[..., Any]]:
         ops: dict[str, Callable[..., Any]] = {
             "model.invoke": self.lent(self.model_invoke, 1),
@@ -1213,6 +1290,8 @@ class Session:
             "middleware.wrap_model_call": self.in_task(self.lent(self.wrap_model_call, 2)),
             "middleware.wrap_tool_call": self.in_task(self.lent(self.wrap_tool_call, 1)),
             "state.reduce": self.reduce,
+            "structured.parse": self.structured_parse,
+            "structured.error": self.in_task(self.structured_error),
             "review.when": self.in_task(self.review_when),
             "review.describe": self.in_task(self.review_describe),
             "checkpoint.load": self.checkpoint_load,

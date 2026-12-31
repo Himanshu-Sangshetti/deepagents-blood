@@ -1,0 +1,256 @@
+/// `create_agent`'s structured output: which strategy a `response_format` stands for, what the model is bound with, and
+/// what its reply becomes. A format crosses as JSON:
+///
+///     {"kind": "tool" | "provider" | "auto", "schemas": [{"name", "schema", "strict", "tool", "tag"}],
+///      "tool_message_content", "handle_errors": bool | str | {"host": ..}, "tag"}
+///
+/// A schema with a `tag` is the client's own, which checks arguments through `Middleware.parse_structured`. One without is
+/// a JSON schema, whose arguments are the answer as they are.
+namespace deepagents.langchain
+
+/// LangChain's `FALLBACK_MODELS_WITH_STRUCTURED_OUTPUT`, for a model whose profile does not say.
+fn fallback_patterns() -> Vec<str> {
+    [
+        r#"(^|[/:.])gpt-4\.1($$|[-/:])"#, r#"(^|[/:.])gpt-4o($$|[-/:])"#, r#"(^|[/:.])gpt-5($$|[-/:])"#,
+        r#"(^|[/:.])gpt-5\.1($$|[-/:])"#, r#"(^|[/:.])gpt-5\.2(-\d{4}-\d{2}-\d{2})?($$|[/:])"#,
+        r#"(^|[/:.])gpt-5\.2-(chat|codex)($$|[-/:])"#, r#"(^|[/:.])gpt-5\.3($$|[-/:])"#,
+        r#"(^|[/:.])gpt-5\.4(-\d{4}-\d{2}-\d{2})?($$|[/:])"#, r#"(^|[/:.])gpt-5\.4-(mini|nano)($$|[-/:])"#,
+        r#"(^|[/:.])gpt-5\.5($$|[-/:])"#, r#"(^|[/:.])gpt-6-(astra|luna|sol)($$|[-/:])"#,
+        r#"(^|[/:.])claude-(fable|mythos)-5(-\d{8})?(-v\d(:\d)?)?($$|[/:])"#,
+        r#"(^|[/:.])claude-haiku-4-5(-\d{8})?(-v\d(:\d)?)?($$|[/:])"#,
+        r#"(^|[/:.])claude-opus-4-(5|6|7|8)(-\d{8})?(-v\d(:\d)?)?($$|[/:])"#,
+        r#"(^|[/:.])claude-sonnet-4-(5|6)(-\d{8})?(-v\d(:\d)?)?($$|[/:])"#,
+        r#"(^|[/:.])grok-4($$|[-.:/])"#, r#"(^|[/:.])grok-build($$|[-/:])"#,
+    ]
+}
+
+fn format_kind(format: std.json.Value) -> str { deepagents.py.str_or(format, "kind", "") }
+
+fn schemas_of(format: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let list = deepagents.py.field(format, "schemas")
+    for i in 0..list.len() { if list.at_view(i) is .Some(s) { out.push(s.to_owned()) } }
+    out
+}
+
+fn schema_name(schema: std.json.Value) -> str { deepagents.py.str_or(schema, "name", "") }
+
+/// The names of the tools a format was declared with. A provider format declares none.
+pub fn structured_tool_names(format: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if format_kind(format) == "provider" { return out }
+    for s in schemas_of(format) { out.push(schema_name(s)) }
+    out
+}
+
+/// `_supports_provider_strategy`.
+fn supports_provider(request: ChatRequest) -> bool {
+    let facts = request.model_facts
+    let name = ""
+    for key in ["model_name", "model", "model_id"] {
+        let found = deepagents.py.str_or(facts, key, "")
+        if !found.is_empty() {
+            name = found
+            break
+        }
+    }
+    if name.is_empty() && request.model is .Str(own) { name = own.clone() }
+    let lower = std.text.lower(name)
+    if deepagents.py.truthy(deepagents.py.field(deepagents.py.field(facts, "profile"), "structured_output")) {
+        if !(request.tools.len() > 0 && lower.contains("gemini") && !lower.contains("gemini-3")) { return true }
+    }
+    if name.is_empty() { return false }
+    for pattern in fallback_patterns() {
+        if deepagents.middleware.regex_search(pattern, lower) == .Some(true) { return true }
+    }
+    false
+}
+
+/// The strategy a request is made with: `auto` becomes `provider` for a model that has it, else `tool`.
+fn effective_format(request: ChatRequest) -> std.json.Value {
+    let format = request.response_format
+    if format_kind(format) != "auto" { return format.clone() }
+    let kind = if supports_provider(request) { "provider" } else { "tool" }
+    let o = std.json.object()
+    let whole = deepagents.py.field(format, "provider_schema")
+    if format is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == "kind" || (keys[i] == "schemas" && kind == "provider" && !whole.is_null()) { continue }
+            o.push(keys[i], values[i].clone())
+        }
+    }
+    // A provider is given a union as it is, not one schema for each member.
+    if kind == "provider" && !whole.is_null() { o.push("schemas", deepagents.py.list([whole.clone()])) }
+    o.push("kind", deepagents.py.text(kind))
+    o.finish()
+}
+
+/// `ProviderStrategy.to_model_kwargs`.
+fn provider_kwargs(schema: std.json.Value) -> std.json.Value {
+    let inner = std.json.object()
+    inner.push("name", deepagents.py.text(schema_name(schema)))
+    inner.push("schema", deepagents.py.field(schema, "schema"))
+    if deepagents.py.truthy(deepagents.py.field(schema, "strict")) { inner.push("strict", .Bool(true)) }
+    let outer = std.json.object()
+    outer.push("type", .Str("json_schema"))
+    outer.push("json_schema", inner.finish())
+    outer.finish()
+}
+
+/// The request the model gets, and the strategy that reads its reply. `declared` is the agent's own format.
+fn bound_request(declared: std.json.Value, request: ChatRequest) -> (ChatRequest, std.json.Value) fails { deepagents.py.Raise } {
+    if request.response_format.is_null() { return (request.clone(), .Null) }
+    let format = effective_format(request)
+    let bound = request.clone()
+    bound.response_format = format.clone()
+    let schemas = schemas_of(format)
+    if format_kind(format) == "provider" {
+        let settings = std.json.object()
+        let given = request.settings
+        let kwargs: Option<std.json.Value> = .None
+        if schemas.len() > 0 { kwargs = .Some(provider_kwargs(schemas[0])) }
+        if kwargs is .Some(k) && deepagents.py.field(given, "response_format").is_null() { settings.push("response_format", k.clone()) }
+        if given is .Object { keys, values } {
+            for i in 0..keys.len() { settings.push(keys[i], values[i].clone()) }
+        }
+        if deepagents.py.bool_or(request.model_facts, "is_openai", false)
+            && !deepagents.py.bool_or(request.model_facts, "use_responses_bool", false)
+            && deepagents.py.field(given, "strict").is_null() {
+            settings.push("strict", .Bool(true))
+        }
+        bound.settings = settings.finish()
+        return (bound, move format)
+    }
+    let declared_names = structured_tool_names(declared)
+    let wanted: Vec<str> = []
+    for s in schemas {
+        let name = schema_name(s)
+        if !declared_names.contains(name) {
+            fail deepagents.py.Raise.value_error(
+                "ToolStrategy specifies tool '$name' which wasn't declared in the original response format when creating the agent.")
+        }
+        wanted.push(name)
+    }
+    // In the order they were declared, as the agent's own table of them has it.
+    for s in schemas_of(declared) {
+        if !wanted.contains(schema_name(s)) { continue }
+        let found = s.clone()
+        for chosen in schemas { if schema_name(chosen) == schema_name(s) { found = chosen.clone() } }
+        bound.tools.push(tools_of(deepagents.py.list([deepagents.py.field(found, "tool")]))[0].clone())
+    }
+    if declared_names.len() > 0 { bound.tool_choice = .Str("any") }
+    (bound, move format)
+}
+
+/// `ProviderStrategyBinding._extract_text_content_from_message`.
+fn content_text(content: std.json.Value) -> str {
+    if content is .Str(s) { return s.clone() }
+    let out = ""
+    for i in 0..content.len() {
+        let .Some(part) = content.at_view(i) else { continue }
+        let block = part.to_owned()
+        if block is .Object { .. } {
+            if deepagents.py.str_or(block, "type", "") == "text" && !deepagents.py.field(block, "text").is_null() {
+                out.push(deepagents.py.display(deepagents.py.field(block, "text")))
+            } else if deepagents.py.field(block, "content") is .Str(inner) {
+                out.push(inner)
+            }
+        } else {
+            out.push(deepagents.py.display(block))
+        }
+    }
+    out
+}
+
+/// The answer a schema reads from `data`: the value and how Python writes it, or why it is refused.
+enum Parsed { Value { value: std.json.Value, text: str }, Refused { why: str } }
+
+fn parse_with(schema: std.json.Value, data: std.json.Value) -> Parsed needs { Middleware } fails { deepagents.py.Raise } {
+    let tag = deepagents.py.field(schema, "tag")
+    if tag.is_null() { return .Value { value: data.clone(), text: deepagents.py.repr_value(data) } }
+    let reply = Middleware.parse_structured(tag, data)?
+    if deepagents.py.field(reply, "error") is .Str(why) {
+        return .Refused { why: "Failed to parse data to ${schema_name(schema)}: $why" }
+    }
+    .Value { value: deepagents.py.field(reply, "value"), text: deepagents.py.str_or(reply, "text", "") }
+}
+
+fn structured_error(kind: str, message: str, tool_names: Vec<str>, source: str, reply: Message) -> deepagents.py.Raise {
+    let cause = std.json.object()
+    cause.push("ai_message", reply.to_value())
+    cause.push("tool_names", deepagents.py.texts(tool_names))
+    cause.push("source", deepagents.py.text(source))
+    deepagents.py.Raise { kind: kind.clone(), message: message.clone(), cause: cause.finish() }
+}
+
+/// `_handle_structured_output_error`: what the model is told so that it tries again, or `.None` to end the run.
+fn retry_message(format: std.json.Value, failure: deepagents.py.Raise) -> Option<str>
+    needs { Middleware } fails { deepagents.py.Raise } {
+    let handle = deepagents.py.field(format, "handle_errors")
+    match handle {
+        .Bool(on) => if on { .Some("Error: ${failure.message}\n Please fix your mistakes.") } else { .None },
+        .Str(own) => .Some(own.clone()),
+        .Null => .Some("Error: ${failure.message}\n Please fix your mistakes."),
+        _ => {
+            let reply = Middleware.structured_error(deepagents.py.field(handle, "host"), failure.kind, failure.cause)?
+            match reply {
+                .Str(own) => .Some(own.clone()),
+                .Bool(on) => if on { .Some("Error: ${failure.message}\n Please fix your mistakes.") } else { .None },
+                _ => .None,
+            }
+        },
+    }
+}
+
+/// `_handle_model_output`: the messages the step writes, and the structured response if there is one.
+fn handle_output(declared: std.json.Value, format: std.json.Value, output: Message) -> (Vec<Message>, Option<std.json.Value>)
+    needs { Middleware } fails { deepagents.py.Raise } {
+    if format.is_null() { return ([output.clone()], .None) }
+    let schemas = schemas_of(format)
+    if format_kind(format) == "provider" {
+        if output.tool_calls.len() > 0 || schemas.len() == 0 { return ([output.clone()], .None) }
+        let name = schema_name(schemas[0])
+        let why = ""
+        match deepagents.py.json_loads(content_text(output.content)) {
+            .Ok(data) => match parse_with(schemas[0], data)? {
+                .Value { value, .. } => return ([output.clone()], .Some(value.clone())),
+                .Refused { why: refused } => why = refused.clone(),
+            },
+            .Err(fault) => why = "Native structured output expected valid JSON for $name, but parsing failed: ${deepagents.py.json_fault_text(fault, content_text(output.content))}.",
+        }
+        fail structured_error("StructuredOutputValidationError", "Failed to parse structured output for tool '$name': $why.", [name], why, output)
+    }
+    let declared_names = structured_tool_names(declared)
+    let calls: Vec<ToolCall> = []
+    for call in output.tool_calls { if declared_names.contains(call.name) { calls.push(call.clone()) } }
+    if calls.len() == 0 { return ([output.clone()], .None) }
+    let out: Vec<Message> = [output.clone()]
+    if calls.len() > 1 {
+        let names: Vec<str> = []
+        for c in calls { names.push(c.name.clone()) }
+        let failure = structured_error("MultipleStructuredOutputsError",
+            "Model incorrectly returned multiple structured responses (${std.text.join(names, ", ")}) when only one is expected.",
+            names, "", output)
+        let .Some(told) = retry_message(format, failure)? else { fail failure }
+        for c in calls { out.push(Message.tool_reply(told, c.name, c.id)) }
+        return (move out, .None)
+    }
+    let call = calls[0]
+    let schema: std.json.Value = .Null
+    for s in schemas_of(declared) { if schema_name(s) == call.name { schema = s.clone() } }
+    match parse_with(schema, call.args)? {
+        .Value { value, text } => {
+            let content = deepagents.py.str_or(format, "tool_message_content", "")
+            if content.is_empty() { content = "Returning structured response: $text" }
+            out.push(Message.tool_reply(content, call.name, call.id))
+            (move out, .Some(value.clone()))
+        },
+        .Refused { why } => {
+            let failure = structured_error("StructuredOutputValidationError",
+                "Failed to parse structured output for tool '${call.name}': $why.", [call.name.clone()], why, output)
+            let .Some(told) = retry_message(format, failure)? else { fail failure }
+            out.push(Message.tool_reply(told, call.name, call.id))
+            (move out, .None)
+        },
+    }
+}

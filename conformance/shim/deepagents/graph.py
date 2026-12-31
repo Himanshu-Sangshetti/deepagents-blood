@@ -308,7 +308,6 @@ def create_deep_agent(
     """Create a deep agent."""
     unported = {
         "memory with a backend": memory is not None and backend is not None and not isinstance(backend, StateBackend),
-        "response_format": response_format is not None,
     }
     for option, given in unported.items():
         if given:
@@ -381,6 +380,7 @@ def create_deep_agent(
         no_subagents=not specs,
         general_purpose=general_purpose,
         interrupt_on=wire.encode(interrupt_on),
+        response_format=wire.response_format(response_format),
     )
     video = _filesystem.video_dependencies_available()
     return _agent.Agent(wire, agent, store, context_schema, checkpointer, video=video, rules=permissions if backend is None else None)

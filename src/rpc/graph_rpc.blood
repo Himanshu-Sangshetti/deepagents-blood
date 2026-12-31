@@ -80,6 +80,7 @@ fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagen
         memory: if p.raw("memory").is_null() { .None } else { .Some(p.texts("memory")) },
         skills: skill_paths(p),
         interrupt_on: p.raw("interrupt_on"),
+        response_format: p.raw("response_format"),
     }
     deepagents.graph.create_deep_agent(move options)?.to_value()
 }
@@ -89,7 +90,6 @@ fn create_sub_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagent
     let model: Option<std.json.Value> = if p.flag("has_model") { .Some(p.raw("model")) } else { .None }
     let tools: Option<Vec<deepagents.langchain.ToolSpec>> = if p.flag("has_tools") { .Some(tool_specs(p, "tools")) } else { .None }
     deepagents.middleware.check_declared(name, model.is_some(), tools.is_some())?
-    if p.flag("response_format") { fail deepagents.py.Raise.not_ported("create_sub_agent(response_format)") }
     deepagents.graph.create_sub_agent(deepagents.graph.SubAgentOptions {
         name: move name,
         model: move model,
@@ -106,6 +106,7 @@ fn create_sub_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagent
         main_excluded: exclusion(p.raw("main")),
         middleware_classes: p.texts("middleware_classes"),
         general: p.flag("general"),
+        response_format: p.raw("response_format"),
         memory: if p.is_null("memory") { .None } else { .Some(p.texts("memory")) },
     })?.to_value()
 }

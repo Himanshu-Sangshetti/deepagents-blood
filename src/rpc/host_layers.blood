@@ -7,7 +7,8 @@ namespace deepagents.rpc
 /// How `create_agent` binds the model for a call: with the tools when there are any, else with the settings alone,
 /// even empty ones.
 fn binding(request: deepagents.langchain.ChatRequest) -> str {
-    if request.tools.len() > 0 { "tools" } else { "settings" }
+    let provider = deepagents.py.str_or(request.response_format, "kind", "") == "provider"
+    if request.tools.len() > 0 || provider { "tools" } else { "settings" }
 }
 
 fn model_params(request: deepagents.langchain.ChatRequest) -> std.json.Value needs { Kept } fails { deepagents.py.Raise } {
@@ -180,6 +181,19 @@ pub layer deepagents.langchain.Middleware.Host(hosted: Hosted): deepagents.langc
         o.push("task", task_value(request.task))
         let reply = Host.wrap("middleware.wrap_tool_call", o.finish(), |v| tool_next(v, request.state, next))?
         deepagents.langchain.ToolReply.from_value(reply)?
+    }
+    fn parse_structured(tag: std.json.Value, data: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        let o = std.json.object()
+        o.push("schema", tag)
+        o.push("data", data)
+        Host.call("structured.parse", o.finish())?
+    }
+    fn structured_error(tag: std.json.Value, kind: str, details: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        let o = std.json.object()
+        o.push("handler", tag)
+        o.push("kind", deepagents.py.text(kind))
+        o.push("details", details)
+        Host.call("structured.error", o.finish())?
     }
     fn reduce(channel: str, old: Option<std.json.Value>, write: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
         let .Some(tag) = hosted.reducers.get_view(channel) else { return deepagents.langchain.Middleware.reduce(channel, old, write)? }

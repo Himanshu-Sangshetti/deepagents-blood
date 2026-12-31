@@ -222,6 +222,14 @@ def _value(reply: dict[str, Any], host: Host) -> Any:
         from deepagents import _agent as agent_module  # noqa: PLC0415  # Avoids importing model classes until a refusal is raised.
 
         exc = cls(error["message"], raw_message=agent_module.Wire(host).load(cause["raw_message"]))
+    elif error["type"] in ("StructuredOutputValidationError", "MultipleStructuredOutputsError") and "ai_message" in cause:
+        from deepagents import _agent as agent_module  # noqa: PLC0415
+
+        reply_message = agent_module.Wire(host).load(cause["ai_message"])
+        if error["type"] == "MultipleStructuredOutputsError":
+            exc = cls(cause["tool_names"], reply_message)
+        else:
+            exc = cls(cause["tool_names"][0], ValueError(cause["source"]), reply_message)
     elif error["type"] == "UnicodeDecodeError" and isinstance(cause, dict) and cause.get("unicode_decode_error") is not None:
         details = cause["unicode_decode_error"]
         exc = UnicodeDecodeError(

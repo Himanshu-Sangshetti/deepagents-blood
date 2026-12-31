@@ -51,6 +51,8 @@ pub struct ChatRequest {
     pub lane: str = ""
     /// The state a wrapper replaced the run's with, for the wrappers inside it.
     pub state: Option<std.json.Value> = .None
+    /// The structured output asked for, as `structured_output.blood` describes it.
+    pub response_format: std.json.Value = .Null
     /// What the client says about the model object: provider flags, profile and endpoint facts.
     pub model_facts: std.json.Value = .Null
     /// The call writes a middleware's summary: the client tags it so that it is not read as part of the conversation.
@@ -89,6 +91,7 @@ pub struct ChatResponse {
     pub messages: Vec<Message>
     /// State changes a middleware adds to the model's own.
     pub commands: Vec<Command> = []
+    pub structured: Option<std.json.Value> = .None
 }
 
 pub struct ToolRequest {
@@ -169,6 +172,14 @@ pub shareable service Middleware {
     /// The reducer of a channel: the value after one more write, or for a `.Delta` channel after a list of writes.
     fn reduce(channel: str, old: Option<std.json.Value>, write: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
         fail deepagents.py.Raise.of("InvalidUpdateError", "no reducer for state key '$channel'")
+    }
+    /// Read `data` with the client's schema: `{"value", "text"}`, or `{"error"}` with why it does not fit.
+    fn parse_structured(tag: std.json.Value, data: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.not_ported("a response_format schema without a parser")
+    }
+    /// What the client's `handle_errors` class or function tells the model, or null to end the run.
+    fn structured_error(tag: std.json.Value, kind: str, details: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.not_ported("a callable handle_errors")
     }
 }
 
