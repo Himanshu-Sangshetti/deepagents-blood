@@ -500,8 +500,11 @@ def blood_thread(root: Path, url: str, env: dict) -> list:
         for step in steps:
             if "resume_each" in step:
                 step = {"resume": {question["id"]: value for question, value in zip(asked, step["resume_each"], strict=True)}}
-            program.stdin.write(json.dumps(step) + "\n")
-            program.stdin.flush()
+            try:
+                program.stdin.write(json.dumps(step) + "\n")
+                program.stdin.flush()
+            except BrokenPipeError:  # It refused its settings and is gone. The exit code and stderr are checked below.
+                break
             line = program.stdout.readline()
             if not line:
                 break
