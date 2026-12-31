@@ -177,7 +177,9 @@ fn run_command(servers: Vec<mcp.ServerConfig>) -> u8 needs { http.Client, run.St
     }
     if done is .Err(e) {
         if run.Stops.requested() { return 1 }
-        std.sys.Stdio.eprintln("deepagents: ${e.kind}: ${e.message}")
+        // Python shows the key of a `KeyError` as its `repr`, which only some of our messages are already.
+        let bare = e.kind == "KeyError" && !e.message.starts_with("'") && !e.message.starts_with("\"")
+        std.sys.Stdio.eprintln("deepagents: ${e.kind}: ${if bare { py.repr(e.message) } else { e.message }}")
         return 1
     }
     0
