@@ -337,6 +337,12 @@ def attack(blood: Blood, upstream: Upstream, server: Server) -> None:
             # The parser's own wording follows the prefix and differs.
             check(f"{side_name}: a cancel reply {body[:12]!r} leaves the task running",
                   list(out) == ["text"] and out["text"].startswith("Failed to cancel run: "), out)
+    check_task = {"name": "check", "params": {"specs": [spec], "task_id": "t", "runtime": runtime({"t": task})}}
+    for side_name, side in (("upstream", upstream), ("blood", blood)):
+        server.reset()
+        server.hostile = (200, b'{"status":"\xff"}')
+        out = side(check_task, server.url)
+        check(f"{side_name}: a reply that is not UTF-8 is a failed check", list(out) == ["text"] and out["text"].startswith("Failed to get run status: "), out)
     server.reset()
     server.hostile = (401, b'{"detail": "no such key fake-key"}')
     out = json.dumps(blood.raw(start, server.url))

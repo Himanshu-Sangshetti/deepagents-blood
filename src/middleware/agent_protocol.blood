@@ -203,7 +203,12 @@ fn http_call(server: std.json.Value, op: str, args: std.json.Value, budget_ms: O
             _ => deepagents.py.Raise.of("APIConnectionError", "Connection error."),
         },
     }
-    let body = std.text.from_utf8_lossy(reply.bytes().to_vec())
+    let bytes = reply.bytes().to_vec()
+    // The SDK parses a success reply's bytes, so it refuses what is not UTF-8.
+    if reply.status >= 200 && reply.status < 300 {
+        if deepagents.py.utf8_error(bytes) is .Some(bad) { fail deepagents.py.unicode_decode_error(bytes, bad) }
+    }
+    let body = std.text.from_utf8_lossy(bytes)
     read_reply(op, reply.status, body, key)?
 }
 

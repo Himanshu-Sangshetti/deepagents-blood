@@ -457,6 +457,11 @@ pub fn final_content(values: std.json.Value) -> Vec<std.json.Value> needs { std.
     let messages = deepagents.py.field(values, "messages")
     if !deepagents.py.truthy(messages) { return [text_block("(completed with no output messages)")] }
     let last = match messages.at_view(messages.len() - 1) { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
+    // LangChain's message types turn content that is neither text nor a list into text.
+    let content = deepagents.py.field(last, "content")
+    if last is .Object { .. } && !(content is .Str(_)) && !(content is .List(_)) && !content.is_null() {
+        last = with_keys(last, [("content", deepagents.py.text(deepagents.py.display(content)))])
+    }
     let read: Result<deepagents.langchain.Message, deepagents.py.Raise> = try deepagents.langchain.Message.coerce(last)
     let message = match read {
         .Ok(m) => m.clone(),
