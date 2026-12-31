@@ -48,6 +48,8 @@ fn Misfits.content(mut m: Misfits, v: std.json.Value) {
 
 /// Text pydantic takes for an integer: with space around it, a sign, `_` between digits and `.0` at the end.
 fn integer(text: str) -> Option<i64> {
+    // `str.strip` also takes these separators for space. Rust, and so pydantic, does not.
+    for c in ["\u{1c}", "\u{1d}", "\u{1e}", "\u{1f}"] { if text.contains(c) { return .None } }
     let s = deepagents.py.strip_space(text)
     let dot = std.text.split(s, ".")
     if dot.len() > 2 || (dot.len() == 2 && (dot[1].is_empty() || !std.text.replace(dot[1], "0", "").is_empty())) { return .None }
@@ -61,7 +63,7 @@ test "text pydantic takes for an integer" {
     for (text, want) in good { assert integer(text) == .Some(want) }
     let m = Misfits { class: "X" }
     assert m.index("i", std.json.Value.parse("1e30")?) == .None && m.short == ["i: Unable to parse input string as an integer, exceeded maximum size"]
-    for text in ["1.50", " ", "", "1e2", "1.", ".0", "1.0.0", "_1", "+_1", "1__0", "+-1", "x"] { assert integer(text) == .None }
+    for text in ["1.50", " ", "", "1e2", "1.", ".0", "1.0.0", "\u{1c}1", "1\u{1f}", "_1", "+_1", "1__0", "+-1", "x"] { assert integer(text) == .None }
 }
 
 /// The `index` of a streamed call, which pydantic reads from text and whole floats too.
