@@ -1,0 +1,84 @@
+{
+ "backends/test_local_shell_backend.py::test_local_shell_backend_already_exited_group_is_not_a_cleanup_failure": {
+  "covered_by": [
+   "src/backends/local_shell_tests.blood: a process group that is already gone counts as stopped"
+  ],
+  "replaces": "`os.killpg`, on the private `_kill_and_reap`"
+ },
+ "backends/test_local_shell_backend.py::test_local_shell_backend_async_execute_wrapper_keeps_legacy_behavior[cancelled]": {
+  "covered_by": [
+   "conformance/check_shell.py: an execute wrapper, finished and cancelled"
+  ],
+  "replaces": "`_communicate` and `subprocess.Popen`"
+ },
+ "backends/test_local_shell_backend.py::test_local_shell_backend_async_execute_wrapper_keeps_legacy_behavior[normal]": {
+  "covered_by": [
+   "conformance/check_shell.py: an execute wrapper, finished and cancelled"
+  ],
+  "replaces": "`_communicate` and `subprocess.Popen`"
+ },
+ "backends/test_local_shell_backend.py::test_local_shell_backend_cleanup_shares_one_deadline[0.3-None]": {
+  "covered_by": [
+   "src/backends/local_shell_tests.blood: a descendant in its own session that holds the pipes does not hang cleanup",
+   "src/backends/local_shell_tests.blood: output printed while a timed out command is being stopped is kept"
+  ],
+  "replaces": "`time.monotonic`, `_terminate_process` and a mock process"
+ },
+ "backends/test_local_shell_backend.py::test_local_shell_backend_cleanup_shares_one_deadline[0.8-TimeoutExpired]": {
+  "covered_by": [
+   "src/backends/local_shell_tests.blood: a descendant in its own session that holds the pipes does not hang cleanup",
+   "src/backends/local_shell_tests.blood: output printed while a timed out command is being stopped is kept"
+  ],
+  "replaces": "`time.monotonic`, `_terminate_process` and a mock process"
+ },
+ "backends/test_local_shell_backend.py::test_local_shell_backend_interrupt_cleans_up_posix_process_group": {
+  "covered_by": [
+   "conformance/check_shell.py: SIGINT to the caller",
+   "conformance/check_shell.py: Ctrl-C to the caller's process group"
+  ],
+  "replaces": "`subprocess.Popen`, `os.killpg` and `PosixProcessReader`"
+ },
+ "backends/test_local_shell_backend.py::test_local_shell_backend_timeout_drains_output_buffered_during_termination[async]": {
+  "covered_by": [
+   "src/backends/local_shell_tests.blood: output printed while a timed out command is being stopped is kept"
+  ],
+  "replaces": "`subprocess.Popen`, `_terminate_process` and `PosixProcessReader.snapshot`"
+ },
+ "backends/test_local_shell_backend.py::test_local_shell_backend_timeout_drains_output_buffered_during_termination[sync]": {
+  "covered_by": [
+   "src/backends/local_shell_tests.blood: output printed while a timed out command is being stopped is kept"
+  ],
+  "replaces": "`subprocess.Popen`, `_terminate_process` and `PosixProcessReader.snapshot`"
+ },
+ "backends/test_local_shell_backend.py::test_local_shell_backend_unexpected_failure_is_reported_and_logged": {
+  "covered_by": [
+   "src/backends/local_shell_tests.blood: a failure to run a command is logged without the command"
+  ],
+  "replaces": "`subprocess.Popen`, and reads Python's log records"
+ },
+ "backends/test_posix_process.py::test_cleanup_drain_and_reap_share_deadline_with_open_writer": {
+  "covered_by": [
+   "src/backends/local_shell_tests.blood: a descendant in its own session that holds the pipes does not hang cleanup",
+   "src/backends/local_shell_tests.blood: output printed while a timed out command is being stopped is kept"
+  ],
+  "replaces": "`time.monotonic`, `selectors` and `_terminate_process`"
+ },
+ "backends/test_posix_process.py::test_closed_pipes_still_wait_for_process_exit": {
+  "covered_by": [
+   "src/backends/local_shell_tests.blood: closed pipes still wait for the shell to exit"
+  ],
+  "replaces": "the Python class `PosixProcessReader`"
+ },
+ "backends/test_posix_process.py::test_retries_preserve_multibyte_output_and_newlines": {
+  "covered_by": [
+   "src/backends/local_shell_tests.blood: the reader keeps partial characters and newlines across polls"
+  ],
+  "replaces": "the Python class `PosixProcessReader`, on pipes Python made"
+ },
+ "backends/test_posix_process.py::test_verbose_command_does_not_copy_output_into_polling_timeouts": {
+  "covered_by": [
+   "src/backends/local_shell_tests.blood: a verbose command running across many polls keeps all of both pipes"
+  ],
+  "replaces": "`subprocess.TimeoutExpired.__init__`"
+ }
+}

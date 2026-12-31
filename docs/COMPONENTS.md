@@ -381,7 +381,8 @@ Gaps in the permission rules:
 ## Tests out of reach
 
 These replace a piece of upstream's Python while it runs, and Blood has no such piece to replace. Each behaviour is
-checked by a Blood test instead, or named here as unchecked.
+checked by a Blood test instead, or named here as unchecked. The scoreboard has a test as `na` only when
+`conformance/na.json` maps it; the others named here still count as failing.
 
 | upstream tests, in `backends/test_filesystem_backend.py` | what they replace | covered by |
 |---|---|---|
@@ -405,13 +406,16 @@ checked by a Blood test instead, or named here as unchecked.
 `test_ripgrep_streaming_below_cap_not_truncated` and `test_ripgrep_streaming_exact_cap_not_truncated` replace
 `subprocess.Popen` too, but pass anyway: the files they write already give the answer the fake process would.
 
-| upstream tests, in `backends/test_local_shell_backend.py`, `test_local_shell.py`, `backends/test_posix_process.py` | what they replace | covered by |
-|---|---|---|
-| `test_*cleanup_shares_one_deadline*`, `*_already_exited_group_*`, `*_timeout_reports_incomplete_cleanup*`, `*_timeout_after_complete_cleanup[True]` | `time.monotonic`, `os.killpg`, `subprocess.Popen`, `_IS_WINDOWS` | `local_shell_tests.blood`: the timeout, process group, own-session and leak tests; log messages and the Windows branch are unchecked |
-| `*_interrupt_cleans_up_*`, `*_cleanup_errors_preserve_interrupt` | `subprocess.Popen`, `os.killpg`, `PosixProcessReader` | `conformance/check_shell.py`, run by `scripts/check.sh`, not a Blood test: a real SIGINT to the caller or its process group, and SIGINT, SIGTERM or SIGKILL to the worker, each stop the command. `local_shell_tests.blood` checks the guard on its own. Cleanup that itself fails during an interrupt is unchecked |
-| `*_timeout_drains_output_buffered_during_termination*`, `test_posix_process.py` (all 4) | the pipes and `selectors` of a Python `PosixProcessReader` | `local_shell_tests.blood`: "the reader keeps partial characters and newlines across polls", "closed pipes still wait for the shell to exit", "a command printing far past the budget is read to the end but not kept" |
-| `*_unexpected_failure_is_reported_and_logged` | `subprocess.Popen` | `local_shell_tests.blood`: "the backend's own failures come back as text", and the timeout messages; logging is unchecked |
-| `*_cancellation_after_output_stops_descendant`, `*_async_execute_wrapper_keeps_legacy_behavior*`, `*_repeated_cancellation_still_tracks_the_worker` | `_communicate`, `threading.Event.is_set`, `_ASYNC_CANCELLATION_GRACE_PERIOD` | `local_shell_tests.blood`: "cancellation stops the command and its descendants"; `conformance/check_shell.py`: one and repeated cancellations of `aexecute`, and an event set while the command runs. The warnings upstream logs when cleanup outlasts the grace period are not ported |
+Tests of the local shell and its pipe reader whose behaviour is covered are `na` on the scoreboard, mapped in
+`conformance/na.json`. These still fail:
+
+| upstream tests, in `backends/test_local_shell_backend.py` | why they are not `na` |
+|---|---|
+| `*_cancellation_after_output_stops_descendant` | a real difference: once the shell is reaped, Blood does not signal its process group again, so a cancellation that arrives after the output leaves a background process running. Upstream kills it |
+| `*_cleanup_errors_preserve_interrupt`, `*_timeout_reports_incomplete_cleanup*` | a kill or a reap that fails is not checked: Blood has nothing that makes them fail in a test |
+| `*_cleanup_shares_one_deadline[0.3-OSError]` | a drain that fails with an I/O error is not checked |
+| `*_repeated_cancellation_still_tracks_the_worker` | the warnings upstream logs when cleanup outlasts the grace period are not ported |
+| `*_timeout_after_complete_cleanup[True]` | the Windows branch is not ported |
 
 | upstream tests, in `test_subagent_refusal.py`, `test_end_to_end.py`, `middleware/test_skill_tools_payload.py` | what they replace or wait for | covered by |
 |---|---|---|---|

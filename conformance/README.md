@@ -36,12 +36,18 @@ current values with each call. `shutil.which` patched to find nothing, or `_ripg
 | `pass` | the test passed and Blood answered at least one call in it |
 | `vacuous` | it passed without reaching Blood, or `hollow.json` says why its pass proves nothing yet |
 | `fail` | everything else, including files that do not collect yet |
+| `na` | not applicable: it can only test Python internals, and `na.json` maps it to the Blood tests of its behaviour |
 
 The list of tests comes from running upstream against itself (`run.py --inventory`), so an uncollected file counts
 as failures instead of disappearing. Tests upstream skips on Linux are left out.
 
 Some tests patch Python internals (`subprocess.Popen` inside a module, say) that do not exist in a Blood process.
-They stay `fail` here; `docs/COMPONENTS.md` names the Blood test that covers the behaviour.
+`na.json` lists those whose behaviour a Blood test or a check scenario covers, saying what each replaces and naming the
+cover as `file: name`: a `test` block under `src/`, or a scenario of a `check_*.py` that the gate runs. `run.py` fails
+when `na.json` and the scoreboard disagree, when a named test or scenario is gone, and when an `na` test passes.
+
+A test does not go there when its behaviour can be made to reach Blood, when Blood behaves differently, or when nothing
+checks the behaviour. It stays `fail`. Totals are reported as passing of applicable and passing of all.
 
 ## The other packages
 

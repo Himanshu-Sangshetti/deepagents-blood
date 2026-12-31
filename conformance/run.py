@@ -7,6 +7,10 @@
     run.py --inventory     rebuild the list of tests from upstream itself (after moving the pin)
     run.py --summary       print the committed totals, and one line per test file
 
+na.json lists the tests that can only test Python internals, each with the Blood tests or check scenarios that cover its
+behaviour. The scoreboard has them as `na`. Every run fails if the two disagree, if a mapped test or scenario is gone,
+or if such a test passes.
+
 Run conformance/setup.sh and `blood build` first.
 """
 
@@ -24,6 +28,7 @@ REPO = HERE.parent
 SUITE = REPO / ".upstream/suite/libs/deepagents"
 SCOREBOARD = HERE / "scoreboard.json"
 HOLLOW = HERE / "hollow.json"
+NA = HERE / "na.json"
 OUT = HERE / "out"
 
 Board = dict[str, dict[str, str]]
@@ -86,11 +91,46 @@ def passed(board: dict[str, str]) -> int:
     return sum(status == "pass" for status in board.values())
 
 
+def not_applicable(board: dict[str, str]) -> int:
+    return sum(status == "na" for status in board.values())
+
+
+def gate_steps() -> list[str]:
+    """The files under conformance/ that scripts/gate.py runs as checks."""
+    sys.path.insert(0, str(REPO / "scripts"))
+    import gate
+
+    return [part for step in gate.STEPS for part in step.command if part.startswith("conformance/check_")]
+
+
+def mapping_problems(board: dict[str, str], na: dict[str, dict]) -> list[str]:
+    """Why na.json and the scoreboard's `na` entries are not a valid mapping."""
+    problems = [f"{test}: `na` on the scoreboard but not in na.json" for test, status in board.items() if status == "na" and test not in na]
+    checks = gate_steps()
+    for test, entry in na.items():
+        if test not in board:
+            problems.append(f"{test}: not an upstream test")
+            continue
+        if not entry.get("replaces") or not entry.get("covered_by"):
+            problems.append(f"{test}: needs `replaces` and `covered_by`")
+        for reference in entry.get("covered_by", []):
+            file, _, name = reference.partition(": ")
+            path = REPO / file
+            if file.startswith("src/") and file.endswith(".blood"):
+                found = path.is_file() and f'\ntest "{name}" {{' in path.read_text()
+            else:
+                found = file in checks and f'\n    "{name}": ' in path.read_text()
+            if not name or not found:
+                problems.append(f"{test}: no Blood test or check scenario `{reference}`")
+    return problems
+
+
 def print_summary(board: Board) -> None:
     for file, tests in board.items():
         print(f"{passed(tests):5} of {len(tests):4}  {file}")
     everything = flat(board)
     print(f"{passed(everything):5} of {len(everything):4}  total")
+    print(f"{passed(everything):5} of {len(everything) - not_applicable(everything):4}  applicable ({not_applicable(everything)} N/A)")
 
 
 def main() -> int:
@@ -116,6 +156,14 @@ def main() -> int:
         return 0
 
     board = flat(load())
+    na = json.loads(NA.read_text())
+    if args.record:
+        board.update({test: "na" for test in na if board.get(test, "pass") != "pass"})
+    problems = mapping_problems(board, na)
+    problems += [f"{test}: in na.json but not `na` on the scoreboard" for test in na if test in board and board[test] != "na"]
+    if problems:
+        print("\n".join(problems))
+        return 1
     results = run_pytest(args.targets, verbose=bool(args.targets))
     now = {test: results.get(test, "fail") for test in board if not args.targets or test in results}
     regressed = [test for test, status in now.items() if board[test] == "pass" and status != "pass"]
@@ -127,21 +175,27 @@ def main() -> int:
         now.update({test: retry.get(test, "fail") for test in failed})
         flaky = [test for test in failed if now[test] == "pass"]
         regressed = [test for test in failed if now[test] != "pass"]
+    # A test that reaches Blood and passes is applicable after all.
+    applicable = [test for test, status in now.items() if status == "pass" and test in na]
     gained = [test for test, status in now.items() if status == "pass" and board[test] != "pass"]
     if args.record:
         for test, status in now.items():
-            if board[test] != "pass":
+            if board[test] != "pass" and test not in na:
                 board[test] = status
         save(board)
     before = passed(flat(load())) if not args.record else passed(board) - len(gained)
-    print(f"Scoreboard: {before} -> {before + len(gained) - len(regressed)} of {len(board)}")
+    after = before + len(gained) - len(regressed)
+    print(f"Scoreboard: {before} -> {after} of {len(board)}")
+    print(f"Applicable: {after} of {len(board) - not_applicable(board)} ({not_applicable(board)} N/A)")
+    for test in applicable:
+        print(f"APPLICABLE {test}: it passes against Blood, so take it out of na.json")
     for test in flaky:
         print(f"FLAKY {test}")
     for test in regressed:
         print(f"REGRESSED {test}")
     if gained and not args.record and not args.targets:
         print(f"{len(gained)} new passes are not recorded; run conformance/run.py --record")
-    return int(bool(regressed))
+    return int(bool(regressed or applicable))
 
 
 if __name__ == "__main__":
