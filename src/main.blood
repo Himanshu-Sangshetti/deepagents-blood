@@ -6,21 +6,41 @@ fn env_flag(name: str) -> bool needs { std.sys.Env } {
     (std.sys.Env.var(name) ?? "0") == "1"
 }
 
-/// The JSON in the file that the variable `name` gives, if it is set.
-fn json_file(name: str) -> Option<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
-    let .Some(path) = std.sys.Env.var(name) else { return .None }
-    let text: Option<str> = try std.sys.Fs.read_text(path)
-    let .Some(json) = text else { fail py.Raise.value_error("cannot read $name $path") }
-    match try std.json.Value.parse(json) {
-        .Ok(v) => .Some(v),
-        .Err(e) => fail py.Raise.value_error("$name $path is not JSON: $e"),
+/// What a flag gives, else the environment variable of the same setting.
+fn setting(flag: Option<str>, name: str) -> Option<str> needs { std.sys.Env } {
+    match flag {
+        .Some(v) => .Some(v.clone()),
+        .None => given(name),
     }
 }
 
-/// The tool definitions in `TOOLS_FILE`, if it is set.
-fn own_tools() -> Option<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
-    let given = json_file("TOOLS_FILE")?
-    if given is .Some(v) && !v.is_array() { fail py.Raise.value_error("TOOLS_FILE ${std.sys.Env.var("TOOLS_FILE") ?? ""} is not a JSON list") }
+/// What a switch flag gives, else the environment variable of the same setting.
+fn flag_on(flag: Option<bool>, name: str) -> bool needs { std.sys.Env } {
+    match flag {
+        .Some(on) => on,
+        .None => env_flag(name),
+    }
+}
+
+/// The JSON in the file that a flag or the variable `name` gives, if either is set.
+fn json_file(flag: Option<str>, name: str, flag_name: str) -> Option<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
+    let .Some(path) = setting(flag, name) else { return .None }
+    let label = if flag.is_some() { flag_name } else { name.clone() }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(json) = text else { fail py.Raise.value_error("cannot read $label $path") }
+    match try std.json.Value.parse(json) {
+        .Ok(v) => .Some(v),
+        .Err(e) => fail py.Raise.value_error("$label $path is not JSON: $e"),
+    }
+}
+
+/// The tool definitions in `TOOLS_FILE` or `--tools`, if either is set.
+fn own_tools(chosen: Option<str>) -> Option<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
+    let given = json_file(chosen.clone(), "TOOLS_FILE", "--tools")?
+    if given is .Some(v) && !v.is_array() {
+        let path = setting(chosen.clone(), "TOOLS_FILE") ?? ""
+        fail py.Raise.value_error("${if chosen.is_some() { "--tools" } else { "TOOLS_FILE" }} $path is not a JSON list")
+    }
     given
 }
 
@@ -49,24 +69,25 @@ fn permissions_ask(config: run.Config) -> bool {
     false
 }
 
-/// The backend and permission rules in `CONFIG_FILE`, or the files under `ROOT` without rules.
-fn configured() -> run.Config needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
-    let config = match json_file("CONFIG_FILE")? { .Some(v) => run.Config.from_value(v)?, .None => run.Config {} }
+/// The backend and permission rules in `CONFIG_FILE` or `--config`, or the files under `ROOT` without rules.
+fn configured(chosen: Option<str>) -> run.Config needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
+    let config = match json_file(chosen, "CONFIG_FILE", "--config")? { .Some(v) => run.Config.from_value(v)?, .None => run.Config {} }
     if permissions_ask(config) && !env_flag("THREAD") { fail py.Raise.value_error("a permission of mode interrupt needs THREAD=1") }
     config
 }
 
-/// The specs in `ASYNC_SUBAGENTS_FILE`, if it is set: a list of upstream's `AsyncSubAgent`.
-fn async_subagents() -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
+/// The specs in `ASYNC_SUBAGENTS_FILE` or `--async-subagents`, if either is set: a list of upstream's `AsyncSubAgent`.
+fn async_subagents(chosen: Option<str>) -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
     let out: Vec<std.json.Value> = []
-    let .Some(given) = json_file("ASYNC_SUBAGENTS_FILE")? else { return out }
-    let path = std.sys.Env.var("ASYNC_SUBAGENTS_FILE") ?? ""
-    if !given.is_array() { fail py.Raise.value_error("ASYNC_SUBAGENTS_FILE $path is not a JSON list") }
+    let label = if chosen.is_some() { "--async-subagents" } else { "ASYNC_SUBAGENTS_FILE" }
+    let .Some(given) = json_file(chosen.clone(), "ASYNC_SUBAGENTS_FILE", "--async-subagents")? else { return out }
+    let path = setting(chosen, "ASYNC_SUBAGENTS_FILE") ?? ""
+    if !given.is_array() { fail py.Raise.value_error("$label $path is not a JSON list") }
     for i in 0..given.len() {
         let .Some(view) = given.at_view(i) else { continue }
         let spec = view.to_owned()
         for key in ["name", "description", "graph_id"] {
-            if py.opt_str(spec, key).is_none() { fail py.Raise.value_error("ASYNC_SUBAGENTS_FILE $path: entry $i has no text `$key`") }
+            if py.opt_str(spec, key).is_none() { fail py.Raise.value_error("$label $path: entry $i has no text `$key`") }
         }
         out.push(move spec)
     }
@@ -74,9 +95,9 @@ fn async_subagents() -> Vec<std.json.Value> needs { std.sys.Env, std.sys.Fs } fa
     out
 }
 
-/// The MCP servers in `MCP_FILE`, if it is set.
-fn mcp_servers() -> Vec<mcp.ServerConfig> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
-    match json_file("MCP_FILE")? { .Some(v) => mcp.parse_servers(v)?, .None => [] }
+/// The MCP servers in `MCP_FILE` or `--mcp`, if either is set.
+fn mcp_servers(chosen: Option<str>) -> Vec<mcp.ServerConfig> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
+    match json_file(chosen, "MCP_FILE", "--mcp")? { .Some(v) => mcp.parse_servers(v)?, .None => [] }
 }
 
 fn is_https(url: str) -> bool { url.lower().starts_with("https://") }
@@ -113,20 +134,20 @@ test "a real key goes over https or to this machine only" {
     }
 }
 
-/// The paths in the variable `name`, one after another with `:` between them.
-fn paths_in(name: str) -> Vec<str> needs { std.sys.Env } {
+/// The paths in a value, one after another with `:` between them.
+fn paths_in(value: str) -> Vec<str> {
     let out: Vec<str> = []
-    for path in (std.sys.Env.var(name) ?? "").split(":") { if !path.is_empty() { out.push(path.clone()) } }
+    for path in value.split(":") { if !path.is_empty() { out.push(path.clone()) } }
     out
 }
 
-/// `CONTEXT_WINDOW`, a number of tokens.
-fn context_window() -> Option<i64> needs { std.sys.Env } fails { py.Raise } {
-    let given = std.sys.Env.var("CONTEXT_WINDOW") ?? ""
-    if given.is_empty() { return .None }
+/// `CONTEXT_WINDOW` or `--context-window`, a number of tokens.
+fn context_window(flag: Option<str>) -> Option<i64> needs { std.sys.Env } fails { py.Raise } {
+    let label = if flag.is_some() { "--context-window" } else { "CONTEXT_WINDOW" }
+    let .Some(given) = setting(flag, "CONTEXT_WINDOW") else { return .None }
     let read: Option<i64> = try std.text.parse_i64(given)
     if read is .Some(n) && n > 0 { return .Some(n) }
-    fail py.Raise.value_error("CONTEXT_WINDOW is not a number of tokens: $given")
+    fail py.Raise.value_error("${label} is not a number of tokens: $given")
 }
 
 /// The model API a run was asked for. One layer for both: a `provide` for each would compile the runtime inside it twice.
@@ -144,22 +165,22 @@ layer langchain.ChatModel.Provider(provider: Provider): langchain.ChatModel need
     }
 }
 
-fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u8 needs { deepagents.middleware.VideoFrames, http.Client, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
-    let tools = match try own_tools() {
+fn run_command(flags: command.Flags, servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>, task: Option<str>) -> u8 needs { deepagents.middleware.VideoFrames, http.Client, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
+    let tools = match try own_tools(flags.tools.clone()) {
         .Ok(t) => t,
         .Err(e) => {
             std.sys.Stdio.eprintln("deepagents: ${e.message}")
             return 2
         },
     }
-    let window = match try context_window() {
+    let window = match try context_window(flags.window.clone()) {
         .Ok(n) => n,
         .Err(e) => {
             std.sys.Stdio.eprintln("deepagents: ${e.message}")
             return 2
         },
     }
-    let events = match try run.event_modes(std.sys.Env.var("EVENTS") ?? "") {
+    let events = match try run.event_modes(setting(flags.events.clone(), "EVENTS") ?? "") {
         .Ok(modes) => modes,
         .Err(e) => {
             std.sys.Stdio.eprintln("deepagents: ${e.message}")
@@ -173,20 +194,20 @@ fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u
             return 2
         },
     }
-    let config = match try configured() {
+    let config = match try configured(flags.config.clone()) {
         .Ok(c) => c,
         .Err(e) => {
             std.sys.Stdio.eprintln("deepagents: ${e.message}")
             return 2
         },
     }
-    let spec = std.sys.Env.var("MODEL") ?? "gpt-4.1-mini"
+    let spec = setting(flags.model.clone(), "MODEL") ?? "gpt-4.1-mini"
     let (api, name) = run.model_spec(spec)
     let anthropic = api == .Anthropic
     let path = if anthropic { "/v1/messages" } else { "/chat/completions" }
-    let url = std.sys.Env.var("URL") ?? (if anthropic { "http://127.0.0.1:8765/v1/messages" } else { "http://127.0.0.1:8765/v1/chat/completions" })
+    let url = setting(flags.url.clone(), "URL") ?? (if anthropic { "http://127.0.0.1:8765/v1/messages" } else { "http://127.0.0.1:8765/v1/chat/completions" })
     let base = std.text.strip_suffix(url, path) ?? url
-    let key = match try key_for(url, std.sys.Env.var("API_KEY")) {
+    let key = match try key_for(url, setting(flags.api_key.clone(), "API_KEY")) {
         .Ok(k) => k,
         .Err(e) => {
             std.sys.Stdio.eprintln("deepagents: ${e.message}")
@@ -194,19 +215,20 @@ fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u
         },
     }
     let settings = run.Settings {
-        root: std.sys.Env.var("ROOT") ?? ".",
+        root: setting(flags.dir.clone(), "ROOT") ?? ".",
         url: base.clone(),
         model: spec.clone(),
-        stream: env_flag("STREAM") || events.contains(.Messages),
-        todos: env_flag("TODOS"),
-        rubric: given("RUBRIC"),
         video: env_flag("VIDEO"),
-        memory: paths_in("MEMORY"),
-        skills: paths_in("SKILLS"),
+        stream: flag_on(flags.stream, "STREAM") || events.contains(.Messages),
+        todos: flag_on(flags.todos, "TODOS"),
+        rubric: setting(flags.rubric.clone(), "RUBRIC"),
+        memory: paths_in(setting(flags.memory.clone(), "MEMORY") ?? ""),
+        skills: paths_in(setting(flags.skills.clone(), "SKILLS") ?? ""),
+        system_prompt: setting(flags.system_prompt.clone(), "SYSTEM_PROMPT"),
         window,
-        execute: env_flag("EXECUTE"),
-        checkpoints: given("CHECKPOINTS"),
-        thread_id: given("THREAD_ID") ?? "main",
+        execute: flag_on(flags.execute, "EXECUTE"),
+        checkpoints: setting(flags.checkpoints.clone(), "CHECKPOINTS"),
+        thread_id: setting(flags.thread_id.clone(), "THREAD_ID") ?? "main",
         interrupt_on: rules.clone(),
         tools: tools,
         config,
@@ -221,10 +243,14 @@ fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u
         .OpenAI(model.OpenAIConfig { endpoint: move endpoint, model: name.clone() })
     }
     let done: Result<(), py.Raise> = provide { langchain.ChatModel.Provider(provider), langchain.ChatModel.Retry(model.RetryConfig {}) } {
-        try run_with(servers, settings, events)
+        try run_with(flags.clone(), servers, settings, events, task.clone())
     }
     if done is .Err(e) {
         if run.Stops.requested() { return 1 }
+        if task is .Some(_) {
+            std.sys.Stdio.eprintln("deepagents: ${friendly(e, url)}")
+            return 1
+        }
         // Python shows the key of a `KeyError` as its `repr`, which only some of our messages are already. The key `0` is
         // the first item of something that is no list, so it is a number.
         let bare = e.kind == "KeyError" && e.message != "0" && !e.message.starts_with("'") && !e.message.starts_with("\"")
@@ -234,15 +260,33 @@ fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u
     0
 }
 
+/// One line for a failure of a task, naming what to change instead of the error class.
+pub fn friendly(e: py.Raise, url: str) -> str {
+    let kind = e.kind.clone()
+    if kind.contains("ConnectionError") {
+        return "cannot reach the model at $url (${e.message}). Check --url or URL, and that a server is listening; conformance/fake_model/server.py runs a local scripted one."
+    }
+    if kind.contains("TimeoutError") {
+        return "the model at $url did not answer in time (${e.message}). Check --url or URL."
+    }
+    if kind.contains("AuthenticationError") || kind.contains("PermissionDeniedError") {
+        return "the model at $url refused the API key (${e.message}). Check --api-key or API_KEY."
+    }
+    if kind.contains("RateLimitError") {
+        return "the model at $url is rate limited or out of quota (${e.message}). Try again later, or another --model or --url."
+    }
+    "$kind: ${e.message}"
+}
+
 /// `run_command`, with commands that end before the program does when it is told to stop.
-fn run_stoppable(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>, signals: Vec<std.sys.Signal>) -> u8
+fn run_stoppable(flags: command.Flags, servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>, signals: Vec<std.sys.Signal>, task: Option<str>) -> u8
     needs { deepagents.middleware.VideoFrames, http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.Log, std.tasks.Tasks } {
-    if signals.len() == 0 { return provide { run.Stops.None } { run_command(servers, agents) } }
+    if signals.len() == 0 { return provide { run.Stops.None } { run_command(flags, servers, agents, task) } }
     let state = std.sync.Shared.new(run.StopState.new())
     let code: u8 = 0
     scope {
         let waiting = fork { run.exit_on_signal(state, signals) }
-        code = provide { run.Stops.Signalled(state) } { run_command(servers, agents) }
+        code = provide { run.Stops.Signalled(state) } { run_command(flags, servers, agents, task) }
         run.finish(state, signals)
         // Told to stop, the other task ends the program here.
         waiting.join_ok()
@@ -260,7 +304,7 @@ fn first_of_each(tools: Vec<langchain.ToolSpec>) -> Vec<langchain.ToolSpec> {
 
 /// Runs with the tools of the MCP servers beside the agent's own, named after their server when there are several, as
 /// `MCPAdapter` names them. The servers live as long as the run.
-fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings, events: Vec<langchain.StreamMode>)
+fn run_with(move flags: command.Flags, servers: Vec<mcp.ServerConfig>, move settings: run.Settings, events: Vec<langchain.StreamMode>, task: Option<str>)
     needs { deepagents.middleware.VideoFrames, http.Client, langchain.ChatModel, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
     fails { py.Raise } {
     let client = mcp.Client.connect(servers.clone(), servers.len() > 1)?
@@ -274,7 +318,13 @@ fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings, events:
             provide { langchain.Tools.Mcp(client) } {
                 let hub = run.open_hub(events)
                 let done: Result<(), py.Raise> = provide { run.EventLines.Stdout, langchain.Stream.Lines(hub) } {
-                    if env_flag("THREAD") { try run_thread(settings) } else { try run_once(settings, std.sys.Env.var("PROMPT") ?? "do the task") }
+                    let thread = match task {
+                        .Some(_) => flags.thread ?? false,
+                        .None => flag_on(flags.thread.clone(), "THREAD"),
+                    }
+                    if thread { try run_thread(settings) }
+                    else if task is .Some(prompt) { try task_once(settings, prompt) }
+                    else { try run_once(settings, std.sys.Env.var("PROMPT") ?? "do the task") }
                 }
                 std.sync.Shared.release_mutex(move hub)
                 done
@@ -296,6 +346,27 @@ fn run_once(settings: run.Settings, prompt: str)
     }, |reply| match reply {
         .Answer { text } => print_line("RESULT $text"),
         .Asked { .. } => .Err(py.Raise.value_error("the agent asked a question, which only THREAD=1 can answer")),
+    })?
+}
+
+/// `deepagents "task"`: one task, its answer as plain text on stdout.
+fn task_once(settings: run.Settings, prompt: str)
+    needs { deepagents.middleware.VideoFrames, langchain.ChatModel, langchain.Stream, langchain.Tools, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    fails { py.Raise } {
+    let asked = false
+    run.converse(settings, || {
+        if asked { return .Ok(.None) }
+        asked = true
+        .Ok(.Some(.Say { prompt: prompt.clone() }))
+    }, |reply| match reply {
+        .Answer { text } => if text.is_empty() {
+            .Ok(())
+        } else if std.text.ends_with(text, "\n") {
+            match try std.sys.Stdio.write_out(text) { .Ok(_) => .Ok(()), .Err(e) => .Err(py.Raise.from_io(e)) }
+        } else {
+            print_line(text)
+        },
+        .Asked { .. } => .Err(py.Raise.value_error("the agent needs approval to run a tool, which a one-shot task cannot ask. Use `deepagents --thread \"task\"` (or `deepagents run` with THREAD=1) and answer with {\"resume\": ...}")),
     })?
 }
 
@@ -333,53 +404,72 @@ fn open_watcher(signals: Vec<std.sys.Signal>) -> Option<std.sys.SignalWatcher> n
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    match std.sys.Env.arg(0) ?? "" {
-        "run" => {
-            let servers = match try mcp_servers() {
-                .Ok(s) => s,
-                .Err(e) => {
-                    std.sys.Stdio.eprintln("deepagents: ${e.message}")
-                    return 2
-                },
-            }
-            let agents = match try async_subagents() {
-                .Ok(a) => a,
-                .Err(e) => {
-                    std.sys.Stdio.eprintln("deepagents: ${e.message}")
-                    return 2
-                },
-            }
-            // Without commands a signal just ends the program.
-            let signals = if env_flag("EXECUTE") { provide { std.sys.ProcSys } { run.stops() } } else { [] }
-            let watcher = open_watcher(signals)
-            if watcher.is_none() { signals = [] }
-            let client = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
-            let remote = servers.any({ s => s.connection is .Http { url, .. } && is_https(url) })
-                || agents.any({ a => is_https(py.str_or(a, "url", "")) })
-            let code = if remote || is_https(std.sys.Env.var("URL") ?? "") {
-                provide { tls.awslc.Sys } {
-                    provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.awslc.Live, http.Client.Reactor(client), std.tasks.PoolTasks,
-                        deepagents.middleware.Libav, deepagents.middleware.VideoFrames.Native } {
-                        run_stoppable(servers, agents, signals)
-                    }
-                }
-            } else {
-                provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client), std.tasks.PoolTasks,
-                        deepagents.middleware.Libav, deepagents.middleware.VideoFrames.Native } {
-                    run_stoppable(servers, agents, signals)
-                }
-            }
-            if move watcher is .Some(w) {
-                // What `finish` sent, when nobody read it, would end the program at the close.
-                while (try std.sys.Signals.try_recv(w)) is .Ok(.Some(_)) {}
-                let _ = try w.close()
-            }
-            code
+    let flags = command.Flags {}
+    let task: Option<str> = .None
+    match command.parse(std.os.args()) {
+        .Ok(.Help) => {
+            let wrote = match try std.sys.Stdio.write_out(command.help()) { .Ok(_) => 0, .Err(_) => 1 }
+            return wrote
         },
-        "rpc" => provide { std.sys.ProcSys, std.Log.Null, std.tasks.PoolTasks } { rpc_command() },
-        _ => {
-            std.sys.Stdio.eprintln("usage: deepagents run | rpc")
-            2
+        .Ok(.Version) => {
+            let wrote = match try std.sys.Stdio.write_out("${command.PROGRAM} ${command.version()}\n") { .Ok(_) => 0, .Err(_) => 1 }
+            return wrote
+        },
+        .Ok(.Rpc) => return provide { std.sys.ProcSys, std.Log.Null, std.tasks.PoolTasks } { rpc_command() },
+        .Ok(.Run { flags: given }) => flags = given.clone(),
+        .Ok(.Task { prompt, flags: given }) => {
+            flags = given.clone()
+            task = .Some(prompt.clone())
+        },
+        .Err(problem) => {
+            std.sys.Stdio.eprintln(command.usage_error(problem))
+            return 2
         },
     }
+    let servers = match try mcp_servers(flags.mcp) {
+        .Ok(s) => s,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("deepagents: ${e.message}")
+            return 2
+        },
+    }
+    let agents = match try async_subagents(flags.async_subagents) {
+        .Ok(a) => a,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("deepagents: ${e.message}")
+            return 2
+        },
+    }
+    // Without commands a signal just ends the program.
+    let executes = match task {
+        .Some(_) => flags.execute ?? false,
+        .None => flag_on(flags.execute, "EXECUTE"),
+    }
+    let signals = if executes { provide { std.sys.ProcSys } { run.stops() } } else { [] }
+    let watcher = open_watcher(signals)
+    if watcher.is_none() { signals = [] }
+    let client = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+    let url_given = match flags.url { .Some(u) => u.clone(), .None => std.sys.Env.var("URL") ?? "" }
+    let remote = servers.any({ s => s.connection is .Http { url, .. } && is_https(url) })
+        || agents.any({ a => is_https(py.str_or(a, "url", "")) })
+        || is_https(url_given)
+    let code = if remote {
+        provide { tls.awslc.Sys } {
+            provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.awslc.Live, http.Client.Reactor(client), std.tasks.PoolTasks,
+                deepagents.middleware.Libav, deepagents.middleware.VideoFrames.Native } {
+                run_stoppable(flags, servers, agents, signals, task)
+            }
+        }
+    } else {
+        provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client), std.tasks.PoolTasks,
+                deepagents.middleware.Libav, deepagents.middleware.VideoFrames.Native } {
+            run_stoppable(flags, servers, agents, signals, task)
+        }
+    }
+    if move watcher is .Some(w) {
+        // What `finish` sent, when nobody read it, would end the program at the close.
+        while (try std.sys.Signals.try_recv(w)) is .Ok(.Some(_)) {}
+        let _ = try w.close()
+    }
+    code
 }

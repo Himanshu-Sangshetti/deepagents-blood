@@ -1,0 +1,231 @@
+/// The command line of `deepagents`: a task straight from the shell, `run`, `rpc`, and `--help`/`--version`.
+///
+/// Flags override the environment variables of the same setting; a setting neither names keeps the variable's value (or
+/// its default). `deepagents run` reads them exactly as before when no flag is given.
+namespace deepagents.command
+
+pub const PROGRAM: str = "deepagents"
+
+/// The version this port matches: upstream's.
+pub fn version() -> str { deepagents.__version__ }
+
+/// The settings a flag may give, each taking over from the environment variable named in `help`.
+pub struct Flags {
+    pub model: Option<str> = .None
+    pub url: Option<str> = .None
+    pub api_key: Option<str> = .None
+    pub dir: Option<str> = .None
+    pub prompt: Option<str> = .None
+    pub events: Option<str> = .None
+    pub stream: Option<bool> = .None
+    pub todos: Option<bool> = .None
+    pub execute: Option<bool> = .None
+    pub memory: Option<str> = .None
+    pub skills: Option<str> = .None
+    pub system_prompt: Option<str> = .None
+    pub checkpoints: Option<str> = .None
+    pub thread_id: Option<str> = .None
+    pub thread: Option<bool> = .None
+    pub rubric: Option<str> = .None
+    pub config: Option<str> = .None
+    pub mcp: Option<str> = .None
+    pub tools: Option<str> = .None
+    pub async_subagents: Option<str> = .None
+    pub window: Option<str> = .None
+}
+
+pub enum Command {
+    /// Run one task and print its answer.
+    Task { prompt: str, flags: Flags }
+    /// The environment-driven `deepagents run`.
+    Run { flags: Flags }
+    Rpc
+    Help
+    Version
+}
+
+/// What `--help` and `-h` print.
+pub fn help() -> str {
+    "deepagents — a deep agent in one binary
+
+Usage:
+  deepagents \"do this task\"       run one task and print the answer
+  deepagents --thread             converse over stdin/stdout as JSON lines (see THREAD below)
+  deepagents run                  one task or conversation, set by environment variables and flags
+  deepagents rpc                  serve the SDK's functions as JSON lines on stdin and stdout
+  deepagents --help               show this help
+  deepagents --version            print the version
+
+A task is every argument left after the flags, joined by spaces, or the value of -p/--prompt. The
+subcommands `run`, `rpc`, `help` and `version` are reserved: write `deepagents -- run` for a task
+that is one of those words.
+
+Options (a flag overrides the environment variable named beside it):
+  -m, --model NAME       model name; anthropic:NAME speaks the Messages API, nvidia:NAME an
+                         NVIDIA endpoint (MODEL; default gpt-4.1-mini)
+  -C, --dir PATH         directory the file tools see as / (ROOT; default .)
+      --url URL          the model's endpoint; a failed request is retried twice (URL; default
+                         http://127.0.0.1:8765/v1/chat/completions, or .../v1/messages for
+                         anthropic:NAME)
+      --api-key KEY      key sent to the model; only over https or to this machine (API_KEY;
+                         default fake, since no paid API is ever called by default)
+  -p, --prompt TEXT      the task, instead of positional arguments
+      --events MODES     print events as JSON lines: any of messages, updates, values, tasks,
+                         custom, checkpoints, debug (EVENTS)
+      --stream           ask the model for streamed replies (STREAM=1; on with messages events)
+      --no-stream        do not
+      --todos            add the write_todos tool (TODOS=1)
+      --no-todos         do not
+      --execute          add the execute tool: commands run with your permissions and environment,
+                         in no sandbox (EXECUTE=1)
+      --no-execute       do not
+      --memory PATHS     files whose text goes into the system prompt, as /AGENTS.md:/notes.md
+                         (MEMORY)
+      --skills PATHS     directories of skills, as /skills/:/more-skills/ (SKILLS)
+      --system-prompt TEXT   instructions placed before the built-in prompt (SYSTEM_PROMPT)
+      --config FILE      JSON file choosing the backend and the permission rules (CONFIG_FILE)
+      --mcp FILE         JSON file of MCP servers (MCP_FILE)
+      --tools FILE       JSON list of tool definitions to send instead of the agent's own
+                         (TOOLS_FILE)
+      --async-subagents FILE   JSON list of async subagents (ASYNC_SUBAGENTS_FILE)
+      --rubric TEXT      grade each answer against this text and send the agent back to work while
+                         criteria fail (RUBRIC)
+      --context-window N tokens the model reads, which decides when to summarize (CONTEXT_WINDOW)
+      --checkpoints FILE SQLite file that keeps the conversation between runs (CHECKPOINTS)
+      --thread-id ID     the conversation's name in that file (THREAD_ID; default main)
+      --thread           for a task: read steps from stdin as JSON lines, each answered by a JSON
+                         line (THREAD=1)
+      --no-thread        for `run`: one task asked from PROMPT or the first argument
+  -q, --quiet            with a task: print the answer even if the model's events are on
+  -h, --help             show this help
+  -V, --version          print the version
+
+With no arguments, or a task and no flags, it reads the same variables `deepagents run` does;
+`--help` lists them beside each flag. A script that needs exact output keeps using
+`deepagents run` (the `RESULT ...` line) or `deepagents rpc`, which this command does not change.
+"
+}
+
+/// Parses the arguments after the program's name. A failure is one line for the person, without a stack trace.
+pub fn parse(args: Vec<str>) -> Result<Command, str> {
+    if args.len() == 0 { return .Err("no task given") }
+    let first = args[0].clone()
+    if first == "help" || first == "--help" || first == "-h" { return .Ok(.Help) }
+    if first == "version" || first == "--version" || first == "-V" { return .Ok(.Version) }
+    if first == "rpc" {
+        if args.len() > 1 { return .Err("rpc takes no arguments") }
+        return .Ok(.Rpc)
+    }
+    let subcommand: Option<str> = if first == "run" { .Some("run") } else { .None }
+    let flags = Flags {}
+    let words: Vec<str> = []
+    let i = if subcommand.is_some() { 1 } else { 0 }
+    let only_words = false
+    let want_help = false
+    let want_version = false
+    let valued: Vec<str> = [
+        "--model", "-m", "--dir", "-C", "--root", "--prompt", "-p", "--url", "--api-key", "--events", "--memory",
+        "--skills", "--system-prompt", "--checkpoints", "--thread-id", "--rubric", "--config", "--mcp", "--tools",
+        "--async-subagents", "--context-window",
+    ]
+    let switched: Vec<str> = ["--stream", "--no-stream", "--todos", "--no-todos", "--execute", "--no-execute", "--thread", "--no-thread", "-q", "--quiet"]
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if only_words {
+            words.push(arg)
+            continue
+        }
+        if arg == "--" {
+            only_words = true
+            continue
+        }
+        if arg == "--help" || arg == "-h" { want_help = true; continue }
+        if arg == "--version" || arg == "-V" { want_version = true; continue }
+        if !arg.starts_with("-") || arg == "-" {
+            if subcommand.is_some() { return .Err("${subcommand ?? ""} takes options, not the argument ${deepagents.py.repr(arg)}".clone()) }
+            words.push(arg)
+            continue
+        }
+        let name = arg.clone()
+        let inline: Option<str> = .None
+        if arg.starts_with("--") {
+            match (try std.text.find(arg, "=")) {
+                .Ok(at) => {
+                    name = deepagents.py.cut(arg, 0, at)
+                    inline = .Some(deepagents.py.cut(arg, at + 1, arg.len()))
+                },
+                .Err(_) => (),
+            }
+        }
+        let takes_value = valued.contains(name)
+        let is_switch = switched.contains(name)
+        if !takes_value && !is_switch {
+            return .Err("unknown option '${name}' — run `deepagents --help` for the options".clone())
+        }
+        let v: Option<str> = .None
+        if takes_value {
+            match inline {
+                .Some(x) => v = .Some(x),
+                .None => {
+                    if i < args.len() {
+                        v = .Some(args[i].clone())
+                        i += 1
+                    } else {
+                        return .Err("option '${name}' needs a value".clone())
+                    }
+                },
+            }
+        } else if inline is .Some(x) {
+            return .Err("option '${name}' takes no value, got ${deepagents.py.repr(x)}".clone())
+        }
+        match name {
+            "--stream" => flags.stream = .Some(true),
+            "--no-stream" => flags.stream = .Some(false),
+            "--todos" => flags.todos = .Some(true),
+            "--no-todos" => flags.todos = .Some(false),
+            "--execute" => flags.execute = .Some(true),
+            "--no-execute" => flags.execute = .Some(false),
+            "--thread" => flags.thread = .Some(true),
+            "--no-thread" => flags.thread = .Some(false),
+            "-q" | "--quiet" => (),
+            "--model" | "-m" => flags.model = v,
+            "--dir" | "-C" | "--root" => flags.dir = v,
+            "--prompt" | "-p" => flags.prompt = v,
+            "--url" => flags.url = v,
+            "--api-key" => flags.api_key = v,
+            "--events" => flags.events = v,
+            "--memory" => flags.memory = v,
+            "--skills" => flags.skills = v,
+            "--system-prompt" => flags.system_prompt = v,
+            "--checkpoints" => flags.checkpoints = v,
+            "--thread-id" => flags.thread_id = v,
+            "--rubric" => flags.rubric = v,
+            "--config" => flags.config = v,
+            "--mcp" => flags.mcp = v,
+            "--tools" => flags.tools = v,
+            "--async-subagents" => flags.async_subagents = v,
+            "--context-window" => flags.window = v,
+            _ => (),
+        }
+    }
+    if want_help { return .Ok(.Help) }
+    if want_version { return .Ok(.Version) }
+    let .Some(sub) = subcommand else {
+        let text = match flags.prompt {
+            .Some(p) => p.clone(),
+            .None => std.text.join(words, " "),
+        }
+        if text.trim().is_empty() && flags.thread != .Some(true) {
+            return .Err("no task given — write one after the flags, as `deepagents \"fix the failing test\"`")
+        }
+        return .Ok(.Task { prompt: text, flags: flags })
+    }
+    let _ = sub
+    .Ok(.Run { flags: flags })
+}
+
+/// The lines for an argument error, on stderr, so the first thing a person reads is what they wrote and where to look.
+pub fn usage_error(problem: str) -> str {
+    "deepagents: $problem\nTry `deepagents --help` for usage."
+}

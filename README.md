@@ -10,6 +10,8 @@ It starts in milliseconds and uses about 20 times less memory per agent. It does
 
 Working today:
 
+- `deepagents "do this task"`: one task from the shell, its answer on stdout, `--help`, `--version`, flags alongside
+  environment variables, and one-line errors that say what to change (see [Run it](#run-it))
 - `deepagents run`: the ported `create_deep_agent` with file tools, subagents, summarization, optional planning, memory,
   skills, MCP tools, async subagents and shell commands, human approval, and conversations that go on in a later process,
   against an OpenAI-compatible or an Anthropic model
@@ -60,9 +62,30 @@ python3 conformance/test_install.py --dist dist --local # this machine, also for
 scripts/setup.sh                                   # Blood, Clang, uv, and FFmpeg headers for video; once
 blood build
 python3 conformance/fake_model/server.py &         # a scripted model on port 8765; no key, no cost
+./deepagents --help
+./deepagents --version                             # deepagents 0.7.58
 mkdir -p /tmp/work
-ROOT=/tmp/work PROMPT="do the task" ./deepagents run
+./deepagents --dir /tmp/work "do the task"         # prints the answer: finished
+./deepagents --dir /tmp/work -m gpt-4.1-mini --system-prompt "Be brief." "write a note"
+ROOT=/tmp/work PROMPT="do the task" ./deepagents run   # the scripted RESULT protocol, unchanged
 ```
+
+`deepagents "task"` is the everyday command:
+
+- `deepagents --help` lists every option with the environment variable it overrides; `--version` (or `-V`) prints
+  `deepagents 0.7.58`.
+- A flag beats the environment: `--model`/`-m` (`MODEL`), `--dir`/`-C` (`ROOT`), `--url`, `--api-key`,
+  `--system-prompt` (`SYSTEM_PROMPT`, new), `--memory` (`MEMORY`), `--skills` (`SKILLS`), `--todos`, `--execute`,
+  `--events`, `--stream`, `--checkpoints`, `--thread-id`, `--config`, `--mcp`, `--tools`, `--rubric`,
+  `--async-subagents`, `--context-window` and `--thread`. Without the flag the variable below applies.
+- The answer is printed as plain text on stdout. `--events` prints the run's JSON event lines first, as `run` does.
+- `deepagents --thread` reads `{"say": ...}` steps from stdin and answers `{"answer": ...}` lines: the same protocol
+  as `THREAD=1` of `run`. A turn that waits for approval is answered with `{"resume": ...}`.
+- `run`, `rpc`, `help` and `version` are reserved subcommands; write `deepagents -- run` for a task spelled that way.
+- A failure prints one sentence saying what to change (`cannot reach the model at ... Check --url or URL`), never an
+  error class or a stack trace. Bad options print what was wrong and `Try deepagents --help for usage.`, exit 2.
+- `deepagents run` (environment configured, `RESULT ...` line on stdout) and `deepagents rpc` behave as before;
+  flags also work with `run`.
 
 | variable | default | meaning |
 |---|---|---|

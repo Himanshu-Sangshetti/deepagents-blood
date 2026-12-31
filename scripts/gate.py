@@ -113,6 +113,7 @@ STEPS = [
     Step("blood-test", ["blood", "test"], needs=(), weight=2, compiles=True),
     # After the SDK's compiles, which the rest wait for; each package's steps are small.
     *packages(),
+    check("check_cli"),
     check("check_threads"),
     check("check_streaming"),
     check("check_stream"),

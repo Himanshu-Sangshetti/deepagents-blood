@@ -30,6 +30,8 @@ pub struct Settings {
     pub memory: Vec<str> = []
     /// Directories of skills, as `create_deep_agent(skills=...)`.
     pub skills: Vec<str> = []
+    /// Instructions placed before the built-in system prompt, as `create_deep_agent(system_prompt=...)`.
+    pub system_prompt: Option<str> = .None
     /// How many tokens the model reads, which decides when to summarize. What is known of the model when `.None`.
     pub window: Option<i64> = .None
     /// Offer `execute`: commands run in the root with this process's permissions and environment, in no sandbox.
@@ -150,6 +152,7 @@ fn build(s: Settings, files: deepagents.middleware.FsConfig) -> Deep fails { dee
     let options = deepagents.graph.Options {
         model: deepagents.py.text(name),
         model_facts: model_facts(s),
+        system_prompt: match s.system_prompt { .Some(t) => deepagents.graph.text_prompt(t.clone()), .None => .None },
         async_subagents: s.async_subagents.clone(),
         tools: s.given.clone(),
         middleware,
