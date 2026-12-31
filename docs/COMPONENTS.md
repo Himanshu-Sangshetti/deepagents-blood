@@ -167,7 +167,7 @@ Gaps:
   `!!pairs` tags.
   A same-named skill from a lower-priority source is then used in its place.
 - `create_deep_agent(backend=...)` puts the shim's `FilesystemMiddleware` and `SkillsMiddleware` over that backend. A
-  Blood caller's `Options.skills` reads the files in the state.
+  Blood caller's `Options.skills` reads the backend `Options.files` tells of, as `deepagents run` does.
 - A Blood caller's skill tools are resolved by exact name only; a resolver function is the RPC client's.
 - `system_prompt` templates take named fields, `{{` and `}}`. A conversion or format spec raises `NotPortedError`.
 

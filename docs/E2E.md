@@ -9,7 +9,7 @@ results next to it.
 
 ## Tasks
 
-Status on 2026-12-31. Python passes all 16. Blood passes 11, with the same requests as Python, and 5 are blocked.
+Status on 2026-12-31. Python passes all 16. Blood passes 12, with the same requests as Python, and 4 are blocked.
 
 | task | taken from | Blood |
 |---|---|---|
@@ -22,7 +22,7 @@ Status on 2026-12-31. Python passes all 16. Blood passes 11, with the same reque
 | `large_tool_output` | integration, `test_filesystem_middleware.py` | pass |
 | `shell_and_timeout` | `examples/deploy-coding-agent` | pass |
 | `mcp_tool_call` | evals, `test_mcp_tool_search.py` | blocked: MCP tools |
-| `skills` | evals, `test_skills.py` | blocked: skills |
+| `skills` | evals, `test_skills.py` | pass |
 | `memory` | evals, `test_memory.py` | pass |
 | `summarization` | evals, `test_summarization.py` | pass |
 | `human_approval` | integration, `test_hitl.py` | blocked: approval |
@@ -36,7 +36,7 @@ without judging words. Upstream has no real-model test for a killed or cancelled
 
 ## What to build next
 
-**Durable checkpoints** unblock 2 of the 5: `checkpoint_resume` and `interrupted_run`. MCP, skills and approval unblock one each. None needs another.
+**Durable checkpoints** unblock 2 of the 4: `checkpoint_resume` and `interrupted_run`. MCP and approval unblock one each. None needs another.
 
 `deepagents run` has no setting for any of these, so each also needs a way in. With `THREAD=1` it already reads JSON steps
 from stdin, where `decide` and `continue` steps can go. The README lists the settings.

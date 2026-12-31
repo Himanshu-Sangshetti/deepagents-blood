@@ -50,10 +50,10 @@ test "a real key goes over https or to this machine only" {
     }
 }
 
-/// The paths in `MEMORY`, one after another with `:` between them.
-fn memory_paths() -> Vec<str> needs { std.sys.Env } {
+/// The paths in the variable `name`, one after another with `:` between them.
+fn paths_in(name: str) -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
-    for path in (std.sys.Env.var("MEMORY") ?? "").split(":") { if !path.is_empty() { out.push(path.clone()) } }
+    for path in (std.sys.Env.var(name) ?? "").split(":") { if !path.is_empty() { out.push(path.clone()) } }
     out
 }
 
@@ -96,7 +96,8 @@ fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.
         model: std.sys.Env.var("MODEL") ?? "gpt-4.1-mini",
         stream: env_flag("STREAM"),
         todos: env_flag("TODOS"),
-        memory: memory_paths(),
+        memory: paths_in("MEMORY"),
+        skills: paths_in("SKILLS"),
         window,
         execute: env_flag("EXECUTE"),
         tools: tools,

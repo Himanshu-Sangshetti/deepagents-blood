@@ -177,6 +177,11 @@ CASES |= {
 BIG = "".join(f"line {i} of a long file that fills the window\n" for i in range(400))
 READS = [calls(call("read_file", {"file_path": "/big.txt", "offset": n, "limit": 100})) for n in (0, 100, 200, 300)]
 SMALL = {"CONTEXT_WINDOW": "9000"}
+SKILL_FILES = {
+    "skills/brew/SKILL.md": "---\nname: brew\ndescription: Make tea\nlicense: MIT\nallowed-tools: ls grep\n---\nBoil.\n",
+    "skills/bad/SKILL.md": "no frontmatter\n",
+    "more/brew/SKILL.md": "---\nname: brew\ndescription: Make coffee\n---\nGrind.\n",
+}
 OVERFLOW = (400, {"error": {"message": "This model's maximum context length is 9000 tokens.", "code": "context_length_exceeded"}})
 CASES |= {
     "memory": ({"MEMORY": "/notes.md"}, [{"content": "ok"}]),
@@ -186,6 +191,13 @@ CASES |= {
     "memory that is not text": ({"MEMORY": "/raw.bin"}, [{"content": "ok"}]),
     "memory over turns": ({"MEMORY": "/notes.md", "THREAD": "1"}, [calls(call("edit_file", {"file_path": "/notes.md", "old_string": "tea", "new_string": "coffee"})), {"content": "one"}]),
     "memory and a subagent": ({"MEMORY": "/notes.md"}, [DELEGATE, {"content": "seen"}]),
+    "skills": ({"SKILLS": "/skills/"}, [calls(call("read_file", {"file_path": "/skills/brew/SKILL.md"}))]),
+    "skills of two places": ({"SKILLS": "/skills/:/gone:/more"}, [{"content": "ok"}]),
+    "skills that can run": ({"SKILLS": "/skills/", "EXECUTE": "1"}, [{"content": "ok"}]),
+    "skills over turns": ({"SKILLS": "/skills/", "THREAD": "1"}, [calls(call("write_file", {"file_path": "/skills/late/SKILL.md", "content": "---\nname: late\ndescription: d\n---\n"}))]),
+    "skills and memory in a subagent": ({"SKILLS": "/skills/", "MEMORY": "/notes.md"}, [DELEGATE, {"content": "seen"}]),
+    "skills outside the root": ({"SKILLS": "/../"}, [{"content": "ok"}]),
+    "skills through a link": ({"SKILLS": "/out"}, [{"content": "ok"}]),
     "a full window": (SMALL, [*READS, {"content": "a summary"}]),
     "a full window over turns": ({**SMALL, "THREAD": "1"}, [*READS, {"content": "a summary"}, {"content": "one"}, *READS, {"content": "another"}]),
     "a full window in a subagent": (SMALL, [DELEGATE, *READS, {"content": "a summary"}, {"content": "seen"}]),
@@ -225,12 +237,13 @@ def python(root: Path, url: str, env: dict) -> list[str | None]:
     model = ChatOpenAI(model="gpt-4.1-mini", base_url=url, api_key="fake", streaming=env.get("STREAM") == "1")
     if window := env.get("CONTEXT_WINDOW"):
         model.profile = {**model.profile, "max_input_tokens": int(window)}
+    skills = env["SKILLS"].split(":") if "SKILLS" in env else None
     memory = env["MEMORY"].split(":") if "MEMORY" in env else None
     extra = [TodoListMiddleware()] if env.get("TODOS") == "1" else []
     shell = env.get("EXECUTE") == "1"
     backend = LocalShellBackend(root_dir=root, virtual_mode=True, inherit_env=True) if shell else FilesystemBackend(root_dir=root, virtual_mode=True)
     thread = env.get("THREAD") == "1"
-    agent = create_deep_agent(model=model, backend=backend, middleware=extra, memory=memory, checkpointer=InMemorySaver() if thread else None)
+    agent = create_deep_agent(model=model, backend=backend, middleware=extra, memory=memory, skills=skills, checkpointer=InMemorySaver() if thread else None)
     answers = []
     for prompt in TURNS if thread else TURNS[:1]:
         try:
@@ -353,6 +366,9 @@ def observe(side, env: dict, replies: list) -> dict:
         (root / "a.txt").write_text("one\ntwo\nthree\n")
         (root / "big.txt").write_text(BIG)
         (root / "notes.md").write_text("<!-- hidden -->\nI like tea.\n```\n<!-- kept -->\n```\n")
+        for name, text in SKILL_FILES.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
         (root / "raw.bin").write_bytes(b"\xff\xfe\x00")
         (root / "dot.png").write_bytes(PNG)
         (root / "doc.pdf").write_bytes(b"%PDF-1.4")

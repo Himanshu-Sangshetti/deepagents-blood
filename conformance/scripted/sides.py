@@ -39,7 +39,6 @@ SUMMARY_TIME = re.compile(r"(## Summarized at )[0-9T:.+-]+")
 # lands, delete its line and teach `Blood` below to pass the setting.
 MISSING = {
     "mcp": "MCP tools",
-    "skills": "skills",
     "approval": "approval interrupts",
     "checkpoints": "durable checkpoints",
 }
@@ -385,6 +384,8 @@ class Blood:
             settings["EXECUTE"] = "1"
         if "memory" in task.settings:
             settings["MEMORY"] = ":".join(task.settings["memory"])
+        if "skills" in task.settings:
+            settings["SKILLS"] = ":".join(task.settings["skills"])
         if "context_window" in task.settings:
             settings["CONTEXT_WINDOW"] = str(task.settings["context_window"])
         env = {

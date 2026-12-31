@@ -11,6 +11,8 @@ pub struct Settings {
     pub todos: bool = false
     /// Files whose text goes into the system prompt, as `create_deep_agent(memory=...)`.
     pub memory: Vec<str> = []
+    /// Directories of skills, as `create_deep_agent(skills=...)`.
+    pub skills: Vec<str> = []
     /// How many tokens the model reads, which decides when to summarize. What is known of the model when `.None`.
     pub window: Option<i64> = .None
     /// Offer `execute`: commands run in the root with this process's permissions and environment, in no sandbox.
@@ -81,6 +83,7 @@ fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents
         middleware,
         channels: [deepagents.langchain.Channel { key: "messages", kind: .MessagesDelta }],
         files: files.clone(),
+        skills: if s.skills.len() > 0 { .Some(s.skills.clone()) } else { .None },
         memory: if s.memory.len() > 0 { .Some(s.memory.clone()) } else { .None },
     }, [])?
     Deep { agent, subagents, files }
@@ -110,7 +113,7 @@ fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, next: () 
         deepagents.backends.SandboxLog.Logged, deepagents.middleware.FsRunner.Native(false),
         deepagents.langchain.Tools.Unknown, deepagents.langchain.Tools.Todos, deepagents.langchain.Tools.Filesystem(deep.files.clone()),
         deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.Todos,
-        deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),
+        deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Skills(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),
         deepagents.langchain.Tools.Task(deep.subagents.clone()),
     } {
         let thread = deepagents.langchain.State.new(deep.agent.channels)

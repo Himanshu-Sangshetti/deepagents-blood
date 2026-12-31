@@ -19,7 +19,7 @@ pub struct Options {
     pub excluded_tools: Vec<str> = []
     /// The memory sources `create_deep_agent(memory=...)` loads with `MemoryMiddleware`.
     pub memory: Option<Vec<str>> = .None
-    /// Skill source paths. `SkillsMiddleware` reads them from the files in the state; a caller's replaces it.
+    /// Skill source paths. `SkillsMiddleware` reads them from the backend `files` tells of; a caller's replaces it.
     pub skills: Option<Vec<str>> = .None
     /// What the model's harness profile does to the stacks.
     pub harness: Harness = Harness {}
@@ -125,11 +125,14 @@ fn built(spec: deepagents.langchain.MiddlewareSpec) -> Slot {
 fn missing(name: str) -> Slot { .Missing { name: name.clone() } }
 
 /// The skills slot: there when `skills` is given, or when a `SkillsMiddleware` of the caller's takes it.
-fn skills_slot(mut stack: Vec<Slot>, skills: Option<Vec<str>>, custom: Vec<deepagents.langchain.MiddlewareSpec>) {
+fn skills_slot(mut stack: Vec<Slot>, files: deepagents.middleware.FsConfig, skills: Option<Vec<str>>, custom: Vec<deepagents.langchain.MiddlewareSpec>) {
     let paths: Vec<str> = []
     if skills is .Some(given) { paths = given.clone() }
     if skills.is_none() && !custom.any({ m => m.name == deepagents.middleware.SKILLS }) { return }
-    stack.push(built(deepagents.middleware.skills_middleware(deepagents.middleware.SkillsConfig.of_paths(paths))))
+    let config = deepagents.middleware.SkillsConfig.of_paths(paths)
+    config.in_state = files.traits.in_state
+    config.executes = files.traits.executes
+    stack.push(built(deepagents.middleware.skills_middleware(config)))
 }
 
 /// The stack's filesystem middleware, with the tool descriptions a profile rewords.
@@ -161,7 +164,7 @@ fn main_stack(
     let names: Vec<str> = []
     for s in stack { names.push(s.name()) }
     push_extras(mut stack, harness)
-    skills_slot(mut stack, skills, custom)
+    skills_slot(mut stack, files, skills, custom)
     push_prompt_caching(mut stack)
     if memory is .Some(sources) { stack.push(built(deepagents.middleware.memory_middleware(sources, files.traits.in_state))) }
     stack.push(built(deepagents.middleware.unsupported_content()))
@@ -193,7 +196,7 @@ fn subagent_base(
     let core: Vec<str> = []
     for s in stack { core.push(s.name()) }
     push_extras(mut stack, harness)
-    skills_slot(mut stack, skills, custom)
+    skills_slot(mut stack, files, skills, custom)
     push_prompt_caching(mut stack)
     if memory is .Some(sources) { stack.push(built(deepagents.middleware.memory_middleware(sources, files.traits.in_state))) }
     stack.push(built(deepagents.middleware.model_refusal()))
