@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -50,9 +51,11 @@ def tone(path: Path) -> None:
     import av
 
     container = av.open(str(path), mode="w")
-    stream = container.add_stream("aac", rate=8000)
-    frame = av.AudioFrame(format="fltp", layout="mono", samples=1024)
-    frame.sample_rate, frame.pts = 8000, 0
+    stream = container.add_stream("aac", rate=48000, layout="stereo")
+    frame = av.AudioFrame(format="fltp", layout="stereo", samples=1024)
+    for plane in frame.planes:
+        plane.update(bytes(plane.buffer_size))
+    frame.sample_rate, frame.pts, frame.time_base = 48000, 0, Fraction(1, 48000)
     for packet in [*stream.encode(frame), *stream.encode()]:
         container.mux(packet)
     container.close()

@@ -134,6 +134,7 @@ fn skills_slot(mut stack: Vec<Slot>, files: deepagents.middleware.FsConfig, skil
     if skills is .Some(given) { paths = given.clone() }
     if skills.is_none() && !custom.any({ m => m.name == deepagents.middleware.SKILLS }) { return }
     let config = deepagents.middleware.SkillsConfig.of_paths(paths)
+    config.rules = files.rules_value.clone()
     config.in_state = files.traits.in_state
     config.executes = files.traits.executes
     stack.push(built(deepagents.middleware.skills_middleware(config)))

@@ -8,6 +8,7 @@ identically. No network calls.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -34,12 +35,17 @@ CALLS = [
 FILES = {"/secrets/key.txt": "alpha secret", "/open/a.txt": "alpha", "/review/r.txt": "alpha review"}
 
 
-def scripted(turns: list[Any]) -> Any:
+def scripted(turns: list[Any], systems: list[str] | None = None) -> Any:
     from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 
     class Model(GenericFakeChatModel):
         def bind_tools(self, tools: Any, **_kwargs: Any) -> Any:
             return self
+
+        def _generate(self, messages: Any, *args: Any, **kwargs: Any) -> Any:
+            if systems is not None and messages[0].type == "system":
+                systems.append(messages[0].text)
+            return super()._generate(messages, *args, **kwargs)
 
     return Model(messages=iter(turns))
 
@@ -89,8 +95,62 @@ def run(turns: list[Any], **options: Any) -> list[Any]:
         return [type(error).__name__, str(error)]
 
 
-def outputs() -> list[Any]:
+NOTHING = ["/nothing/**"]
+SKILL = "---\nname: {name}\ndescription: does {name}\n---\n# {name}\n"
+
+
+def unrelated() -> list[Any]:
+    from deepagents.middleware.filesystem import FilesystemPermission
+
+    return [FilesystemPermission(operations=["write"], paths=NOTHING, mode="deny")]
+
+
+def ordinary(*, is_async: bool, **options: Any) -> list[Any]:
+    """Eviction and skills, which rules that match nothing must leave as they are."""
+    from deepagents.graph import create_deep_agent
+    from langchain_core.messages import AIMessage
+    from langchain_core.tools import tool
+
+    @tool
+    def big() -> str:
+        """Returns a lot."""
+        return "h" * 200_000
+
+    turns = options.pop("turns")
+    systems: list[str] = []
+    model = scripted([*turns, *[AIMessage(content="done") for _ in range(3)]], systems)
+    agent = create_deep_agent(model=model, tools=[big], **options)
+    files = state_files()
+    for name in ("open", "private"):
+        files[f"/skills/{name}/SKILL.md"] = {**files["/open/a.txt"], "content": SKILL.format(name=name)}
+    graph_input = {"messages": [("user", "go")], "files": files}
+    try:
+        result = asyncio.run(agent.ainvoke(graph_input)) if is_async else agent.invoke(graph_input)
+    except Exception as error:  # noqa: BLE001  # The error is what is compared.
+        return [type(error).__name__, str(error)]
+    stored = {path: len(data["content"]) for path, data in result["files"].items()}
+    return [shown(result), sorted(stored.items()), systems]
+
+
+def ordinary_runs() -> list[Any]:
     out = []
+    huge = call("big", {}, "h1")
+    delegate = call("task", {"description": "go", "subagent_type": "helper"}, "t1")
+    helper = {"name": "helper", "description": "helps", "system_prompt": "help"}
+    for is_async in (False, True):
+        out.append(["evict", is_async, ordinary(is_async=is_async, turns=[huge], permissions=unrelated())])
+        out.append(["skills", is_async, ordinary(is_async=is_async, turns=[], skills=["/skills/"], permissions=unrelated())])
+        only = {**helper, "permissions": unrelated()}
+        out.append(["sub-skills", is_async, ordinary(is_async=is_async, turns=[delegate], skills=["/skills/"], subagents=[only])])
+        for spec, options in ((helper, {"permissions": unrelated()}), (only, {}), ({**helper, "mode": "fork"}, {"permissions": unrelated()})):
+            turns = [delegate, huge]
+            out.append(["sub-evict", is_async, spec.get("mode"), ordinary(is_async=is_async, turns=turns, subagents=[spec], **options)])
+        out.append(["gp-evict", is_async, ordinary(is_async=is_async, turns=[call("task", {"description": "go", "subagent_type": "general-purpose"}, "g1"), huge], permissions=unrelated())])
+    return out
+
+
+def outputs() -> list[Any]:
+    out = ordinary_runs()
     for mode in ("deny", "interrupt", "allow"):
         for i, (name, args) in enumerate(CALLS):
             out.append([mode, name, args, run([call(name, args, f"c{i}")], permissions=rules(mode))])

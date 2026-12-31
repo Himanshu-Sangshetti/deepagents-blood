@@ -10,6 +10,8 @@ const GREP_LINE_CHAR_LIMIT: u64 = 2000
 struct FsConfig {
     traits: BackendTraits
     rules: Vec<Rule> = []
+    /// `rules` as the caller wrote them, for the skills middleware.
+    rules_value: std.json.Value = .Null
     /// Zero, like `.None`, turns a limit off.
     token_limit: Option<i64> = .Some(20_000)
     human_token_limit: Option<i64> = .Some(50_000)

@@ -26,6 +26,7 @@ SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY = "__deepagents_subagent_response_format"
 _FORK_INSTRUCTIONS_KEY = "_deepagents_fork_instructions"
 _DEEP_STACK_KEY = "_deepagents_deep_stack"
 _SKILLS_KEY = "_deepagents_skills"
+_RULES_KEY = "_deepagents_rules"
 
 __getattr__ = _stubs.attribute(
     __name__,
@@ -160,6 +161,7 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
         }
     from deepagents.middleware import filesystem
 
+    rules = spec.get(_RULES_KEY) or []
     video = filesystem.video_dependencies_available()
     agent = _blood.call(
         "graph.create_sub_agent",
@@ -177,10 +179,11 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
         response_format=response_format is not None or spec.get("response_format") is not None,
         deep=bool(stack),
         video=video,
+        rules=[vars(rule) for rule in rules],
         skills=spec.get(_SKILLS_KEY),
         **profiled,
     )
-    return _agent.Agent(wire, agent, None, None, video=video)
+    return _agent.Agent(wire, agent, None, None, video=video, rules=rules)
 
 
 _STREAM_MODES = ["values", "checkpoints"]

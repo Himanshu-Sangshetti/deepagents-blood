@@ -50,7 +50,7 @@ fn check_rule(p: deepagents.py.Params) fails { deepagents.py.Raise } {
 }
 
 /// Rules are checked when they are made, not on every use.
-fn rules_param(p: deepagents.py.Params) -> Vec<Rule> fails { deepagents.py.Raise } {
+pub fn rules_param(p: deepagents.py.Params) -> Vec<Rule> fails { deepagents.py.Raise } {
     let rules: Vec<Rule> = []
     for item in p.items("rules") {
         let r = deepagents.py.Params.of(item)

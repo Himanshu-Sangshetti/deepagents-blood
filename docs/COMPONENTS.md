@@ -125,7 +125,7 @@ Gaps:
 
 | upstream module | lines | status | notes |
 |---|---|---|---|
-| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), fills the `SkillsMiddleware` slot for `skills`, and refuses async subagents, subagent `permissions`, `permissions`, `memory` with a `backend`, `response_format`. `interrupt_on` goes to the main agent and to subagents without their own. It resolves model names and applies harness profiles. No `stream` or graph introspection |
+| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), fills the `SkillsMiddleware` slot for `skills`, and refuses async subagents, `memory` with a `backend`, `response_format`. `interrupt_on` goes to the main agent and to subagents without their own. It resolves model names and applies harness profiles. No `stream` or graph introspection |
 | `_models.py` | 212 | ported | `src/_models.blood`: model resolution specs, identifiers, providers, Bedrock detection and spec matching. The client reads the model object and calls LangChain's `init_chat_model` |
 | `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer; gaps below |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | ported | `src/middleware/message_eviction.blood`, `overflow_clip.blood`, `blob_offload.blood` |
@@ -152,9 +152,8 @@ decided as upstream decides it.
 `conformance/check_skills.py` gives upstream and Blood the same frontmatter (1,500 random scalars among it), skill names,
 source paths and prompt templates, and finds no difference in the metadata, the warnings or the system prompt.
 
-The tests that still fail stop outside this module, mostly at the `checkpointer`, `permissions` and `interrupt_on`
-options of `create_deep_agent`. 175 of the 220 tests in `test_skill_tools*.py`, `test_skill_tool_resolver.py` and
-`test_pinned_skills.py` pass; 24 of the 45 that do not are pinned-skill tests stopped by `checkpointer` or `permissions`.
+The tests that still fail stop outside this module. 220 of the 220 tests in `test_skill_tools*.py`,
+`test_skill_tool_resolver.py` and `test_pinned_skills.py` pass.
 
 Gaps:
 
@@ -284,9 +283,11 @@ Gaps in subagents:
 
 Gaps in the permission rules:
 
-- `create_deep_agent(permissions=...)`, or a subagent with its own rules, keeps state files through the shim's
-  `FilesystemMiddleware` over `StateBackend`: the middleware `create_deep_agent` builds in Blood takes no rules from a
-  Python caller. `conformance/check_permissions.py`, run by `scripts/check.sh`, compares such runs with upstream.
+- Over the default state backend the rules of `create_deep_agent(permissions=...)` go to Blood's own middleware, per
+  stack and per invoke, and the shim's `nodes` shows a `FilesystemMiddleware` declaring them for upstream's tests.
+  `conformance/check_permissions.py`, run by `scripts/check.sh`, compares such runs with upstream.
+- A caller's own `FilesystemMiddleware()` over `StateBackend`, with or without rules, fails when it stores a large tool
+  result: its hook runs outside what `StateBackend` needs under the shim. Upstream stores it.
 - Nothing upstream runs here covers resolving links behind a composite backend, or the check for whether a delete target
   has descendants. `permissions_tests.blood` does.
 - Where wcmatch writes a regular expression that Python's `re` refuses, as for `[a-[:alpha:][:alpha:]]`, Blood fails with

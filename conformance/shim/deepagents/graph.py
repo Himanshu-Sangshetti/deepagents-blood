@@ -21,7 +21,7 @@ from deepagents.middleware import filesystem as _filesystem
 from deepagents.middleware._fs_interrupt import _build_interrupt_on_from_permissions
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
-from deepagents.middleware.subagents import _DEEP_STACK_KEY, _FORK_INSTRUCTIONS_KEY, _SKILLS_KEY, SubAgentMiddleware
+from deepagents.middleware.subagents import _DEEP_STACK_KEY, _FORK_INSTRUCTIONS_KEY, _RULES_KEY, _SKILLS_KEY, SubAgentMiddleware
 from deepagents.middleware.summarization import create_summarization_middleware
 from deepagents.profiles.harness.harness_profiles import _apply_profile_prompt, _harness_profile_for_model, _pack
 
@@ -164,13 +164,13 @@ def _on_backend(middleware: Sequence[Any], model: Any, backend: Any, skills: Any
 
     Blood's own middleware keeps files in the state; one over another backend is this package's.
     """
+    middleware = _inherit(permissions, middleware)
     if backend is None:
-        return list(middleware)
+        return middleware
     held = {m.name for m in middleware}
     added: list[Any] = []
     # Made even when replaced, so a backend that cannot take the rules is refused.
     files = FilesystemMiddleware(backend=backend, custom_tool_descriptions=dict(profile.tool_description_overrides), permissions=permissions)
-    middleware = _inherit(permissions, middleware)
     if "FilesystemMiddleware" not in held:
         added.append(files)
     if "SummarizationMiddleware" not in held:
@@ -242,6 +242,7 @@ def _subagent_specs(
             )
         if backend is None:
             filled[_SKILLS_KEY] = skills if entry["forked"] else spec.get("skills") or None
+            filled[_RULES_KEY] = sub_permissions
         out.append(filled)
     if general := plan["general_purpose"]:
         sub = profile.general_purpose_subagent
@@ -265,6 +266,7 @@ def _subagent_specs(
                     "interrupt_on": _interrupts(permissions, backend, interrupt_on),
                     _DEEP_STACK_KEY: stack,
                     _SKILLS_KEY: None if backend is not None else skills,
+                    _RULES_KEY: permissions if backend is None else None,
                 },
             )
     return out
@@ -300,11 +302,7 @@ def create_deep_agent(
         if given:
             raise _blood.NotPortedError(f"create_deep_agent({option}) is not ported to Blood")
     state_keys = state_schema if state_schema is not None else DeepAgentState
-    # Blood's own middleware holds no rules, so an agent with any keeps its state files through this package's.
-    ruled = permissions or any(s.get("permissions") for s in subagents or [])
-    if backend is None and ruled:
-        backend = StateBackend()
-    elif isinstance(backend, StateBackend) and not ruled:
+    if isinstance(backend, StateBackend):
         backend = None
     model_spec = model if isinstance(model, str) else None
     if model is None:
@@ -364,8 +362,10 @@ def create_deep_agent(
         harness=main,
         middleware_classes=[_middleware_class(m) for m in middleware],
         video=_filesystem.video_dependencies_available(),
+        rules=[vars(rule) for rule in permissions or []],
         no_subagents=not specs,
         general_purpose=general_purpose,
         interrupt_on=wire.encode(interrupt_on),
     )
-    return _agent.Agent(wire, agent, store, context_schema, checkpointer, video=_filesystem.video_dependencies_available())
+    video = _filesystem.video_dependencies_available()
+    return _agent.Agent(wire, agent, store, context_schema, checkpointer, video=video, rules=permissions if backend is None else None)

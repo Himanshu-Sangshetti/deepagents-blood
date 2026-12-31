@@ -1008,6 +1008,7 @@ class Session:
             "is_async": self.is_async,
             "thread": self.thread(),
             "video": self.agent.video,
+            "rules": [vars(rule) for rule in self.agent.rules],
         }
 
     def result(self, answer: dict[str, Any], version: str) -> Any:
@@ -1051,9 +1052,10 @@ class Session:
 class Agent:
     """What `create_deep_agent` returns: the agent Blood assembled, and the objects it names."""
 
-    def __init__(self, wire: Wire, agent: dict[str, Any], store: Any, context_schema: type | None, checkpointer: Any = None, *, video: bool = False) -> None:
+    def __init__(self, wire: Wire, agent: dict[str, Any], store: Any, context_schema: type | None, checkpointer: Any = None, *, video: bool = False, rules: list[Any] | None = None) -> None:
         self.wire = wire
         self.video = video
+        self.rules = list(rules or [])
         self.agent = agent
         self.store = store
         self.context_schema = context_schema
@@ -1061,8 +1063,17 @@ class Agent:
 
     @property
     def nodes(self) -> dict[str, Any]:
-        """The tool node: the tools Blood's agent runs that are this package's objects, by name."""
-        tools = {t["name"]: self.wire.decode(t["tag"]) for t in self.agent["node_tools"] if t["tag"] is not None}
+        """The tool node by name: this package's objects, and for the filesystem tools Blood runs under permission
+        rules, tools of a `FilesystemMiddleware` declaring those rules."""
+        from deepagents.middleware.filesystem import FilesystemMiddleware  # noqa: PLC0415  # That module imports this one.
+
+        declared = {t.name: t for t in FilesystemMiddleware(permissions=self.rules).tools} if self.rules else {}
+        tools = {}
+        for tool in self.agent["node_tools"]:
+            if tool["tag"] is not None:
+                tools[tool["name"]] = self.wire.decode(tool["tag"])
+            elif tool["name"] in declared:
+                tools[tool["name"]] = declared[tool["name"]]
         return {"tools": SimpleNamespace(bound=SimpleNamespace(_tools_by_name=tools))}
 
     @contextlib.contextmanager
