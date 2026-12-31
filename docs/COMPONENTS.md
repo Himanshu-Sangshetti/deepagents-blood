@@ -207,6 +207,8 @@ Gaps:
 `conformance/fuzz_run.py` does so on random conversations, error texts included. What it found and leaves:
 
 - `NaN` and `Infinity` in a call's arguments make the call malformed. Python reads them, and the tool then refuses the type.
+- A `.pptx` and other documents OpenAI's Responses API takes are described in words to the models Blood reaches that way,
+  where Python attaches the file.
 - Arguments nested more than about 100 levels deep are malformed too. Python takes close to 1000.
 - An empty entry in `MEMORY` or `SKILLS`, as in `:/notes.md`, is skipped. In Python an empty source fails.
 - A reply whose `role` is text other than `assistant` ends the turn in Python, which drops its tool calls. Blood reads it

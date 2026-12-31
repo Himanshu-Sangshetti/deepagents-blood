@@ -16,6 +16,7 @@ import logging
 import multiprocessing
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -130,6 +131,14 @@ def odd_value(dice: random.Random) -> object:
     return dice.choice([None, True, False, 0, 1, -1, 1.0, 1.5, 1e30, 2**63 - 1, "", "1", " 2 ", "1.0", "true", "no", [], {}, ["a"], {"a": 1}, "x"])
 
 
+def messages_of(request: dict) -> list[dict]:
+    """What the model is told. The Responses API has items instead, which may have no role, and text in blocks."""
+    if "messages" in request:
+        return request["messages"]
+    texts = [(item, item.get("content")) for item in request["input"]]
+    return [{"role": item.get("type"), **item, "content": "".join(b.get("text", "") for b in text) if isinstance(text, list) else text} for item, text in texts]
+
+
 class Talk:
     """The model of one conversation, a function of the seed and of what it is sent."""
 
@@ -166,6 +175,8 @@ class Talk:
 
     def arguments(self, dice: random.Random, name: str) -> object:
         path = self.path(dice)
+        if re.search("codex|gpt-6", self.env.get("MODEL", "")):
+            path = path.replace(".pptx", ".bin")  # These models take one as a file, which Blood does not send yet.
         text = lambda: dice.choice(WORDS) if dice.random() < 0.5 else some_text(dice, 5)  # noqa: E731
         maybe = lambda key, value: {key: value} if dice.random() < 0.5 else {}  # noqa: E731
         folder = dice.choice(["/", "/src", None, path, dice.choice(ODD_PATHS)])
@@ -191,14 +202,14 @@ class Talk:
             elif kind == 2:
                 made[dice.choice(["extra", "path", "limit", "file_path"])] = odd_value(dice)
             else:
-                whole = json.dumps(made)
+                whole = json.dumps(made, ensure_ascii=False)  # Cut between two `\u` escapes, it would hold half a character.
                 return dice.choice([whole[: dice.randint(0, len(whole))], whole + "}", "[" + whole + "]", json.dumps(whole), " " + whole + "\n", "```json\n" + whole + "\n```", whole.replace('"', "'")])
         if name == "delete" and made.get("file_path") == "":
             made["file_path"] = " "
         return json.dumps(made, ensure_ascii=dice.random() < 0.5)
 
     def reply(self, request: dict) -> object:
-        messages = request["messages"]
+        messages = messages_of(request)
         said = [m["content"] for m in messages if m["role"] == "user"]
         key = json.dumps([self.seed, said, len(messages)])
         with self.lock:
@@ -212,7 +223,7 @@ class Talk:
             return dice.choice(ERRORS)
         if dice.random() < 0.12 + since / 60:
             return {"content": some_text(dice, 3)}
-        names = [tool["function"]["name"] for tool in request["tools"]]
+        names = [tool.get("function", tool)["name"] for tool in request["tools"]]
         many = dice.choice([1, 1, 1, 2, 3, 5])
         if many > 1 or said[0].startswith(QUIET):
             names = [name for name in names if name not in CHANGES]
@@ -251,7 +262,7 @@ def next_steps(talk: Talk, answer: "callable") -> list:
                 break
             dice = random.Random(f"{talk.seed} {turn} {len(said)} odd step")
             if dice.random() < 0.1:
-                step = dice.choice([{"say": "never mind"}, {"continue": True}, {"resume": {"decisions": [YES]}}, {"resume": {"decisions": [YES, YES]}}, {"resume": {"decisions": []}}, {"resume": "yes"}, {"resume": {"decisions": [{"type": "approve", "extra": 1}]}}, {"resume": {"decisions": [{"type": "odd"}]}}, {"resume": {"decisions": [{}]}}, {"resume": {"decisions": [{"type": "edit"}]}}, {"resume": {"decisions": [{"type": "respond"}]}}])
+                step = dice.choice([{"say": "never mind"}, {"continue": True}, {"resume": {"decisions": [YES]}}, {"resume": {"decisions": [YES, YES]}}, {"resume": {"decisions": []}}, {"resume": {"decisions": {"a": 1}}}, {"resume": "yes"}, {"resume": {"decisions": [{"type": "approve", "extra": 1}]}}, {"resume": {"decisions": [{"type": "odd"}]}}, {"resume": {"decisions": [{}]}}, {"resume": {"decisions": [{"type": "edit"}]}}, {"resume": {"decisions": [{"type": "respond"}]}}])
                 continue
             step = {"resume": {i: talk.decisions(turn, value) for i, value in zip(reply["ids"], reply["questions"], strict=True)}}
         else:
@@ -262,8 +273,7 @@ def next_steps(talk: Talk, answer: "callable") -> list:
 def python(talk: Talk, root: Path, url: str) -> list:
     env = talk.env
     name = env.get("MODEL", "gpt-4.1-mini")
-    responses = {"use_responses_api": False} if "codex" in name or name.startswith("gpt-6") else {}
-    model = ChatOpenAI(model=name, base_url=url, api_key="fake", streaming="STREAM" in env, **responses)
+    model = ChatOpenAI(model=name, base_url=url, api_key="fake", streaming="STREAM" in env)
     if window := env.get("CONTEXT_WINDOW"):
         model.profile = {**(model.profile or {}), "max_input_tokens": int(window)}
     options = {key.lower(): env[key].split(":") for key in ("MEMORY", "SKILLS") if key in env}
@@ -327,7 +337,7 @@ def blood(talk: Talk, root: Path, url: str) -> list:
 
 
 def conversation(request: dict) -> str:
-    return json.dumps([m["content"] for m in request["messages"] if m["role"] == "user"][:1])
+    return json.dumps([m["content"] for m in messages_of(request) if m["role"] == "user"][:1])
 
 
 def divergence(want: list[dict], got: list[dict]) -> str:
@@ -365,7 +375,7 @@ def observe(side: "callable", seed: int) -> dict:
 
 def garbled(talk: Talk, request: dict, body: object) -> object:
     """The reply with one value replaced or missing, now and then."""
-    dice = random.Random(f"{talk.seed} {len(request['messages'])} garbled")
+    dice = random.Random(f"{talk.seed} {len(messages_of(request))} garbled")
     if not talk.garbles or dice.random() < 0.7:
         return body
     body = json.loads(json.dumps(body))
@@ -419,6 +429,11 @@ def answering(talk: Talk) -> object:
         reply = talk.reply(request)
         if isinstance(reply, tuple):
             return reply
+        if "input" in request:
+            body = json.dumps(check_run.responses_reply(reply, request.get("stream", False)))
+            # Every item a server makes has an id of its own.
+            own = hashlib.sha256(f"{conversation(request)} {len(messages_of(request))} {body}".encode()).hexdigest()[:12]
+            return 200, json.loads(re.sub(r"\b(msg|fc|resp)_", rf"\1_{own}_", body))
         if request.get("stream"):
             return 200, {"deltas": garbled(talk, request, pieces(reply)), "choices": None}
         status, body = fixed(request)
@@ -462,10 +477,11 @@ def compared(seed: int) -> tuple[int, str]:
 def asked_for(left: list[dict], right: list[dict]) -> str:
     """The tool call whose result first differs."""
     for a, b in zip(left, right):
-        for m, n in zip(a["messages"], b["messages"]):
+        for m, n in zip(messages_of(a), messages_of(b)):
             if m != n:
-                calls = [c for r in a["messages"] for c in r.get("tool_calls") or [] if c["id"] == m.get("tool_call_id")]
-                return json.dumps([c["function"] for c in calls])[:700]
+                calls = [c["function"] for r in messages_of(a) for c in r.get("tool_calls") or [] if c["id"] == m.get("tool_call_id")]
+                calls += [item for item in a.get("input", []) if item.get("type") == "function_call" and item["call_id"] == m.get("call_id")]
+                return json.dumps(calls)[:700]
     return ""
 
 
