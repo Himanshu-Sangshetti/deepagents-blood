@@ -112,6 +112,12 @@ fn evicted_tool_message(m: deepagents.langchain.Message, limit: Option<i64>, fol
     let .Some(tokens) = limit else { return .None }
     let text = message_text(m)
     if deepagents.py.char_len(text).to_i64() <= tokens * CHARS_PER_TOKEN { return .None }
+    stored_tool_message(m, text, folder)?
+}
+
+/// Writes `text` to the call's file and answers the message that stands for it, or `.None` when the backend refuses.
+fn stored_tool_message(m: deepagents.langchain.Message, text: str, folder: str) -> Option<deepagents.langchain.Message>
+    needs { deepagents.backends.BackendProtocol, std.sys.Random } fails { deepagents.py.Raise } {
     let id = m.tool_call_id.clone() ?? ""
     let name = if id == "" { "unknown-${deepagents.py.cut(deepagents.langchain.new_id()?, 0, 8)}" } else { deepagents.backends.sanitize_tool_call_id(id) }
     let path = "$folder/$name"

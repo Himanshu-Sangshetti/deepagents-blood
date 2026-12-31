@@ -1,0 +1,92 @@
+/// `SummarizationToolMiddleware`: the `compact_conversation` tool and the nudge to use it.
+namespace deepagents.middleware
+
+pub const COMPACT_TOOL: str = "compact_conversation"
+pub const COMPACT_TOOL_DESCRIPTION: str = "Compact the conversation by summarizing older messages into a concise summary. Use this proactively when the conversation is getting long to free up context window space. Use it when moving on to a completely new, unrelated task, or after finishing synthesis or extraction when the previous working context is no longer needed. This tool takes no arguments."
+pub const NOTHING_TO_COMPACT: str = "Nothing to compact yet — conversation is within the token budget."
+
+fn half(value: f64) -> f64 { std.i64.to_f64(std.num.max(1i64, std.f64.to_i64(value * 0.5))) }
+
+fn clause_met(clause: deepagents.langchain.Clause, messages: Vec<deepagents.langchain.Message>,
+    facts: deepagents.langchain.ModelFacts) -> bool {
+    for item in clause.items {
+        let value = item.1
+        match item.0 {
+            "messages" => if std.u64.to_f64(messages.len()) < half(value) { return false },
+            "tokens" => if !deepagents.langchain.reported_over(messages, half(value), facts) { return false },
+            "fraction" => {
+                let .Some(max) = deepagents.langchain.profile_limit(facts.max_input_tokens) else { return false }
+                let threshold = half(std.i64.to_f64(max) * value)
+                if !deepagents.langchain.reported_over(messages, threshold, facts) { return false }
+            },
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// `_is_eligible_for_compaction`: at about half the automatic trigger.
+pub fn eligible(clauses: Vec<deepagents.langchain.Clause>, messages: Vec<deepagents.langchain.Message>,
+    facts: deepagents.langchain.ModelFacts) -> bool {
+    for clause in clauses { if clause_met(clause, messages, facts) { return true } }
+    false
+}
+
+pub enum Compacted {
+    Nothing
+    Failed { message: str }
+    Done { event: NewEvent, session_id: str, count: u64 }
+}
+
+pub fn compacted_message(count: u64) -> str {
+    "Conversation compacted. Summarized $count messages into a concise summary."
+}
+
+/// What the compact tool works on: the run's state.
+pub struct Conversation {
+    pub messages: Vec<deepagents.langchain.Message>
+    pub event: Option<SummaryEvent> = .None
+    pub session_id: Option<str> = .None
+}
+
+struct Summarized { count: u64, summary: str, file_path: Option<str> }
+
+fn never(_call: AgentCall) -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise> {
+    .Err(deepagents.py.Raise.of("RuntimeError", "the compact tool has no model call to continue"))
+}
+
+fn summarize_and_save(messages: Vec<deepagents.langchain.Message>, cutoff: u64, session: Session) -> Summarized
+    needs { CompactionSteps } fails { deepagents.py.Raise } {
+    let split = CompactionSteps.partition(messages, cutoff)?
+    let older = messages.slice(0, split)
+    let summary = CompactionSteps.summarize(older, .None, |c| never(c))?
+    let file_path = CompactionSteps.offload(older, session.id, session.created)?
+    Summarized { count: older.len(), summary: move summary, file_path: move file_path }
+}
+
+/// `_run_compact`: a failure is reported to the model, never raised.
+pub fn compact(conversation: Conversation) -> Compacted
+    needs { CompactionSteps, std.Log, std.sys.Random } fails { deepagents.py.Raise } {
+    let effective = apply_event(conversation.messages, conversation.event)
+    if !CompactionSteps.eligible(effective)? { return .Nothing }
+    let cutoff = CompactionSteps.determine_cutoff(effective)?
+    if cutoff == 0 { return .Nothing }
+    let session = resolve_session(conversation.session_id)?
+    let done = match try summarize_and_save(effective, cutoff, session) {
+        .Ok(done) => done,
+        .Err(e) => {
+            std.Log.error("compact_conversation tool failed: ${e.kind}: ${e.message}")
+            return .Failed { message: "Compaction failed: an error occurred while generating the summary (${e.kind}: ${e.message}). The conversation has not been compacted — no messages were summarized or removed." }
+        },
+    }
+    let ids = message_ids(conversation.messages)
+    let state_at = state_cutoff(conversation.event, cutoff.to_i64(), .Some(ids.clone()))
+    let event = NewEvent {
+        cutoff_index: state_at,
+        cutoff_message_id: cutoff_message_id(ids, state_at),
+        summary_message: new_summary_message(done.summary, done.file_path)?,
+        file_path: done.file_path.clone(),
+        created_at_index: conversation.messages.len().to_i64(),
+    }
+    .Done { event: move event, session_id: session.id.clone(), count: done.count }
+}

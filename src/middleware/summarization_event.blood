@@ -1,0 +1,167 @@
+/// `deepagents/middleware/summarization.py`: the record of a summary, and the conversation the model sees because of it.
+namespace deepagents.middleware
+
+/// `_summarization_event`, as far as the decisions need it.
+pub struct SummaryEvent {
+    /// `.None` when the event lacks `summary_message`; `.None` for `cutoff_index` when that is missing or not a number.
+    pub summary_message: Option<deepagents.langchain.Message> = .None
+    pub cutoff_index: Option<i64> = .None
+    pub cutoff_message_id: Option<str> = .None
+    pub created_at_index: Option<i64> = .None
+}
+
+pub fn SummaryEvent.from_value(v: std.json.Value) -> Option<SummaryEvent> fails { deepagents.py.Raise } {
+    if v.is_null() { return .None }
+    let summary = deepagents.py.field(v, "summary_message")
+    .Some(SummaryEvent {
+        summary_message: if summary.is_null() { .None } else { .Some(deepagents.langchain.Message.coerce(summary)?) },
+        cutoff_index: deepagents.py.opt_i64(v, "cutoff_index"),
+        cutoff_message_id: deepagents.py.opt_str(v, "cutoff_message_id"),
+        created_at_index: deepagents.py.opt_i64(v, "created_at_index"),
+    })
+}
+
+/// A new event, to be written to the state.
+pub struct NewEvent {
+    pub cutoff_index: i64
+    pub cutoff_message_id: Option<str>
+    pub summary_message: deepagents.langchain.Message
+    pub file_path: Option<str>
+    pub created_at_index: i64
+}
+
+pub fn NewEvent.to_value(e: NewEvent, summary: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    o.push("cutoff_index", deepagents.py.int(e.cutoff_index))
+    o.push("cutoff_message_id", deepagents.py.opt_text(e.cutoff_message_id))
+    o.push("summary_message", summary)
+    o.push("file_path", deepagents.py.opt_text(e.file_path))
+    o.push("created_at_index", deepagents.py.int(e.created_at_index))
+    o.finish()
+}
+
+/// The event's cutoff, found by `cutoff_message_id` while that message is still there.
+pub fn resolve_cutoff(ids: Vec<Option<str>>, event: SummaryEvent) -> i64 {
+    if event.cutoff_message_id is .Some(id) && id != "" {
+        for i in 0..ids.len() { if ids[i] == .Some(id.clone()) { return i.to_i64() } }
+    }
+    event.cutoff_index ?? 0
+}
+
+pub fn message_ids(messages: Vec<deepagents.langchain.Message>) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = []
+    for m in messages { out.push(m.id.clone()) }
+    out
+}
+
+/// The id of the message at `index`, or `.None` when out of range.
+pub fn cutoff_message_id(ids: Vec<Option<str>>, index: i64) -> Option<str> {
+    if index < 0 || index >= ids.len().to_i64() { return .None }
+    ids[index.to_u64()].clone()
+}
+
+/// A position in a list of `len`, as Python's slicing reads it.
+pub fn slice_start(index: i64, len: u64) -> u64 {
+    if index >= 0 { return std.num.min(index.to_u64(), len) }
+    let from_end = (0 - index).to_u64()
+    if from_end >= len { 0 } else { len - from_end }
+}
+
+fn is_bound_type(kind: str, message: deepagents.langchain.Message) -> bool {
+    let native = kind == "thinking" || kind == "redacted_thinking" || kind == "reasoning_content"
+    let metadata = deepagents.py.field(message.rest, "response_metadata")
+    let .Some(provider) = deepagents.py.opt_str(metadata, "model_provider") else { return native }
+    let model = deepagents.py.field(metadata, "model_name")
+    let name = if model.is_null() { "" } else { std.text.lower(deepagents.py.display(model)) }
+    let claude = provider == "anthropic"
+        || ((provider == "bedrock" || provider == "bedrock_converse") && (name.contains("claude") || name.contains("anthropic")))
+    claude && (native || kind == "reasoning")
+}
+
+/// `message` without the reasoning a model bound to the conversation before it.
+pub fn drop_bound_reasoning(message: deepagents.langchain.Message) -> deepagents.langchain.Message {
+    let out = message.clone()
+    if out.kind != .Ai { return out }
+    let .List(items) = out.content else { return out }
+    let kept: Vec<std.json.Value> = []
+    let dropped = false
+    for i in 0..items.len() {
+        let block = items[i]
+        if block is .Object { .. } && is_bound_type(deepagents.py.str_or(block, "type", ""), message) {
+            dropped = true
+        } else {
+            kept.push(block.clone())
+        }
+    }
+    if dropped { out.content = deepagents.py.list(move kept) }
+    out
+}
+
+/// The summary followed by what the event kept, or the messages as they are without a usable event.
+pub fn apply_event(messages: Vec<deepagents.langchain.Message>, event: Option<SummaryEvent>)
+    -> Vec<deepagents.langchain.Message> needs { std.Log } {
+    let .Some(e) = event else { return messages.clone() }
+    let .Some(summary) = e.summary_message else {
+        std.Log.warn("Malformed _summarization_event (missing keys): 'summary_message'")
+        return messages.clone()
+    }
+    let .Some(stored) = e.cutoff_index else {
+        std.Log.warn("Malformed _summarization_event (missing keys): 'cutoff_index'")
+        return messages.clone()
+    }
+    let cutoff = resolve_cutoff(message_ids(messages), e)
+    let out: Vec<deepagents.langchain.Message> = [summary.clone()]
+    if cutoff > messages.len().to_i64() {
+        std.Log.warn("Summarization cutoff_index $cutoff exceeds message count ${messages.len()}; remaining slice will be empty")
+        return out
+    }
+    let kept_from = match e.created_at_index {
+        .Some(n) => n + (cutoff - stored),
+        .None => cutoff,
+    }
+    let start = slice_start(cutoff, messages.len())
+    for i in start..messages.len() {
+        let index = cutoff + (i - start).to_i64()
+        out.push(if index < kept_from { drop_bound_reasoning(messages[i]) } else { messages[i].clone() })
+    }
+    out
+}
+
+/// `_compute_state_cutoff`: a cut of the effective list as a position in the state's messages. `ids` is `.None` to
+/// trust the stored index.
+pub fn state_cutoff(event: Option<SummaryEvent>, effective: i64, ids: Option<Vec<Option<str>>>) -> i64 needs { std.Log } {
+    let .Some(e) = event else { return effective }
+    let .Some(prior) = e.cutoff_index else {
+        std.Log.warn("Malformed _summarization_event: missing cutoff_index")
+        return effective
+    }
+    let at = match ids {
+        .Some(list) => resolve_cutoff(list, e),
+        .None => prior,
+    }
+    at + effective - 1
+}
+
+/// The id langchain-core gives a message made without one.
+pub fn auto_id() -> str needs { std.sys.Random } fails { deepagents.py.Raise } {
+    "lc_${deepagents.langchain.new_id()?}"
+}
+
+/// The message that stands for what was summarized.
+pub fn new_summary_message(summary: str, file_path: Option<str>) -> deepagents.langchain.Message
+    needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let content = match file_path {
+        .Some(path) => "You are in the middle of a conversation that has been summarized.\n\nThe full conversation history has been saved to $path should you need to refer back to it for details.\n\nA condensed summary follows:\n\n<summary>\n$summary\n</summary>",
+        .None => "Here is a summary of the conversation to date:\n\n$summary",
+    }
+    let kwargs = std.json.object()
+    kwargs.push("lc_source", .Str("summarization"))
+    let rest = std.json.object()
+    rest.push("additional_kwargs", kwargs.finish())
+    deepagents.langchain.Message { kind: .Human, content: .Str(content), id: .Some(auto_id()?), rest: rest.finish() }
+}
+
+fn is_summary_message(m: deepagents.langchain.Message) -> bool {
+    m.kind == .Human
+        && deepagents.py.str_or(deepagents.py.field(m.rest, "additional_kwargs"), "lc_source", "") == "summarization"
+}

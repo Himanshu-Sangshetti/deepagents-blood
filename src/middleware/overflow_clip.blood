@@ -1,0 +1,63 @@
+/// `deepagents/middleware/_overflow_clip.py`: after a context overflow, shrink the tool results that end the
+/// conversation. Upstream's one caller keeps one token, so any result counts.
+namespace deepagents.middleware
+
+/// The request's messages with the trailing results clipped, and the replacements to store in the state.
+pub struct Clipped {
+    pub messages: Vec<deepagents.langchain.Message>
+    pub replacements: Vec<deepagents.langchain.Message>
+}
+
+/// `read_file`'s `file_path` argument for the call that `message` answers.
+fn read_call_path(message: deepagents.langchain.Message, messages: Vec<deepagents.langchain.Message>) -> Option<str> {
+    let .Some(id) = message.tool_call_id else { return .None }
+    if id == "" { return .None }
+    let found: Option<str> = .None
+    for m in messages {
+        if m.kind != .Ai { continue }
+        for c in m.tool_calls {
+            if (c.id.clone() ?? "") != id { continue }
+            let path = deepagents.py.str_or(c.args, "file_path", "")
+            found = if c.name == "read_file" && path != "" { .Some(path) } else { .None }
+        }
+    }
+    found
+}
+
+/// The file is already on the backend, so only its start stays, with a pointer back to it.
+fn sliced_read(message: deepagents.langchain.Message, path: str) -> deepagents.langchain.Message {
+    let head = deepagents.py.char_prefix(message_text(message), 4000)
+    let out = message.clone()
+    out.content = .Str("$head\n\n[Output was truncated due to context window size limits. The full content is at $path. Use read_file with offset and limit parameters to retrieve specific portions. For example, to read the first 100 lines, call read_file with file_path='$path', offset=0, limit=100.]")
+    out
+}
+
+pub fn clip_overflow_tail(messages: Vec<deepagents.langchain.Message>, prefix: str) -> Clipped
+    needs { deepagents.backends.BackendProtocol, deepagents.langchain.TokenCounter, std.sys.Random } fails { deepagents.py.Raise } {
+    let untouched = Clipped { messages: messages.clone(), replacements: [] }
+    let start = messages.len()
+    while start > 0 && messages[start - 1].kind == .Tool { start -= 1 }
+    if start == messages.len() { return untouched }
+    let tail = messages.slice(start, messages.len())
+    if deepagents.langchain.TokenCounter.count(tail, .None)? < 1 { return untouched }
+    let new_tail: Vec<deepagents.langchain.Message> = []
+    let any = false
+    for m in tail {
+        let replaced: Option<deepagents.langchain.Message> = if read_call_path(m, messages) is .Some(path) {
+            .Some(sliced_read(m, path))
+        } else {
+            stored_tool_message(m, message_text(m), prefix)?
+        }
+        if move replaced is .Some(r) {
+            if r.id is .None { r.id = .Some(deepagents.langchain.new_id()?) }
+            new_tail.push(move r)
+            any = true
+        } else {
+            new_tail.push(m.clone())
+        }
+    }
+    if !any { return untouched }
+    let whole = messages.slice(0, start)
+    for m in new_tail { whole.push(m.clone()) }
+    Clipped { messages: move whole, replacements: move new_tail }
+}

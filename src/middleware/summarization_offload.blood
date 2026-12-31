@@ -1,0 +1,235 @@
+/// `deepagents/middleware/summarization.py`: what a summary replaces is saved to the backend first. Inline media goes
+/// to files of its own and the history becomes a markdown file that names them.
+namespace deepagents.middleware
+
+/// The `data:` URL of an inline media block.
+fn data_url(block: std.json.Value) -> Option<str> {
+    if block is .Object { .. } {
+        let raw = deepagents.py.field(block, "base64")
+        if deepagents.py.truthy(raw) {
+            let mime = deepagents.py.field(block, "mime_type")
+            let named = if deepagents.py.truthy(mime) { deepagents.py.display(mime) } else { "application/octet-stream" }
+            return .Some("data:$named;base64,${deepagents.py.display(raw)}")
+        }
+        let url = deepagents.py.str_or(block, "url", "")
+        if url.starts_with("data:") { return .Some(url) }
+        let inner = deepagents.py.str_or(deepagents.py.field(block, "image_url"), "url", "")
+        if inner.starts_with("data:") { return .Some(inner) }
+    }
+    .None
+}
+
+fn hex_digit(b: u8) -> Option<u8> {
+    match b {
+        x if x >= '0' && x <= '9' => .Some(x - '0'),
+        x if x >= 'a' && x <= 'f' => .Some(x - 'a' + 10),
+        x if x >= 'A' && x <= 'F' => .Some(x - 'A' + 10),
+        _ => .None,
+    }
+}
+
+/// `urllib.parse.unquote_to_bytes`.
+fn unquote_to_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' && i + 2 < s.len() {
+            if hex_digit(s.byte(i + 1)) is .Some(high) && hex_digit(s.byte(i + 2)) is .Some(low) {
+                out.push(high * 16 + low)
+                i += 3
+                continue
+            }
+        }
+        out.push(b)
+        i += 1
+    }
+    out
+}
+
+struct Media { bytes: Vec<u8>, extension: str, mime: str }
+
+/// `_decode_data_url`: `.None`, with a warning, when the URL cannot be decoded.
+fn decode_data_url(url: str) -> Option<Media> needs { std.Log, std.sys.Fs } {
+    let .Some((header, payload)) = deepagents.py.partition(url, ",") else {
+        std.Log.warn("Failed to decode data: content block (ValueError): not enough values to unpack (expected 2, got 1)")
+        return .None
+    }
+    let mime = if header.contains(":") {
+        std.text.split(std.text.split(header, ":")[1], ";")[0].clone()
+    } else {
+        "application/octet-stream"
+    }
+    let based = std.text.split(std.text.lower(header), ";").contains("base64")
+    let bytes = if based {
+        match try deepagents.py.b64decode(payload) {
+            .Ok(b) => b.clone(),
+            .Err(e) => {
+                std.Log.warn("Failed to decode data: content block (${e.kind}): ${e.message}")
+                return .None
+            },
+        }
+    } else {
+        unquote_to_bytes(payload)
+    }
+    let extension = guess_extension(mime) ?? "bin"
+    .Some(Media { bytes: move bytes, extension, mime })
+}
+
+fn media_key(bytes: Vec<u8>) -> str { deepagents.py.cut(std.enc.hex_str(std.crypto.sha256(bytes)), 0, 16) }
+
+fn reference_block(path: str, mime: str) -> std.json.Value {
+    let major = std.text.split(mime, "/")[0].clone()
+    let o = std.json.object()
+    if major == "image" || major == "audio" || major == "video" {
+        o.push("type", .Str(major))
+        o.push("url", deepagents.py.text(path))
+    } else {
+        o.push("type", .Str("text"))
+        o.push("text", .Str("<file url=\"$path\" />"))
+    }
+    o.finish()
+}
+
+fn placeholder_block() -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", .Str("text"))
+    o.push("text", .Str("<image error=\"failed_to_offload\" />"))
+    o.finish()
+}
+
+/// `_upload_response_error`: why a one-file upload failed, or `.None`.
+pub fn upload_error(responses: Vec<deepagents.backends.FileUploadResponse>) -> Option<str> {
+    if responses.len() == 0 { return .Some("missing_upload_response") }
+    responses[0].error.clone()
+}
+
+/// The messages with their inline media replaced, and how many blocks could not be saved. `.None` when there was none.
+pub struct Offloaded {
+    pub messages: Vec<deepagents.langchain.Message>
+    pub failed: u64
+}
+
+pub fn offload_inline_media(messages: Vec<deepagents.langchain.Message>, media_prefix: str) -> Option<Offloaded>
+    needs { deepagents.backends.BackendProtocol, std.Log, std.sys.Fs, std.sys.Random } fails { deepagents.py.Raise } {
+    let paths: Map<str, str> = Map.new()
+    let failed: Set<str> = Set.new()
+    let seen = false
+    for m in messages {
+        for block in m.blocks_without_ids() {
+            let .Some(url) = data_url(block) else { continue }
+            seen = true
+            let .Some(media) = decode_data_url(url) else { continue }
+            let key = media_key(media.bytes)
+            if paths.get_view(key).is_some() || failed.contains(key) { continue }
+            let path = "$media_prefix/$key.${media.extension}"
+            match try deepagents.backends.BackendProtocol.upload_files([(path.clone(), media.bytes.clone())]) {
+                .Ok(responses) => if upload_error(responses) is .Some(error) {
+                    std.Log.warn("Failed to upload media $path to backend: $error")
+                    let _ = failed.insert(move key)
+                } else {
+                    paths.insert(move key, move path)
+                },
+                .Err(e) => {
+                    std.Log.warn("Failed to upload media $path to backend: ${e.kind}: ${e.message}")
+                    let _ = failed.insert(move key)
+                },
+            }
+        }
+    }
+    if !seen { return .None }
+    let out: Vec<deepagents.langchain.Message> = []
+    let lost: u64 = 0
+    for m in messages {
+        let blocks: Vec<std.json.Value> = []
+        let modified = false
+        for block in m.content_blocks()? {
+            let .Some(url) = data_url(block) else {
+                blocks.push(block.clone())
+                continue
+            }
+            modified = true
+            let replaced = false
+            if decode_data_url(url) is .Some(media) {
+                if paths.get_view(media_key(media.bytes)) is .Some(path) {
+                    blocks.push(reference_block(path.to_owned(), media.mime))
+                    replaced = true
+                }
+            }
+            if !replaced {
+                lost += 1
+                blocks.push(placeholder_block())
+            }
+        }
+        let next = m.clone()
+        if modified { next.content = deepagents.py.list(move blocks) }
+        out.push(move next)
+    }
+    .Some(Offloaded { messages: move out, failed: lost })
+}
+
+/// `_offload_to_backend`: append the messages to the session's history file. `.None` when it could not be written.
+pub fn save_section(messages: Vec<deepagents.langchain.Message>, path: str, create: bool) -> Option<str>
+    needs { deepagents.backends.BackendProtocol, std.Log, std.sys.Clock } fails { deepagents.py.Raise } {
+    let kept: Vec<deepagents.langchain.Message> = []
+    for m in messages { if !is_summary_message(m) { kept.push(m.clone()) } }
+    let section = "## Summarized at ${deepagents.py.utc_now_iso()}\n\n${deepagents.langchain.buffer_string_xml(kept)?}\n\n"
+    let existing = ""
+    if !create {
+        match try read_history(path) {
+            .Ok(found) => existing = found.clone(),
+            .Err(e) => std.Log.debug("Exception reading existing history from $path (treating as new file): ${e.kind}: ${e.message}"),
+        }
+    }
+    let combined = "$existing$section"
+    let error = match try save_history(path, existing, combined) {
+        .Ok(error) => error.clone(),
+        .Err(e) => {
+            std.Log.warn("Exception offloading conversation history to $path (${kept.len()} messages): ${e.kind}: ${e.message}")
+            return .None
+        },
+    }
+    if error is .Some(message) {
+        std.Log.warn("Failed to offload conversation history to $path (${kept.len()} messages): $message")
+        return .None
+    }
+    std.Log.debug("Offloaded ${kept.len()} messages to $path")
+    .Some(path.clone())
+}
+
+fn read_history(path: str) -> str needs { deepagents.backends.BackendProtocol } fails { deepagents.py.Raise } {
+    let responses = deepagents.backends.BackendProtocol.download_files([path.clone()])?
+    if responses.len() == 0 || responses[0].error.is_some() { return "" }
+    let .Some(bytes) = responses[0].content.clone() else { return "" }
+    match try std.bytes.to_str(bytes) {
+        .Ok(text) => text.clone(),
+        .Err(_) => fail deepagents.py.Raise.of("UnicodeDecodeError", "'utf-8' codec can't decode the file"),
+    }
+}
+
+/// The backend's error, if writing failed.
+fn save_history(path: str, existing: str, combined: str) -> Option<str>
+    needs { deepagents.backends.BackendProtocol } fails { deepagents.py.Raise } {
+    let error = if existing != "" {
+        deepagents.backends.BackendProtocol.edit(path, existing, combined)?.error.clone()
+    } else {
+        deepagents.backends.BackendProtocol.write(path, combined)?.error.clone()
+    }
+    match error {
+        .Some(message) if message != "" => .Some(message.clone()),
+        _ => .None,
+    }
+}
+
+test "data URLs decode as base64 or percent-encoded bytes" {
+    provide { std.Log.Null, std.sys.Host, std.sys.FsSys } {
+        assert decode_data_url("data:image/svg+xml,%3Ca%3E%zz%4") is .Some(svg) && svg.extension == "svg"
+        assert unquote_to_bytes("%3Ca%zz%4").len() == 7
+        assert decode_data_url("data:image/png;base64,aGk=") is .Some(png) && png.bytes.len() == 2 && png.mime == "image/png"
+        assert decode_data_url("data:image/png;base64,bad") is .None
+        assert decode_data_url("data:no-comma") is .None
+        for (mime, extension) in [("audio/mp4", "m4a"), ("video/ogg", "ogv"), ("application/xml", "xsl"), ("audio/wav", "bin")] {
+            assert decode_data_url("data:$mime;base64,aGk=") is .Some(found) && found.extension == extension
+        }
+    }
+}

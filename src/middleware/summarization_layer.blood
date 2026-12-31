@@ -1,0 +1,155 @@
+/// Summarization as a middleware of a Blood agent: no client answers any step of it.
+///
+/// History goes to the `files` of the run's state, as upstream's default `StateBackend` keeps it.
+namespace deepagents.middleware
+
+pub layer CompactionSteps.Native(move cfg: Summarization, move writer: std.json.Value, move facts: AgentFacts): CompactionSteps
+    needs { deepagents.backends.BackendProtocol, deepagents.langchain.TokenCounter, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Random, deepagents.langchain.ChatModel } {
+    fn determine_cutoff(messages: Vec<deepagents.langchain.Message>) -> u64 fails { deepagents.py.Raise } {
+        deepagents.langchain.determine_cutoff(messages, cfg.keep, cfg.facts)?
+    }
+    fn eligible(messages: Vec<deepagents.langchain.Message>) -> bool fails { deepagents.py.Raise } {
+        eligible(cfg.clauses, messages, cfg.facts)
+    }
+    fn offload_media(messages: Vec<deepagents.langchain.Message>) -> Option<Offloaded> fails { deepagents.py.Raise } {
+        offload_inline_media(messages, "${cfg.history_prefix}/media")?
+    }
+    fn offload(messages: Vec<deepagents.langchain.Message>, session_id: str, create: bool) -> Option<str>
+        fails { deepagents.py.Raise } {
+        save_section(messages, cfg.history_path(session_id), create)?
+    }
+    fn summarize(messages: Vec<deepagents.langchain.Message>, agent: Option<deepagents.langchain.ChatRequest>,
+        handler: AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> str
+        fails { deepagents.py.Raise } {
+        native_summary(cfg, writer, facts, messages, agent, handler)?
+    }
+    fn offload_and_summarize(messages: Vec<deepagents.langchain.Message>, session_id: str, create: bool,
+        agent: Option<deepagents.langchain.ChatRequest>,
+        handler: AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> Saved
+        fails { deepagents.py.Raise } {
+        let file_path = save_section(messages, cfg.history_path(session_id), create)?
+        let summary = native_summary(cfg, writer, facts, messages, agent, handler)?
+        Saved { file_path: file_path.clone(), summary }
+    }
+}
+
+/// `_create_summary`: through the agent's own prompt when that works, and by a call of its own when not.
+fn native_summary(cfg: Summarization, writer: std.json.Value, facts: AgentFacts, messages: Vec<deepagents.langchain.Message>,
+    agent: Option<deepagents.langchain.ChatRequest>,
+    handler: AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> str
+    needs { deepagents.langchain.ChatModel, deepagents.langchain.TokenCounter, std.Log, std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
+    if agent is .Some(request) {
+        if agent_prompt_summary(cfg, facts, request, |c| handler(c))? is .Some(text) { return text.clone() }
+    }
+    if messages.len() == 0 { return "No previous conversation history." }
+    let trimmed = deepagents.langchain.trim_for_summary(messages, cfg.plan.trim_tokens)
+    provide { deepagents.langchain.SummaryModel.FromChat(writer.clone()) } {
+        deepagents.langchain.summarize_trimmed(trimmed, cfg.plan)?
+    }
+}
+
+/// `create_summarization_middleware` for a model Blood knows only by these facts.
+pub fn standard_summarization(move facts: deepagents.langchain.ModelFacts) -> Summarization {
+    let defaults = compute_defaults(facts.max_input_tokens)
+    Summarization {
+        clauses: [deepagents.langchain.Clause { items: [(defaults.trigger.kind.clone(), defaults.trigger.value)] }],
+        keep: defaults.keep,
+        plan: deepagents.langchain.SummaryPlan {
+            prompt: default_summary_prompt(), trim_tokens: .None, max_input_tokens: facts.max_input_tokens.clone(),
+        },
+        facts,
+        truncate: TruncateArgs { keep: deepagents.langchain.ContextSize { kind: "messages", value: 20.0 } },
+    }
+}
+
+/// The stack's `SummarizationMiddleware`. What it knows of the model comes with each request.
+pub fn summarization_spec() -> deepagents.langchain.MiddlewareSpec {
+    deepagents.langchain.MiddlewareSpec {
+        name: SUMMARIZATION,
+        hooks: [.WrapModelCall],
+        channels: [
+            deepagents.langchain.Channel { key: SUMMARIZATION_EVENT_KEY, input: false, output: false },
+            deepagents.langchain.Channel { key: SUMMARIZATION_SESSION_ID_KEY, input: false, output: false },
+        ],
+    }
+}
+
+/// What `request.model_facts` says of the model the request goes to.
+fn request_facts(facts: std.json.Value) -> deepagents.langchain.ModelFacts {
+    deepagents.langchain.ModelFacts {
+        max_input_tokens: deepagents.py.field(profile_of(facts), "max_input_tokens"),
+        ls_provider: deepagents.py.opt_str(facts, "ls_provider"),
+    }
+}
+
+/// The agent writes its own summaries here, so its facts are the summary model's too.
+fn agent_facts(facts: std.json.Value) -> AgentFacts {
+    AgentFacts {
+        max_input_tokens: deepagents.py.field(profile_of(facts), "max_input_tokens"),
+        attributes: deepagents.py.field(facts, "attributes"),
+        same_model: true,
+    }
+}
+
+fn state_value(state: deepagents.langchain.State, key: str) -> std.json.Value {
+    match state.values.get_view(key) {
+        .Some(v) => v.to_owned(),
+        .None => .Null,
+    }
+}
+
+pub layer deepagents.langchain.Middleware.Summarization: deepagents.langchain.Middleware
+    needs { deepagents.langchain.Middleware, deepagents.langchain.ChatModel, std.Log, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+        -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+        if name != SUMMARIZATION {
+            return deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)?
+        }
+        let facts = request.model_facts
+        let cfg = standard_summarization(request_facts(facts))
+        let files = state_value(state, deepagents.backends.FILES_CHANNEL)
+        let step = std.sync.Shared.new_mutex(deepagents.backends.StateStep { files: deepagents.backends.stored_files(files), sent: [] })
+        defer std.sync.Shared.release_mutex(move step)
+        let turn = Turn {
+            request: request.clone(),
+            facts: agent_facts(facts),
+            event: SummaryEvent.from_value(state_value(state, SUMMARIZATION_EVENT_KEY))?,
+            session_id: state_value(state, SUMMARIZATION_SESSION_ID_KEY).as_str(),
+            state_messages: state.messages.clone(),
+        }
+        let wrapped = provide {
+            deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.StateBackend,
+            deepagents.langchain.TokenCounter.Approximate(deepagents.langchain.chars_per_token(deepagents.py.str_or(facts, "llm_type", ""))),
+            CompactionSteps.Native(standard_summarization(request_facts(facts)), request.model.clone(), agent_facts(facts)),
+        } {
+            wrap_model(cfg, turn, { c => next(marked(c)) })?
+        }
+        let response = wrapped.response.clone()
+        if wrapped.event is .Some(event) {
+            let values: Vec<(str, std.json.Value)> = [
+                (SUMMARIZATION_EVENT_KEY, event.to_value(event.summary_message.to_value())),
+                (SUMMARIZATION_SESSION_ID_KEY, deepagents.py.opt_text(wrapped.session_id)),
+            ]
+            let sent = std.sync.Shared.with_mutex(step) { mut s => s.sent.clone() }
+            if sent.len() > 0 { values.push((deepagents.backends.FILES_CHANNEL, deepagents.backends.update_to_value(sent))) }
+            let update = deepagents.langchain.Update { messages: wrapped.replacements.clone(), values: move values }
+            response.commands.push(deepagents.langchain.Command { update: move update })
+        } else if wrapped.replacements.len() > 0 {
+            response.commands.push(deepagents.langchain.Command {
+                update: deepagents.langchain.Update.messages(wrapped.replacements.clone()),
+            })
+        }
+        response
+    }
+}
+
+/// The request of a call, marked when it writes a summary rather than the agent's reply.
+fn marked(call: AgentCall) -> deepagents.langchain.ChatRequest {
+    let request = call.request.clone()
+    if call.summary {
+        request.summary = true
+        request.stream = false
+    }
+    request
+}

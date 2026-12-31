@@ -143,3 +143,26 @@ fn media_type(path: str) -> str needs { std.sys.Fs } {
     }
     "application/octet-stream"
 }
+
+/// `mimetypes.guess_extension`, without the dot: the first extension listed for the type, Python's own table before
+/// the machine's files.
+pub fn guess_extension(mime: str) -> Option<str> needs { std.sys.Fs } {
+    let wanted = std.text.ascii_lower_str(mime)
+    let tables: Vec<str> = [PYTHON_MEDIA_TYPES]
+    for file in MEDIA_TYPE_FILES {
+        let table: Option<str> = try std.sys.Fs.read_text(file)
+        if table is .Some(t) { tables.push(t) }
+    }
+    for table in tables {
+        for line in table.split("\n") {
+            if !line.contains(wanted) { continue }
+            let words: Vec<str> = []
+            for word in line.replace("\t", " ").split(" ") {
+                if word.starts_with("#") { break }
+                if word != "" { words.push(word.clone()) }
+            }
+            if words.len() > 1 && std.text.ascii_lower_str(words[0]) == wanted { return .Some(words[1].clone()) }
+        }
+    }
+    .None
+}

@@ -1,0 +1,554 @@
+/// `deepagents/middleware/summarization.py`: around each model call, show the model a summary of the older history,
+/// save what it replaces to the backend, and recover from a context overflow.
+///
+/// The steps upstream makes methods are a service, `CompactionSteps`, so a client can answer them.
+namespace deepagents.middleware
+
+pub const SUMMARIZATION: str = "SummarizationMiddleware"
+pub const SUMMARIZATION_EVENT_KEY: str = "_summarization_event"
+pub const SUMMARIZATION_SESSION_ID_KEY: str = "_summarization_session_id"
+
+const OUTPUT_LIMIT_KEYS: [str; 3] = ["max_tokens", "max_completion_tokens", "max_output_tokens"]
+/// Share of the advertised input limit a request may fill, and the cap on the reply's share of it.
+const INPUT_HEADROOM: f64 = 0.95
+const OUTPUT_RESERVE_CAP_DIVISOR: i64 = 4
+/// Least room a shared summary request must leave for its reply when its reply limit is lowered.
+const SUMMARY_REPLY_FLOOR: i64 = 8192
+
+pub struct TruncateArgs {
+    pub trigger: Option<deepagents.langchain.ContextSize> = .None
+    pub keep: deepagents.langchain.ContextSize
+    pub max_length: i64 = 2000
+    pub text: str = "...(argument truncated)"
+}
+
+/// What one `SummarizationMiddleware` was built with.
+pub struct Summarization {
+    pub clauses: Vec<deepagents.langchain.Clause>
+    pub keep: deepagents.langchain.ContextSize
+    pub plan: deepagents.langchain.SummaryPlan
+    /// Of the model that writes the summaries.
+    pub facts: deepagents.langchain.ModelFacts
+    pub truncate: TruncateArgs
+    pub history_prefix: str = "/conversation_history"
+    pub large_results_prefix: str = "/large_tool_results"
+    pub reuse_agent_prompt: bool = true
+    /// Whether the counter takes `tools`; `.None` when its signature cannot be read.
+    pub counts_tools: Option<bool> = .Some(true)
+}
+
+pub fn Summarization.history_path(s: Summarization, session_id: str) -> str { "${s.history_prefix}/$session_id.md" }
+
+/// Settings that depend on whether the model says how much it can read.
+pub struct Defaults {
+    pub trigger: deepagents.langchain.ContextSize
+    pub keep: deepagents.langchain.ContextSize
+}
+
+fn size(kind: str, value: f64) -> deepagents.langchain.ContextSize {
+    deepagents.langchain.ContextSize { kind: kind.clone(), value }
+}
+
+/// `compute_summarization_defaults`.
+pub fn compute_defaults(max_input_tokens: std.json.Value) -> Defaults {
+    if deepagents.langchain.profile_limit(max_input_tokens).is_some() {
+        return Defaults { trigger: size("fraction", 0.85), keep: size("fraction", 0.10) }
+    }
+    Defaults { trigger: size("tokens", 170000.0), keep: size("messages", 6.0) }
+}
+
+/// What the agent's request says about its model.
+pub struct AgentFacts {
+    pub max_input_tokens: std.json.Value = .Null
+    /// The model's own `max_tokens`, `thinking` and so on, for the settings the request leaves out.
+    pub attributes: std.json.Value = .Null
+    /// Whether the agent's request goes to the model that writes the summaries.
+    pub same_model: bool = false
+    pub has_response_format: bool = false
+}
+
+fn setting(request: deepagents.langchain.ChatRequest, facts: AgentFacts, key: str) -> std.json.Value {
+    if request.settings.get_view(key).is_some() { return deepagents.py.field(request.settings, key) }
+    deepagents.py.field(facts.attributes, key)
+}
+
+/// An `int` that is not a `bool`.
+fn whole_number(v: std.json.Value) -> Option<i64> {
+    match v {
+        .Bool(_) => .None,
+        _ => deepagents.langchain.profile_limit(v),
+    }
+}
+
+fn headroom(limit: i64) -> i64 { std.f64.to_i64(std.i64.to_f64(limit) * INPUT_HEADROOM) }
+
+/// `_input_budget`: the room for input once the reply and 5% are set aside.
+pub fn input_budget(request: deepagents.langchain.ChatRequest, facts: AgentFacts) -> Option<i64> {
+    let .Some(limit) = whole_number(facts.max_input_tokens) else { return .None }
+    let output: i64 = 0
+    for key in OUTPUT_LIMIT_KEYS {
+        if whole_number(setting(request, facts, key)) is .Some(n) { output = std.num.max(output, n) }
+    }
+    let room = headroom(limit)
+    let reserved = if output < room { output } else { std.num.min(output, limit / OUTPUT_RESERVE_CAP_DIVISOR) }
+    .Some(std.num.max(0i64, room - reserved))
+}
+
+fn reply_limit(request: deepagents.langchain.ChatRequest, facts: AgentFacts) -> Option<i64> {
+    let least: Option<i64> = .None
+    for key in OUTPUT_LIMIT_KEYS {
+        if whole_number(setting(request, facts, key)) is .Some(n) { least = .Some(std.num.min(n, least ?? n)) }
+    }
+    least
+}
+
+/// The tools as the dictionaries their schemas are counted from.
+fn tool_dicts(tools: Vec<deepagents.langchain.ToolSpec>) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for t in tools {
+        match try std.json.Value.parse(t.definition) {
+            .Ok(v) => out.push(v.clone()),
+            .Err(_) => {
+                let o = std.json.object()
+                o.push("name", deepagents.py.text(t.name))
+                o.push("description", deepagents.py.text(t.description))
+                out.push(o.finish())
+            },
+        }
+    }
+    out
+}
+
+/// `_count_tokens`: the messages, the system message and the tools.
+pub fn count_request(cfg: Summarization, messages: Vec<deepagents.langchain.Message>,
+    system: Option<deepagents.langchain.Message>, tools: Vec<deepagents.langchain.ToolSpec>) -> i64
+    needs { deepagents.langchain.TokenCounter } fails { deepagents.py.Raise } {
+    let counted: Vec<deepagents.langchain.Message> = []
+    if system is .Some(s) { counted.push(s.clone()) }
+    for m in messages { counted.push(m.clone()) }
+    let with = cfg.counts_tools ?? true
+    let dicts = tool_dicts(tools)
+    let first = try deepagents.langchain.TokenCounter.count(counted, if with { .Some(dicts) } else { .None })
+    match first {
+        .Ok(n) => n.to_i64(),
+        .Err(e) => {
+            if cfg.counts_tools.is_some() || !e.is_a("TypeError") { fail e.clone() }
+            deepagents.langchain.TokenCounter.count(counted, .None)?.to_i64()
+        },
+    }
+}
+
+fn count_of(cfg: Summarization, request: deepagents.langchain.ChatRequest) -> i64
+    needs { deepagents.langchain.TokenCounter } fails { deepagents.py.Raise } {
+    count_request(cfg, request.messages, request.system, request.tools)?
+}
+
+fn should_truncate(cfg: Summarization, messages: Vec<deepagents.langchain.Message>, total: i64) -> bool {
+    let .Some(trigger) = cfg.truncate.trigger else { return false }
+    match trigger.kind {
+        "messages" => std.u64.to_f64(messages.len()) >= trigger.value,
+        "tokens" => std.i64.to_f64(total) >= trigger.value,
+        "fraction" => match deepagents.langchain.profile_limit(cfg.facts.max_input_tokens) {
+            .None => false,
+            .Some(max) => total >= deepagents.langchain.fraction_of(max, trigger.value),
+        },
+        _ => false,
+    }
+}
+
+/// Where the messages whose arguments stay whole begin.
+fn truncate_cutoff(cfg: Summarization, messages: Vec<deepagents.langchain.Message>) -> u64
+    needs { deepagents.langchain.TokenCounter } fails { deepagents.py.Raise } {
+    let keep = cfg.truncate.keep
+    let len = messages.len()
+    if keep.kind == "messages" {
+        let n = std.f64.to_i64(keep.value)
+        return if len.to_i64() <= n { len } else { (len.to_i64() - n).to_u64() }
+    }
+    if keep.kind != "tokens" && keep.kind != "fraction" { return len }
+    let target = if keep.kind == "tokens" {
+        std.f64.to_i64(keep.value)
+    } else {
+        let .Some(max) = deepagents.langchain.profile_limit(cfg.facts.max_input_tokens) else {
+            return if len <= 20 { len } else { len - 20 }
+        }
+        std.f64.to_i64(std.i64.to_f64(max) * keep.value)
+    }
+    if target <= 0 { target = 1 }
+    let kept: i64 = 0
+    let i = len
+    while i > 0 {
+        i -= 1
+        let tokens = deepagents.langchain.TokenCounter.partial([messages[i].clone()])?.to_i64()
+        if kept + tokens > target { return i + 1 }
+        kept += tokens
+    }
+    0
+}
+
+fn truncate_call(cfg: Summarization, call: deepagents.langchain.ToolCall) -> Option<deepagents.langchain.ToolCall> {
+    let .Object { keys, values } = call.args else { return .None }
+    let o = std.json.object()
+    let modified = false
+    for i in 0..keys.len() {
+        let v = values[i]
+        if v is .Str(s) && deepagents.py.char_len(s).to_i64() > cfg.truncate.max_length {
+            o.push(keys[i], .Str("${deepagents.py.char_prefix(s, 20)}${cfg.truncate.text}"))
+            modified = true
+        } else {
+            o.push(keys[i], v)
+        }
+    }
+    if !modified { return .None }
+    .Some(deepagents.langchain.ToolCall { id: call.id.clone(), name: call.name.clone(), args: o.finish() })
+}
+
+pub struct Truncated {
+    pub messages: Vec<deepagents.langchain.Message>
+    pub modified: bool
+}
+
+/// `_truncate_args`: shorten the long arguments of old `write_file` and `edit_file` calls.
+pub fn truncate_args(cfg: Summarization, messages: Vec<deepagents.langchain.Message>, total: i64) -> Truncated
+    needs { deepagents.langchain.TokenCounter } fails { deepagents.py.Raise } {
+    if !should_truncate(cfg, messages, total) { return Truncated { messages: messages.clone(), modified: false } }
+    let cutoff = truncate_cutoff(cfg, messages)?
+    if cutoff >= messages.len() { return Truncated { messages: messages.clone(), modified: false } }
+    let out: Vec<deepagents.langchain.Message> = []
+    let modified = false
+    for i in 0..messages.len() {
+        let m = messages[i].clone()
+        if i < cutoff && m.kind == .Ai {
+            for j in 0..m.tool_calls.len() {
+                let name = m.tool_calls[j].name
+                if name != "write_file" && name != "edit_file" { continue }
+                if truncate_call(cfg, m.tool_calls[j]) is .Some(shorter) {
+                    m.tool_calls[j] = shorter.clone()
+                    modified = true
+                }
+            }
+        }
+        out.push(move m)
+    }
+    Truncated { messages: move out, modified }
+}
+
+/// Recognize context errors without retrying unrelated bad requests.
+pub fn is_context_overflow(e: deepagents.py.Raise) -> bool {
+    if e.is_a("ContextOverflowError") { return true }
+    let status = deepagents.py.i64_or(e.cause, "status_code", 0)
+    if status != 400 && status != 413 && status != 422 { return false }
+    let text = std.text.lower(e.message)
+    let markers: Vec<str> = ["context_length_exceeded", "contextwindowexceedederror", "maximum context length",
+        "exceeds the context window", "exceeds the available context size", "context window exceeded",
+        "context limit exceeded", "input tokens exceed the configured limit", "prompt is too long"]
+    for marker in markers { if text.contains(marker) { return true } }
+    false
+}
+
+fn recovery_exhausted(cause: deepagents.py.Raise) -> deepagents.py.Raise {
+    let from = std.json.object()
+    from.push("from", cause.cause)
+    deepagents.py.Raise {
+        kind: "ContextOverflowError",
+        message: "Model input still does not fit after recovery; reduce input, tools, or configured output tokens.",
+        cause: from.finish(),
+    }
+}
+
+fn with_history(request: deepagents.langchain.ChatRequest, messages: Vec<deepagents.langchain.Message>)
+    -> deepagents.langchain.ChatRequest {
+    let out = request.clone()
+    out.messages = messages.clone()
+    out
+}
+
+/// One run of the agent's model handler. `summary` marks the call that writes a summary.
+pub struct AgentCall {
+    pub request: deepagents.langchain.ChatRequest
+    pub summary: bool = false
+}
+
+pub struct Budgeted {
+    pub response: deepagents.langchain.ChatResponse
+    /// Clipped tool results to store over the originals.
+    pub replacements: Vec<deepagents.langchain.Message>
+}
+
+fn check_reduction(cfg: Summarization, facts: AgentFacts, original: deepagents.langchain.ChatRequest,
+    reduced: deepagents.langchain.ChatRequest, error: Option<deepagents.py.Raise>)
+    needs { deepagents.langchain.TokenCounter } fails { deepagents.py.Raise } {
+    let count = count_of(cfg, reduced)?
+    if error is .Some(e) && count >= count_of(cfg, original)? { fail recovery_exhausted(e) }
+    if input_budget(reduced, facts) is .Some(budget) && count > budget {
+        fail deepagents.py.Raise.of("ContextOverflowError",
+            "Context remains above the input budget after compaction; reduce input, tools, or configured output tokens.")
+    }
+}
+
+fn over_budget(cfg: Summarization, facts: AgentFacts, request: deepagents.langchain.ChatRequest, total: Option<i64>) -> bool
+    needs { deepagents.langchain.TokenCounter } fails { deepagents.py.Raise } {
+    let .Some(budget) = input_budget(request, facts) else { return false }
+    let count = match total {
+        .Some(n) => n,
+        .None => count_of(cfg, request)?,
+    }
+    count > budget
+}
+
+/// `_call_with_budget`: check the whole request, and allow one strictly smaller retry with the tail clipped.
+fn call_with_budget(cfg: Summarization, facts: AgentFacts, request: deepagents.langchain.ChatRequest,
+    error: Option<deepagents.py.Raise>, original: deepagents.langchain.ChatRequest,
+    handler: AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> Budgeted
+    needs { deepagents.langchain.TokenCounter, deepagents.backends.BackendProtocol, std.sys.Random }
+    fails { deepagents.py.Raise } {
+    let current = request.clone()
+    let rejected = error.clone()
+    let first = original.clone()
+    while true {
+        let replacements: Vec<deepagents.langchain.Message> = []
+        if rejected.is_some() || over_budget(cfg, facts, current, .None)? {
+            let clipped = clip_overflow_tail(current.messages, cfg.large_results_prefix)?
+            current.messages = clipped.messages.clone()
+            replacements = clipped.replacements.clone()
+            check_reduction(cfg, facts, first, current, rejected)?
+        }
+        match handler(AgentCall { request: current.clone() }) {
+            .Ok(response) => return Budgeted { response: response.clone(), replacements: move replacements },
+            .Err(e) => {
+                if !is_context_overflow(e) { fail e.clone() }
+                if rejected.is_some() || replacements.len() > 0 { fail recovery_exhausted(e) }
+                rejected = .Some(e.clone())
+                first = current.clone()
+            },
+        }
+    }
+    fail deepagents.py.Raise.of("RuntimeError", "unreachable")
+}
+
+/// The request with its history as the previous model call sent it, so the provider's prompt cache covers it.
+fn as_previously_sent(cfg: Summarization, request: deepagents.langchain.ChatRequest) -> deepagents.langchain.ChatRequest
+    needs { deepagents.langchain.TokenCounter } fails { deepagents.py.Raise } {
+    let messages = request.messages
+    let last = messages.len()
+    while last > 0 && messages[last - 1].kind != .Ai { last -= 1 }
+    if last == 0 { return request.clone() }
+    let earlier = messages.slice(0, last - 1)
+    let total = count_request(cfg, earlier, request.system, request.tools)?
+    let sent = truncate_args(cfg, earlier, total)?.messages
+    for m in messages.slice(last - 1, messages.len()) { sent.push(m.clone()) }
+    with_history(request, sent)
+}
+
+/// Lower the reply limits to the room the input leaves. `.None` when that is too little for a summary.
+fn with_fitting_reply_limit(request: deepagents.langchain.ChatRequest, facts: AgentFacts, tokens: i64)
+    -> Option<deepagents.langchain.ChatRequest> {
+    let .Some(limit) = whole_number(facts.max_input_tokens) else { return .Some(request.clone()) }
+    let room = headroom(limit) - tokens
+    let lowered: Vec<str> = []
+    for key in OUTPUT_LIMIT_KEYS {
+        if whole_number(setting(request, facts, key)) is .Some(n) && n > room { lowered.push(key.clone()) }
+    }
+    if lowered.len() == 0 { return .Some(request.clone()) }
+    let thinking = setting(request, facts, "thinking")
+    let reasoning = whole_number(deepagents.py.field(thinking, "budget_tokens")) ?? 0
+    if room < SUMMARY_REPLY_FLOOR + reasoning { return .None }
+    let o = std.json.object()
+    if request.settings is .Object { keys, values } {
+        for i in 0..keys.len() { if !lowered.contains(keys[i]) { o.push(keys[i], values[i]) } }
+    }
+    for key in lowered { o.push(key, deepagents.py.int(room)) }
+    let out = request.clone()
+    out.settings = o.finish()
+    .Some(move out)
+}
+
+/// The reply's text, unless it called a tool, wrote nothing, or was cut off at its limit.
+fn summary_text(response: deepagents.langchain.ChatResponse, limit: Option<i64>) -> Option<str> {
+    let i = response.messages.len()
+    while i > 0 {
+        i -= 1
+        let m = response.messages[i]
+        if m.kind != .Ai { continue }
+        if m.tool_calls.len() > 0 { return .None }
+        let usage = deepagents.py.field(m.rest, "usage_metadata")
+        let produced = deepagents.py.i64_or(usage, "output_tokens", 0)
+        if limit is .Some(n) && produced >= n { return .None }
+        let text = deepagents.py.strip_space(deepagents.langchain.message_text(m))
+        return if text == "" { .None } else { .Some(move text) }
+    }
+    .None
+}
+
+fn summary_request(cfg: Summarization, facts: AgentFacts, request: deepagents.langchain.ChatRequest)
+    -> Option<deepagents.langchain.ChatRequest> needs { deepagents.langchain.TokenCounter, std.sys.Random } fails { deepagents.py.Raise } {
+    if request.messages.len() == 0 || !facts.same_model || facts.has_response_format { return .None }
+    let choice = request.tool_choice
+    if !choice.is_null() && choice.as_str() != .Some("auto") && choice.as_str() != .Some("none") { return .None }
+    let next = as_previously_sent(cfg, request)?
+    let instructions = "$AGENT_PROMPT_SUMMARY_PREFIX${deepagents.langchain.format_prompt(cfg.plan.prompt, "Every message above this one.")?}"
+    next.messages.push(deepagents.langchain.Message { kind: .Human, content: .Str(instructions), id: .Some(auto_id()?) })
+    let tokens = count_of(cfg, next)?
+    let .Some(fitted) = with_fitting_reply_limit(next, facts, tokens) else { return .None }
+    if over_budget(cfg, facts, fitted, .Some(tokens))? { return .None }
+    .Some(move fitted)
+}
+
+/// The summary written as a continuation of the agent's own request, or `.None` when that cannot be done.
+pub fn agent_prompt_summary(cfg: Summarization, facts: AgentFacts, request: deepagents.langchain.ChatRequest,
+    handler: AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> Option<str>
+    needs { deepagents.langchain.TokenCounter, std.Log, std.sys.Random } fails { deepagents.py.Raise } {
+    let .Some(next) = summary_request(cfg, facts, request)? else { return .None }
+    let limit = reply_limit(next, facts)
+    match handler(AgentCall { request: next.clone(), summary: true }) {
+        .Ok(response) => summary_text(response, limit),
+        .Err(e) => {
+            if e.is_a("GraphBubbleUp") { fail e.clone() }
+            std.Log.warn("Summary through the agent's prompt failed; summarizing standalone.: ${e.kind}: ${e.message}")
+            .None
+        },
+    }
+}
+
+/// The history file and the summary, produced together.
+pub struct Saved {
+    pub file_path: Option<str>
+    pub summary: str
+}
+
+/// What upstream does in methods of the middleware.
+pub shareable service CompactionSteps {
+    fn determine_cutoff(messages: Vec<deepagents.langchain.Message>) -> u64 fails { deepagents.py.Raise }
+    fn partition(messages: Vec<deepagents.langchain.Message>, cutoff: u64) -> u64 fails { deepagents.py.Raise } {
+        std.num.min(cutoff, messages.len())
+    }
+    fn eligible(messages: Vec<deepagents.langchain.Message>) -> bool fails { deepagents.py.Raise }
+    /// `.None` when there is no inline media.
+    fn offload_media(messages: Vec<deepagents.langchain.Message>) -> Option<Offloaded> fails { deepagents.py.Raise }
+    fn offload(messages: Vec<deepagents.langchain.Message>, session_id: str, create: bool) -> Option<str>
+        fails { deepagents.py.Raise }
+    /// `agent` is the agent's request, when the summary may continue it.
+    fn summarize(messages: Vec<deepagents.langchain.Message>, agent: Option<deepagents.langchain.ChatRequest>,
+        handler: AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> str
+        fails { deepagents.py.Raise }
+    /// Both at once; they do not depend on each other.
+    fn offload_and_summarize(messages: Vec<deepagents.langchain.Message>, session_id: str, create: bool,
+        agent: Option<deepagents.langchain.ChatRequest>,
+        handler: AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> Saved
+        fails { deepagents.py.Raise }
+    /// A Python `warnings.warn`.
+    fn warn(message: str) fails { deepagents.py.Raise } {}
+}
+
+/// The session's history id, and whether this call created it, so no file of its own exists yet.
+pub struct Session {
+    pub id: str
+    pub created: bool
+}
+
+pub fn resolve_session(existing: Option<str>) -> Session needs { std.sys.Random } fails { deepagents.py.Raise } {
+    if existing is .Some(id) && id != "" { return Session { id: id.clone(), created: false } }
+    Session { id: "session_${deepagents.langchain.new_id()?.replace("-", "")}", created: true }
+}
+
+/// What the state and the run give one model call.
+pub struct Turn {
+    pub request: deepagents.langchain.ChatRequest
+    pub facts: AgentFacts
+    pub event: Option<SummaryEvent> = .None
+    pub session_id: Option<str> = .None
+    pub state_messages: Vec<deepagents.langchain.Message> = []
+    pub is_async: bool = false
+}
+
+/// The response, and what to write to the state besides.
+pub struct Wrapped {
+    pub response: deepagents.langchain.ChatResponse
+    pub event: Option<NewEvent> = .None
+    pub session_id: Option<str> = .None
+    pub replacements: Vec<deepagents.langchain.Message> = []
+}
+
+fn report_save(path: Option<str>, failed_media: u64) needs { CompactionSteps, std.Log } fails { deepagents.py.Raise } {
+    if path is .Some(saved) {
+        if failed_media == 0 { return }
+        let message = "Conversation history was offloaded to $saved, but $failed_media media block(s) could not be offloaded and appear as failed placeholders in the saved history; the original media is not recoverable."
+        std.Log.warn(message)
+        CompactionSteps.warn(message)?
+    } else {
+        let message = "Offloading conversation history to backend failed during summarization. Older messages will not be recoverable."
+        std.Log.error(message)
+        CompactionSteps.warn(message)?
+    }
+}
+
+/// `wrap_model_call`.
+pub fn wrap_model(cfg: Summarization, turn: Turn,
+    handler: AgentCall -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> Wrapped
+    needs { CompactionSteps, deepagents.langchain.TokenCounter, deepagents.backends.BackendProtocol, std.Log, std.sys.Random }
+    fails { deepagents.py.Raise } {
+    let request = turn.request
+    let effective = apply_event(request.messages, turn.event)
+    let total = count_request(cfg, effective, request.system, request.tools)?
+    let truncated = truncate_args(cfg, effective, total)?
+    if truncated.modified { total = count_request(cfg, truncated.messages, request.system, request.tools)? }
+    let should = deepagents.langchain.should_summarize(cfg.clauses, truncated.messages, total.to_u64(), cfg.facts)
+        || over_budget(cfg, turn.facts, request, .Some(total))?
+    let overflow: Option<deepagents.py.Raise> = .None
+    let shorter = with_history(request, truncated.messages)
+    if !should {
+        match handler(AgentCall { request: shorter.clone() }) {
+            .Ok(response) => return Wrapped { response: response.clone() },
+            .Err(e) => {
+                if !is_context_overflow(e) { fail e.clone() }
+                overflow = .Some(e.clone())
+            },
+        }
+    }
+    let cutoff = CompactionSteps.determine_cutoff(truncated.messages)?
+    if cutoff == 0 {
+        let done = call_with_budget(cfg, turn.facts, shorter, overflow, shorter, |c| handler(c))?
+        return Wrapped { response: done.response.clone(), replacements: done.replacements.clone() }
+    }
+    let split = CompactionSteps.partition(truncated.messages, cutoff)?
+    let older = truncated.messages.slice(0, split)
+    let preserved = truncated.messages.slice(split, truncated.messages.len())
+    let media = CompactionSteps.offload_media(older)?
+    let failed_media: u64 = 0
+    if media is .Some(found) {
+        older = found.messages.clone()
+        failed_media = found.failed
+    }
+    let session = resolve_session(turn.session_id)?
+    let agent: Option<deepagents.langchain.ChatRequest> =
+        if cfg.reuse_agent_prompt && overflow.is_none() { .Some(with_history(request, effective)) } else { .None }
+    let saved = if turn.is_async {
+        let both = CompactionSteps.offload_and_summarize(older, session.id, session.created, agent, |c| handler(c))?
+        report_save(both.file_path, failed_media)?
+        both
+    } else {
+        let path = CompactionSteps.offload(older, session.id, session.created)?
+        report_save(path, failed_media)?
+        let summary = CompactionSteps.summarize(older, agent, |c| handler(c))?
+        Saved { file_path: path.clone(), summary }
+    }
+    let message = new_summary_message(saved.summary, saved.file_path)?
+    let ids = message_ids(turn.state_messages)
+    let state_at = state_cutoff(turn.event, cutoff.to_i64(), .Some(ids.clone()))
+    let event = NewEvent {
+        cutoff_index: state_at,
+        cutoff_message_id: cutoff_message_id(ids, state_at),
+        summary_message: message.clone(),
+        file_path: saved.file_path.clone(),
+        created_at_index: request.messages.len().to_i64(),
+    }
+    let shown: Vec<deepagents.langchain.Message> = [message.clone()]
+    for m in preserved { shown.push(drop_bound_reasoning(m)) }
+    let done = call_with_budget(cfg, turn.facts, with_history(request, shown), overflow, shorter, |c| handler(c))?
+    Wrapped {
+        response: done.response.clone(),
+        event: .Some(move event),
+        session_id: .Some(session.id.clone()),
+        replacements: done.replacements.clone(),
+    }
+}
