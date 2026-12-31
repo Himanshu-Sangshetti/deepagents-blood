@@ -2,7 +2,8 @@
 
 Upstream Python deepagents 0.7.58 against this port, at `f1dce7c`. It compares two implementations, not two languages.
 
-- Both sides run the same scripted conversation against the same local model server. No real model is called.
+- Both sides run the same scripted conversation. The model is a local server for the standalone binary and lives inside
+  the Python process for the package. No real model is called.
 - Medians; the two sides alternate. 16 vCPU Linux x86-64, Python 3.12.3.
 - Peak memory for several processes is the sum of each process's peak, so shared pages count more than once.
 - Raw samples: [bench/results/2026-12-31-final.json](../bench/results/2026-12-31-final.json).
