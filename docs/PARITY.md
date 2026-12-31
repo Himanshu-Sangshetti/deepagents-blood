@@ -1,50 +1,48 @@
 # Parity audit
 
-What upstream has that the port does not, found on 2026-12-31 at upstream a0d4e8c, main de633d7. Nothing here is fixed
-yet.
+What upstream has that the port does not, at upstream a0d4e8c and main 8f5c0b9. Nothing here is fixed yet.
 
 ## Gaps in already-ported code, worst first
 
 Each was reproduced by running the same Python on upstream and on the shim, unless it says otherwise.
 
-1. **A registered harness profile is silently ignored.** With `register_harness_profile(model, HarnessProfile(
-   system_prompt_suffix="SUFFIX-X"))`, upstream's model receives the suffix; Blood's does not, and nothing is raised.
-   The same holds by construction for the profile's other fields (`excluded_tools`, `excluded_middleware`,
-   `tool_description_overrides`, `extra_middleware`): `graph.py` in the shim never looks a profile up, and
-   `_tools.py` and `_excluded_middleware.py` are not ported. Today it takes a replacement for `SummarizationMiddleware`
-   to get that far; once summarization lands, every `invoke` does.
-2. **`deepagents.graph.BASE_AGENT_PROMPT` is a stub class, not the prompt.** Upstream returns the deprecated prompt
-   text with a warning. The shim's `__getattr__` answers any unknown name with a stub, so a caller gets a wrong value
-   and no error at the point of use.
-3. **The package roots hand out stubs for things that are ported.** `from deepagents import FilesystemMiddleware`,
-   `SubAgentMiddleware`, `SubAgent`, `CompiledSubAgent` and `DeepAgentState`, `from deepagents.backends import
-   BackendProtocol`, and `from deepagents.middleware import SubAgent, CompiledSubAgent, SubAgentMiddleware` all give
-   a class that raises `NotPortedError` when used, although the submodules have the real ones. None of the four package
-   roots has `__all__`.
-4. **Behaviour in Python.** The surrogate repair of `backends/utils.py::_encodable_text` is `_well_formed` in
-   `conformance/shim/deepagents/_blood.py`. By inspection; it breaks the rule that the shim only marshals.
+1. **`create_deep_agent` refuses options upstream takes.** `permissions`, `response_format`, `memory` with a `backend`
+   and async subagents raise `NotPortedError`. The agent has no `stream` or `get_graph`, so both raise
+   `AttributeError`. All are loud, and recorded in [`COMPONENTS.md`](COMPONENTS.md).
+2. **`from deepagents.backends import BackendProtocol` is a stub**, though `deepagents.backends.protocol` has the real
+   class. Upstream's `BackendProtocol().delete(...)` raises `NotImplementedError`; Blood's raises `NotPortedError`. None
+   of the four package roots has `__all__`, so `from deepagents import *` differs.
+3. **Behaviour in Python.** The surrogate repair of `backends/utils.py::_encodable_text` is `_well_formed` in
+   `conformance/shim/deepagents/_blood.py`. `graph.py` in the shim also assembles each subagent's spec. By inspection;
+   it breaks the rule that the shim only marshals.
+4. **The Nemotron middleware has no Blood `Middleware` layer.** Its decisions are Blood functions and the classes that
+   call them are declared in the shim, so an agent with no Python cannot run them. By inspection.
 5. **The async eviction path reports the sync method.** For a tool that returns a `str`, upstream's `awrap_tool_call`
    raises `... in _aintercept_large_tool_result ...`, Blood `... in _intercept_large_tool_result ...`.
 6. **No mid-walk abort.** Upstream turns an exception during the walk of `FilesystemBackend.grep` and `glob` into
    `Grep of '…' aborted after N matching file(s)` or `Glob of '…' aborted partway`, with the matches so far. Blood has
-   neither text. By inspection: the upstream branch is a safety net no test reaches, and Blood's walk skips what it
-   cannot list.
-7. **`FilesystemMiddleware._apply_eviction_and_truncate` is a `staticmethod` upstream** and an instance method in the
-   shim, so calling it on the class raises `TypeError`. Private.
-8. **No cap on concurrent glob workers.** Upstream's filesystem middleware holds `_SYNC_GLOB_WORKERS = 4` slots so
+   neither text. By inspection: no upstream test reaches that branch.
+7. **No cap on concurrent glob workers.** Upstream's filesystem middleware holds `_SYNC_GLOB_WORKERS = 4` slots so
    timed-out globs cannot pile up; Blood has no such limit. By inspection.
+8. **Private methods that are static or class methods upstream need an instance in the shim**:
+   `FilesystemMiddleware._apply_eviction_and_truncate`, `NemotronTextToolCallParser._repair` (which also takes other
+   parameters) and the `_nudge` of three Nemotron guards.
 
-Already recorded in [`COMPONENTS.md`](COMPONENTS.md) and only counted by the ledger: video reads, `create_deep_agent`
-without a model object (upstream warns and uses its default; Blood raises `NotPortedError`), and the modules still to do.
+Fixed since the first audit, at main de633d7: a registered harness profile was silently ignored,
+`deepagents.graph.BASE_AGENT_PROMPT` was a stub class, and the package roots handed out stubs for the middleware.
 
 ## What was compared and matched
 
-About 540 probes: glob anchors and path validation; filesystem backend errors, symlink loops and links in both modes;
-sandbox upload and large-edit failures and the capture command; store reads and edits of malformed items; every
-filesystem tool against a failing backend, denied paths, long-line clipping, legacy reads under a token limit,
+The first audit's probes, run again: glob anchors and path validation; filesystem backend errors, symlink loops and links
+in both modes; sandbox upload and large-edit failures and the capture command; store reads and edits of malformed items;
+every filesystem tool against a failing backend, denied paths, long-line clipping, legacy reads under a token limit,
 parallel mutations and eviction of odd tool results; `task` refusals; patching of unanswered calls; interrupt
-predicates; harness profile merging and validation. The only other differences were private helpers that the shim does
-not expose (`_file_data_reducer`, `_file_url_to_path`).
+predicates; harness profile merging and validation. New: the built-in profiles' suffixes and descriptions, the default
+summary prompt, and the Nemotron budget and retry defaults. Apart from the gaps above, the differences left are private
+helpers that the shim does not expose (`_file_data_reducer`, `_file_url_to_path`, `_MEDIA_REFERENCE_SUMMARY_PROMPT`).
+
+The modules ported since the first audit (summarization, skills, memory, rubric, composite, models, profiles) are mapped
+and their messages gated, but were **not** probed side by side here, beyond the above.
 
 ## The gate
 
@@ -60,7 +58,8 @@ not expose (`_file_data_reducer`, `_file_url_to_path`).
 - every named Blood counterpart is declared;
 - a function the shim defines takes upstream's parameters, defaults and `async`-ness;
 - every message of a `ported` module (a string with a space and 12 characters or more, outside docstrings and log
-  calls) is in a Blood literal outside tests. An exception needs a reason, and goes stale once the text appears.
+  calls) is in a Blood literal outside tests, nested ones included. An
+  exception needs a reason, and goes stale once the text appears.
 
 When a change ports, renames or removes something, update the ledger in the same commit. `scripts/parity.py sync` adds
 new symbols as `TODO`, which fails the check; `scripts/parity.py absent` lists missing messages, `partial` modules
@@ -74,8 +73,10 @@ What it cannot see:
   and members of a collection that are not literals are skipped.
 - A message is found anywhere in `src/`, so another module's copy of the same text satisfies it.
 - Messages in `partial` modules are not gated.
+- A ledger entry left `not ported` after the code lands passes. Its module's messages stay unchecked until someone maps
+  it; this happened to some twenty modules between the two audits.
 - Shim signatures are compared only for functions the shim defines itself: a missing method, a stubbed name or a lost
-  decorator passes. Gaps 2, 3 and 7 are of this kind (7 is found by the `self` parameter).
+  decorator passes. Gap 2 is of this kind.
 - Short strings, such as error codes without a space, are not listed.
 
 ## Branches no upstream test reaches
@@ -85,14 +86,22 @@ Upstream's whole unit suite (4,350 passed, 4 skipped, 3 xfailed) run on upstream
 
 | module | status | branches reached |
 |---|---|---|
+| `profiles/harness/_nvidia_nemotron_3_ultra.py` | partial | 226 of 360 |
 | `middleware/filesystem.py` | ported | 493 of 558 |
+| `middleware/summarization.py` | ported | 278 of 308 |
+| `middleware/rubric.py` | partial | 134 of 158 |
 | `backends/filesystem.py` | ported | 213 of 234 |
 | `middleware/subagents.py` | partial | 100 of 118 |
+| `backends/composite.py` | ported | 142 of 158 |
 | `backends/sandbox.py` | ported | 121 of 136 |
+| `middleware/_overflow_clip.py` | ported | 38 of 48 |
 | `profiles/harness/harness_profiles.py` | ported | 128 of 138 |
 | `backends/store.py` | ported | 80 of 86 |
 | `middleware/_blob_offload.py` | partial | 80 of 86 |
+| `middleware/skills.py` | ported | 160 of 166 |
 | `backends/state.py` | ported | 28 of 32 |
+| `middleware/memory.py` | ported | 38 of 42 |
+| `_excluded_middleware.py` | ported | 33 of 36 |
 | `backends/utils.py` | ported | 151 of 154 |
 | `backends/_posix_process.py` | partial | 14 of 16 |
 | `backends/local_shell.py` | partial | 62 of 64 |
@@ -102,15 +111,50 @@ Upstream's whole unit suite (4,350 passed, 4 skipped, 3 xfailed) run on upstream
 | `middleware/patch_tool_calls.py` | ported | 12 of 14 |
 | `_api/deprecation.py` | ported | 5 of 6 |
 | `_version.py` | ported | 23 of 24 |
+| `middleware/_skill_tools.py` | ported | 49 of 50 |
 | `middleware/_tool_disclosure.py` | partial | 27 of 28 |
+| `profiles/provider/provider_profiles.py` | ported | 23 of 24 |
+| `_models.py` | ported | 26 of 26 |
+| `_tools.py` | ported | 12 of 12 |
 | `backends/protocol.py` | ported | 26 of 26 |
 | `graph.py` | partial | 100 of 100 |
-| `middleware/_message_eviction.py` | partial | 12 of 12 |
+| `middleware/_message_eviction.py` | ported | 12 of 12 |
 | `middleware/_prompt_caching.py` | partial | 16 of 16 |
 | `middleware/_utils.py` | ported | 2 of 2 |
 | `middleware/unsupported_content.py` | partial | 16 of 16 |
+| `profiles/_builtin_profiles.py` | ported | 14 of 14 |
 | `profiles/_keys.py` | ported | 10 of 10 |
+| `profiles/harness/_anthropic_haiku_4_5.py` | ported | 0 of 0 |
+| `profiles/harness/_anthropic_opus_4_7.py` | ported | 0 of 0 |
+| `profiles/harness/_anthropic_sonnet_4_6.py` | ported | 0 of 0 |
+| `profiles/harness/_fireworks_kimi_k3p1_pro.py` | ported | 0 of 0 |
+| `profiles/harness/_openai_codex.py` | ported | 2 of 2 |
+| `profiles/harness/_openai_gpt_6_1_sol.py` | ported | 0 of 0 |
+| `profiles/provider/_nvidia.py` | ported | 0 of 0 |
+| `profiles/provider/_openai.py` | ported | 0 of 0 |
+| `profiles/provider/_openrouter.py` | ported | 8 of 8 |
 
+- `profiles/harness/_nvidia_nemotron_3_ultra.py`: `_tool_content_is_empty` 70>71, 72>74, 74>75, 74>81, 75>76, 75>80,
+  76>77, 76>78, 78>75, 78>79; `_fix_args` 93>94, 104>105; `_annotate` 172>173, 174>175, 177>178;
+  `_is_rate_limit_exception` 232>234, 235>236, 235>237; `wrap_model_call` 254>262, 258>259, 1325>1326, 1327>1329;
+  `awrap_model_call` 271>272, 271>279, 275>276, 275>277, 1085>1086, 1085>1087, 1337>1338, 1337>1339, 1339>1340,
+  1339>1341; `_alternate_function_name` 544>545; `_alternate_function_args` 554>555, 558>551; `_parse_json_tool_calls`
+  579>580, 585>586; `_strip_reasoning_tags` 600>601, 604>606; `_repair_message` 617>618, 623>627, 716>717, 720>722,
+  722>723, 722>725; `_with_repaired_messages` 646>647; `_repair` 681>682, 686>688, 688>689, 688>690, 747>748, 747>752,
+  752>753, 752>754, 754>755, 754>756; `_message_text` 777>779, 779>780, 779>781; `_tool_name_is_mutation` 844>845;
+  `_messages_since_last_user` 857>861; `_tool_call_for_message` 865>868, 866>865; `_tool_name` 872>881, 875>877,
+  878>879, 878>880; `_mutation_literal_values` 926>927, 930>931; `_parse_tool_value` 942>943; `_coerce_int` 953>954;
+  `_tool_results` 965>963, 973>969; `_last_domain_mutation_result` 979>983, 981>979; `_format_budget_value` 989>990;
+  `_budget_fallback_text` 1001>1002, 1006>1008; `_messages` 1039>1043, 1041>1043; `_exceeded_reason` 1050>1051;
+  `_should_prefer_domain_tools` 1109>1110, 1112>1113; `_should_prefer_filesystem_tools` 1142>1143, 1146>1147;
+  `_should_compact_on_transition` 1179>1180; `_transition_nudge` 1191>1192; `_action_commit_nudge` 1212>1213,
+  1215>1216, 1217>1218, 1222>1223; `_tool_chain_nudge` 1238>1239, 1250>1251; `_domain_tool_completion_nudge` 1266>1267,
+  1278>1279, 1282>1283; `_merge_updates` 1298>1299; `_nudge` 1397>1398, 1400>1401, 1609>1610, 1612>1613, 1615>1616,
+  1620>1621, 1720>1721, 1723>1724; `_current_entity_ids` 1457>1458, 1463>1455; `_relation_bindings` 1472>1473,
+  1475>1476; `_display_resolved_ids` 1490>1492, 1494>1487, 1494>1495; `_missing_current_branch_resolutions` 1502>1503,
+  1511>1512, 1518>1519, 1520>1516, 1524>1525; `_missing_display_resolutions` 1539>1540, 1549>1551, 1552>1553,
+  1552>1554, 1555>1536, 1555>1556; `_resolution_steps` 1565>1566, 1570>1574, 1575>1563, 1575>1576; `_before_nudge`
+  1588>1589, 1588>1590, 1591>1592, 1591>1593, 1595>1596, 1595>1597; `_mutation_result_nudge` 1700>1715
 - `middleware/filesystem.py`: `_normalize_permission_globstar` 200>202; `_parallel_file_mutation_error` 269>270,
   281>282; `_move_media_results_after_tool_results` 322>307; `_bulk_scope` 625>626, 627>628;
   `_leaf_from_parent_listing` 682>683, 686>687; `_find_delete_deny_patterns_for_leaf` 742>743; `denied` 848>850;
@@ -125,6 +169,19 @@ Upstream's whole unit suite (4,350 passed, 4 skipped, 3 xfailed) run on upstream
   `_check_eviction_needed` 3802>3803, 3808>3816; `_evict_and_truncate_messages` 3898>3895;
   `_aevict_and_truncate_messages` 3924>3921; `_intercept_large_tool_result` 3978>4001, 3980>3981;
   `_aintercept_large_tool_result` 4019>4042, 4021>4022; `awrap_tool_call` 4094>4095
+- `middleware/summarization.py`: `_extract_data_url` 408>409, 424>425, 426>427, 426>429; `_cutoff_message_id` 622>624;
+  `_with_fitting_reply_limit` 982>983; `_apply_event_to_messages` 1169>1171; `_should_truncate_args` 1227>1236,
+  1229>1230, 1232>1233; `_determine_truncate_cutoff_index` 1255>1256, 1259>1285, 1263>1265, 1266>1267, 1266>1268,
+  1273>1274, 1278>1283; `_truncate_args` 1377>1378; `_aoffload_inline_media` 1515>1516; `_aoffload_to_backend`
+  1674>1685; `_call_with_budget` 1788>1789; `_acall_with_budget` 1819>1820; `_summary_text` 2147>2148;
+  `create_summarization_tool_middleware` 2341>2342; `_compact_trigger_clause` 2559>2561; `_is_compaction_clause_met`
+  2574>2575, 2579>2580; `_is_eligible_for_compaction` 2599>2600; `wrap_model_call` 2689>2691; `awrap_model_call`
+  2712>2714
+- `middleware/rubric.py`: `_strategy_from_result` 394>395, 397>398, 400>401; `_strategy_from_exception` 415>416,
+  418>419, 422>423, 424>425, 426>427; `_strategy_from_model` 480>481; `aafter_agent` 708>709; `_extract_graded`
+  1083>1086; `_revision_prompt` 1175>1179, 1189>1192; `_handle_grader_exception` 1311>1312; `_emit` 1337>1338;
+  `_build_grader_transcript` 1380>1388, 1381>1382, 1383>1384, 1398>1399; `_role_label` 1407>1409, 1409>1410, 1409>1412;
+  `_coerce_text` 1428>1424, 1430>1438
 - `backends/filesystem.py`: `ls` 407>411, 427>434, 451>412, 490>412; `read` 551>552; `write` 614>616; `edit` 652>653,
   669>671; `grep` 777>778; `_read_grep_context` 891>892; `_ripgrep_search` 1150>1152; `_parse_rg_match` 1225>1229,
   1235>1236, 1267>1268; `_reap_ripgrep` 1290>1292; `glob` 1514>1515; `upload_files` 1631>1633, 1640>1641;
@@ -133,9 +190,14 @@ Upstream's whole unit suite (4,350 passed, 4 skipped, 3 xfailed) run on upstream
   `create_sub_agent` 668>671; `_get_subagent_response_format` 691>692; `_arun_subagent` 734>735; `_build_task_tool`
   779>781, 781>782, 781>784; `task` 954>955, 957>958, 983>984; `atask` 993>994, 995>996, 998>999, 1024>1025;
   `wrap_model_call` 1177>1178; `awrap_model_call` 1188>1189
+- `backends/composite.py`: `_merge_truncation_reason` 139>140; `_coerce_ls_result` 296>298; `ls` 326>327; `als`
+  363>364; `_coerce_grep_result` 423>425, 425>426, 425>427; `grep` 548>549; `agrep` 596>598, 611>612; `glob` 641>642;
+  `aglob` 675>694, 684>685, 702>703; `edit` 765>767; `aedit` 779>781
 - `backends/sandbox.py`: `_parse_glob_output` 1242>1243; `_build_capture_execute_cmd` 1482>1483;
   `aexecute_with_offload` 1695>1696; `write` 1802>1804; `awrite` 1815>1816, 1818>1819, 1822>1823; `_edit_via_upload`
   1949>1950, 1958>1959; `_aedit_via_upload` 1988>1989, 1991>1992, 2002>2003, 2002>2008, 2011>2012, 2015>2016
+- `middleware/_overflow_clip.py`: `_derive_overflow_clip_threshold_tokens` 44>46, 46>47, 46>50, 47>48, 47>49;
+  `_build_tool_call_index` 71>69; `_clip_overflow_tail` 157>158, 165>166; `_aclip_overflow_tail` 190>191, 198>199
 - `profiles/harness/harness_profiles.py`: `__post_init__` 323>329, 333>334, 335>336; `_coerce_str_or_none` 821>823;
   `_coerce_str_mapping` 831>832; `_coerce_frozen_strset` 847>848; `_coerce_general_purpose_subagent` 863>865;
   `_validate_config_middleware_string` 894>895; `_merge_general_purpose_subagent_profiles` 1233>1234;
@@ -144,7 +206,12 @@ Upstream's whole unit suite (4,350 passed, 4 skipped, 3 xfailed) run on upstream
   `_convert_file_data_to_store_value` 247>249; `_asearch_store_paginated` 321>323; `aread` 444>445; `edit` 511>512
 - `middleware/_blob_offload.py`: `_inline_payload` 81>82; `_ref_holder` 103>104; `_stub_messages` 169>171;
   `_stored_digests` 178>177; `_offload_tool_result` 217>219; `_aoffload_tool_result` 226>229
+- `middleware/skills.py`: `_parse_skill_metadata` 501>502, 513>514; `_validate_metadata` 582>588;
+  `_skill_metadata_from_response` 659>660; `format_skills_list` 1158>1159; `abefore_agent` 1313>1315
 - `backends/state.py`: `_get_config` 70>71; `read` 196>197; `upload_files` 351>353; `download_files` 370>371
+- `middleware/memory.py`: `before_agent` 320>322, 324>318; `abefore_agent` 354>356, 358>352
+- `_excluded_middleware.py`: `_validate_excluded_middleware_config` 59>61; `_apply_excluded_middleware` 152>154,
+  157>159
 - `backends/utils.py`: `_glob_anchor` 901>902; `validate_path` 1001>1002; `_normalize_path` 1034>1035
 - `backends/_posix_process.py`: `_decode_output` 16>17; `_read` 53>46
 - `backends/local_shell.py`: `_decode_stream` 208>209; `__init__` 428>429
@@ -154,8 +221,10 @@ Upstream's whole unit suite (4,350 passed, 4 skipped, 3 xfailed) run on upstream
 - `middleware/patch_tool_calls.py`: `before_agent` 20>21, 40>41
 - `_api/deprecation.py`: `reset_deprecation_dedupe` 113>98
 - `_version.py`: `_file_url_to_path` 87>89
+- `middleware/_skill_tools.py`: `_call_resolver` 88>90
 - `middleware/_tool_disclosure.py`: `tool_name` 96>98
+- `profiles/provider/provider_profiles.py`: `__post_init__` 158>-132
 
-Among those not probed, so unchecked against Blood: the filesystem glob's cancellation and ripgrep frame parsing, the capture
-command's delimiter collision, routing of capture offload through a composite backend (not ported), a declarative
-subagent's `response_format` (not ported) and blob offload's handling of blocks that are not objects.
+Among those not probed, so unchecked against Blood: the filesystem glob's cancellation and ripgrep frame parsing, the
+capture command's delimiter collision, a declarative subagent's `response_format` (not ported), blob offload's handling
+of blocks that are not objects, and the unreached branches of the modules ported since the first audit.
