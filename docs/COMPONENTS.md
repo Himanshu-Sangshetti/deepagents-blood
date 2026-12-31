@@ -176,8 +176,7 @@ Gaps:
   message preparation hooks, and `effective_strategy` is always `unknown`.
 - The diagnostic label searches LangChain's model table with `rubric_regex.blood`, which refuses syntax the table
   does not use today (lookarounds, lazy repeats, `\w`), and then reports `unknown`.
-- The 7 `TestRubricMiddlewareEndToEnd` tests pass `checkpointer=` to `create_deep_agent`, and the 8 parallel
-  subagent rubric tests need `SummarizationMiddleware`. Neither is ported.
+- The 7 `TestRubricMiddlewareEndToEnd` tests pass `checkpointer=` to `create_deep_agent`, which is not ported.
 - `resolve_model` is not ported: a grader given as a name raises `NotPortedError`. A model object is used as it is.
 
 ### `middleware/memory.py`
