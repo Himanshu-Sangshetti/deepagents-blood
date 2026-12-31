@@ -55,7 +55,7 @@ Gaps:
 
 - DNS is not guarded: Blood 0.0.28 cannot abandon a blocked `getaddrinfo`, so a lost DNS reply can hang a request.
 - No proxies: Blood 0.0.28's HTTP client has none, where upstream follows `HTTP_PROXY` and its like. `from_env` refuses `OPENAI_PROXY` and `ANTHROPIC_PROXY`; `HTTP_PROXY` is ignored.
-- Redirects are followed as the SDKs do, except from https to plain http, which is refused.
+- Redirects are followed as the SDKs do, except from https to plain http, which is refused. `[`, `]`, a backslash, a backtick and a `%` that is no escape in a `Location` are sent encoded, where httpx sends some of them as written.
 - Responses: no `output_version` `v0` or `v1`, `use_previous_response_id`, computer tool outputs or custom tool input deltas. A stream that ends without `response.completed` is not refused. `LengthFinishReasonError` leaves out the usage.
 - Anthropic: system messages in mid-conversation and `output_version="v1"` content are not converted, tools with a
   top-level `oneOf`, `anyOf` or `allOf` are not dropped, and a forced tool choice is kept when thinking is on.

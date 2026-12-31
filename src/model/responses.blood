@@ -760,10 +760,10 @@ fn responses_invoke(config: OpenAIConfig, payload: std.json.Value, request: deep
     let endpoint = config.endpoint
     let structured = deepagents.py.truthy(deepagents.py.field(payload, "response_format"))
     let body = responses_payload(payload, conversation(request)?)?
-    let http_request = model_request(endpoint, .OpenAI, "/responses",
-        [("Authorization", "Bearer ${endpoint.api_key}")], body.encode())?
+    let http_request = model_request(endpoint, "/responses",
+        [("Authorization", "Bearer ${endpoint.api_key}")], body.encode())
     if !request.stream {
-        let text = send(endpoint, .OpenAI, http_request)?
+        let text = send(endpoint, .OpenAI, move http_request)?
         let outcome = try responses_reply(config, text, structured)
         return match outcome {
             .Ok(message) => message.clone(),
@@ -771,7 +771,7 @@ fn responses_invoke(config: OpenAIConfig, payload: std.json.Value, request: deep
         }
     }
     let reply = ResponsesStream { structured }
-    stream_events(endpoint, .OpenAI, http_request, |event| {
+    stream_events(endpoint, .OpenAI, move http_request, |event| {
         if event.data.starts_with("[DONE]") { return false }
         let piece = responses_add(config, mut reply, event.data)
         if reply.failure is .Some(_) { return false }

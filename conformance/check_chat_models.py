@@ -22,6 +22,7 @@ import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -63,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self) -> None:
-        self.server.requests.append((self.path, {}, None))
+        self.server.requests.append((self.path, {k.lower(): v for k, v in self.headers.items()}, None))
         replies = self.server.replies
         self.answer(replies.pop(0) if len(replies) > 1 else replies[0])
 
@@ -945,6 +946,37 @@ def responses(server: Server, probe: Probe) -> None:
     openai.compare("responses has no stop", {**stop, "settings": {"stop": ["END"]}}, text, built={**forced, "stop": ["X"]})
 
 
+def redirect_forms(server: Server, probe: Probe) -> None:
+    """Each `Location` is followed, or not, to the same request httpx makes."""
+    port = server.server_port
+    forms = ["moved", "", "?a=1", "#part", "/a b", "/a\\b", "/a`b", "/[x]", "/é".encode().decode("latin-1"), "/%zz", "/a/../b",
+             "  /padded  ", "../up", f"//127.0.0.1:{port}/schemeless", f"http://127.0.0.1:{port}/a b?c d",
+             f"http://localhost:{port}/elsewhere", "http:///hostless", "ftp://127.0.0.1/x", "http://[::1"]
+    for provider in ("openai", "anthropic"):
+        pair = Pair(provider, "m", server, probe)
+        reply = openai_reply({"content": "ok"}) if provider == "openai" else anthropic_reply([{"type": "text", "text": "ok"}])
+        case = {"messages": [HumanMessage("x")]}
+        for location in forms:
+            name = f"{provider} location {location!r}"
+            script = ({"status": 307, "headers": {"location": location}}, reply)
+
+            def seen() -> list:
+                # httpx sends `[`, `]`, `\\` and a lone `%` as they are; Blood's client only takes them encoded.
+                return [(unquote(path), body is None, {h: headers.get(h) for h in ("authorization", "x-api-key", "content-type")})
+                        for path, headers, body in server.requests]
+
+            server.script(*script)
+            theirs = upstream(pair.client(), case)
+            want = seen()
+            server.script(*script)
+            ours = probe.run(pair.blood_case(case))
+            got = seen()
+            check(f"{name}: requests", got == want, f"\n  blood {got}\n  upstream {want}")
+            check(f"{name}: outcome", ("message" in ours) == ("message" in theirs), (ours, theirs))
+            if "error" in ours and "error" in theirs:
+                check(f"{name}: error", ours["error"]["message"] == theirs["error"]["message"], (ours, theirs))
+
+
 def hostile_responses(server: Server, probe: Probe) -> None:
     """Replies no Responses server should send, and random damage to good ones: an answer or an error, never a crash."""
     pair = Pair("openai", "gpt-5-codex", server, probe)
@@ -1058,6 +1090,7 @@ def main() -> int:
         differential(server, probe)
         responses(server, probe)
         redirects(server, probe)
+        redirect_forms(server, probe)
         hostile_responses(server, probe)
         fidelity(server, probe)
         hostile(server, probe)

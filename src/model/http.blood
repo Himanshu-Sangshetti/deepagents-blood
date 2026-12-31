@@ -179,15 +179,38 @@ fn status_error(endpoint: Endpoint, provider: Provider, status: u16, headers: ht
     raised(kind, classes, message, verdict)
 }
 
-fn model_request(endpoint: Endpoint, provider: Provider, path: str, headers: Vec<(str, str)>, body: str) -> http.ClientRequest
-    fails { deepagents.py.Raise } {
+/// One call, as it is sent again to wherever a redirect points.
+struct Outgoing {
+    url: str
+    headers: Vec<(str, str)>
+    body: str
+    timeout: http.ClientTimeout
+    max_response_bytes: u64
+}
+
+fn model_request(endpoint: Endpoint, path: str, headers: Vec<(str, str)>, body: str) -> Outgoing {
     let base = std.text.trim_matches(endpoint.base_url, "/")
-    let req = http.ClientRequest.post("$base$path")
-        .with_json_body(body)
-        .with_timeout(http.ClientTimeout {
+    Outgoing {
+        url: "$base$path",
+        headers: headers.clone(),
+        body: body.clone(),
+        timeout: http.ClientTimeout {
             headers_ms: endpoint.headers_timeout_ms, idle_ms: endpoint.idle_timeout_ms, total_ms: endpoint.total_timeout_ms,
-        })
-        .with_max_response_bytes(endpoint.max_response_bytes)
+        },
+        max_response_bytes: endpoint.max_response_bytes,
+    }
+}
+
+fn hop_request(provider: Provider, out: Outgoing, post: bool) -> http.ClientRequest fails { deepagents.py.Raise } {
+    let req = if post {
+        http.ClientRequest.post(out.url).with_json_body(out.body)
+    } else {
+        http.ClientRequest.get(out.url)
+    }
+    let req = req.with_timeout(out.timeout).with_max_response_bytes(out.max_response_bytes)
+    let headers = out.headers.clone()
+    // httpx keeps the type of a body it drops.
+    if !post { headers.push(("content-type", "application/json")) }
     for (name, value) in headers {
         req = match try req.with_header(name, value) {
             .Ok(r) => r,
@@ -197,41 +220,125 @@ fn model_request(endpoint: Endpoint, provider: Provider, path: str, headers: Vec
     req
 }
 
-/// Both SDKs follow redirects, httpx's 20 at most. A redirect from https to plain http is refused, which httpx follows.
-fn redirects() -> http.RedirectConfig { http.RedirectConfig { max_redirects: 20 } }
+/// Whether the text after a `%` makes it an escape.
+fn escaped(rest: str) -> bool {
+    rest.len() >= 2 && hex_digit(rest.byte(0)) && hex_digit(rest.byte(1))
+}
+
+fn hex_digit(b: u8) -> bool { (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102) }
+
+/// The bytes of a `Location` that httpx percent-encodes and `resolve_location` refuses.
+fn encoded_location(location: str) -> str {
+    let out = std.text.trim(location)
+    let odd: Vec<(str, str)> = [(" ", "%20"), ("\\", "%5C"), ("`", "%60"), ("[", "%5B"), ("]", "%5D")]
+    let start = out.find("://") ?? 0
+    // A host in brackets is an IPv6 address and stays as it is.
+    let path = if out.starts_with("//") || start > 0 {
+        let from = if start > 0 { start + 3 } else { 2 }
+        let at = from
+        while at < out.len() && out.byte(at) != 47 && out.byte(at) != 63 { at += 1 }
+        at
+    } else {
+        0
+    }
+    let tail = out[path..out.len()].clone()
+    let parts = std.text.split(tail, "%")
+    for i in 1..parts.len() { if !escaped(parts[i]) { parts[i] = "25${parts[i]}" } }
+    tail = std.text.join(parts, "%")
+    for (raw, code) in odd { tail = std.text.replace(tail, raw, code) }
+    "${out[0..path]}$tail"
+}
+
+/// Where a redirect from `from` points, as httpx reads `Location`.
+fn redirect_target(from: http.Url, location: str) -> Option<http.Url> {
+    let written = encoded_location(location)
+    if written.is_empty() { return .Some(from.clone()) }
+    // A scheme with no host takes the host of the request, and that scheme's port.
+    let schemes: Vec<str> = ["http", "https"]
+    for scheme in schemes {
+        if written.starts_with("$scheme:///") {
+            let path = written[scheme.len() + 3..written.len()].clone()
+            written = "$scheme://${from.host}$path"
+        }
+    }
+    match try http.resolve_location(from, written) {
+        .Ok(url) => .Some(url.clone()),
+        .Err(_) => .None,
+    }
+}
+
+/// httpx's `_is_https_redirect` or the same origin: where `Authorization` goes along.
+fn keeps_authorization(from: http.Url, to: http.Url) -> bool {
+    http.same_origin(from, to)
+        || (from.host == to.host && from.scheme is .Http && from.port == 80 && to.scheme is .Https && to.port == 443)
+}
+
+/// Sends the request and follows redirects as httpx does for both SDKs: 20 at most, a `POST` answered by 301, 302 or 303
+/// going on as a `GET`. A redirect from https to plain http is refused, which httpx follows.
+fn open_following(endpoint: Endpoint, provider: Provider, move out: Outgoing) -> http.OpenedResponse
+    needs { http.Client } fails { deepagents.py.Raise } {
+    let post = true
+    for hop in 0..21 {
+        let opened = match try http.Client.open(hop_request(provider, out, post)?) {
+            .Ok(r) => r,
+            .Err(e) => fail client_error(endpoint, provider, e, true),
+        }
+        let (status, headers, handle) = opened.into_parts()
+        let moved = status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+        let location = headers.get("location")
+        if !moved || location is .None { return http.OpenedResponse.new(status, move headers, move handle) }
+        http.Client.close_body_quiet(move handle)
+        let from = match try http.parse_url(out.url) {
+            .Ok(url) => url.clone(),
+            .Err(_) => fail transport_error(provider, false, true),
+        }
+        let .Some(to) = redirect_target(from, location ?? "") else { fail transport_error(provider, false, true) }
+        if from.scheme is .Https && to.scheme is .Http { fail transport_error(provider, false, true) }
+        if !keeps_authorization(from, to) {
+            let kept: Vec<(str, str)> = []
+            for (name, value) in out.headers { if !name.eq_ignore_ascii_case("authorization") { kept.push((name.clone(), value.clone())) } }
+            out.headers = move kept
+        }
+        // Every redirect this follows but 307 and 308 turns the `POST` into a `GET`.
+        if status != 307 && status != 308 { post = false }
+        out.url = http.url_text(to)
+    }
+    fail transport_error(provider, false, true)
+}
 
 /// The whole reply body of a successful call.
-fn send(endpoint: Endpoint, provider: Provider, request: http.ClientRequest) -> str
+fn send(endpoint: Endpoint, provider: Provider, move request: Outgoing) -> str
     needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
-    let response = match try http.execute_with_redirects(request, redirects()) {
-        .Ok(r) => r,
-        .Err(e) => fail client_error(endpoint, provider, e, true),
-    }
-    let text = std.text.from_utf8_lossy(response.body)
-    if !response.is_ok() { fail status_error(endpoint, provider, response.status, response.headers, text) }
+    let body: Vec<u8> = []
+    let (status, headers) = receive(endpoint, provider, move request, |chunk, _ok| {
+        for b in chunk { body.push(b) }
+        true
+    })?
+    let text = std.text.from_utf8_lossy(body)
+    if status < 200 || status >= 300 { fail status_error(endpoint, provider, status, headers, text) }
     text
 }
 
 /// Sends the request and hands each server-sent event to `on_event` until it returns false or the reply ends.
 ///
 /// Only a failure before the reply starts may be retried, as in the SDKs.
-fn stream_events(endpoint: Endpoint, provider: Provider, request: http.ClientRequest, on_event: SseEvent -> bool)
+fn stream_events(endpoint: Endpoint, provider: Provider, move request: Outgoing, on_event: SseEvent -> bool)
     needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
-    provide { http.Client.Redirects(redirects()) } {
-        read_events(endpoint, provider, request, on_event)?
-    }
-}
-
-fn read_events(endpoint: Endpoint, provider: Provider, request: http.ClientRequest, on_event: SseEvent -> bool)
-    needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
-    let opened = match try http.Client.open(request) {
-        .Ok(r) => r,
-        .Err(e) => fail client_error(endpoint, provider, e, true),
-    }
-    let (status, headers, handle) = opened.into_parts()
-    let ok = status >= 200 && status < 300
     let parser = Sse {}
     let errored: Vec<u8> = []
+    let (status, headers) = receive(endpoint, provider, move request, |chunk, ok| {
+        if ok { return parser.feed(chunk, on_event) }
+        for b in chunk { errored.push(b) }
+        true
+    })?
+    if status < 200 || status >= 300 { fail status_error(endpoint, provider, status, headers, std.text.from_utf8_lossy(errored)) }
+}
+
+/// Hands the reply's bytes to `take`, with whether the status is a success, until it returns false or the reply ends.
+fn receive(endpoint: Endpoint, provider: Provider, move request: Outgoing, take: ([u8], bool) -> bool)
+    -> (u16, http.ClientHeaders) needs { http.Client } fails { deepagents.py.Raise } {
+    let (status, headers, handle) = open_following(endpoint, provider, move request)?.into_parts()
+    let ok = status >= 200 && status < 300
     let seen = 0u64
     let failure: Option<deepagents.py.Raise> = .None
     let going = true
@@ -248,14 +355,10 @@ fn read_events(endpoint: Endpoint, provider: Provider, request: http.ClientReque
             failure = .Some(raised("ValueError", [], "The model's reply is larger than ${endpoint.max_response_bytes} bytes.", Verdict {}))
             break
         }
-        if !ok {
-            for b in chunk.data { errored.push(b) }
-        } else {
-            going = parser.feed(chunk.data, on_event)
-        }
+        going = take(chunk.data, ok)
         if chunk.done { break }
     }
     http.Client.close_body_quiet(move handle)
     if move failure is .Some(e) { fail e }
-    if !ok { fail status_error(endpoint, provider, status, headers, std.text.from_utf8_lossy(errored)) }
+    (status, move headers)
 }

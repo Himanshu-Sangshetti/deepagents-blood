@@ -721,10 +721,10 @@ fn openai_invoke(config: OpenAIConfig, request: deepagents.langchain.ChatRequest
         return responses_invoke(config, asked, request, on_chunk)?
     }
     let body = completions_payload(asked, request)?.encode()
-    let http_request = model_request(endpoint, .OpenAI, "/chat/completions",
-        [("Authorization", "Bearer ${endpoint.api_key}")], body)?
+    let http_request = model_request(endpoint, "/chat/completions",
+        [("Authorization", "Bearer ${endpoint.api_key}")], body)
     if !request.stream {
-        let text = send(endpoint, .OpenAI, http_request)?
+        let text = send(endpoint, .OpenAI, move http_request)?
         let outcome = try openai_reply(config, text)
         return match outcome {
             .Ok(message) => if str_of(request.response_format, "kind") == "provider" {
@@ -737,7 +737,7 @@ fn openai_invoke(config: OpenAIConfig, request: deepagents.langchain.ChatRequest
         }
     }
     let reply = OpenAIStream {}
-    stream_events(endpoint, .OpenAI, http_request, |event| {
+    stream_events(endpoint, .OpenAI, move http_request, |event| {
         if event.data.starts_with("[DONE]") { return false }
         let piece = openai_add(config, mut reply, event.data)
         if reply.failure is .Some(_) { return false }

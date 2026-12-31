@@ -1005,9 +1005,9 @@ fn anthropic_invoke(config: AnthropicConfig, request: deepagents.langchain.ChatR
     let betas = deepagents.py.field(payload, "betas")
     let body = deepagents.middleware.without_field(payload, "betas").encode()
     let path: str = if betas.is_null() { "/v1/messages" } else { "/v1/messages?beta=true" }
-    let http_request = model_request(endpoint, .Anthropic, path, anthropic_headers(config, betas), body)?
+    let http_request = model_request(endpoint, path, anthropic_headers(config, betas), body)
     if !request.stream {
-        let text = send(endpoint, .Anthropic, http_request)?
+        let text = send(endpoint, .Anthropic, move http_request)?
         let outcome = try anthropic_reply(text)
         return match outcome {
             .Ok(message) => message.clone(),
@@ -1016,7 +1016,7 @@ fn anthropic_invoke(config: AnthropicConfig, request: deepagents.langchain.ChatR
     }
     let plain = text_alone(model_name(request, "anthropic:", config.model), payload)
     let reply = AnthropicStream { plain }
-    stream_events(endpoint, .Anthropic, http_request, |event| anthropic_event(config, mut reply, event.name, event.data, on_chunk))?
+    stream_events(endpoint, .Anthropic, move http_request, |event| anthropic_event(config, mut reply, event.name, event.data, on_chunk))?
     if reply.failure is .Some(e) { fail e.clone() }
     anthropic_streamed(reply)?
 }

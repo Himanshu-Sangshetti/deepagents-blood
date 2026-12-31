@@ -294,3 +294,16 @@ test "events of a stream that do not fit fail or pass, and never stop the progra
     let done = try responses_streamed(s)
     assert done.is_ok() || done.is_err()
 }
+
+fn at(url: str) -> http.Url {
+    match try http.parse_url(url) { .Ok(u) => u.clone(), .Err(_) => http.Url { scheme: .Http, host: "", port: 0, target: "" } }
+}
+
+test "Authorization goes along to the same origin and to the same host's https" {
+    assert keeps_authorization(at("http://a.example/v1"), at("https://a.example/v1"))
+    assert keeps_authorization(at("https://a.example/v1"), at("https://a.example:443/x"))
+    assert !keeps_authorization(at("http://a.example:8080/v1"), at("https://a.example/v1"))
+    assert !keeps_authorization(at("http://a.example/v1"), at("https://a.example:8443/v1"))
+    assert !keeps_authorization(at("http://a.example/v1"), at("https://b.example/v1"))
+    assert !keeps_authorization(at("https://a.example/v1"), at("http://a.example/v1"))
+}
