@@ -1,0 +1,66 @@
+/// The retries the OpenAI and Anthropic SDKs make, as a layer over any model.
+namespace deepagents.model
+
+@derive(Copy)
+pub struct RetryConfig {
+    pub max_retries: u64 = 2
+    pub initial_ms: u64 = 500
+    pub max_ms: u64 = 8_000
+}
+
+/// Doubles from `initial_ms` up to `max_ms`, less up to a quarter at random. A wait of up to a minute that the server
+/// asked for is taken as it is.
+fn retry_delay_ms(config: RetryConfig, attempt: u64, asked: Option<f64>, chance: u64) -> u64 {
+    if asked is .Some(seconds) && seconds > 0.0 && seconds <= 60.0 { return (seconds * 1000.0).to_u64() }
+    let wait = config.initial_ms
+    for _ in 0..attempt {
+        if wait >= config.max_ms { break }
+        wait = wait * 2
+    }
+    if wait > config.max_ms { wait = config.max_ms }
+    wait - wait / 4 * (chance % 256) / 255
+}
+
+fn chance() -> u64 needs { std.sys.Random } {
+    match try std.sys.Random.bytes(1) {
+        .Ok(bytes) => bytes[0].to_u64(),
+        .Err(_) => 0,
+    }
+}
+
+fn pause(ms: u64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.Duration { ns: ms.to_i64() * 1_000_000 })
+}
+
+fn retryable(e: deepagents.py.Raise) -> bool { deepagents.py.bool_or(e.cause, "retryable", false) }
+
+fn retried_invoke(config: RetryConfig, request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+    -> deepagents.langchain.Message needs { deepagents.langchain.ChatModel, std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
+    let attempt = 0u64
+    while true {
+        let heard = false
+        let outcome = try deepagents.langchain.ChatModel.invoke(request, |c| {
+            heard = true
+            on_chunk(c)
+        })
+        match outcome {
+            .Ok(message) => return message.clone(),
+            .Err(e) => {
+                if heard || attempt >= config.max_retries || !retryable(e) { fail e.clone() }
+                pause(retry_delay_ms(config, attempt, deepagents.py.field(e.cause, "retry_after").as_f64(), chance()))
+                attempt += 1
+            },
+        }
+    }
+    fail deepagents.py.Raise.of("RuntimeError", "unreachable")
+}
+
+/// Calls the model inside it again after a connection error, a timeout, a 408, 409, 429 or 5xx reply, or when the
+/// server says to. A reply that already reported chunks is not asked for again.
+pub layer deepagents.langchain.ChatModel.Retry(config: RetryConfig): deepagents.langchain.ChatModel
+    needs { deepagents.langchain.ChatModel, std.sys.Clock, std.sys.Random } {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+        -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        retried_invoke(config, request, on_chunk)?
+    }
+}
