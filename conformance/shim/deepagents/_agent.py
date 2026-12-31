@@ -1235,14 +1235,16 @@ class Session:
         return run
 
     def _with_written(self, value: Any, access: _StateAccess) -> Any:
-        """A hook's result with what it wrote to the state besides."""
+        """A hook's result after what it wrote to the state besides, as commands: LangGraph takes each as a write."""
         if not access.sent:
             return value
+        written = Command(update=dict(access.sent))
         if value is None:
-            return dict(access.sent)
-        if isinstance(value, dict):
-            return {**access.sent, **value}
-        return [Command(update=access.sent), *(value if isinstance(value, (list, tuple)) else [value])]
+            return [written]
+        returned = value if isinstance(value, (list, tuple)) else [value]
+        if all(isinstance(v, Command) for v in returned):
+            return [written, *returned]
+        return [written, Command(update=value)]
 
     def hook_value(self, value: Any) -> Any:
         commands = value if isinstance(value, (list, tuple)) else [value]

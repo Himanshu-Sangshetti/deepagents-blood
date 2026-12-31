@@ -102,10 +102,16 @@ fn hook_params(tag: std.json.Value, state: deepagents.langchain.State) -> std.js
 /// What a hook returned: nothing, an update, or a list of `Command`s.
 fn update_of(v: std.json.Value) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
     if v.is_null() { return .None }
-    if v is .List(commands) {
-        if commands.len() != 1 { fail deepagents.py.Raise.not_ported("a hook's list of Commands") }
-        let command = deepagents.langchain.Command.from_value(commands[0])?
-        return deepagents.langchain.updates([move command], "hook", "")?.get_cloned(0)
+    if v is .List(_) {
+        let commands: Vec<deepagents.langchain.Command> = []
+        for i in 0..v.len() {
+            if v.at_view(i) is .Some(c) { commands.push(deepagents.langchain.Command.from_value(c.to_owned())?) }
+        }
+        let writes = deepagents.langchain.updates(move commands, "hook", "")?
+        if writes.len() == 0 { return .None }
+        let last = writes[writes.len() - 1].clone()
+        for i in 0..writes.len() - 1 { last.before.push(writes[i].clone()) }
+        return .Some(move last)
     }
     .Some(deepagents.langchain.Update.from_value(v)?)
 }

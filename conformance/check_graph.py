@@ -9,6 +9,7 @@ which Blood does not have. No network calls.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -40,6 +41,8 @@ if len(sys.argv) > 1:
     from langchain_core.tools import tool
     from langchain_core.utils.function_calling import convert_to_openai_tool
     from langchain_openai.middleware import OpenAIPromptCachingMiddleware
+
+    from langgraph.types import Command, Overwrite
 
     import deepagents.graph as graph
     from deepagents import GeneralPurposeSubagentProfile, HarnessProfile, create_deep_agent, register_harness_profile
@@ -115,11 +118,23 @@ if len(sys.argv) > 1:
         """Look."""
         return q
 
+    def writing(hook, give, how):
+        def write(self, state, runtime):
+            StateBackend().write("/w", "x")
+            return give()
+
+        async def awrite(self, state, runtime):
+            await StateBackend().awrite("/w", "x")
+            return give()
+
+        method = {f"a{hook}": awrite} if how == "async" else {hook: write}
+        return type("Writing", (AgentMiddleware,), method)()
+
     def sub(**extra):
         return {"name": "researcher", "description": "d", "system_prompt": "You research.", **extra}
 
-    def case(name, profile=None, *, replies=(), files=None, rebound=None, **kwargs):
-        CASES[name] = (profile, kwargs, {"replies": replies, "files": files, "rebound": rebound})
+    def case(name, profile=None, *, replies=(), files=None, rebound=None, asynchronous=False, **kwargs):
+        CASES[name] = (profile, kwargs, {"replies": replies, "files": files, "rebound": rebound, "asynchronous": asynchronous})
 
     case("plain")
     case("tool", tools=[look])
@@ -175,6 +190,20 @@ if len(sys.argv) > 1:
     case("skills_passed_disk", replies=delegated, middleware=[SkillsMiddleware(backend=on_disk, sources=["/skills/"])])
     case("skills_passed_state", replies=delegated, files={"/skills/s-one/SKILL.md": {"content": SKILL, "encoding": "utf-8"}},
          middleware=[SkillsMiddleware(backend=StateBackend(), sources=["/skills/"])])
+    data = {"content": "r", "encoding": "utf-8"}
+    for hook in ("before_agent", "after_model"):
+        for label, give in {
+            "none": lambda: None,
+            "update": lambda: {"files": {"/r": data}},
+            "same_path": lambda: {"files": {"/w": data}},
+            "command": lambda: Command(update={"files": {"/r": data}}),
+            "commands": lambda: [Command(update={"files": {"/r": data}}), Command(update={"files": {"/s": data}})],
+            "overwrite": lambda: {"files": Overwrite({"/r": data})},
+            "command_overwrite": lambda: Command(update={"files": Overwrite({"/r": data})}),
+        }.items():
+            for how in ("sync", "async"):
+                case(f"writes_{hook}_{label}_{how}", middleware=[writing(hook, give, how)], asynchronous=how == "async",
+                     files={"/old": data})
     case("limit_default", rebound={"recursion_limit": 25})
     case("limit_own", rebound={"recursion_limit": 7, "metadata": {"ls_integration": "mine"}})
     case("bind_default", middleware=[Bound()], subagents=[sub(middleware=[Bound()])])
@@ -207,7 +236,9 @@ def main(path):
             record["channels"] = sorted(k for k in ("files", "messages", "note") if k in agent.stream_channels)
             record["tools"] = sorted(agent.nodes["tools"].bound._tools_by_name)
             files = {"files": run["files"]} if run["files"] else {}
-            agent.invoke({"messages": ["hi"], **files})
+            given = {"messages": ["hi"], **files}
+            state = asyncio.run(agent.ainvoke(given)) if run["asynchronous"] else agent.invoke(given)
+            record["files"] = sorted((path, data["content"]) for path, data in state.get("files", {}).items())
             # Every request: the agent's and its subagent's.
             record["system"] = model.seen
             record["offered"] = TOOLS[:1]

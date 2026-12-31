@@ -42,6 +42,16 @@ pub struct Update {
     /// Replaces the conversation instead of merging into it.
     pub overwrite_messages: bool = false
     pub values: Vec<(str, std.json.Value)> = []
+    /// The writes the same node made before this one, oldest first, such as what a hook wrote through a backend. Each
+    /// is a write of its own, so a channel's reducer takes them all in.
+    pub before: Vec<Update> = []
+}
+
+/// Every write of the node, in the order it made them.
+pub fn Update.writes(move u: Update) -> Vec<Update> {
+    let out = std.mem.take(mut u.before)
+    out.push(move u)
+    out
 }
 
 pub fn Update.none() -> Update { Update {} }

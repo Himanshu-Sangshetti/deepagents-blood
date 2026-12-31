@@ -487,7 +487,7 @@ fn node_step(agent: Agent, node: Node, mut state: State, task: Task, records: Ve
 
 fn node_writes(agent: Agent, node: Node, state: State, run: Run) -> Vec<Update> needs { ChatModel, Middleware, Stream, std.sys.Random } fails { deepagents.py.Raise } {
     match node {
-        .Hook { hook, at } => match run_hook(hook, agent.middleware[at], state, run)? { .Some(u) => [u.clone()], .None => [] },
+        .Hook { hook, at } => match run_hook(hook, agent.middleware[at], state, run)? { .Some(u) => u.clone().writes(), .None => [] },
         .Model => model_step(agent, state, run)?,
         .Tools | .End => [],
     }

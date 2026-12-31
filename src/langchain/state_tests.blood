@@ -232,3 +232,16 @@ test "a new turn starts without what a checkpoint leaves out" {
     s.forget_untracked()
     assert s.get("kept").is_some() && s.get("loose").is_none()
 }
+
+test "a node's earlier writes are writes of their own, which an overwrite drops" {
+    let node = Update { before: [Update.messages([known("a", "one")])], ..Update.messages([known("b", "two")]) }
+    let kept = conversation(.Messages)
+    let replaced = conversation(.Messages)
+    provide { std.sys.Random.Live, Middleware.None } {
+        kept.apply(node.clone().writes())?
+        node.overwrite_messages = true
+        replaced.apply(node.clone().writes())?
+    }
+    assert shown(kept.messages) == "a:one b:two"
+    assert shown(replaced.messages) == "b:two"
+}
