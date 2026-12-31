@@ -30,6 +30,8 @@ class Task:
     needs: tuple[str, ...] = ()
     settings: dict = field(default_factory=dict)
     note: str = ""
+    timed: bool = False
+    delay: float = 0.0
 
 
 def failed(task: Task, outcome: Outcome) -> list[str]:
@@ -105,7 +107,14 @@ def delegate(description: str) -> tuple[str, dict]:
 
 
 def exact(want: dict[str, str]) -> Check:
-    return lambda outcome: {f"{name} is right": outcome.files.get(name) == text for name, text in want.items()}
+    def check(outcome: Outcome) -> dict[str, bool]:
+        extra = sorted(set(outcome.files) - set(want))
+        return {
+            **{f"{name} is right": outcome.files.get(name) == text for name, text in want.items()},
+            "no other file is there": not extra,
+        }
+
+    return check
 
 
 def line_is(name: str, want: str) -> Check:
@@ -160,6 +169,7 @@ COUNT = (
 COUNT_JOB = "Count the lines of /data/orders.csv that contain the word late and reply with the number only."
 
 REGIONS = {"north": (12, 30, 8), "south": (5, 5, 71), "east": (100, 1, 9)}
+PARALLEL_JOBS = {name: f"Add up the numbers in /regions/{name}.txt" for name in REGIONS}
 TOTALS = "".join(f"{name}: {sum(values)}\n" for name, values in REGIONS.items())
 RESEARCH = (
     "The files /regions/north.txt, /regions/south.txt and /regions/east.txt hold one number per line. Start one "
@@ -249,15 +259,53 @@ def approval_check(outcome: Outcome) -> dict[str, bool]:
     }
 
 
+def request_opening(request: dict) -> str:
+    return next((text_of(m.get("content")) for m in request["messages"] if m["role"] == "user"), "")
+
+
+def conversation_runs(outcome: Outcome) -> list[list[dict]]:
+    """Requests grouped into conversations: a request that does not extend the previous one starts a new run."""
+    runs: list[list[dict]] = []
+    current: list[dict] = []
+    previous: list[dict] | None = None
+    for request in outcome.requests:
+        messages = request["messages"]
+        if previous is not None and messages[: len(previous)] != previous:
+            if current:
+                runs.append(current)
+            current = []
+        current.append(request)
+        previous = messages
+    if current:
+        runs.append(current)
+    return runs
+
+
+def executed(outcome: Outcome, name: str) -> int:
+    """Tool calls with this name, once per conversation run, so a restart that repeats work counts twice."""
+    total = 0
+    for run in conversation_runs(outcome):
+        last = run[-1]["messages"]
+        total += sum(
+            call["function"]["name"] == name
+            for message in last
+            if message.get("tool_calls")
+            for call in message["tool_calls"]
+        )
+    return total
+
+
 def resume_check(outcome: Outcome) -> dict[str, bool]:
-    want = {name: text.replace("pending", "paid") for name, text in LEDGER_FILES.items()}
+    edits = {name: text.replace("pending", "paid") for name, text in LEDGER_FILES.items()}
+    want = {**edits, "ledger/status.txt": "done\n"}
+    runs = conversation_runs(outcome)
     results = [m for m in outcome.requests[-1]["messages"] if m["role"] == "tool"]
     return {
         **exact(want)(outcome),
-        **line_is("ledger/status.txt", "done")(outcome),
         "the first process was killed midway": outcome.steps[0].answer is None and "ledger/status.txt" not in outcome.steps[0].files,
         "the second process finished": len(outcome.steps) == 2 and outcome.steps[1].answer is not None,
-        "finished work was not repeated": called(outcome, "edit_file") == len(want) and len(results) >= len(want) + 1,
+        "the conversation resumed": len(runs) == 1 and len(results) >= len(edits) + 1,
+        "finished work was not repeated": executed(outcome, "edit_file") == len(edits),
     }
 
 
@@ -292,14 +340,84 @@ def repeat_first_edit(outcome: Outcome) -> None:
     outcome.requests[-1]["messages"].append({"role": "assistant", "content": None, "tool_calls": [again]})
 
 
+def restart_from_scratch(outcome: Outcome) -> None:
+    requests = outcome.requests
+    split = next((i for i in range(1, len(requests)) if requests[i]["messages"] == requests[i - 1]["messages"]), None)
+    if split is None:
+        split = min(2, len(requests))
+    outcome.requests = [*requests[:split], *requests[:split], *requests[split + 1 :]]
+    if outcome.times:
+        outcome.times = [*outcome.times[:split], *outcome.times[:split], *outcome.times[split + 1 :]]
+
+
 def split_batches(outcome: Outcome) -> None:
     for request in outcome.requests:
         for message in request["messages"]:
             message["tool_calls"] = (message.get("tool_calls") or [])[:1]
 
 
+def no_subagent_conversations(outcome: Outcome) -> None:
+    jobs = tuple(PARALLEL_JOBS.values())
+    keep = [i for i, request in enumerate(outcome.requests) if not any(job in request_opening(request) for job in jobs)]
+    outcome.requests = [outcome.requests[i] for i in keep]
+    if outcome.times:
+        outcome.times = [outcome.times[i] for i in keep]
+
+
+def sequential_subagent_times(outcome: Outcome) -> None:
+    if not outcome.times:
+        return
+    groups: dict[str, list[int]] = {}
+    for i, request in enumerate(outcome.requests):
+        name = next((n for n, job in PARALLEL_JOBS.items() if job in request_opening(request)), None)
+        if name:
+            groups.setdefault(name, []).append(i)
+    times = [list(pair) for pair in outcome.times]
+    clock = min((pair[0] for pair in times), default=0.0)
+    for name in sorted(groups):
+        for i in groups[name]:
+            start, end = times[i]
+            duration = max(end - start, 0.01)
+            times[i] = [clock, clock + duration]
+            clock += duration + 1.0
+    outcome.times = times
+
+
 def flood(outcome: Outcome) -> None:
     outcome.requests[-1]["messages"].append({"role": "tool", "content": "x" * 90_000})
+
+
+def parallel_check(outcome: Outcome) -> dict[str, bool]:
+    indexes = {name: [] for name in PARALLEL_JOBS}
+    for i, request in enumerate(outcome.requests):
+        text = request_opening(request)
+        for name, job in PARALLEL_JOBS.items():
+            if job in text:
+                indexes[name].append(i)
+    conversations = all(len(found) >= 2 for found in indexes.values())
+    overlap = False
+    if len(outcome.times) == len(outcome.requests):
+        events = []
+        for name, found in indexes.items():
+            for i in found:
+                start, end = outcome.times[i]
+                events.append((start, 1, name))
+                events.append((end, -1, name))
+        events.sort(key=lambda event: (event[0], event[1]))
+        active: dict[str, int] = {}
+        for _, delta, name in events:
+            active[name] = active.get(name, 0) + delta
+            if active[name] <= 0:
+                active.pop(name, None)
+            if len(active) >= len(PARALLEL_JOBS):
+                overlap = True
+                break
+    return {
+        **line_is("totals.txt", TOTALS.strip())(outcome),
+        "three subagents started together": any(sum(c["name"] == "task" for c in batch) == 3 for batch in batches(outcome)),
+        "each subagent had its own conversation": conversations,
+        "the subagents ran in parallel": overlap,
+    }
 
 
 TASKS = [
@@ -323,6 +441,7 @@ TASKS = [
             "one of two places edited": put("README.md", PORTS["README.md"].replace("8000", "9090", 1)),
             "one file missed": put("app/server.py", PORTS["app/server.py"]),
             "another file touched": put("CHANGELOG.md", "- 1.3: new port\n"),
+            "another file created": put("extra.txt", "junk\n"),
         },
     ),
     Task(
@@ -345,6 +464,7 @@ TASKS = [
         wrong={
             "only the definition renamed": put("src/api/routes.py", SOURCES["src/api/routes.py"]),
             "the docs renamed too": put("docs/history.md", "load_user was added in 1.0.\n"),
+            "a new file in src": put("src/extra.py", "junk\n"),
         },
     ),
     Task(
@@ -459,14 +579,15 @@ TASKS = [
                 [write("/totals.txt", TOTALS)],
             ],
         },
-        check=lambda outcome: {
-            **line_is("totals.txt", TOTALS.strip())(outcome),
-            "three subagents started together": any(sum(c["name"] == "task" for c in batch) == 3 for batch in batches(outcome)),
-        },
+        check=parallel_check,
         wrong={
             "two totals swapped": put("totals.txt", "north: 81\nsouth: 50\neast: 110\n"),
             "one after another": split_batches,
+            "no subagent conversations": no_subagent_conversations,
+            "subagents did not overlap": sequential_subagent_times,
         },
+        timed=True,
+        delay=0.2,
     ),
     Task(
         name="mcp_tool_call",
@@ -576,6 +697,7 @@ TASKS = [
         wrong={
             "never resumed": lambda outcome: outcome.steps.pop(),
             "started over": repeat_first_edit,
+            "restarted from scratch": restart_from_scratch,
             "one step lost": put("ledger/b.txt", LEDGER_FILES["ledger/b.txt"]),
         },
     ),

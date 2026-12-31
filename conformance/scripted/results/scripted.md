@@ -1,29 +1,30 @@
 # End-to-end tasks, Python against Blood: scripted
 
 Mode: scripted. Model: `gpt-4.1-mini`. 5 run(s) of each task on each side, alternating; numbers are medians.
-Upstream deepagents a0d4e8c9654b against this repo at 24f2e3684ca0. Machine: Linux-6.1.158+-x86_64-with-glibc2.39, 4 CPUs, Python 3.12.3.
+Upstream deepagents a0d4e8c9654b against this repo at 6b63d1681ffd. Machine: Linux-6.1.158+-x86_64-with-glibc2.39, 4 CPUs, Python 3.12.3.
 
 Each cell reads Python / Blood. The numbers of a blocked or failed task are not a comparison: Blood did less work.
-The model is a local script, so tokens are an estimate (four characters each), made the same way for both, and time is the agent's own: with a real model, waiting for it dominates.
+Startup is the sum over the run's agent processes of process start to ready, before any model call is answered; work is the rest of the run (tools, request handling, and waiting for the model reply); total is startup plus work.
+The model is a local script, so tokens are an estimate (four characters each), made the same way for both.
 
-| task | Python | Blood | tool calls | model turns | tokens | time | CPU | peak memory |
-|---|---|---|---|---|---|---|---|---|
-| multi_file_edit | pass 5/5 | pass 5/5 | 6 / 6 | 3 / 3 | 9,154 / 9,154 | 2.47 s / 8 ms | 2.38 s / 3 ms | 126.2 MB / 3.4 MB |
-| search_then_edit | pass 5/5 | pass 5/5 | 6 / 6 | 5 / 5 | 15,261 / 15,261 | 2.57 s / 11 ms | 2.36 s / 4 ms | 126.4 MB / 3.4 MB |
-| recover_from_tool_error | pass 5/5 | pass 5/5 | 6 / 6 | 7 / 7 | 21,419 / 21,079 | 2.45 s / 12 ms | 2.16 s / 5 ms | 126.3 MB / 3.5 MB |
-| long_file_paging | pass 5/5 | pass 5/5 | 3 / 3 | 4 / 4 | 13,760 / 13,760 | 2.32 s / 8 ms | 2.16 s / 4 ms | 126.2 MB / 3.5 MB |
-| large_tool_output | pass 5/5 | blocked: shell commands (execute), offloading large tool results | 3 / 3 | 4 / 4 | 13,514 / 11,540 | 2.21 s / 11 ms | 2.04 s / 5 ms | 126.8 MB / 3.4 MB |
-| shell_and_timeout | pass 5/5 | blocked: shell commands (execute) | 3 / 3 | 4 / 4 | 12,804 / 11,598 | 4.36 s / 10 ms | 2.26 s / 5 ms | 126.0 MB / 3.4 MB |
-| one_subagent | pass 5/5 | pass 5/5 | 3 / 3 | 5 / 5 | 13,388 / 13,381 | 2.24 s / 11 ms | 2.06 s / 6 ms | 126.3 MB / 3.7 MB |
-| parallel_subagents | pass 5/5 | pass 5/5 | 7 / 7 | 9 / 9 | 23,322 / 23,302 | 2.30 s / 16 ms | 2.15 s / 8 ms | 126.9 MB / 4.1 MB |
-| mcp_tool_call | pass 5/5 | blocked: MCP tools | 2 / 2 | 3 / 3 | 8,921 / 8,512 | 3.62 s / 5 ms | 3.51 s / 3 ms | 171.0 MB / 3.4 MB |
-| skills | pass 5/5 | blocked: skills | 3 / 3 | 3 / 3 | 10,492 / 8,830 | 2.37 s / 8 ms | 2.27 s / 4 ms | 126.3 MB / 3.5 MB |
-| memory | pass 5/5 | blocked: memory | 1 / 1 | 2 / 2 | 8,379 / 5,577 | 2.43 s / 7 ms | 2.35 s / 3 ms | 126.0 MB / 3.4 MB |
-| summarization | pass 5/5 | blocked: summarization | 8 / 8 | 10 / 9 | 88,191 / 121,706 | 2.90 s / 24 ms | 2.48 s / 10 ms | 127.2 MB / 4.1 MB |
-| human_approval | pass 5/5 | blocked: approval interrupts, conversation threads | 2 / 2 | 2 / 2 | 5,673 / 5,638 | 2.78 s / 5 ms | 2.69 s / 3 ms | 126.4 MB / 3.4 MB |
-| checkpoint_resume | pass 5/5 | blocked: conversation threads, durable checkpoints | 4 / 2 | 5 / 2 | 14,877 / 5,701 | 4.80 s / 9 ms | 4.62 s / 3 ms | 128.1 MB / 3.4 MB |
-| interrupted_run | pass 5/5 | blocked: shell commands (execute), conversation threads, durable checkpoints | 3 / 3 | 4 / 5 | 12,751 / 14,083 | 5.35 s / 12 ms | 5.14 s / 6 ms | 128.0 MB / 3.5 MB |
-| multi_turn | pass 5/5 | blocked: conversation threads | 2 / 2 | 5 / 5 | 14,285 / 13,869 | 2.74 s / 16 ms | 2.53 s / 9 ms | 126.4 MB / 3.5 MB |
+| task | Python | Blood | tool calls | model turns | tokens | startup | work | total | CPU | peak memory |
+|---|---|---|---|---|---|---|---|---|---|---|
+| multi_file_edit | pass 5/5 | pass 5/5 | 6 / 6 | 3 / 3 | 9,154 / 9,154 | 1.63 s / 4 ms | 660 ms / 10 ms | 2.31 s / 16 ms | 2.20 s / 7 ms | 126.5 MB / 3.5 MB |
+| search_then_edit | pass 5/5 | pass 5/5 | 6 / 6 | 5 / 5 | 15,261 / 15,261 | 1.59 s / 3 ms | 746 ms / 11 ms | 2.33 s / 14 ms | 2.13 s / 6 ms | 126.6 MB / 3.4 MB |
+| recover_from_tool_error | pass 5/5 | pass 5/5 | 6 / 6 | 7 / 7 | 21,419 / 21,079 | 1.58 s / 4 ms | 811 ms / 10 ms | 2.36 s / 15 ms | 2.07 s / 7 ms | 126.5 MB / 3.4 MB |
+| long_file_paging | pass 5/5 | pass 5/5 | 3 / 3 | 4 / 4 | 13,760 / 13,760 | 1.59 s / 4 ms | 666 ms / 7 ms | 2.26 s / 10 ms | 2.11 s / 5 ms | 126.4 MB / 3.5 MB |
+| large_tool_output | pass 5/5 | blocked: shell commands (execute), offloading large tool results | 3 / 3 | 4 / 4 | 13,514 / 11,540 | 1.61 s / 4 ms | 738 ms / 7 ms | 2.32 s / 11 ms | 2.20 s / 6 ms | 127.0 MB / 3.4 MB |
+| shell_and_timeout | pass 5/5 | blocked: shell commands (execute) | 3 / 3 | 4 / 4 | 12,804 / 11,598 | 1.69 s / 4 ms | 2.71 s / 7 ms | 4.41 s / 11 ms | 2.30 s / 5 ms | 126.3 MB / 3.4 MB |
+| one_subagent | pass 5/5 | pass 5/5 | 3 / 3 | 5 / 5 | 13,388 / 13,381 | 1.67 s / 4 ms | 726 ms / 8 ms | 2.32 s / 12 ms | 2.13 s / 7 ms | 126.5 MB / 3.6 MB |
+| parallel_subagents | pass 5/5 | pass 5/5 | 7 / 7 | 9 / 9 | 23,322 / 23,302 | 1.73 s / 4 ms | 1.87 s / 1.01 s | 3.64 s / 1.02 s | 2.51 s / 11 ms | 127.1 MB / 4.1 MB |
+| mcp_tool_call | pass 5/5 | blocked: MCP tools | 2 / 2 | 3 / 3 | 8,921 / 8,512 | 2.52 s / 4 ms | 850 ms / 5 ms | 3.35 s / 9 ms | 3.25 s / 5 ms | 171.4 MB / 3.4 MB |
+| skills | pass 5/5 | blocked: skills | 3 / 3 | 3 / 3 | 10,492 / 8,830 | 1.58 s / 5 ms | 626 ms / 7 ms | 2.25 s / 11 ms | 2.14 s / 7 ms | 126.6 MB / 3.5 MB |
+| memory | pass 5/5 | blocked: memory | 1 / 1 | 2 / 2 | 8,379 / 5,577 | 1.61 s / 4 ms | 548 ms / 5 ms | 2.17 s / 9 ms | 2.11 s / 5 ms | 126.3 MB / 3.5 MB |
+| summarization | pass 5/5 | blocked: summarization | 8 / 8 | 10 / 9 | 88,191 / 121,706 | 1.61 s / 5 ms | 1.09 s / 22 ms | 2.66 s / 27 ms | 2.25 s / 11 ms | 127.2 MB / 4.1 MB |
+| human_approval | pass 5/5 | blocked: approval interrupts, conversation threads | 2 / 2 | 2 / 2 | 5,673 / 5,638 | 1.65 s / 4 ms | 501 ms / 3 ms | 2.12 s / 7 ms | 2.06 s / 5 ms | 126.5 MB / 3.4 MB |
+| checkpoint_resume | pass 5/5 | blocked: conversation threads, durable checkpoints | 4 / 2 | 5 / 2 | 14,877 / 5,701 | 3.45 s / 4 ms | 757 ms / 7 ms | 4.21 s / 12 ms | 4.05 s / 6 ms | 128.3 MB / 3.5 MB |
+| interrupted_run | pass 5/5 | blocked: shell commands (execute), conversation threads, durable checkpoints | 3 / 3 | 4 / 5 | 12,751 / 14,083 | 3.28 s / 8 ms | 1.15 s / 10 ms | 4.51 s / 18 ms | 4.29 s / 10 ms | 128.2 MB / 3.5 MB |
+| multi_turn | pass 5/5 | blocked: conversation threads | 2 / 2 | 5 / 5 | 14,285 / 13,869 | 1.68 s / 11 ms | 725 ms / 11 ms | 2.42 s / 22 ms | 2.24 s / 14 ms | 126.6 MB / 3.5 MB |
 
 ## What is missing
 
