@@ -96,6 +96,8 @@ test "a file that stops being text halfway is reported, not hidden" {
             let r = test_disk(dir, .None).grep(find("needle"), .None, 0)?
             assert (r.error ?? "").contains("- /bad.txt: UnicodeDecodeError: invalid start byte")
             assert shown(r).contains("/good.txt:1:needle")
+            // A virtual path, never the root's own.
+            assert !(r.error ?? "").contains(dir)
         })?
     }
 }
@@ -198,5 +200,49 @@ test "a ripgrep path under the filesystem root keeps a single leading slash" {
     provide { std.sys.Host } {
         let d = Disk { virtual: false, ..test_disk("/", .None) }
         assert d.shown_match("./tmp/x.txt", "/", "/") == .Some("/tmp/x.txt")
+    }
+}
+
+fn set_mode(path: str, mode: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let chmod = std.sys.command("chmod")
+    std.sys.arg(mut chmod, mode)
+    std.sys.arg(mut chmod, path)
+    let _ = std.sys.Process.run(chmod)?
+}
+
+test "a directory that cannot be listed is passed over, and a delete the system refuses is reported" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/shut")?
+            std.sys.Fs.make_dir_all("$dir/held")?
+            create("$dir/shut/a.txt", "needle\n", 0o644)?
+            create("$dir/held/b.txt", "needle\n", 0o644)?
+            set_mode("$dir/shut", "000")?
+            set_mode("$dir/held", "500")?
+            std.sys.Fs.symlink("$dir/loop", "$dir/loop")?
+            let d = test_disk(dir, .None)
+            assert d.delete("/loop/x")? is .Err(e) && e == "Error deleting '/loop/x': Symlink loop from '$dir/loop/x'"
+            let grepped: Result<GrepResult, deepagents.py.Raise> = try d.grep(find("needle"), .None, 0)
+            let globbed: Result<GlobResult, deepagents.py.Raise> = try d.glob("**/*.txt", .None)
+            let deleted: Result<Result<(), str>, deepagents.py.Raise> = try d.delete("/held/b.txt")
+            set_mode("$dir/shut", "700")?
+            set_mode("$dir/held", "700")?
+            assert shown(grepped?) == ["/held/b.txt:1:needle"]
+            assert paths_of(globbed?.matches) == "/held/b.txt"
+            assert deleted? is .Err(e) && e.starts_with("Error deleting '/held/b.txt': [Errno 13] Permission denied")
+        })?
+    }
+}
+
+test "a glob or a built-in search that runs out of time says its answer is cut short" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            create("$dir/a.txt", std.text.repeat("needle\n", 5000), 0o644)?
+            let d = Disk {
+                grep_timeout: std.time.Duration { ns: 0 }, glob_timeout: std.time.Duration { ns: 0 }, ..test_disk(dir, .None)
+            }
+            assert d.glob("*.txt", .None)?.truncation == .Some("budget")
+            assert d.grep(find("needle"), .None, 0)?.truncated
+        })?
     }
 }

@@ -55,6 +55,21 @@ test "store deletion spans pages and does not consume sibling prefixes" {
     }
 }
 
+test "a store listing reads every page, one that is exactly full and none included" {
+    for count in [0u64, 100, 200, 250] {
+        let rows: Vec<StoreItem> = []
+        for i in 0..count {
+            rows.push(StoreItem { key: "/x/$i", value: std.json.Value.parse(r#"{"content":"a","encoding":"utf-8"}"#)? })
+        }
+        let db = std.sync.Shared.new_mutex(move rows)
+        defer std.sync.Shared.release_mutex(move db)
+        provide { Store.Memory(db), std.sys.Clock.Live, StoreBackend } {
+            let found = BackendProtocol.glob("x/*")?.matches ?? []
+            assert found.len() == count
+        }
+    }
+}
+
 test "store distinguishes absent content from incorrect content even in nested listings" {
     let db = store_with([])?
     defer std.sync.Shared.release_mutex(move db)

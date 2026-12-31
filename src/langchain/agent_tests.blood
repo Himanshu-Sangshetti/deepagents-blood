@@ -42,6 +42,9 @@ layer Tools.Script: Tools needs { Tape } {
             "mute" => .Command(Command { update: value_update("color", .Str(text)) }),
             "pair" => .Many([.Message(tool_reply("1", call)), .Message(tool_reply("2", call))]),
             "odd" => .Unexpected("dict"),
+            "handoff" => .Command(Command {
+                update: Update { messages: [tool_reply("ok", call)] }, goto: .Str("other"), graph: .Some("__parent__"),
+            }),
             _ => .Message(tool_reply(text, call)),
         }
     }
@@ -260,6 +263,9 @@ test "any other tool failure, and a reply no tool may give, ends the run" {
         ]
         for c in cases { assert play(agent([], [c.0.clone()]), [asks([call(c.0, "1", "")])]).error() == c.1 }
         assert play(agent([], ["mute"]), [asks([call("mute", "1", "")])]).error().starts_with("ValueError: Expected to have a matching ToolMessage in Command.update for tool 'mute', got: []. Every")
+        // A handoff to a parent graph is not ported, and is refused rather than dropped.
+        assert play(agent([], ["handoff"]), [asks([call("handoff", "1", "")])]).error()
+            == "NotPortedError: a tool's Command with goto, resume or graph is not ported to Blood"
         let leap = MiddlewareSpec { name: "leap", hooks: [.WrapModelCall] }
         assert play(agent([move leap], []), []).error() == "NotImplementedError: Command goto is not yet supported in wrap_model_call middleware. Use the jump_to state field with before_model/after_model hooks instead."
     }
