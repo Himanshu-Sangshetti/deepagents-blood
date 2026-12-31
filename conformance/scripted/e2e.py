@@ -83,9 +83,13 @@ def run_once(side, task: tasks.Task, provider: live.Provider | None) -> tuple[si
 
 
 def live_refusal(task: tasks.Task, provider: live.Provider | None) -> str:
-    """Shell tasks are refused in live mode when agent processes cannot be isolated from the runner."""
-    if provider is not None and "shell" in task.needs and sides.isolation_prefix() is None:
-        return "no user and PID namespace isolation available for shell commands"
+    """Live mode refuses every task without namespace isolation, and every task whose agent can run commands."""
+    if provider is None:
+        return ""
+    if not sides.isolation_available():
+        return "no user and PID namespace isolation available"
+    if "shell" in task.needs:
+        return "tasks whose agent can run commands are refused in live mode"
     return ""
 
 

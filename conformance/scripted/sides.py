@@ -104,6 +104,37 @@ def isolation_prefix() -> tuple[str, ...] | None:
     return prefix if probe.returncode == 0 else None
 
 
+@functools.lru_cache(maxsize=1)
+def init_program() -> str | None:
+    """Build the small PID 1 helper that forwards signals and reports leftover descendants."""
+    source = HERE / "init.c"
+    target = SETUP / "init"
+    try:
+        if target.exists() and target.stat().st_mtime >= source.stat().st_mtime:
+            return str(target)
+        compiler = shutil.which("clang") or shutil.which("cc")
+        if compiler is None:
+            return None
+        SETUP.mkdir(exist_ok=True)
+        temporary = target.with_suffix(f".{os.getpid()}.tmp")
+        done = subprocess.run(
+            [compiler, "-O2", "-o", str(temporary), str(source)],
+            capture_output=True,
+            env=clean_env(),
+        )
+        if done.returncode != 0:
+            temporary.unlink(missing_ok=True)
+            return None
+        os.replace(temporary, target)
+        return str(target)
+    except OSError:
+        return None
+
+
+def isolation_available() -> bool:
+    return isolation_prefix() is not None and init_program() is not None
+
+
 class Run:
     """The private directory of one run."""
 
@@ -128,8 +159,8 @@ class Run:
         texts = {str(p.relative_to(self.root)): p.read_text(errors="replace") for p in found}
         return {steady(name): steady(text) for name, text in texts.items()}
 
-    def leftovers(self) -> list[tuple[int, str]]:
-        """Processes of this run that are still alive, found by an inherited variable or their directory."""
+    def leftovers(self, *, reported: bool = True) -> list[tuple[int, str]]:
+        """Processes of this run left behind, from /proc and from the isolated init's reports."""
         found = []
         for entry in Path("/proc").glob("[0-9]*"):
             try:
@@ -138,6 +169,13 @@ class Run:
                     found.append((int(entry.name), (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode().strip()))
             except OSError:
                 continue
+        if reported:
+            for path in sorted(self.base.glob("leftovers-*")):
+                try:
+                    lines = path.read_text(errors="replace").splitlines()
+                except OSError:
+                    continue
+                found.extend((0, line.strip()) for line in lines if line.strip())
         return found
 
 
@@ -175,6 +213,9 @@ def setup() -> None:
         sys.exit("e2e: .upstream/repo is not a clean checkout of the pinned commit; delete .upstream")
     shutil.rmtree(SETUP, ignore_errors=True)
     SETUP.mkdir()
+    init_program.cache_clear()
+    if init_program() is None:
+        sys.exit("e2e: cannot build the PID 1 helper conformance/scripted/init.c")
     export = ["uv", "export", "-q", "--frozen", "--no-emit-project", "--no-emit-local", "--no-hashes"]
     pins = {}
     for package, name, extra in (("deepagents", "sdk", ["--no-default-groups"]), ("code", "code", [])):
@@ -225,17 +266,23 @@ class Process:
 
     def __init__(self, run: Run, command: list[str], env: dict[str, str], *, kind: str, isolate: bool = True) -> None:
         self.report = run.base / f"time-{uuid.uuid4().hex}"
+        self.leftover_path = run.base / f"leftovers-{uuid.uuid4().hex}"
         self.kind = kind
         self.interrupted = False
         self.timed = TIME.exists() and sys.platform == "linux"
         isolation = isolation_prefix() if isolate else None
+        init = init_program() if isolation else None
+        if init is None:
+            isolation = None
         self.isolated = isolation is not None
         prefix: list[str] = [str(TIME), "-q", "-o", str(self.report), "-f", "%M"] if self.timed else []
         if isolation:
             prefix.extend(isolation)
+            prefix.extend([init, str(self.leftover_path), "--"])
         self.started_at = time.perf_counter()
         self.ready_at: float | None = None
         self.finished_at: float | None = None
+        self.reported_leftovers: list[str] = []
         self.errors = (run.base / "stderr").open("a+")
         self.popen = subprocess.Popen(
             [*prefix, *command],
@@ -361,6 +408,15 @@ def interrupter(run: Run, process: Process, model, step: dict, done: threading.E
     return thread
 
 
+def split_times(started: float, wall: float, startup: float, last_reply: float | None) -> tuple[float, float, float]:
+    """Startup, work up to the last reply, and teardown; the three add up to wall."""
+    ended = wall if last_reply is None else min(wall, max(0.0, last_reply - started))
+    startup = min(max(0.0, startup), ended)
+    work = max(0.0, ended - startup)
+    teardown = max(0.0, wall - startup - work)
+    return startup, work, teardown
+
+
 def perform(side, task, model, *, model_name: str, limit: float) -> tuple[Outcome, dict[str, float]]:
     """Run one task on one side against `model`, a started server. Returns what happened and what it cost."""
     outcome = Outcome()
@@ -404,9 +460,10 @@ def perform(side, task, model, *, model_name: str, limit: float) -> tuple[Outcom
         wall = time.perf_counter() - started
         # Let what is already exiting go before counting what stayed.
         until = time.monotonic() + 1
-        while (left := run.leftovers()) and time.monotonic() < until:
+        while (left := run.leftovers(reported=False)) and time.monotonic() < until:
             time.sleep(0.05)
-        outcome.leftovers = sorted(command for _, command in left)
+        reported = [command for process in started_processes for command in process.reported_leftovers]
+        outcome.leftovers = sorted([*reported, *(command for _, command in left)])
         for pid, _ in left:
             os.kill(pid, signal.SIGKILL)
         while len(model.log) < model.received and time.monotonic() < until + 5:
@@ -434,10 +491,13 @@ def perform(side, task, model, *, model_name: str, limit: float) -> tuple[Outcom
                 seen = [when for when in connects if process.started_at <= when <= end]
                 ready = min(seen) if seen else end
             ready_spans.append(max(0.0, ready - process.started_at))
-        startup = min(sum(ready_spans), wall)
+        replies = [entry for entry in log if entry.get("sent") is not None]
+        last_reply = max((entry["sent"] for entry in replies), default=None)
+        startup, work, teardown = split_times(started, wall, sum(ready_spans), last_reply)
         cost = {
             "startup_ms": startup * 1000,
-            "work_ms": max(0.0, wall - startup) * 1000,
+            "work_ms": work * 1000,
+            "teardown_ms": teardown * 1000,
             "wall_ms": wall * 1000,
             "cpu_ms": (children_cpu() - cpu) * 1000,
             "rss_mb": peak / 1024,
@@ -462,5 +522,9 @@ def finish(run: Run, process: Process, outcome: Outcome, limit: float) -> int:
         process.errors.seek(0)
         outcome.errors.append(f"exit code {process.popen.returncode}: {process.errors.read()[-2000:].strip()}")
     process.errors.close()
+    if process.leftover_path.exists():
+        process.reported_leftovers = [
+            line for line in process.leftover_path.read_text(errors="replace").splitlines() if line.strip()
+        ]
     process.finished_at = time.perf_counter()
     return process.peak_kb()

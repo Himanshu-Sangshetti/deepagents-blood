@@ -53,7 +53,7 @@ conformance/scripted/run.py --compare try --task skills --repeat 1
 `--compare` first builds both sides again in `.e2e/`: upstream from the pinned commit in its own venv, with the versions
 from its lock files, and the Blood binary. Both agents get a PATH without Python. Every run has its own files, HOME,
 checkpoints and model server. The only Python outside the upstream agent is the MCP server of `mcp_tool_call`, which is
-started by absolute path.
+started by absolute path. The agent wrapper is a small C init compiled from `conformance/scripted/init.c` into `.e2e/`.
 
 A task passes on its outcome: files, processes left behind, calls that reached the MCP server, and what the model was
 sent. Where the two sides' requests first differ is reported next to it. The gate fails when a recorded pass or a
@@ -62,10 +62,11 @@ recorded request match is lost, and when a check accepts one of the task's delib
 When a capability lands: delete its line from `MISSING` in `sides.py`, pass the setting in `Blood.start`, and run
 `--compare --repeat 5`. A blocked task still runs in the comparison, so a stale label shows up there.
 
-The report has separate startup, work and total columns. Startup is the sum over a run's agent processes of process
-start to ready: for Python, until the agent is built and waits for a step; for Blood, until the process reaches the
-model server. No model call is answered during startup. Work is the rest of the run, including tool work, request
-handling and waiting for the model reply; total is startup plus work. In scripted mode the model is a local script, so
+The report has separate startup, work, teardown and total columns. Startup is the sum over a run's agent processes of
+process start to ready: for Python, until the agent is built and waits for a step; for Blood, until the process reaches
+the model server. No model call is answered during startup. Work is the rest of the run up to the last model reply
+sent to the agent, including tool work, request handling and waiting for the model reply. Teardown is the rest until
+every agent process exits. Total is startup plus work plus teardown. In scripted mode the model is a local script, so
 waiting for it is small. In live mode work and total include waiting for the real model.
 
 Limits: the scripted model does not react to what a tool says, except that the outcome is then wrong. Token counts are
@@ -84,11 +85,18 @@ It has only been run against the local fake server. It costs money, so it needs 
 - It refuses to start without `--allow-spend` and both caps. The caps cover the whole command. A request that could
   pass a cap is never sent; when a provider reports usage that passes a cap, the run stops at once and the report says
   where. One response can still overshoot the cap by its own reported usage, since usage is known only after the reply.
-- Agents talk to a local proxy that holds the key. Agent processes are placed in their own user and PID namespace with
-  their own `/proc`, so no agent-run command can read the runner's environment, `/proc`, files or arguments. If that
-  isolation is unavailable, live mode refuses tasks that run shell commands instead of running them exposed. As a
-  second line of defence, the key is redacted from the results file and report.
+  The proxy drops both `max_tokens` and `max_completion_tokens` before setting its own output limit, and clamps reported
+  usage at zero.
+- Live mode refuses every task when the unprivileged user and PID namespace isolation, or its PID 1 init, is
+  unavailable. It always refuses tasks whose agent can run commands (the `shell` tasks: `large_tool_output`,
+  `shell_and_timeout`, `interrupted_run`), because a same-user Docker group or other same-user access defeats a
+  namespace. Refused tasks are shown in the report and make no provider calls.
+- The remaining agents talk to a local proxy that holds the key. They run in their own user and PID namespace, with a
+  small PID 1 init that forwards signals and reports processes left behind before it exits, their own `/proc` and a
+  clean environment. This protects the runner's environment and `/proc` from the agent process, and the results and
+  report redact the key. It does not protect files the user can read or processes outside the agent's namespace; the
+  known Blood `read_file` path traversal can still read host files until it is fixed separately. Do not put the key in
+  a file, shell history or command arguments; keep it only in this command's environment.
 - Blocked tasks do not run on Blood, to save calls.
-- The shell tasks run commands on this machine inside the agent's namespace, with no general sandbox. Use a disposable
-  one anyway.
-- A provider that wants `max_tokens` instead of `max_completion_tokens` needs `E2E_LIVE_OUTPUT_FIELD=max_tokens`.
+- A provider that wants `max_tokens` instead of `max_completion_tokens` needs
+  `E2E_LIVE_OUTPUT_FIELD=max_tokens`.

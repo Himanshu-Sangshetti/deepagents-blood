@@ -135,6 +135,7 @@ COLUMNS = {
     "tokens": count,
     "startup_ms": ms,
     "work_ms": ms,
+    "teardown_ms": ms,
     "wall_ms": ms,
     "cpu_ms": ms,
     "rss_mb": lambda value: f"{value:.1f} MB",
@@ -167,12 +168,13 @@ def render(data: dict) -> str:
         *([f"**Stopped early:** {data['stopped']}.", ""] if data["stopped"] else []),
         "Each cell reads Python / Blood. The numbers of a blocked or failed task are not a comparison: Blood did less work.",
         "Startup is the sum over the run's agent processes of process start to ready, before any model call is "
-        "answered; work is the rest of the run (tools, request handling, and waiting for the model reply); total is "
-        "startup plus work.",
+        "answered; work is the rest of the run up to the last model reply (tools, request handling and waiting for "
+        "the model reply); teardown is the rest until every agent process exits; total is startup plus work plus "
+        "teardown.",
         data["token_note"],
         "",
-        "| task | Python | Blood | tool calls | model turns | tokens | startup | work | total | CPU | peak memory |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| task | Python | Blood | tool calls | model turns | tokens | startup | work | teardown | total | CPU | peak memory |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for name, task in data["tasks"].items():
         sides = task["python"], task["blood"]

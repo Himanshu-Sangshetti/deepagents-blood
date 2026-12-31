@@ -4,7 +4,8 @@ Agents only know the proxy, so neither side ever holds the key, both use plain H
 most it could cost before it is sent: one token per byte of the request, plus the output limit the proxy sets. The
 reservation is then replaced by the usage the provider reports. If the reported total passes a cap, the budget is
 marked exhausted at once and no further request is sent; one response can still overshoot the cap by the usage it
-reports, since that is known only after it arrives.
+reports, since that is known only after it arrives. Both `max_tokens` and `max_completion_tokens` are dropped before
+the proxy sets its own output limit, and reported usage is clamped at zero.
 """
 
 from __future__ import annotations
@@ -120,7 +121,8 @@ class Proxy(server.Model):
 
     def respond(self, request: dict) -> tuple[int, dict]:
         provider, budget = self.provider, self.provider.budget
-        sent = {key: value for key, value in request.items() if key not in ("stream", "stream_options", "n")}
+        dropped = ("stream", "stream_options", "n", "max_tokens", "max_completion_tokens")
+        sent = {key: value for key, value in request.items() if key not in dropped}
         sent |= {"model": provider.model, provider.output_field: OUTPUT_LIMIT}
         body = json.dumps(sent, ensure_ascii=False).encode()
         reserved = len(body) + OUTPUT_LIMIT
@@ -131,7 +133,7 @@ class Proxy(server.Model):
         try:
             with urllib.request.build_opener(NoRedirect).open(call, timeout=TIMEOUT) as reply:
                 completion = json.load(reply)
-            used = int(completion["usage"]["total_tokens"])
+            used = max(0, int(completion["usage"]["total_tokens"]))
         except urllib.error.HTTPError as error:
             budget.settle(reserved, 0)
             return error.code if error.code >= 400 else 502, refusal(f"the provider answered {error.code}")
