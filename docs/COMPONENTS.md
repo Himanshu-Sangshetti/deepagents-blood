@@ -204,6 +204,15 @@ Gaps:
 - `system_prompt` templates take named fields, `{{` and `}}`. A conversion or format spec raises `NotPortedError`.
 
 `conformance/check_run.py` compares `deepagents run` with upstream on requests, answers and files.
+`conformance/fuzz_run.py` does so on random conversations, error texts included. What it found and leaves:
+
+- `NaN` and `Infinity` in a call's arguments make the call malformed. Python reads them, and the tool then refuses the type.
+- A reply whose `role` is text other than `assistant` ends the turn in Python, which drops its tool calls. Blood reads it
+  as the assistant's.
+- A `finish_reason` that is a list, and token counts that are text, are a `TypeError` in Python. Blood goes on.
+- With a checkpointer, Python cannot save a call with an integer past 64 bits and fails. Blood goes on.
+- When a directory deep in a tree cannot be listed, `delete` leaves the whole tree. Python has deleted some of it by then.
+- Questions of parallel subagents are listed in the order of their calls. Python lists them as they come.
 
 Gaps in the small middleware:
 

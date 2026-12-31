@@ -154,6 +154,7 @@ class Talk:
         self.prompts = [some_text(dice, 3).replace("\x00", "") or "go" for _ in range(self.turns)]
         self.restarts = self.turns > 1 and dice.random() < 0.4
         self.fails = dice.random() < 0.1
+        self.garbles = dice.random() < 0.15
 
     def path(self, dice: random.Random) -> str:
         kind = dice.random()
@@ -192,6 +193,8 @@ class Talk:
             else:
                 whole = json.dumps(made)
                 return dice.choice([whole[: dice.randint(0, len(whole))], whole + "}", "[" + whole + "]", json.dumps(whole), " " + whole + "\n", "```json\n" + whole + "\n```", whole.replace('"', "'")])
+        if name == "delete" and made.get("file_path") == "":
+            made["file_path"] = " "
         return json.dumps(made, ensure_ascii=dice.random() < 0.5)
 
     def reply(self, request: dict) -> object:
@@ -240,11 +243,16 @@ def next_steps(talk: Talk, answer: "callable") -> list:
         step = {"say": prompt}
         for _ in range(8):
             reply = answer(step)
-            said.append(reply and {key: value for key, value in reply.items() if key != "ids"})
+            # Upstream lists the questions of parallel subagents as they come, Blood in the order of the calls.
+            said.append(reply and {"answer": reply["answer"], "questions": sorted(map(json.dumps, reply["questions"]))})
             if reply is None:
                 return said
             if not reply["questions"]:
                 break
+            dice = random.Random(f"{talk.seed} {turn} {len(said)} odd step")
+            if dice.random() < 0.1:
+                step = dice.choice([{"say": "never mind"}, {"continue": True}, {"resume": {"decisions": [YES]}}, {"resume": {"decisions": [YES, YES]}}, {"resume": {"decisions": []}}, {"resume": "yes"}, {"resume": {"decisions": [{"type": "approve", "extra": 1}]}}, {"resume": {"decisions": [{"type": "odd"}]}}, {"resume": {"decisions": [{}]}}, {"resume": {"decisions": [{"type": "edit"}]}}, {"resume": {"decisions": [{"type": "respond"}]}}])
+                continue
             step = {"resume": {i: talk.decisions(turn, value) for i, value in zip(reply["ids"], reply["questions"], strict=True)}}
         else:
             return said
@@ -265,7 +273,7 @@ def python(talk: Talk, root: Path, url: str) -> list:
     agent = create_deep_agent(model=model, backend=backend, middleware=[TodoListMiddleware()] if "TODOS" in env else [], checkpointer=InMemorySaver() if "THREAD" in env else None, **options)
 
     def answer(step: dict) -> dict | None:
-        given = {"messages": [{"role": "user", "content": step["say"]}]} if "say" in step else Command(resume=step["resume"])
+        given = {"messages": [{"role": "user", "content": step["say"]}]} if "say" in step else Command(resume=step["resume"]) if "resume" in step else None
         try:
             state = agent.invoke(given, {"configurable": {"thread_id": "t"}})
         except Exception as error:  # noqa: BLE001
@@ -353,6 +361,31 @@ def observe(side: "callable", seed: int) -> dict:
     return seen | {"error": error.removeprefix("deepagents: ").strip()}
 
 
+def garbled(talk: Talk, request: dict, body: object) -> object:
+    """The reply with one value replaced or missing, now and then."""
+    dice = random.Random(f"{talk.seed} {len(request['messages'])} garbled")
+    if not talk.garbles or dice.random() < 0.7:
+        return body
+    body = json.loads(json.dumps(body))
+    places = []
+
+    def visit(value: object) -> None:
+        for key in value if isinstance(value, dict) else range(len(value)) if isinstance(value, list) else ():
+            # Python fails on a reason that is a list, and later on counts that are text. Blood reads neither. A reply of
+            # another role ends the turn in Python, which `docs/COMPONENTS.md` lists as a gap.
+            if key not in ("finish_reason", "role") and not str(key).endswith("_tokens"):
+                places.append((value, key))
+            visit(value[key])
+
+    visit(body)
+    where, key = dice.choice(places)
+    if dice.random() < 0.3:
+        del where[key]
+    else:
+        where[key] = odd_value(dice)
+    return body
+
+
 def pieces(reply: dict) -> list[dict]:
     """The reply as a server streams it, cut anywhere."""
     dice = random.Random(json.dumps(reply))
@@ -385,10 +418,10 @@ def answering(talk: Talk) -> object:
         if isinstance(reply, tuple):
             return reply
         if request.get("stream"):
-            return 200, {"deltas": pieces(reply), "choices": None}
+            return 200, {"deltas": garbled(talk, request, pieces(reply)), "choices": None}
         status, body = fixed(request)
         body["choices"][0]["message"] = {"role": "assistant", **reply}
-        return status, body
+        return status, garbled(talk, request, body)
 
     model.respond = respond
     return model
