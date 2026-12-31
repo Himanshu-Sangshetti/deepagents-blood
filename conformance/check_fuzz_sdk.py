@@ -236,6 +236,10 @@ def case(seed: int) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any
 def talk(sides: dict[str, Side], seed: int, order: str, folder: Path, saver: str) -> list[Any]:
     spec, turns, script, _ = case(seed)
     folder.mkdir(parents=True)
+    # Once, by the parent: a side that joins a thread later must not bring back a file a turn deleted.
+    for name, text in spec["disk"].items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text)
     out = []
     for side in sides.values():
         side.model.script = script

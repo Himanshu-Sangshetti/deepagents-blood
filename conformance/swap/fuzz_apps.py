@@ -193,11 +193,6 @@ def answer_format(kind: str | None) -> Any:
 
 
 def build(spec: dict[str, Any], model: Any, saver: Any, folder: Path) -> Any:
-    for name, text in spec["disk"].items():
-        path = folder / name
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
     options: dict[str, Any] = {"model": model, "checkpointer": saver}
     if spec["backend"] == "fs":
         options["backend"] = FilesystemBackend(root_dir=folder, virtual_mode=True)
