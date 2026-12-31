@@ -82,12 +82,14 @@ message/rfc822 eml mht mhtml nws
 text/css css
 text/csv csv
 text/html html htm
+text/markdown md markdown
 text/n3 n3
 text/plain txt bat c h ksh pl srt
 text/richtext rtx
 text/tab-separated-values tsv
 text/vtt vtt
 text/x-python py
+text/x-rst rst
 text/x-setext etx
 text/x-sgml sgm sgml
 text/x-vcard vcf
