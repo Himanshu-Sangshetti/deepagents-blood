@@ -131,6 +131,14 @@ def _encode(request: dict[str, Any]) -> bytes:
         return json.dumps(request, ensure_ascii=False).encode() + b"\n"
 
 
+def _printed(describe: Callable[[object], str], error: BaseException) -> str:
+    """`describe(error)`. An exception that cannot describe itself still has to reach Blood, or its caller waits."""
+    try:
+        return describe(error)
+    except Exception:  # noqa: BLE001
+        return f"<unprintable {type(error).__name__}>"
+
+
 class Host:
     """What Blood may call back into while it works on one request: `op` names to functions.
 
@@ -176,14 +184,14 @@ class Host:
 
     def failure(self, error: Exception) -> dict[str, Any]:
         """`is` names the classes `error` derives from, so Blood can tell what an `except` would catch."""
-        described = _well_formed(repr(error))
+        described = _well_formed(_printed(repr, error))
         cause = {**self.keep(error), "is": [base.__name__ for base in type(error).__mro__], "repr": described, **getattr(error, "blood_cause", {})}
         status = getattr(error, "status_code", None)
         if isinstance(status, int):
             cause["status_code"] = status
         if getattr(error, "is_retryable", None) is False:
             cause["no_retry"] = True
-        return {"error": {"type": type(error).__name__, "message": _well_formed(str(error)), "cause": cause}}
+        return {"error": {"type": type(error).__name__, "message": _well_formed(_printed(str, error)), "cause": cause}}
 
 
 # The callbacks the current code runs in, outermost first: the host, its connection and the lane.
