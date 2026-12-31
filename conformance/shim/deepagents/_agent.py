@@ -611,6 +611,18 @@ class Session:
             configurable[CONFIG_KEY_CHECKPOINT_ID] = checkpoint_id
         return {"configurable": configurable, "metadata": self.config["metadata"]}
 
+    def checkpoint_list(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+        config = self.saver_config(params["ns"], params["checkpoint_id"])
+        before = None if params["before"] is None else self.saver_config(params["ns"], params["before"])
+        options = {"filter": self.wire.decode(params["filter"]), "before": before, "limit": params["limit"]}
+        if self.is_async:
+
+            async def listed() -> list[Any]:
+                return [self.saved_value(saved) async for saved in self.saver.alist(config, **options)]
+
+            return listed()
+        return [self.saved_value(saved) for saved in self.saver.list(config, **options)]
+
     def checkpoint_load(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
         config = self.saver_config(params["ns"], params["checkpoint_id"])
         if self.is_async:
@@ -967,6 +979,7 @@ class Session:
             "review.when": self.in_task(self.review_when),
             "review.describe": self.in_task(self.review_describe),
             "checkpoint.load": self.checkpoint_load,
+            "checkpoint.list": self.checkpoint_list,
             "checkpoint.save": self.checkpoint_save,
             "checkpoint.record": self.checkpoint_record,
         }

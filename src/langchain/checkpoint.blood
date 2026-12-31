@@ -1,7 +1,7 @@
 /// LangGraph's checkpoints: what a thread keeps between runs, and what is known of a step that did not finish.
 ///
-/// The runtime saves one checkpoint after the input and one after every step. A step of several tool calls also gets a
-/// record per call as it ends, so that a run stopped halfway does not repeat the calls that were done.
+/// The runtime saves one checkpoint after the input and one after every step. Each task of a step also gets a record as it
+/// ends, so that a run stopped halfway does not repeat a tool call or a model's reply.
 namespace deepagents.langchain
 
 /// LangGraph's `thread_id`, `checkpoint_ns` and `checkpoint_id`.
@@ -27,6 +27,8 @@ pub struct Checkpoint {
     pub last: Option<str> = .None
     /// Every value a checkpoint keeps, by channel, conversation included.
     pub values: std.json.Value = .Null
+    /// The version of each value, for a store that keeps one copy of a value that did not change.
+    pub versions: Map<str, str> = Map.new()
 }
 
 /// `langgraph.types.Interrupt`: a question for the caller.
@@ -38,12 +40,39 @@ pub struct Interrupt {
 /// What is known of one task of the step after a checkpoint.
 pub struct TaskRecord {
     pub id: str
-    /// The questions it stopped at.
+    /// The questions it stopped at last, answered or not.
     pub interrupts: Vec<Interrupt> = []
     /// The answers it has had, in the order it asked.
     pub resume: Vec<std.json.Value> = []
     /// What it wrote, once it is done.
     pub writes: Option<Vec<Update>> = .None
+    /// How it failed, as Python's `repr` has it.
+    pub error: Option<str> = .None
+}
+
+/// Which checkpoints of a thread to list.
+pub struct Listing {
+    /// Only those made before this one.
+    pub before: Option<str> = .None
+    pub limit: Option<u64> = .None
+    /// The metadata they must have.
+    pub filter: std.json.Value = .Null
+}
+
+/// Metadata other than these two never matches: nothing else is kept.
+fn Listing.takes(l: Listing, c: Checkpoint) -> bool {
+    if l.before is .Some(id) && c.id >= id { return false }
+    if l.filter is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let same = match keys[i] {
+                "source" => values[i] == deepagents.py.text(c.source),
+                "step" => values[i] == deepagents.py.int(c.step),
+                _ => false,
+            }
+            if !same { return false }
+        }
+    }
+    true
 }
 
 pub struct Saved {
@@ -54,6 +83,8 @@ pub struct Saved {
 /// Where threads are kept. A run without a `Thread` never asks.
 pub shareable service Checkpoints default Checkpoints.None {
     fn load(thread: Thread) -> Option<Saved> fails { deepagents.py.Raise }
+    /// The thread's checkpoints, newest first; only `thread.at` when it is set.
+    fn list(thread: Thread, listing: Listing) -> Vec<Saved> fails { deepagents.py.Raise }
     fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise }
     /// Keep the newest record of a task of the step after `checkpoint_id`.
     fn record(thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise }
@@ -65,6 +96,7 @@ fn no_checkpointer() -> deepagents.py.Raise { deepagents.py.Raise.value_error("N
 
 pub layer Checkpoints.None: Checkpoints {
     fn load(thread: Thread) -> Option<Saved> fails { deepagents.py.Raise } { fail no_checkpointer() }
+    fn list(thread: Thread, listing: Listing) -> Vec<Saved> fails { deepagents.py.Raise } { fail no_checkpointer() }
     fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise } { fail no_checkpointer() }
     fn record(thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise } { fail no_checkpointer() }
     fn stamp(parent: Option<str>) -> (str, str) fails { deepagents.py.Raise } { fail no_checkpointer() }
@@ -120,6 +152,7 @@ pub fn TaskRecord.to_value(t: TaskRecord) -> std.json.Value {
         for u in updates { out.push(u.to_value()) }
         o.push("writes", deepagents.py.list(move out))
     }
+    if t.error is .Some(e) { o.push("error", deepagents.py.text(e)) }
     o.finish()
 }
 
@@ -135,6 +168,7 @@ pub fn TaskRecord.from_value(v: std.json.Value) -> TaskRecord fails { deepagents
         interrupts: interrupts_of(deepagents.py.field(v, "interrupts")),
         resume: values_of(deepagents.py.field(v, "resume")),
         writes: move writes,
+        error: deepagents.py.opt_str(v, "error"),
     }
 }
 

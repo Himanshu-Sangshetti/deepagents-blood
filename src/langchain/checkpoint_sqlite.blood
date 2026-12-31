@@ -1,17 +1,24 @@
 /// `SqliteSaver`: threads in an SQLite file, so that they outlive the process.
 ///
 /// Every save is one transaction, on disk before the next step starts. Several processes may share the file. The tables
-/// are this port's own: upstream's saver writes pickled Python objects, which nothing else can read.
+/// are this port's own: upstream's saver writes pickled Python objects, which nothing else can read. Every row carries a
+/// checksum of itself and its key, so that a file that was changed from outside is refused and not half believed.
 namespace deepagents.langchain
 
 const SCHEMA: Vec<str> = [
     "PRAGMA journal_mode=WAL",
-    "CREATE TABLE IF NOT EXISTS checkpoints (thread_id TEXT NOT NULL, ns TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (thread_id, ns, id))",
+    "CREATE TABLE IF NOT EXISTS checkpoints (thread_id TEXT NOT NULL, ns TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, sum TEXT NOT NULL, PRIMARY KEY (thread_id, ns, id))",
     "CREATE TABLE IF NOT EXISTS items (thread_id TEXT NOT NULL, hash TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (thread_id, hash))",
-    "CREATE TABLE IF NOT EXISTS tasks (thread_id TEXT NOT NULL, ns TEXT NOT NULL, checkpoint_id TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (thread_id, ns, checkpoint_id, id))",
+    "CREATE TABLE IF NOT EXISTS tasks (thread_id TEXT NOT NULL, ns TEXT NOT NULL, checkpoint_id TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, sum TEXT NOT NULL, PRIMARY KEY (thread_id, ns, checkpoint_id, id))",
 ]
 
-pub struct SqliteThreads { db: std.sync.Shared<std.sync.Mutex<bsqlite.Database>> }
+pub struct SqliteThreads {
+    db: std.sync.Shared<std.sync.Mutex<bsqlite.Database>>
+    path: str
+}
+
+/// How long a run waits for another process: to write, or to end its run of the same thread.
+const PATIENCE_MS: u64 = 5_000
 
 fn sqlite_error(e: bsqlite.Error) -> deepagents.py.Raise {
     deepagents.py.Raise.of("OperationalError", "checkpoint database: ${bsqlite.error_text(e)}")
@@ -31,31 +38,68 @@ fn run_sql(mut db: bsqlite.Database, sql: str, values: Vec<str>) needs { std.sys
     }
 }
 
-/// The text of the first column of each row.
-fn column(mut db: bsqlite.Database, sql: str, values: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { deepagents.py.Raise } {
-    let params = cells(values)
-    let rows = match try db.query_params(sql, params) {
-        .Ok(r) => r,
-        .Err(e) => fail sqlite_error(e),
-    }
+fn key_with(key: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let out = key.clone()
+    for x in more { out.push(x.clone()) }
+    out
+}
+
+fn checksum(key: Vec<str>, body: str) -> str { item_hash(deepagents.py.texts(key_with(key, [body.clone()])).encode()) }
+
+/// The bodies `sql` selects, each beside the last part of its key and its checksum. `key` is the rest of the key.
+fn bodies(mut db: bsqlite.Database, sql: str, values: Vec<str>, key: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { deepagents.py.Raise } {
     let out: Vec<str> = []
-    for i in 0..rows.len() {
-        let .Some(.Text(bytes)) = rows.cell(i, 0) else { fail damaged("a row holds no text") }
-        match try bytes.to_str() {
-            .Ok(s) => out.push(s),
-            .Err(_) => fail damaged("a row is not UTF-8"),
-        }
+    for row in rows(mut db, sql, values, 3)? {
+        if checksum(key_with(key, [row[0].clone()]), row[1]) != row[2] { fail damaged("the row of ${row[0]} was changed") }
+        out.push(row[1].clone())
     }
     out
 }
 
-/// Open the file, and create it and its folder when they are missing. Close it with `close`.
-pub fn SqliteThreads.open(path: str) -> SqliteThreads needs { std.sys.Fs } fails { deepagents.py.Raise } {
-    let db = match try bsqlite.Database.open_rw_trusted(path) {
-        .Ok(d) => d,
+/// The first `width` columns of each row, which hold text.
+fn rows(mut db: bsqlite.Database, sql: str, values: Vec<str>, width: u64) -> Vec<Vec<str>> needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let params = cells(values)
+    let found = match try db.query_params(sql, params) {
+        .Ok(r) => r,
         .Err(e) => fail sqlite_error(e),
     }
-    db.set_busy_timeout(std.time.seconds(5))
+    let out: Vec<Vec<str>> = []
+    for i in 0..found.len() {
+        let row: Vec<str> = []
+        for k in 0..width {
+            let .Some(.Text(bytes)) = found.cell(i, k) else { fail damaged("a row holds no text") }
+            match try bytes.to_str() {
+                .Ok(s) => row.push(s),
+                .Err(_) => fail damaged("a row is not UTF-8"),
+            }
+        }
+        out.push(move row)
+    }
+    out
+}
+
+/// The busy timeout can only be set on an open database, and opening one meets the locks of other processes too.
+fn open_database(path: str) -> bsqlite.Database needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
+    let waited: u64 = 0
+    while true {
+        let db = match try bsqlite.Database.open_rw_trusted(path) {
+            .Ok(d) => d,
+            .Err(e) => {
+                if !(e is .Busy) || waited >= PATIENCE_MS { fail sqlite_error(e) }
+                std.sys.Clock.sleep(std.time.millis(10))
+                waited += 10
+                continue
+            },
+        }
+        return db
+    }
+    fail sqlite_error(.Busy)
+}
+
+/// Open the file, and create it and its folder when they are missing. Close it with `close`.
+pub fn SqliteThreads.open(path: str) -> SqliteThreads needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
+    let db = open_database(path)?
+    db.set_busy_timeout(std.time.millis(PATIENCE_MS.to_i64()))
     let failure: Option<deepagents.py.Raise> = .None
     for sql in SCHEMA {
         if failure.is_some() { break }
@@ -68,48 +112,127 @@ pub fn SqliteThreads.open(path: str) -> SqliteThreads needs { std.sys.Fs } fails
         db.close()
         fail e
     }
-    SqliteThreads { db: std.sync.Shared.new_mutex(move db) }
+    SqliteThreads { db: std.sync.Shared.new_mutex(move db), path: path.clone() }
 }
 
 pub fn SqliteThreads.close(move s: SqliteThreads) needs { std.sys.Fs } {
-    std.sync.Shared.release_mutex_with(move s.db, |move db| db.close())
+    let SqliteThreads { db, .. } = s
+    std.sync.Shared.release_mutex_with(move db, |move db| db.close())
+}
+
+/// The sole right to run a thread, until it is released or the process ends.
+pub linear struct Claim { fd: std.os.Fd }
+
+pub fn Claim.release(move c: Claim) needs { std.sys.Fs } {
+    let Claim { fd } = c
+    let _ = try std.sys.Fs.close(fd)
+}
+
+fn lock_error(e: std.sys.IoError) -> deepagents.py.Raise { deepagents.py.Raise.of("OSError", "checkpoint lock: $e") }
+
+/// Claim `thread` before a run of it that is not part of another's. Two runs at once would each make the same tool calls.
+/// Every thread is a byte of one file beside the database, and the system drops the lock of a process that dies.
+///
+/// An answer is refused if the thread moved on before its turn came: it was meant for another question.
+pub fn SqliteThreads.claim(s: SqliteThreads, thread: Thread, answers: bool) -> Claim needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
+    let before = if answers { open_questions(s, thread)? } else { [] }
+    let digest = std.hash.blake3(std.bytes.of_str(thread.id))
+    let at: u64 = 0
+    for i in 0..7 { at = at * 256 + digest[i].to_u64() }
+    let how: std.os.FlockMode = .RangeExclusive { start: at, len: 1 }
+    let fd = match try std.sys.Fs.open("${s.path}-runs", .ReadWriteCreate) {
+        .Ok(f) => f,
+        .Err(e) => fail lock_error(e),
+    }
+    let failure: Option<deepagents.py.Raise> = .None
+    let waited: u64 = 0
+    while failure.is_none() {
+        let took: Result<(), std.sys.IoError> = try std.sys.Fs.lock(fd, how)
+        match took {
+            .Ok(_) => break,
+            .Err(e) if e.kind != .WouldBlock => failure = .Some(lock_error(e)),
+            .Err(_) if waited >= PATIENCE_MS => failure = .Some(deepagents.py.Raise.of("RuntimeError", "thread ${deepagents.py.repr(thread.id)} is being run by another process")),
+            .Err(_) => {
+                std.sys.Clock.sleep(std.time.millis(20))
+                waited += 20
+            },
+        }
+    }
+    if failure.is_none() && answers {
+        match try open_questions(s, thread) {
+            .Ok(now) if now == before => (),
+            .Ok(_) => failure = .Some(deepagents.py.Raise.of("RuntimeError", "another process answered thread ${deepagents.py.repr(thread.id)} first; look at its state before answering again")),
+            .Err(e) => failure = .Some(e.clone()),
+        }
+    }
+    let claim = Claim { fd: move fd }
+    if move failure is .Some(e) {
+        claim.release()
+        fail e
+    }
+    claim
+}
+
+/// The newest checkpoint of a thread and what it waits for.
+fn open_questions(s: SqliteThreads, thread: Thread) -> Vec<str> needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let newest = Thread { id: thread.id.clone(), ns: thread.ns.clone() }
+    let .Some(saved) = std.sync.Shared.with_mutex(s.db) { mut db => sqlite_load(mut db, newest)? } else { return [] }
+    let out: Vec<str> = [saved.checkpoint.id.clone()]
+    for t in saved.tasks { if t.writes.is_none() { for i in t.interrupts { out.push(i.id.clone()) } } }
+    out
+}
+
+fn stored_item(mut db: bsqlite.Database, thread: str, hash: str) -> Option<str> needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    for row in rows(mut db, "SELECT json FROM items WHERE thread_id = ?1 AND hash = ?2", [thread.clone(), hash.clone()], 1)? { return .Some(row[0].clone()) }
+    .None
+}
+
+fn saved_of(mut db: bsqlite.Database, thread: Thread, body: str) -> Saved needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let checkpoint = unpack(body, |hash| try stored_item(mut db, thread.id, hash))?
+    let key: Vec<str> = [thread.id.clone(), thread.ns.clone(), checkpoint.id.clone()]
+    let tasks: Vec<TaskRecord> = []
+    for task in bodies(mut db, "SELECT id, body, sum FROM tasks WHERE thread_id = ?1 AND ns = ?2 AND checkpoint_id = ?3 ORDER BY rowid", key, key)? {
+        tasks.push(TaskRecord.from_value(stored_json(task)?)?)
+    }
+    Saved { checkpoint: move checkpoint, tasks: move tasks }
 }
 
 fn sqlite_load(mut db: bsqlite.Database, thread: Thread) -> Option<Saved> needs { std.sys.Fs } fails { deepagents.py.Raise } {
-    let bodies = match thread.at {
-        .Some(id) => column(mut db, "SELECT body FROM checkpoints WHERE thread_id = ?1 AND ns = ?2 AND id = ?3", [thread.id.clone(), thread.ns.clone(), id.clone()])?,
-        .None => column(mut db, "SELECT body FROM checkpoints WHERE thread_id = ?1 AND ns = ?2 ORDER BY id DESC LIMIT 1", [thread.id.clone(), thread.ns.clone()])?,
+    let key: Vec<str> = [thread.id.clone(), thread.ns.clone()]
+    let found = match thread.at {
+        .Some(id) => bodies(mut db, "SELECT id, body, sum FROM checkpoints WHERE thread_id = ?1 AND ns = ?2 AND id = ?3", key_with(key, [id.clone()]), key)?,
+        .None => bodies(mut db, "SELECT id, body, sum FROM checkpoints WHERE thread_id = ?1 AND ns = ?2 ORDER BY id DESC LIMIT 1", key, key)?,
     }
-    if bodies.len() == 0 { return .None }
-    let items: Map<str, str> = Map.new()
-    let names = item_names(stored_json(bodies[0])?).items()
-    for hash in names {
-        for json in column(mut db, "SELECT json FROM items WHERE thread_id = ?1 AND hash = ?2", [thread.id.clone(), hash.clone()])? {
-            items.insert(hash.clone(), json.clone())
-        }
-    }
-    let checkpoint = unpack(bodies[0], |hash| .Ok(items.get_cloned(hash)))?
-    let tasks: Vec<TaskRecord> = []
-    let sql = "SELECT body FROM tasks WHERE thread_id = ?1 AND ns = ?2 AND checkpoint_id = ?3"
-    for body in column(mut db, sql, [thread.id.clone(), thread.ns.clone(), checkpoint.id.clone()])? {
-        tasks.push(TaskRecord.from_value(stored_json(body)?)?)
-    }
-    .Some(Saved { checkpoint: move checkpoint, tasks: move tasks })
+    if found.len() == 0 { return .None }
+    .Some(saved_of(mut db, thread, found[0])?)
 }
 
-/// The items the parent uses are stored already, so a step writes only what it added.
+fn sqlite_list(mut db: bsqlite.Database, thread: Thread, listing: Listing) -> Vec<Saved> needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let out: Vec<Saved> = []
+    let key: Vec<str> = [thread.id.clone(), thread.ns.clone()]
+    for body in bodies(mut db, "SELECT id, body, sum FROM checkpoints WHERE thread_id = ?1 AND ns = ?2 ORDER BY id DESC", key, key)? {
+        if listing.limit is .Some(n) && out.len() >= n { break }
+        let head = Checkpoint.from_value(stored_json(body)?)
+        if (thread.at is .Some(id) && head.id != id) || !listing.takes(head) { continue }
+        out.push(saved_of(mut db, thread, body)?)
+    }
+    out
+}
+
+/// Most items of a step are stored already, so a step writes only what it added.
 fn write_checkpoint(mut db: bsqlite.Database, thread: Thread, checkpoint: Checkpoint) needs { std.sys.Fs } fails { deepagents.py.Raise } {
     let (body, items) = pack(checkpoint)
-    let known: Set<str> = Set.new()
-    if checkpoint.parent is .Some(p) {
-        let parents = column(mut db, "SELECT body FROM checkpoints WHERE thread_id = ?1 AND ns = ?2 AND id = ?3", [thread.id.clone(), thread.ns.clone(), p.clone()])?
-        for parent in parents { known = item_names(stored_json(parent)?) }
+    let stored: Set<str> = Set.new()
+    if checkpoint.parent.is_some() {
+        for row in rows(mut db, "SELECT hash FROM items WHERE thread_id = ?1", [thread.id.clone()], 1)? { let _ = stored.insert(row[0].clone()) }
     }
     for item in items {
-        if known.contains(item.hash) { continue }
+        if stored.contains(item.hash) { continue }
         run_sql(mut db, "INSERT OR IGNORE INTO items VALUES (?1, ?2, ?3)", [thread.id.clone(), item.hash.clone(), item.json.clone()])?
     }
-    run_sql(mut db, "INSERT INTO checkpoints VALUES (?1, ?2, ?3, ?4)", [thread.id.clone(), thread.ns.clone(), checkpoint.id.clone(), move body])?
+    let key: Vec<str> = [thread.id.clone(), thread.ns.clone(), checkpoint.id.clone()]
+    let sum = checksum(key, body)
+    run_sql(mut db, "INSERT INTO checkpoints VALUES (?1, ?2, ?3, ?4, ?5)", key_with(key, [body, sum]))?
 }
 
 fn sqlite_save(mut db: bsqlite.Database, thread: Thread, checkpoint: Checkpoint) needs { std.sys.Fs } fails { deepagents.py.Raise } {
@@ -125,13 +248,19 @@ pub layer Checkpoints.Sqlite(threads: std.sync.Shared<std.sync.Mutex<bsqlite.Dat
     fn load(thread: Thread) -> Option<Saved> fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(threads) { mut db => sqlite_load(mut db, thread)? }
     }
+    fn list(thread: Thread, listing: Listing) -> Vec<Saved> fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(threads) { mut db => sqlite_list(mut db, thread, listing)? }
+    }
     fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(threads) { mut db => sqlite_save(mut db, thread, checkpoint)? }
     }
     fn record(thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise } {
-        let values: Vec<str> = [thread.id.clone(), thread.ns.clone(), checkpoint_id.clone(), task.id.clone(), task.to_value().encode()]
+        let key: Vec<str> = [thread.id.clone(), thread.ns.clone(), checkpoint_id.clone(), task.id.clone()]
+        let body = task.to_value().encode()
+        let sum = checksum(key, body)
+        let values = key_with(key, [body, sum])
         std.sync.Shared.with_mutex(threads) { mut db =>
-            run_sql(mut db, "INSERT OR REPLACE INTO tasks VALUES (?1, ?2, ?3, ?4, ?5)", values)?
+            run_sql(mut db, "INSERT OR REPLACE INTO tasks VALUES (?1, ?2, ?3, ?4, ?5, ?6)", values)?
         }
     }
     fn stamp(parent: Option<str>) -> (str, str) fails { deepagents.py.Raise } { new_stamp(parent)? }

@@ -126,6 +126,20 @@ pub layer deepagents.langchain.Checkpoints.Host: deepagents.langchain.Checkpoint
         if v.is_null() { return .None }
         .Some(deepagents.langchain.Saved { checkpoint: checkpoint_of(v), tasks: records_of(v)? })
     }
+    fn list(thread: deepagents.langchain.Thread, listing: deepagents.langchain.Listing) -> Vec<deepagents.langchain.Saved> fails { deepagents.py.Raise } {
+        let o = std.json.object()
+        o.push("ns", deepagents.py.text(thread.ns))
+        o.push("checkpoint_id", deepagents.py.opt_text(thread.at))
+        o.push("before", deepagents.py.opt_text(listing.before))
+        o.push("limit", match listing.limit { .Some(n) => deepagents.py.uint(n), .None => .Null })
+        o.push("filter", listing.filter)
+        let found = Host.call("checkpoint.list", o.finish())?
+        let out: Vec<deepagents.langchain.Saved> = []
+        for i in 0..found.len() {
+            if found.at_view(i) is .Some(v) { out.push(deepagents.langchain.Saved { checkpoint: checkpoint_of(v.to_owned()), tasks: records_of(v.to_owned())? }) }
+        }
+        out
+    }
     fn save(thread: deepagents.langchain.Thread, checkpoint: deepagents.langchain.Checkpoint) fails { deepagents.py.Raise } {
         let o = std.json.object()
         o.push("ns", deepagents.py.text(thread.ns))

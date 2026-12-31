@@ -1,10 +1,14 @@
 /// How a checkpoint is stored. A conversation and the files of a state change little from one step to the next, so each
 /// message, file or other long value is an item of its own, named by its hash and stored once per thread. A checkpoint
-/// is then a short list of names, and a long thread does not store its whole history once per step.
+/// is then a short list of names. A long list of names is cut into chunks that are items too, chunks of chunks if need be,
+/// so that a step of a long thread stores its last chunks and not the whole list.
 namespace deepagents.langchain
 
 /// A value whose JSON is shorter stays in the checkpoint.
 const ITEM_BYTES: u64 = 64
+
+/// How many names a list keeps to itself, and how many a chunk holds.
+const CHUNK: u64 = 32
 
 struct Item { hash: str, json: str }
 
@@ -12,10 +16,35 @@ struct Item { hash: str, json: str }
 fn pack_value(v: std.json.Value, mut items: Vec<Item>) -> std.json.Value {
     let json = v.encode()
     if json.len() <= ITEM_BYTES { return deepagents.py.list([v.clone()]) }
+    .Str(put_item(move json, mut items))
+}
+
+fn item_hash(json: str) -> str {
     let digest = std.hash.blake3(std.bytes.of_str(json))
-    let hash = std.enc.hex_str(digest[0..16])
+    std.enc.hex_str(digest[0..16])
+}
+
+fn put_item(move json: str, mut items: Vec<Item>) -> str {
+    let hash = item_hash(json)
     items.push(Item { hash: hash.clone(), json: move json })
-    .Str(move hash)
+    hash
+}
+
+/// The whole chunks of a list go into items, which leaves the names of those chunks, then of the chunks of those, and
+/// what is left over at each level.
+fn pack_list(xs: Vec<std.json.Value>, mut items: Vec<Item>) -> std.json.Value {
+    let level: Vec<std.json.Value> = []
+    for x in xs { level.push(pack_value(x, mut items)) }
+    let rests: Vec<std.json.Value> = []
+    while level.len() > CHUNK {
+        let whole = level.len() / CHUNK
+        let above: Vec<std.json.Value> = []
+        for i in 0..whole { above.push(.Str(put_item(deepagents.py.list(level[i * CHUNK..(i + 1) * CHUNK].to_vec()).encode(), mut items))) }
+        rests.push(deepagents.py.list(level[whole * CHUNK..level.len()].to_vec()))
+        level = move above
+    }
+    rests.push(deepagents.py.list(move level))
+    deepagents.py.list(move rests)
 }
 
 /// Lists and objects are taken apart one level deep: messages and files.
@@ -27,9 +56,9 @@ fn pack(c: Checkpoint) -> (str, Vec<Item>) {
             let o = std.json.object()
             match values[i] {
                 .List(xs) => {
-                    let out: Vec<std.json.Value> = []
-                    for k in 0..xs.len() { out.push(pack_value(xs[k], mut items)) }
-                    o.push("list", deepagents.py.list(move out))
+                    let list: Vec<std.json.Value> = []
+                    for k in 0..xs.len() { list.push(xs[k].clone()) }
+                    o.push("list", pack_list(list, mut items))
                 },
                 .Object { keys: names, values: entries } => {
                     let inner = std.json.object()
@@ -59,24 +88,26 @@ fn unpack_value(v: std.json.Value, find: str -> Result<Option<str>, deepagents.p
         return inline.to_owned()
     }
     let .Some(json) = find(hash)? else { fail damaged("item $hash is missing") }
+    if item_hash(json) != hash { fail damaged("item $hash has other content") }
     stored_json(json)?
 }
 
-/// The names of the items a stored checkpoint uses.
-fn item_names(body: std.json.Value) -> Set<str> {
-    let out: Set<str> = Set.new()
-    if deepagents.py.field(body, "values") is .Object { values, .. } {
-        for n in 0..values.len() {
-            let v = values[n]
-            if v.get_view("value") is .Some(x) && x.as_str() is .Some(h) { let _ = out.insert(h.clone()) }
-            if v.get_view("list") is .Some(xs) {
-                for i in 0..xs.len() { if xs.at_view(i) is .Some(x) && x.as_str() is .Some(h) { let _ = out.insert(h.clone()) } }
-            }
-            if deepagents.py.field(v, "object") is .Object { values: entries, .. } {
-                for k in 0..entries.len() { if entries[k].as_str() is .Some(h) { let _ = out.insert(h.clone()) } }
-            }
+/// The levels of `pack_list`, from the lowest.
+fn unpack_list(v: std.json.Value, find: str -> Result<Option<str>, deepagents.py.Raise>) -> Vec<std.json.Value> fails { deepagents.py.Raise } {
+    let level: Vec<std.json.Value> = []
+    let i = v.len()
+    while i > 0 {
+        i -= 1
+        let names: Vec<std.json.Value> = []
+        for chunk in level {
+            let part = unpack_value(chunk, find)?
+            for k in 0..part.len() { if part.at_view(k) is .Some(x) { names.push(x.to_owned()) } }
         }
+        if v.at_view(i) is .Some(rest) { for k in 0..rest.len() { if rest.at_view(k) is .Some(x) { names.push(x.to_owned()) } } }
+        level = move names
     }
+    let out: Vec<std.json.Value> = []
+    for x in level { out.push(unpack_value(x, find)?) }
     out
 }
 
@@ -84,12 +115,11 @@ fn unpack(body: str, find: str -> Result<Option<str>, deepagents.py.Raise>) -> C
     let v = stored_json(body)?
     let c = Checkpoint.from_value(v)
     let out = std.json.object()
+    if !(c.values is .Object { .. }) { fail damaged("a checkpoint has no values") }
     if c.values is .Object { keys, values } {
         for i in 0..keys.len() {
             if values[i].get_view("list") is .Some(xs) {
-                let list: Vec<std.json.Value> = []
-                for k in 0..xs.len() { if xs.at_view(k) is .Some(x) { list.push(unpack_value(x, find)?) } }
-                out.push(keys[i], deepagents.py.list(move list))
+                out.push(keys[i], deepagents.py.list(unpack_list(xs.to_owned(), find)?))
             } else if deepagents.py.field(values[i], "object") is .Object { keys: names, values: entries } {
                 let inner = std.json.object()
                 for k in 0..names.len() { inner.push(names[k], unpack_value(entries[k], find)?) }

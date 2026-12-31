@@ -227,6 +227,15 @@ fn in_thread(name: str, p: deepagents.py.Params) -> std.json.Value
     }
 }
 
+fn claimed(threads: deepagents.langchain.SqliteThreads, p: deepagents.py.Params) -> std.json.Value
+    needs { deepagents.langchain.Checkpoints, Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let .Some(thread) = thread_of(p)? else { return invoke(p)? }
+    let claim = threads.claim(thread, !p.is_null("command"))?
+    let out: Result<std.json.Value, deepagents.py.Raise> = try invoke(p)
+    claim.release()
+    out?
+}
+
 /// The methods that reach a thread, which the client's checkpointer keeps, or an SQLite file when the client names one.
 fn threaded(name: str, p: deepagents.py.Params) -> std.json.Value
     needs { Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
@@ -234,7 +243,14 @@ fn threaded(name: str, p: deepagents.py.Params) -> std.json.Value
         return provide { deepagents.langchain.Checkpoints.Host } { in_thread(name, p)? }
     }
     let threads = deepagents.langchain.SqliteThreads.open(path)?
-    let out = provide { deepagents.langchain.Checkpoints.Sqlite(threads.db), deepagents.langchain.Checkpoints.Portable } { try in_thread(name, p) }
+    let out: Result<std.json.Value, deepagents.py.Raise> = provide { deepagents.langchain.Checkpoints.Sqlite(threads.db), deepagents.langchain.Checkpoints.Portable } {
+        // An agent inside another's tool runs under that run's claim.
+        if name == "invoke" && !deepagents.py.bool_or(p.raw("thread"), "nested", false) {
+            try claimed(threads, p)
+        } else {
+            try in_thread(name, p)
+        }
+    }
     threads.close()
     out?
 }

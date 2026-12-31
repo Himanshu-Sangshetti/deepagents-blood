@@ -28,6 +28,30 @@ fn gives_back() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { d
     assert Checkpoints.load(Thread { id: "a", at: .Some("4") })?.is_none()
 }
 
+fn ids(listing: Listing, thread: Thread) -> str needs { Checkpoints } fails { deepagents.py.Raise } {
+    let out: Vec<str> = []
+    for s in Checkpoints.list(thread, listing)? { out.push(s.checkpoint.id.clone()) }
+    std.text.join(out, " ")
+}
+
+/// Newest first, one namespace at a time, and only what was asked for.
+fn lists() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    for id in ["1", "2", "3"] { Checkpoints.save(on("h"), sample(id, .None, "{\"n\":\"$LONG\"}"))? }
+    Checkpoints.save(Thread { id: "h", ns: "tools:x" }, sample("4", .None, "{}"))?
+    Checkpoints.record(on("h"), "2", TaskRecord { id: "t", error: .Some("KeyError('k')") })?
+    assert ids(Listing {}, on("h"))? == "3 2 1"
+    assert ids(Listing { limit: .Some(2) }, on("h"))? == "3 2"
+    assert ids(Listing { limit: .Some(0) }, on("h"))? == ""
+    assert ids(Listing { before: .Some("3"), limit: .Some(1) }, on("h"))? == "2"
+    assert ids(Listing { filter: value("{\"step\":3,\"source\":\"loop\"}") }, on("h"))? == "3 2 1"
+    assert ids(Listing { filter: value("{\"step\":4}") }, on("h"))? == ""
+    assert ids(Listing { filter: value("{\"user\":1}") }, on("h"))? == ""
+    assert ids(Listing {}, Thread { id: "h", at: .Some("1") })? == "1"
+    assert ids(Listing {}, on("nobody"))? == ""
+    let all = Checkpoints.list(on("h"), Listing {})?
+    assert all[1].tasks[0].error == .Some("KeyError('k')") && all[0].tasks.is_empty()
+}
+
 /// The newest record of a task replaces the one before.
 fn newest_record() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     Checkpoints.save(on("r"), sample("1", .None, "{}"))?
@@ -54,8 +78,51 @@ test "a long thread stores each message once" {
         stored += body.len()
         for item in items { if seen.insert(item.hash.clone()) { stored += item.json.len() } }
     }
-    assert seen.len() == 200
-    assert stored < 1_200_000
+    assert seen.len() == 206
+    assert stored < 700_000
+}
+
+test "a list of any length comes back" {
+    for n in [0u64, 1, 32, 33, 64, 65, 1024, 1025, 1056, 2100] {
+        let xs: Vec<std.json.Value> = []
+        for i in 0..n { xs.push(if i % 3 == 0 { deepagents.py.uint(i) } else { .Str("$i $LONG") }) }
+        let o = std.json.object()
+        o.push("xs", deepagents.py.list(move xs))
+        let c = Checkpoint { id: "1", values: o.finish() }
+        let (body, items) = pack(c)
+        let kept: Map<str, str> = Map.new()
+        for item in items { kept.insert(item.hash.clone(), item.json.clone()) }
+        assert whole(unpack(body, |hash| .Ok(kept.get_cloned(hash)))?).encode() == whole(c).encode()
+        assert body.len() < 8_000
+    }
+}
+
+fn claims(s: SqliteThreads, id: str) -> str needs { std.sys.Clock, std.sys.Fs } {
+    match try s.claim(on(id), true) {
+        .Ok(c) => {
+            c.release()
+            "claimed"
+        },
+        .Err(e) => e.message.clone(),
+    }
+}
+
+test "one run of a thread at a time" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("threads", |dir| {
+            let a = SqliteThreads.open("$dir/db")?
+            defer SqliteThreads.close(move a)
+            let b = SqliteThreads.open("$dir/db")?
+            defer SqliteThreads.close(move b)
+            let first = a.claim(on("a"), false)?
+            let other = claims(b, "b")
+            let same = claims(b, "a")
+            first.release()
+            assert other == "claimed"
+            assert same == "thread 'a' is being run by another process"
+            assert claims(b, "a") == "claimed"
+        })?
+    }
 }
 
 test "ids sort after their parent when the clock does not move" {
@@ -149,6 +216,7 @@ fn lost_node() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { de
 
 fn every_check() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     gives_back()?
+    lists()?
     newest_record()?
     approval_across_runs()?
     no_second_call()?

@@ -28,6 +28,21 @@ priv fn memory_load(m: MemoryThreads, thread: Thread) -> Option<Saved> fails { d
     .Some(Saved { checkpoint: move checkpoint, tasks: t.rows[i].tasks.clone() })
 }
 
+priv fn memory_list(m: MemoryThreads, thread: Thread, listing: Listing) -> Vec<Saved> fails { deepagents.py.Raise } {
+    let out: Vec<Saved> = []
+    let .Some(t) = m.threads.get_view(thread.id) else { return out }
+    let i = t.rows.len()
+    let most = listing.limit ?? i
+    while i > 0 && out.len() < most {
+        i -= 1
+        let row = t.rows[i]
+        if row.ns != thread.ns || (thread.at is .Some(id) && row.id != id) { continue }
+        let checkpoint = unpack(row.body, |hash| .Ok(t.items.get_cloned(hash)))?
+        if listing.takes(checkpoint) { out.push(Saved { checkpoint: move checkpoint, tasks: row.tasks.clone() }) }
+    }
+    out
+}
+
 priv fn memory_save(mut m: MemoryThreads, thread: Thread, checkpoint: Checkpoint) {
     let (body, items) = pack(checkpoint)
     let t = m.threads.remove(thread.id) ?? MemoryThread {}
@@ -56,6 +71,9 @@ priv fn memory_record(mut m: MemoryThreads, thread: Thread, checkpoint_id: str, 
 pub layer Checkpoints.Memory(threads: std.sync.Shared<std.sync.Mutex<MemoryThreads>>): Checkpoints needs { std.sys.Clock, std.sys.Random } {
     fn load(thread: Thread) -> Option<Saved> fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(threads) { mut m => memory_load(m, thread)? }
+    }
+    fn list(thread: Thread, listing: Listing) -> Vec<Saved> fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(threads) { mut m => memory_list(m, thread, listing)? }
     }
     fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(threads) { mut m => memory_save(mut m, thread, checkpoint) }
