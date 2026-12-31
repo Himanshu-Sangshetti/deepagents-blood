@@ -93,7 +93,7 @@
    "status": "partial",
    "reason": "Unix process reading only, without Python selectors; counted with local_shell",
    "symbols": {
-    "_READ_SIZE": "src/backends/posix_process.blood:PosixProcessReader.pull",
+    "_READ_SIZE": "not ported: pipes are read by std's read_stdout_within, with no size of our own",
     "_decode_output": "src/backends/local_shell.blood:LocalShell.decode",
     "PosixProcessReader": "src/backends/posix_process.blood:PosixProcessReader",
     "PosixProcessReader.__init__": "src/backends/posix_process.blood:PosixProcessReader.new",
@@ -243,11 +243,11 @@
    "status": "ported",
    "symbols": {
     "logger": "n/a: Python logger",
-    "_DEFAULT_GLOB_TIMEOUT": "src/backends/disk_glob.blood:Disk.glob",
+    "_DEFAULT_GLOB_TIMEOUT": "src/backends/disk_rpc.blood:disk_param",
     "_RIPGREP_EXCLUDED_DIRS": "src/backends/disk_grep.blood:SKIPPED_DIRS",
     "_RIPGREP_STDERR_CAPTURE_LIMIT": "src/backends/disk_grep.blood:MAX_STDERR",
     "_RIPGREP_PATH_ERROR": "src/backends/disk_grep.blood:only_skipped_paths",
-    "_RIPGREP_STDERR_READ_SIZE": "src/backends/disk_grep.blood:MAX_STDERR",
+    "_RIPGREP_STDERR_READ_SIZE": "not ported: Blood does not read ripgrep's stderr in chunks of its own",
     "_resolve_ripgrep_path": "src/backends/disk_grep.blood:rg_command",
     "_list_directory": "src/backends/disk.blood:Disk.ls",
     "_is_real_directory": "src/backends/disk_grep.blood:is_dir",
@@ -306,6 +306,13 @@
     "rg: (?P<path>.+): .+ \\(os error \\d+\\)": "Blood reads ripgrep stderr without a regular expression (disk_grep.blood only_skipped_paths)",
     "Grep of '{}' aborted after {} matching file(s): {}": "gap: the mid-walk abort error of grep and glob has no Blood path",
     "Glob of '{}' aborted partway: {}": "gap: the mid-walk abort error of grep and glob has no Blood path"
+   },
+   "converted": {
+    "_DEFAULT_GLOB_TIMEOUT": {
+     "blood": "\"glob_timeout\", 5)",
+     "why": "the RPC default; a native caller sets Disk's field",
+     "upstream": "5"
+    }
    }
   },
   "backends/langsmith.py": {
@@ -342,7 +349,7 @@
     "DEFAULT_EXECUTE_TIMEOUT": "src/backends/local_shell.blood:DEFAULT_EXECUTE_TIMEOUT",
     "_CANCELLATION_POLL_INTERVAL": "src/backends/local_shell.blood:CANCELLATION_POLL_NS",
     "_ASYNC_CANCELLATION_GRACE_PERIOD": "n/a: asyncio worker handling, declared in the shim",
-    "_PROCESS_REAP_TIMEOUT": "src/backends/local_shell.blood:PROCESS_CLEANUP_NS",
+    "_PROCESS_REAP_TIMEOUT": "not ported: only the Windows cleanup uses it",
     "_PROCESS_CLEANUP_TIMEOUT": "src/backends/local_shell.blood:PROCESS_CLEANUP_NS",
     "_BACKGROUND_WORKERS": "n/a: asyncio worker bookkeeping",
     "_CommandCancelled": "src/backends/local_shell.blood:COMMAND_CANCELLED",
@@ -374,6 +381,21 @@
     "LocalShellBackend.aexecute": "timeout=None",
     "LocalShellBackend.execute": "timeout=None",
     "LocalShellBackend._execute": "cancellation_event=None"
+   },
+   "blood_defaults": {
+    "src/backends/local_shell.blood:LocalShell.execute": "timeout: Option<Seconds> = .None"
+   },
+   "converted": {
+    "_PROCESS_CLEANUP_TIMEOUT": {
+     "blood": "1_000_000_000",
+     "why": "seconds held as nanoseconds",
+     "upstream": "1"
+    },
+    "_CANCELLATION_POLL_INTERVAL": {
+     "blood": "100_000_000",
+     "why": "seconds held as nanoseconds",
+     "upstream": "0.1"
+    }
    }
   },
   "backends/protocol.py": {
@@ -459,6 +481,21 @@
     "ReadResult window must satisfy 1 <= start_line <= end_line, got start_line={}, end_line={}": "assembled in Blood: refuse() prefixes \"ReadResult\" (src/backends/protocol.blood)",
     "ReadResult.total_lines ({}) cannot be less than end_line ({})": "assembled in Blood: refuse() prefixes \"ReadResult\" (src/backends/protocol.blood)",
     "ReadResult.next_offset ({}) must equal end_line ({}), the 0-indexed line after the last shown": "assembled in Blood: refuse() prefixes \"ReadResult\" (src/backends/protocol.blood)"
+   },
+   "blood_defaults": {
+    "src/backends/protocol.blood:BackendProtocol.edit": "replace_all: bool = false",
+    "src/backends/protocol.blood:BackendProtocol.glob": "path: Option<str> = .None",
+    "src/backends/protocol.blood:BackendProtocol.grep": "path: Option<str> = .None, glob: Option<str> = .None, max_count: Option<u64> = .None, ignore_case: bool = false",
+    "src/backends/protocol.blood:BackendProtocol.read": "offset: i64 = 0, limit: i64 = 2000",
+    "src/backends/protocol.blood:SandboxBackendProtocol.execute": "timeout: Option<i64> = .None",
+    "src/backends/protocol.blood:agrep": "path: Option<str> = .None, glob: Option<str> = .None, max_count: Option<u64> = .None, ignore_case: bool = false"
+   },
+   "converted": {
+    "ASYNC_GREP_TIMEOUT": {
+     "blood": "2 * DEFAULT_GREP_TIMEOUT + 5",
+     "why": "the same expression",
+     "upstream": "2 * DEFAULT_GREP_TIMEOUT + 5"
+    }
    }
   },
   "backends/sandbox.py": {
@@ -556,6 +593,16 @@
    },
    "absent": {
     "python3 -c \"\nimport os\nimport json\nimport base64\n\npath = base64.b64decode('{}').decode('utf-8')\n\ntry:\n    with os.scandir(path) as it:\n        for entry in it:\n            result = {\n                'path': os.path.join(path, entry.name),\n                'is_dir': entry.is_dir(follow_symlinks=False)\n            }\n            print(json.dumps(result))\nexcept FileNotFoundError:\n    print(json.dumps({'error': 'path_not_found'}))\nexcept NotADirectoryError:\n    print(json.dumps({'error': 'not_a_directory'}))\nexcept PermissionError:\n    print(json.dumps({'error': 'permission_denied'}))\n\" 2>/dev/null": "same script: Blood keeps format braces that expand_script unescapes (sandbox.blood)"
+   },
+   "blood_defaults": {
+    "src/backends/sandbox_capture.blood:execute_with_offload": "cap: i64 = MAX_CAPTURE, timeout: Option<i64> = .None"
+   },
+   "converted": {
+    "_EXECUTE_CAPTURE_META_FIELDS": {
+     "blood": "parts.len() != 5",
+     "why": "compared in place",
+     "upstream": "5"
+    }
    }
   },
   "backends/state.py": {
@@ -692,6 +739,18 @@
     "validate_path": "allowed_prefixes=None",
     "_glob_search_files": "path=None",
     "grep_matches_from_files": "path=None, glob=None, max_count=None, ignore_case=False"
+   },
+   "converted": {
+    "_MAX_TOOL_CALL_PATH_COMPONENT_BYTES": {
+     "blood": "safe.len() > 128",
+     "why": "compared in place",
+     "upstream": "128"
+    },
+    "_GLOB_WILDCARD_CHARS": {
+     "blood": "part.contains(\"*\") || part.contains(\"?\") || part.contains(\"[\") || part.contains(\"{\")",
+     "why": "tested one by one",
+     "upstream": "frozenset('*?[{')"
+    }
    }
   },
   "graph.py": {
@@ -733,7 +792,7 @@
    "symbols": {
     "logger": "n/a: Python logger",
     "_BLOB_REF_KEY": "src/middleware/blob_offload.blood:BLOB_REF",
-    "_EXTRAS_KEY": "src/middleware/blob_offload.blood:blocks_of",
+    "_EXTRAS_KEY": "src/middleware/blob_offload.blood:blob_ref",
     "_MISSING_BLOB_TEXT": "src/middleware/fs_text.blood:MISSING_BLOB_TEXT",
     "_BLOB_PAYLOADS_KEY": "src/middleware/blob_offload.blood:BLOB_PAYLOADS",
     "_DIGEST_RE": "src/middleware/blob_offload.blood:is_digest",
@@ -790,6 +849,13 @@
     "_make_exact_when_predicate": "backend=None",
     "_make_bulk_when_predicate": "pattern_arg_name=None, backend=None",
     "_build_interrupt_on_from_permissions": "backend=None"
+   },
+   "converted": {
+    "_FS_TOOL_PATH_ARGS": {
+     "blood": "GatedTool.of(\"glob\", \"read\", \"path\", .Bulk)",
+     "why": "the scope is an enum, not the strings \"bulk\" and \"exact\"",
+     "upstream": "{'ls': ('read', 'path', 'bulk', None), 'read_file': ('read', 'file_path', 'exact', None), 'write_file': ('write', 'file_path', 'exact', None), 'edit_file': ('write', 'file_path', 'exact', None), 'delete': ('write', 'file_path', 'bulk', None), 'glob': ('read', 'path', 'bulk', 'pattern'), 'grep': ('read', 'path', 'bulk', None)}"
+    }
    }
   },
   "middleware/_message_eviction.py": {
@@ -820,6 +886,18 @@
     "_preview_note": "lines_clipped=False, subject='result'",
     "_create_content_preview": "head_lines=5, tail_lines=5",
     "_render_preview_stub": "subject='result'"
+   },
+   "converted": {
+    "_PREVIEW_NOTE_PLAIN": {
+     "blood": "let what = if preview.lines_omitted { \"a preview showing the head and tail\" } else { \"a preview\" }",
+     "why": "the sentence is built from its two halves",
+     "upstream": "'Here is a preview of the {subject}'"
+    },
+    "_PREVIEW_NOTE_HEAD_TAIL": {
+     "blood": "let what = if preview.lines_omitted { \"a preview showing the head and tail\" } else { \"a preview\" }",
+     "why": "the sentence is built from its two halves",
+     "upstream": "'Here is a preview showing the head and tail of the {subject}'"
+    }
    }
   },
   "middleware/_overflow_clip.py": {
@@ -1158,16 +1236,16 @@
     "_LEGACY_LARGE_RESULT_TEMPLATES": "src/middleware/filesystem_rpc.blood:legacy_template",
     "__getattr__": "src/middleware/filesystem_rpc.blood:deprecated_permissions",
     "_FS_WCMATCH_FLAGS": "src/backends/glob.blood:Glob.permission",
-    "_PERMISSION_GLOB_LIMIT": "src/backends/glob.blood:Glob.permission",
+    "_PERMISSION_GLOB_LIMIT": "src/backends/braces.blood:PATTERN_LIMIT",
     "_PERMISSION_GLOBSTAR_END": "src/backends/glob.blood:Glob.permission",
     "_normalize_permission_globstar": "src/backends/glob.blood:Glob.permission",
     "_compile_permission_glob": "src/backends/glob.blood:Glob.permission",
-    "_SYNC_GLOB_WORKERS": "src/middleware/fs_backend.blood:FsRunner.glob_within",
+    "_SYNC_GLOB_WORKERS": "not ported: Blood has no cap on concurrent glob workers",
     "FilesystemOperation": "src/middleware/permissions.blood:Mode",
-    "_DEFAULT_FS_TOOL_OPS": "src/middleware/permissions.blood:Check",
+    "_DEFAULT_FS_TOOL_OPS": "src/middleware/fs_interrupt.blood:gated_tools",
     "_FILE_MUTATION_TOOLS": "src/middleware/filesystem.blood:MUTATING_TOOLS",
     "_READ_FILE_MEDIA_RESULT": "src/middleware/filesystem.blood:MEDIA_RESULT",
-    "_READ_FILE_MEDIA_SOURCE": "src/middleware/filesystem.blood:MEDIA_RESULT",
+    "_READ_FILE_MEDIA_SOURCE": "not ported: only the video path uses it (middleware/_video.py)",
     "_VIDEO_SAMPLING_RATE": "not ported: video reads wait for middleware/_video.py",
     "_MULTIMODAL_BLOCK_TYPES": "src/middleware/filesystem.blood:is_media",
     "_tool_error": "src/middleware/fs_tools.blood:tool_said",
@@ -1218,7 +1296,7 @@
     "_clamped_offset_notice": "src/middleware/fs_read.blood:read_head",
     "EMPTY_CONTENT_WARNING": "src/backends/content.blood:EMPTY_CONTENT_WARNING",
     "NO_LINES_REQUESTED_WARNING": "src/middleware/fs_text.blood:NO_LINES_REQUESTED_WARNING",
-    "GLOB_TIMEOUT": "src/middleware/fs_backend.blood:FsRunner.glob_within",
+    "GLOB_TIMEOUT": "src/middleware/filesystem_rpc.blood:fs_constants",
     "GREP_TRUNCATION_NOTE": "src/middleware/fs_text.blood:GREP_TRUNCATION_NOTE",
     "GLOB_TRUNCATION_NOTE": "src/middleware/fs_text.blood:GLOB_TRUNCATION_NOTE",
     "GLOB_UNREADABLE_NOTE": "src/middleware/fs_text.blood:GLOB_UNREADABLE_NOTE",
@@ -1393,6 +1471,28 @@
     "FilesystemMiddleware._apply_eviction_and_truncate": {
      "is": "upstream (messages, evicted) shim (self, messages, evicted)",
      "why": "gap: upstream declares a staticmethod, the shim an instance method"
+    }
+   },
+   "converted": {
+    "GLOB_TIMEOUT": {
+     "blood": "parse(\"10.0\")",
+     "why": "held as JSON text for the shim",
+     "upstream": "10.0"
+    },
+    "DEFAULT_READ_OFFSET": {
+     "blood": "deepagents.py.int(0)",
+     "why": "a schema default, written in place",
+     "upstream": "0"
+    },
+    "_READ_FILE_TOOL_DESCRIPTION_TEMPLATE": {
+     "blood": "Reads a file from the filesystem.",
+     "why": "stored already filled in",
+     "upstream": "'Reads a file from the filesystem. Assume any path the user provides is valid; reading a missing file returns an error.\\n\\nUsage:\\n- {first_line}.\\n- A status header, `@@ field | field | ... @@`, sits above the file content, and every line after it is verbatim file content. When content is truncated, there may be an explanation before the header. Never include the header when editing.\\n- Speculatively batch multiple `read_file` calls in one response when several files may be useful.\\n- An empty file returns a system-reminder warning in place of contents.\\n- Large tool results may be offloaded to a file; the tool message gives the path. Read that path here, paging with `offset`/`limit`.\\n- Images (`.png`, `.jpg`, etc.), audio, video, and PDFs return multimodal content blocks (https://docs.langchain.com/oss/python/langchain/messages#multimodal).\\n{multimodal_bullets}\\n- Always read a file before editing it.'"
+    },
+    "_LEGACY_LARGE_RESULT_TEMPLATES": {
+     "blood": "\"TOO_LARGE_TOOL_MSG\" => LEGACY_TOO_LARGE_TOOL_MSG",
+     "why": "a match from name to template",
+     "upstream": "{'TOO_LARGE_TOOL_MSG': _LEGACY_TOO_LARGE_TOOL_MSG, 'TOO_LARGE_HUMAN_MSG': _LEGACY_TOO_LARGE_HUMAN_MSG}"
     }
    }
   },
@@ -1581,10 +1681,10 @@
    "status": "partial",
    "reason": "no response_format on declarative specs, interrupt_on or profile overrides",
    "symbols": {
-    "SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY": "src/rpc/subagents_rpc.blood:task_config",
+    "SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY": "not ported: the shim reads the configurable key; Blood only hears whether it is set",
     "_FORK_EXCLUDED_STATE_KEYS": "src/middleware/subagents.blood:fork_excluded",
     "_FORKED_CONTEXT_KEY": "src/middleware/subagents.blood:FORKED_CONTEXT_KEY",
-    "_FORK_INSTRUCTIONS_KEY": "src/middleware/task_tool.blood:fork_task_middleware",
+    "_FORK_INSTRUCTIONS_KEY": "not ported: the key is the shim's; Blood takes the instructions as a field of the fork plan",
     "_FORK_RECURSION_REFUSAL": "src/middleware/subagents.blood:FORK_RECURSION_REFUSAL",
     "_refusal_notice": "src/middleware/subagents.blood:refusal_notice",
     "_refusal_in": "src/middleware/subagents.blood:refusal_notice",
@@ -1600,7 +1700,7 @@
     "_FORK_TASK_PREAMBLE": "src/middleware/subagents.blood:FORK_TASK_PREAMBLE",
     "_fork_messages": "src/middleware/subagents.blood:fork_plan",
     "DEFAULT_SUBAGENT_PROMPT": "src/middleware/subagents.blood:DEFAULT_SUBAGENT_PROMPT",
-    "_EXCLUDED_STATE_KEYS": "src/middleware/subagents.blood:excluded",
+    "_EXCLUDED_STATE_KEYS": "src/middleware/subagents.blood:excluded, src/middleware/subagents.blood:FORKED_CONTEXT_KEY",
     "_is_unchanged": "n/a: value comparison done by the shim for unchanged state keys",
     "_TASK_TOOL_INJECTED_ARGS": "src/middleware/subagents.blood:unknown_task_args",
     "TaskToolSchema": "src/middleware/subagents.blood:task_definition",
@@ -1640,6 +1740,13 @@
     "_build_task_tool": "task_description=None, private_state_keys=frozenset(), state_schema=None",
     "_build_task_tool._compile_spec": "response_format=None",
     "SubAgentMiddleware.__init__": "system_prompt=None, task_description=None, private_state_keys=None, state_schema=None"
+   },
+   "converted": {
+    "GENERAL_PURPOSE_SUBAGENT": {
+     "blood": "name: \"general-purpose\",",
+     "why": "a struct; its two texts are their own constants",
+     "upstream": "{'name': 'general-purpose', 'description': DEFAULT_GENERAL_PURPOSE_DESCRIPTION, 'system_prompt': DEFAULT_SUBAGENT_PROMPT}"
+    }
    }
   },
   "middleware/summarization.py": {
@@ -1748,7 +1855,7 @@
     "SummarizationToolMiddleware.awrap_model_call": "not ported: landing separately"
    },
    "defaults": {
-    "_DeepAgentsSummarizationMiddleware.__init__": "trigger=None, keep=('messages', token_counter=count_tokens_approximately, summary_prompt=DEEPAGENTS_DEFAULT_SUMMARY_PROMPT, trim_tokens_to_summarize=_DEFAULT_TRIM_TOKEN_LIMIT, truncate_args_settings=None, summarizer=None, reuse_agent_prompt=True",
+    "_DeepAgentsSummarizationMiddleware.__init__": "trigger=None, keep=('messages', _DEFAULT_MESSAGES_TO_KEEP), token_counter=count_tokens_approximately, summary_prompt=DEEPAGENTS_DEFAULT_SUMMARY_PROMPT, trim_tokens_to_summarize=_DEFAULT_TRIM_TOKEN_LIMIT, truncate_args_settings=None, summarizer=None, reuse_agent_prompt=True",
     "_DeepAgentsSummarizationMiddleware._compute_state_cutoff": "messages=None",
     "_DeepAgentsSummarizationMiddleware._offload_to_backend": "create=False",
     "_DeepAgentsSummarizationMiddleware._aoffload_to_backend": "create=False",
@@ -1764,8 +1871,8 @@
    "status": "partial",
    "reason": "end-to-end wiring waits for profiles",
    "symbols": {
-    "_PROFILE_FIELD_BY_BLOCK_TYPE": "src/middleware/unsupported_content.blood:block_supported",
-    "_TOOL_MESSAGE_FIELD_BY_BLOCK_TYPE": "src/middleware/unsupported_content.blood:block_supported",
+    "_PROFILE_FIELD_BY_BLOCK_TYPE": "src/middleware/unsupported_content.blood:profile_accepts",
+    "_TOOL_MESSAGE_FIELD_BY_BLOCK_TYPE": "src/middleware/unsupported_content.blood:profile_accepts",
     "_PDF_MIME_TYPE": "src/middleware/unsupported_content.blood:PDF_MIME_TYPE",
     "_profile_accepts": "src/middleware/unsupported_content.blood:profile_accepts",
     "_is_inline_document": "src/middleware/unsupported_content.blood:is_inline_document",

@@ -31,6 +31,8 @@ Each was reproduced by running the same Python on upstream and on the shim, unle
    cannot list.
 7. **`FilesystemMiddleware._apply_eviction_and_truncate` is a `staticmethod` upstream** and an instance method in the
    shim, so calling it on the class raises `TypeError`. Private.
+8. **No cap on concurrent glob workers.** Upstream's filesystem middleware holds `_SYNC_GLOB_WORKERS = 4` slots so
+   timed-out globs cannot pile up; Blood has no such limit. By inspection.
 
 Already recorded in [`COMPONENTS.md`](COMPONENTS.md) and only counted by the ledger: video reads, `create_deep_agent`
 without a model object (upstream warns and uses its default; Blood raises `NotPortedError`), and the modules still to do.
@@ -50,7 +52,11 @@ not expose (`_file_data_reducer`, `_file_url_to_path`).
 
 - every module, class, function, method and module constant is mapped to `file.blood:name`, or `not ported: why`, or
   `n/a: why`;
-- every parameter default is recorded, so moving the upstream pin shows what changed;
+- every parameter default is recorded, so moving the upstream pin shows what changed; so is every default of the Blood
+  functions the ledger names;
+- a module constant written as numbers or strings has those values in its counterpart. A lone number needs a `const`.
+  Where Blood holds it another way (other units, an enum, a literal in place), `converted` pins the upstream value, the
+  Blood text that stands for it, and why;
 - every named Blood counterpart is declared;
 - a function the shim defines takes upstream's parameters, defaults and `async`-ness;
 - every message of a `ported` module (a string with a space and 12 characters or more, outside docstrings and log
@@ -62,7 +68,10 @@ included.
 
 What it cannot see:
 
-- A counterpart is checked to exist, not to do the job. Many upstream functions map to one larger Blood function.
+- A function's counterpart is checked to exist, not to do the job. Many upstream functions map to one larger Blood
+  function.
+- Constants built by an expression (regular expressions, filled-in templates, type aliases) have no value to compare,
+  and members of a collection that are not literals are skipped.
 - A message is found anywhere in `src/`, so another module's copy of the same text satisfies it.
 - Messages in `partial` modules are not gated.
 - Shim signatures are compared only for functions the shim defines itself: a missing method, a stubbed name or a lost

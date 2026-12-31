@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import json
+import operator
 import re
 import sys
 from pathlib import Path
@@ -50,8 +51,8 @@ def definitions(tree: ast.Module) -> dict[str, list[ast.AST]]:
     return found
 
 
-def signature(node: ast.AST) -> str:
-    """Parameter names, kinds and defaults. Annotations are left out."""
+def parameters(node: ast.AST) -> list[str]:
+    """Parameter names, kinds and defaults, one per item. Annotations are left out."""
     args = node.args
     positional = [*args.posonlyargs, *args.args]
     defaults = [None] * (len(positional) - len(args.defaults)) + list(args.defaults)
@@ -68,15 +69,19 @@ def signature(node: ast.AST) -> str:
         out.append(arg.arg if default is None else f"{arg.arg}={ast.unparse(default)}")
     if args.kwarg:
         out.append("**" + args.kwarg.arg)
+    return out
+
+
+def signature(node: ast.AST) -> str:
     prefix = "async " if isinstance(node, ast.AsyncFunctionDef) else ""
-    return prefix + ", ".join(out)
+    return prefix + ", ".join(parameters(node))
 
 
 def defaults_of(nodes: list[ast.AST]) -> str:
     seen = []
     for node in nodes:
         if isinstance(node, FUNCTIONS):
-            seen += [part for part in signature(node).removeprefix("async ").split(", ") if "=" in part]
+            seen += [part for part in parameters(node) if "=" in part]
     return ", ".join(dict.fromkeys(seen))
 
 
@@ -225,6 +230,132 @@ def counterpart_problem(target: str, cache: dict[str, set[str] | None]) -> str |
     return f"{path} declares no {name!r}"
 
 
+def literal_values(node: ast.AST, constants: dict[str, ast.AST]) -> list[object] | None:
+    """The numbers and strings written out in an upstream constant, or None when there are none to compare.
+
+    Members of a collection that are not literals are left out.
+    """
+    if isinstance(node, ast.Constant):
+        return [node.value] if isinstance(node.value, (int, float, str)) and not isinstance(node.value, bool) else None
+    if isinstance(node, ast.Name) and node.id in constants:
+        return literal_values(constants[node.id], constants)
+    if isinstance(node, ast.BinOp):
+        sides = [literal_values(side, constants) for side in (node.left, node.right)]
+        if all(side and len(side) == 1 for side in sides):
+            ops = {ast.Mult: operator.mul, ast.Add: operator.add, ast.Sub: operator.sub, ast.LShift: operator.lshift}
+            if type(node.op) in ops:
+                return [ops[type(node.op)](sides[0][0], sides[1][0])]
+        return None
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("frozenset", "set", "tuple"):
+        return literal_values(node.args[0], constants) if len(node.args) == 1 else None
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set, ast.Dict)):
+        items = [*node.keys, *node.values] if isinstance(node, ast.Dict) else node.elts
+        values = [literal_values(item, constants) for item in items if item is not None]
+        return [v for value in values if value for v in value] or None
+    return None
+
+
+def declaration(target: str) -> tuple[str, str] | None:
+    """The keyword and source text of the declaration `file.blood:name` names."""
+    path, _, name = target.partition(":")
+    source = (REPO / path).read_text()
+    found = list(DECLARATION.finditer(source))
+
+    def span(index: int) -> tuple[str, str]:
+        match = found[index]
+        end = next((m.start() for m in found[index + 1 :] if indent(m) <= indent(match)), len(source))
+        return match[0].split()[-2], source[match.start() : end]
+
+    def indent(match: re.Match) -> int:
+        line = match[0].lstrip("\n")
+        return len(line) - len(line.lstrip())
+
+    for index, match in enumerate(found):
+        if match[1] == name:
+            return span(index)
+    owner, _, method = name.rpartition(".")
+    for index, match in enumerate(found):
+        if match[1] == owner:
+            for inner in range(index + 1, len(found)):
+                if found[inner][1] == method:
+                    return span(inner)
+    return None
+
+
+NUMBER = re.compile(r"(?<![\w.])\d[\d_]*(?:\.\d+)?(?:\s*(?:\*|\+|<<)\s*\d[\d_]*)*(?![\w.])")
+
+
+def blood_numbers(source: str) -> set[float]:
+    code = "".join(" " if m.lastgroup in ("comment", "raw", "text", "indent", "char") else m[0] for m in TOKEN.finditer(source))
+    return {eval(m[0], {"__builtins__": {}}) for m in NUMBER.finditer(code)}  # noqa: S307  # digits and operators only
+
+
+def holds(values: list[object], targets: list[str]) -> bool:
+    """Whether the named declarations define `values`. A lone number needs a `const` of its own."""
+    spans = [found for target in targets if (found := declaration(target))]
+    strings = [text for _, source in spans for text in blood_strings(source)]
+    words, text = set(strings), "\0".join(strings)
+    scalar = len(values) == 1 and not isinstance(values[0], str)
+    numbers = {n for kind, source in spans if kind == "const" or not scalar for n in blood_numbers(source)}
+
+    def held(value: object) -> bool:
+        if not isinstance(value, str):
+            return value in numbers
+        # A name must be a literal of its own; only a sentence may sit inside a longer one.
+        return value in text if re.search(r"\s", value) else value in words
+
+    return all(map(held, values))
+
+
+def constant_problems(module: str, entry: dict, found: dict[str, list[ast.AST]]) -> list[str]:
+    """A mapped constant's value must be in its counterpart, or `converted` must say what holds it instead."""
+    constants = {name: nodes[-1].value for name, nodes in found.items() if isinstance(nodes[-1], (ast.Assign, ast.AnnAssign))}
+    converted = entry.get("converted", {})
+    problems, excused = [], set()
+    for name, node in constants.items():
+        mapped = entry.get("symbols", {}).get(name, "")
+        targets = [t for t in mapped.split(", ") if ".blood:" in t and not mapped.startswith(("not ported:", "n/a:"))]
+        values = literal_values(node, constants) if node is not None else None
+        if not targets or not values or any(declaration(t) is None for t in targets) or holds(values, targets):
+            continue
+        excused.add(name)
+        expected = converted.get(name, {}).get("blood")
+        if expected is not None and converted[name].get("upstream") != ast.unparse(node):
+            problems.append(f"{module}: {name}: upstream's value changed since it was converted")
+        elif expected is None:
+            problems.append(f"{module}: {name}: {mapped} does not define {ast.unparse(node)[:60]}")
+        elif not any(expected in declaration(t)[1] for t in targets):
+            problems.append(f"{module}: {name}: {mapped} no longer holds {expected!r}")
+    return problems + [f"{module}: {name}: stale conversion" for name in converted if name not in excused]
+
+
+def blood_defaults(entry: dict) -> dict[str, str]:
+    """The parameter defaults of the Blood functions the ledger names."""
+    out = {}
+    targets = {t for value in entry.get("symbols", {}).values() if not value.startswith(("not ported:", "n/a:")) for t in value.split(", ")}
+    for target in sorted(targets):
+        if ".blood:" not in target or not (REPO / target.partition(":")[0]).is_file():
+            continue
+        found = declaration(target)
+        if not found or found[0] != "fn":
+            continue
+        depth, part, parts = 0, "", []
+        for char in found[1][found[1].find("(") :]:
+            depth += char in "([{<"
+            depth -= char in ")]}>"
+            if depth == 1 and char == "," or depth == 0:
+                parts.append(part)
+                part = ""
+                if depth == 0:
+                    break
+            else:
+                part += char
+        defaults = [" ".join(p.split()).removeprefix("(") for p in parts if " = " in p]
+        if defaults:
+            out[target] = ", ".join(defaults)
+    return out
+
+
 def shim_signatures(module: str, upstream: dict[str, list[ast.AST]]) -> dict[str, str]:
     """Where a shim function takes other parameters than upstream's of the same name."""
     path = SHIM / module
@@ -277,6 +408,10 @@ def check(ledger: dict) -> list[str]:
                     problems.append(f"{module}: {name}: {target!r} is not file.blood:name, 'not ported: why' or 'n/a: why'")
                 elif why := counterpart_problem(target, cache):
                     problems.append(f"{module}: {name}: {why}")
+        problems += constant_problems(module, entry, found)
+        if (ours := blood_defaults(entry)) != entry.get("blood_defaults", {}):
+            changed = sorted(k for k in ours.keys() | entry.get("blood_defaults", {}).keys() if ours.get(k) != entry.get("blood_defaults", {}).get(k))
+            problems.append(f"{module}: Blood parameter defaults differ from the ledger: {', '.join(changed)}")
         defaults = {name: text_ for name, nodes in found.items() if (text_ := defaults_of(nodes))}
         if defaults != entry.get("defaults", {}):
             changed = sorted(k for k in defaults.keys() | entry.get("defaults", {}).keys() if defaults.get(k) != entry.get("defaults", {}).get(k))
@@ -319,6 +454,10 @@ def main() -> int:
             symbols = entry.get("symbols", {})
             entry["symbols"] = {name: symbols.get(name, "TODO") for name in found}
             entry["defaults"] = {name: d for name, nodes in found.items() if (d := defaults_of(nodes))}
+            if ours := blood_defaults(entry):
+                entry["blood_defaults"] = ours
+            else:
+                entry.pop("blood_defaults", None)
         LEDGER.write_text(json.dumps({"modules": ledger}, indent=1, ensure_ascii=False) + "\n")
     elif command == "check":
         problems = check(ledger)
