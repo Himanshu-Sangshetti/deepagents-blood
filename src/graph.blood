@@ -63,6 +63,16 @@ pub fn apply_custom(base: Vec<str>, custom: Vec<str>, core: Option<Vec<str>>) ->
     merged
 }
 
+/// `_inherit_permissions`: whether a middleware with the rules `own` takes over the agent's. A middleware that knows no
+/// rules has `.Null`. One with other rules than the agent's is refused.
+pub fn inherits_rules(agent: std.json.Value, own: std.json.Value) -> bool fails { deepagents.py.Raise } {
+    if agent.len() == 0 || own.is_null() { return false }
+    if own.len() > 0 && own.encode() != agent.encode() {
+        fail deepagents.py.Raise.value_error("FilesystemMiddleware permissions conflict with the agent permissions; use the same rules or omit middleware permissions.")
+    }
+    true
+}
+
 fn merge(move base: Vec<Slot>, custom: Vec<deepagents.langchain.MiddlewareSpec>, core: Vec<str>) -> Vec<Slot> {
     let names: Vec<str> = []
     for s in base { names.push(s.name()) }
@@ -85,7 +95,7 @@ fn missing(name: str) -> Slot { .Missing { name: name.clone() } }
 /// The main agent's stack, before the caller's middleware: the core, then the tail.
 fn main_stack() -> (Vec<Slot>, Vec<str>) {
     let core: Vec<Slot> = [
-        missing("FilesystemMiddleware"),
+        built(deepagents.middleware.filesystem(deepagents.middleware.FsConfig.in_state())),
         missing("SubAgentMiddleware"),
         built(deepagents.middleware.parent_notifier()),
         missing("SummarizationMiddleware"),

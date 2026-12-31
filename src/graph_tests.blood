@@ -18,6 +18,18 @@ test "a caller's middleware replaces its namesake in place and the rest go after
     assert shown(apply_custom(["A", "B"], ["Z"], .Some(none))) == "b0 b1 c0"
 }
 
+test "a renamed filesystem middleware takes the agent's rules over and refuses others" {
+    let none = std.json.Value.parse("[]")?
+    let deny = std.json.Value.parse("[{\"operations\":[\"read\"],\"paths\":[\"/s\"],\"mode\":\"deny\"}]")?
+    let other = std.json.Value.parse("[{\"operations\":[\"write\"],\"paths\":[\"/s\"],\"mode\":\"deny\"}]")?
+    assert inherits_rules(deny, none)?
+    assert inherits_rules(deny, deny)?
+    assert !inherits_rules(none, other)?
+    assert !inherits_rules(deny, .Null)?
+    let refused: Result<bool, deepagents.py.Raise> = try inherits_rules(deny, other)
+    assert refused is .Err(e) && e.kind == "ValueError"
+}
+
 fn names(agent: deepagents.langchain.Agent) -> str {
     let parts: Vec<str> = []
     for m in agent.middleware { parts.push(m.name.clone()) }
@@ -26,14 +38,14 @@ fn names(agent: deepagents.langchain.Agent) -> str {
 
 test "the deep agent's stack: the ported core, then the caller's middleware" {
     let plain = create_deep_agent(Options {})?
-    assert plain.missing_middleware == .Some("FilesystemMiddleware")
-    assert names(plain) == "_ParentNotifierMiddleware PatchToolCallsMiddleware"
+    assert plain.missing_middleware == .Some("SubAgentMiddleware")
+    assert names(plain) == "FilesystemMiddleware _ParentNotifierMiddleware PatchToolCallsMiddleware"
     assert plain.recursion_limit == 9_999
     let mine = deepagents.langchain.MiddlewareSpec { name: "Mine", hooks: [.BeforeModel] }
     let own_patch = deepagents.langchain.MiddlewareSpec { name: "PatchToolCallsMiddleware", hooks: [.BeforeAgent], tag: .Str("ref") }
     let custom = create_deep_agent(Options { middleware: [mine, own_patch] })?
-    assert names(custom) == "_ParentNotifierMiddleware PatchToolCallsMiddleware Mine"
-    assert custom.middleware[1].tag.as_str() == .Some("ref")
+    assert names(custom) == "FilesystemMiddleware _ParentNotifierMiddleware PatchToolCallsMiddleware Mine"
+    assert custom.middleware[2].tag.as_str() == .Some("ref")
 }
 
 test "an empty system prompt is dropped, but not an empty system message" {

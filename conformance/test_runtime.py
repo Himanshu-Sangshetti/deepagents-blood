@@ -73,7 +73,7 @@ def agent_with_replacements(model):
 
 
 def test_missing_defaults_block_invocation():
-    with pytest.raises(NotPortedError, match="FilesystemMiddleware"):
+    with pytest.raises(NotPortedError, match="SubAgentMiddleware"):
         create_deep_agent(model=Model()).invoke({"messages": ["hello"]})
 
 

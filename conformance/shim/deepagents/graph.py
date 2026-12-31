@@ -13,6 +13,7 @@ from langgraph.graph.message import _messages_delta_reducer
 
 import deepagents._agent as _agent
 from deepagents import _blood, _stubs
+from deepagents.middleware.filesystem import FilesystemMiddleware
 
 __getattr__ = _stubs.attribute(__name__)
 
@@ -21,6 +22,11 @@ class DeepAgentState(AgentState):
     """AgentState with `DeltaChannel` on messages to reduce checkpoint growth from O(N²) to O(N)."""
 
     messages: Required[Annotated[list[AnyMessage], DeltaChannel(_messages_delta_reducer, snapshot_frequency=50)]]  # ty: ignore[invalid-argument-type]
+
+
+def _rules(middleware: AgentMiddleware[Any, Any, Any]) -> list[dict[str, Any]] | None:
+    """The permission rules of a middleware that takes them."""
+    return [vars(rule) for rule in middleware._permissions] if isinstance(middleware, FilesystemMiddleware) else None
 
 
 def _apply_custom_middleware(
@@ -35,8 +41,12 @@ def _apply_custom_middleware(
         base=[m.name for m in base],
         custom=[m.name for m in custom],
         core_names=None if core_names is None else sorted(core_names),
+        base_rules=[_rules(m) for m in base],
+        custom_rules=[_rules(m) for m in custom],
     )
-    return [(base if pick["from"] == "base" else custom)[pick["at"]] for pick in picks]
+    merged = [(base if pick["from"] == "base" else custom)[pick["at"]] for pick in picks]
+    rules = next((m._permissions for m in base if _rules(m)), [])
+    return [m._with_permissions(rules) if pick.get("inherits") else m for m, pick in zip(merged, picks, strict=True)]
 
 
 def create_deep_agent(

@@ -1,0 +1,129 @@
+/// `FilesystemMiddleware` with nothing but Blood: a scripted model, Blood's own backends, and no RPC client anywhere.
+namespace deepagents.middleware
+
+struct Script { turns: Vec<deepagents.langchain.Message>, seen: Vec<deepagents.langchain.ChatRequest> }
+
+layer deepagents.langchain.ChatModel.Turns(move script: std.sync.Shared<std.sync.Mutex<Script>>): deepagents.langchain.ChatModel {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(script) { mut s =>
+            s.seen.push(request.clone())
+            s.turns.try_remove(0) ?? turn("done", [])
+        }
+    }
+}
+
+layer deepagents.langchain.Tools.Big: deepagents.langchain.Tools {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State) -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        .Message(tool_said(.Ok("${std.text.repeat("x", 100_000)}\nend"), "big", request.call.id))
+    }
+}
+
+fn turn(text: str, calls: Vec<deepagents.langchain.ToolCall>) -> deepagents.langchain.Message {
+    deepagents.langchain.Message { kind: .Ai, content: .Str(text.clone()), tool_calls: calls.clone() }
+}
+
+fn calls_for(id: str, name: str, args: str) -> deepagents.langchain.ToolCall fails { std.json.Bad } {
+    deepagents.langchain.ToolCall { id: .Some(id.clone()), name: name.clone(), args: std.json.Value.parse(args)? }
+}
+
+fn human(text: str) -> deepagents.langchain.Message { deepagents.langchain.Message { kind: .Human, content: .Str(text.clone()) } }
+
+fn agent_with(config: FsConfig) -> deepagents.langchain.Agent fails { deepagents.py.Raise } {
+    deepagents.langchain.create_agent(deepagents.langchain.Agent {
+        middleware: [filesystem(config)], tools: [deepagents.langchain.ToolSpec { name: "big" }],
+        channels: [deepagents.langchain.Channel { key: "messages", kind: .MessagesDelta }],
+    })?
+}
+
+struct Played { state: deepagents.langchain.State, seen: Vec<deepagents.langchain.ChatRequest> }
+
+fn play(config: FsConfig, prompt: str, turns: Vec<deepagents.langchain.Message>) -> Played
+    needs { deepagents.backends.BackendProtocol, PermissionPaths, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let script = std.sync.Shared.new_mutex(Script { turns: turns.clone(), seen: [] })
+    defer std.sync.Shared.release_mutex(move script)
+    let agent = agent_with(config)?
+    let state = provide {
+        deepagents.langchain.ChatModel.Turns(script.share()), deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged,
+        FsRunner.Native(false), deepagents.langchain.Tools.Big, deepagents.langchain.Tools.Filesystem(config.clone()),
+        deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Filesystem(config.clone()),
+    } {
+        deepagents.langchain.invoke(agent, deepagents.langchain.Update.messages([human(prompt)]), deepagents.langchain.Run {})?
+    }
+    Played { state, seen: std.sync.Shared.with_mutex(script) { mut s => s.seen.clone() } }
+}
+
+fn tool_texts(state: deepagents.langchain.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in state.messages { if m.kind == .Tool { out.push(message_text(m)) } }
+    out
+}
+
+fn file_text(state: deepagents.langchain.State, path: str) -> str {
+    let files: std.json.Value = match state.get("files") { .Some(v) => v.to_owned(), .None => .Null }
+    deepagents.py.str_or(deepagents.py.field(files, path), "content", "missing")
+}
+
+test "an agent with files in its state writes, edits, reads and deletes them" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, std.Log.Null, deepagents.backends.BackendProtocol.Bare, PermissionPaths.Plain } {
+        let p = play(FsConfig.in_state(), "go", [
+            turn("", [calls_for("1", "write_file", "{\"file_path\":\"/a.txt\",\"content\":\"one\\ntwo\"}")?]),
+            turn("", [calls_for("2", "write_file", "{\"file_path\":\"/b.txt\",\"content\":\"b\"}")?, calls_for("3", "write_file", "{\"file_path\":\"/b.txt\",\"content\":\"c\"}")?]),
+            turn("", [calls_for("4", "edit_file", "{\"file_path\":\"/a.txt\",\"old_string\":\"two\",\"new_string\":\"2\"}")?]),
+            turn("", [calls_for("5", "read_file", "{\"file_path\":\"/a.txt\"}")?, calls_for("6", "delete", "{\"file_path\":\"/b.txt\"}")?]),
+            turn("", [calls_for("7", "ls", "{\"path\":\"/\"}")?, calls_for("8", "read_file", "{\"offset\":\"x\"}")?]),
+        ])?
+        let said = tool_texts(p.state)
+        assert said[0] == "Updated file /a.txt"
+        assert said[1] == "Updated file /b.txt" && said[2] == "Error: parallel file mutations to the same path are not allowed."
+        assert said[3] == "Successfully replaced 1 instance(s) of the string in '/a.txt'"
+        assert said[4] == "@@ lines 1-2 of 2 @@\none\n2" && said[5] == "Deleted /b.txt"
+        assert said[6] == "['/a.txt']"
+        assert said[7].contains("file_path: Field required\noffset: Input should be a valid integer, unable to parse string as an integer")
+        assert file_text(p.state, "/a.txt") == "one\n2" && file_text(p.state, "/b.txt") == "missing"
+        // No shell, so no `execute`, and `grep` does not speak of one.
+        assert !p.seen[0].tools.any({ t => t.name == "execute" })
+        assert p.seen[0].tools.any({ t => t.name == "grep" && t.description == grep_description(false) && t.definition.contains("LITERAL") })
+    }
+}
+
+test "what is too long for the model is kept in the state's files" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, std.Log.Null, deepagents.backends.BackendProtocol.Bare, PermissionPaths.Plain } {
+        let prompt = "first\n${std.text.repeat("word ", 50_000)}"
+        let p = play(FsConfig.in_state(), prompt, [turn("", [calls_for("c/1", "big", "{}")?])])?
+        assert file_text(p.state, "/large_tool_results/c_1").len() == 100_004
+        assert tool_texts(p.state)[0].starts_with("Tool result too large, the result of this tool call c/1 was saved in the filesystem at this path: /large_tool_results/c_1\n")
+        // The state keeps the prompt whole, with a tag that says where the copy is.
+        let kept = p.state.messages[0]
+        let path = kwarg(kept, "lc_evicted_to").as_str() ?? ""
+        assert message_text(kept) == prompt && path.starts_with("/conversation_history/") && file_text(p.state, path) == prompt
+        for request in p.seen {
+            assert message_text(request.messages[0]).starts_with("Message content too large and was saved to the filesystem at: $path\n")
+        }
+    }
+}
+
+test "the same agent works on a disk, inside its rules" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, std.Log.Null } {
+        std.test.with_temp_dir("fsmw", |dir| {
+            std.sys.write_text("$dir/secret.txt", "s")?
+            std.sys.write_text("$dir/open.txt", "needle")?
+            let disk = deepagents.backends.test_disk(dir, .None)
+            let config = FsConfig {
+                traits: BackendTraits { disk_root: .Some(dir.clone()) },
+                rules: [Rule { mode: .Deny, patterns: [Pattern.of("/secret.txt")], operations: ["read", "write"] }],
+            }
+            let p = provide { deepagents.backends.DiskBackend(disk.clone()), PermissionPaths.Disk(disk.clone()) } {
+                play(config, "go", [
+                    turn("", [calls_for("1", "ls", "{\"path\":\"/\"}")?, calls_for("2", "read_file", "{\"file_path\":\"/secret.txt\"}")?,
+                        calls_for("3", "grep", "{\"pattern\":\"needle\"}")?, calls_for("4", "glob", "{\"pattern\":\"*.txt\"}")?,
+                        calls_for("5", "write_file", "{\"file_path\":\"/new/n.txt\",\"content\":\"n\"}")?]),
+                ])?
+            }
+            let said = tool_texts(p.state)
+            assert said[0] == "['/open.txt']" && said[1] == "Error: permission denied for read on /secret.txt"
+            assert said[2] == "/open.txt" && said[3] == "['/open.txt']" && said[4] == "Updated file /new/n.txt"
+            assert std.sys.Fs.read_text("$dir/new/n.txt")? == "n"
+            assert p.state.get("files").is_none()
+        })?
+    }
+}

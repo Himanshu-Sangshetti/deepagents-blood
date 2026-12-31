@@ -41,7 +41,7 @@ fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagen
     deepagents.graph.create_deep_agent(move options)?.to_value()
 }
 
-fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let agent = deepagents.langchain.Agent.from_value(p.raw("agent"))?
     let config = p.raw("config")
     if deepagents.py.opt_i64(config, "recursion_limit") is .Some(n) {
@@ -57,8 +57,13 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sy
         max_concurrency: if limit > 0 { .Some(limit.to_u64()) } else { .None },
         is_async: p.flag("is_async"),
     }
+    // The middleware `create_deep_agent` adds keeps files in the state. The client's own answers for its backend itself.
+    let files = deepagents.middleware.FsConfig.in_state()
     let state = provide {
         deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host, deepagents.langchain.Pace.Host, deepagents.langchain.Middleware.None,
+        deepagents.backends.BackendProtocol.Bare, deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged,
+        deepagents.middleware.PermissionPaths.Plain, deepagents.middleware.FsRunner.Native(false),
+        deepagents.langchain.Tools.Filesystem(files.clone()), deepagents.langchain.Middleware.Filesystem(files.clone()),
         deepagents.langchain.Middleware.Deep, deepagents.langchain.Middleware.Host(hosted),
     } {
         deepagents.langchain.invoke(agent, move input, run)?
@@ -66,25 +71,37 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sy
     state.output()
 }
 
-fn apply_custom_middleware(p: deepagents.py.Params) -> std.json.Value {
+/// `base_rules` and `custom_rules` have a middleware's permission rules at its place, or null where it takes none.
+fn apply_custom_middleware(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let agent_rules = deepagents.py.list([])
+    let base_rules = p.raw("base_rules")
+    for i in 0..base_rules.len() {
+        if agent_rules.len() == 0 && base_rules.at_view(i) is .Some(rules) && rules.len() > 0 { agent_rules = rules.to_owned() }
+    }
+    let custom_rules = p.raw("custom_rules")
     let core: Option<Vec<str>> = if p.is_null("core_names") { .None } else { .Some(p.texts("core_names")) }
     let picks: Vec<std.json.Value> = []
     for pick in deepagents.graph.apply_custom(p.texts("base"), p.texts("custom"), core) {
         let o = std.json.object()
         match pick {
             .Base { at } => { o.push("from", .Str("base")); o.push("at", deepagents.py.uint(at)) },
-            .Custom { at } => { o.push("from", .Str("custom")); o.push("at", deepagents.py.uint(at)) },
+            .Custom { at } => {
+                o.push("from", .Str("custom"))
+                o.push("at", deepagents.py.uint(at))
+                let own: std.json.Value = match custom_rules.at_view(at) { .Some(rules) => rules.to_owned(), .None => .Null }
+                o.push("inherits", .Bool(deepagents.graph.inherits_rules(agent_rules, own)?))
+            },
         }
         picks.push(o.finish())
     }
     deepagents.py.list(move picks)
 }
 
-pub fn graph_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+pub fn graph_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     match name {
         "create_deep_agent" => create_deep_agent(p)?,
         "invoke" => invoke(p)?,
-        "apply_custom_middleware" => apply_custom_middleware(p),
+        "apply_custom_middleware" => apply_custom_middleware(p)?,
         _ => fail deepagents.py.Raise.not_ported("graph.$name"),
     }
 }
