@@ -9,26 +9,26 @@ results next to it.
 
 ## Tasks
 
-Status on 2026-12-31. Python passes all 16. Blood passes 6, and 10 are blocked.
+Status on 2026-12-31. Python passes all 16. Blood passes 9, with the same requests as Python, and 7 are blocked.
 
 | task | taken from | Blood |
 |---|---|---|
 | `multi_file_edit` | evals, `test_file_operations.py` | pass |
 | `search_then_edit` | evals, `test_file_operations.py` | pass |
-| `recover_from_tool_error` | evals, `test_file_operations.py` | pass; `grep` lacks upstream's "literal text, not regex" hint |
+| `recover_from_tool_error` | evals, `test_file_operations.py` | pass |
 | `long_file_paging` | evals, `test_file_operations.py` | pass |
-| `one_subagent` | evals, `test_subagents.py` | pass; the subagent's name is not sent on its messages |
-| `parallel_subagents` | `examples/deep_research` | pass; same difference |
-| `large_tool_output` | integration, `test_filesystem_middleware.py` | blocked: shell, offloading large results |
-| `shell_and_timeout` | `examples/deploy-coding-agent` | blocked: shell |
+| `one_subagent` | evals, `test_subagents.py` | pass |
+| `parallel_subagents` | `examples/deep_research` | pass |
+| `large_tool_output` | integration, `test_filesystem_middleware.py` | pass |
+| `shell_and_timeout` | `examples/deploy-coding-agent` | pass |
 | `mcp_tool_call` | evals, `test_mcp_tool_search.py` | blocked: MCP tools |
 | `skills` | evals, `test_skills.py` | blocked: skills |
 | `memory` | evals, `test_memory.py` | blocked: memory |
 | `summarization` | evals, `test_summarization.py` | blocked: summarization |
-| `human_approval` | integration, `test_hitl.py` | blocked: approval, threads |
-| `checkpoint_resume` | evals, `test_summarization.py`; `libs/code` | blocked: threads, durable checkpoints |
-| `interrupted_run` | `backends/local_shell.py`; `examples/ralph_mode` | blocked: shell, threads, durable checkpoints |
-| `multi_turn` | evals, `test_memory_multiturn.py` | blocked: threads |
+| `human_approval` | integration, `test_hitl.py` | blocked: approval |
+| `checkpoint_resume` | evals, `test_summarization.py`; `libs/code` | blocked: durable checkpoints |
+| `interrupted_run` | `backends/local_shell.py`; `examples/ralph_mode` | blocked: durable checkpoints |
+| `multi_turn` | evals, `test_memory_multiturn.py` | pass |
 
 `tasks.py` names the exact upstream test of each. Prompts are adapted so that the result is a file, and so can be checked
 without judging words. Upstream has no real-model test for a killed or cancelled run, so the last two sources of
@@ -36,11 +36,11 @@ without judging words. Upstream has no real-model test for a killed or cancelled
 
 ## What to build next
 
-**Conversation threads** hold back the most tasks: 4 of the 10. On their own they unblock only `multi_turn`. Shell
-commands are next with 3, of which `shell_and_timeout` needs nothing else. Threads, shell and durable checkpoints
-together unblock 4. MCP, skills, memory and summarization unblock one each and need nothing else.
+**Durable checkpoints** unblock 2 of the 7: `checkpoint_resume` and `interrupted_run`. MCP, skills, memory, summarization
+and approval unblock one each. None needs another.
 
-`deepagents run` takes one prompt per process and has no setting for any of these, so each also needs a way in.
+`deepagents run` has no setting for any of these, so each also needs a way in. With `THREAD=1` it already reads JSON steps
+from stdin, where `decide` and `continue` steps can go. The README lists the settings.
 
 ## Running them
 

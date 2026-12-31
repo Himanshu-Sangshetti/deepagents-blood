@@ -3,22 +3,24 @@
 A port of LangChain's [deepagents](https://github.com/langchain-ai/deepagents) Python SDK to
 [Blood](https://github.com/anomalyco/blood), pinned to upstream 0.7.58 (`a0d4e8c`) and Blood 0.0.28.
 
-It starts in milliseconds and uses about 40 times less memory per agent. It does not make a model answer faster.
+It starts in milliseconds and uses about 20 times less memory per agent. It does not make a model answer faster.
 
 **Status: early.** The goal is the whole SDK, measured by upstream's own unit tests run against the Blood binary.
 `conformance/run.py --summary` prints how many pass. Most do not yet.
 
 Working today:
 
-- an agent loop with file tools, planning and parallel subagents, over an OpenAI-compatible model
-- the filesystem backend, and the glob, grep, path and pagination code all backends share
+- `deepagents run`: the ported `create_deep_agent` with file tools, subagents, optional planning and shell commands, and
+  conversations over several turns, against an OpenAI-compatible model
+- the filesystem, state, store, sandbox and local shell backends, permission rules, and the glob, grep, path and pagination code all backends share
 
 Not ported yet:
 
-- the other backends, permissions, and moving large results out of the conversation
+- the hosted backends
 - skills, memory, summarization, async subagents and the rubric
 - checkpoints and resume, human approval, and streaming to the caller
-- the Anthropic adapter, model profiles, and real API keys, retries and timeouts for the OpenAI one
+- real API keys, HTTPS and the Anthropic model in `deepagents run`: the layers are in `src/model`, but the program only wires the OpenAI-compatible one, over plain HTTP
+- model profiles
 
 [docs/COMPONENTS.md](docs/COMPONENTS.md) has the full list.
 
@@ -32,11 +34,26 @@ mkdir -p /tmp/work
 ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 ```
 
+| variable | default | meaning |
+|---|---|---|
+| `ROOT` | `.` | the directory the file tools see as `/` |
+| `URL` | `http://127.0.0.1:8765/v1/chat/completions` | the chat completions endpoint; a failed request is retried twice, as `ChatOpenAI` does |
+| `MODEL` | `gpt-4.1-mini` | the model's name |
+| `PROMPT` | `do the task` | what to ask |
+| `STREAM=1` | off | ask the model for streamed replies |
+| `TODOS=1` | off | add the `write_todos` tool |
+| `EXECUTE=1` | off | add the `execute` tool. **There is no sandbox:** commands run with your permissions and environment |
+| `THREAD=1` | off | one conversation: each stdin line `{"say": TEXT}` is answered by a line `{"answer": TEXT}`; `PROMPT` is not used |
+| `TOOLS_FILE` | none | a JSON list of tool definitions to send instead of the built-in ones |
+
+A run that fails prints the error on stderr and exits 1.
+
 `scripts/check.sh` runs every check that CI runs. None of them calls a real model.
 
 ## Benchmarks
 
-Both sides run the same scripted conversation against the same local server. Medians, on 4 cores:
+Both sides run the same scripted conversation against the same local server. Medians, on 4 cores. The table was measured before
+`deepagents run` moved to the ported runtime, which takes about 1.4 MB and 4 ms of CPU more per agent:
 
 | case | Python: wall / CPU / peak RSS | Blood: wall / CPU / peak RSS |
 |---|---|---|

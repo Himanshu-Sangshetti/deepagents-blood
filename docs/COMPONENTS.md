@@ -13,17 +13,18 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 
 | part | status | notes |
 |---|---|---|
-| Model and tool loop | partial | `src/langchain`: `create_agent`'s graph, its model node and tool node, with LangChain's error texts; no structured output. `src/agent/loop.blood` still drives `deepagents run` |
-| OpenAI-compatible chat model | partial | `src/model/openai.blood`: `ChatOpenAI`'s Chat Completions request, reply, stream, usage and errors. No Responses API or structured output. `deepagents run` still uses `src/agent/wire.blood` until it is wired to the layer |
+| Model and tool loop | partial | `src/langchain`: `create_agent`'s graph, its model node and tool node, with LangChain's error texts; no structured output. `src/run.blood` runs it for `deepagents run`, with no host |
+| OpenAI-compatible chat model | partial | `src/model/openai.blood`: `ChatOpenAI`'s Chat Completions request, reply, stream, usage and errors. No Responses API or structured output. `deepagents run` uses it with a fake key and no TLS |
 | Anthropic chat model | partial | `src/model/anthropic.blood`: `ChatAnthropic`'s Messages request, reply, stream, usage and errors; gaps under "Chat models" |
 | Model retries | ported | `src/model/retry.blood`: the SDKs' rules for what to retry and how long to wait |
 | Model replay layer | ported | `src/model/replay.blood`: a JSON lines cassette, one queue per lane; it does not record |
-| State, reducers, message merging | ported | `src/langchain/state.blood`, `reducers.blood`: LangGraph's channels, `add_messages` and the delta reducer; checkpoints are not kept. A fractional `recursion_limit` is ignored |
+| State, reducers, message merging | ported | `src/langchain/state.blood`, `reducers.blood`: LangGraph's channels, `add_messages` and the delta reducer; `invoke_after` takes another turn on a finished state, in memory; checkpoints are not kept. A fractional `recursion_limit` is ignored |
 | Checkpoints and resume | to do | `bsqlite` for the durable one |
 | Interrupts for human approval | to do | |
 | MCP client | partial | `src/mcp`: tools over stdio and streamable HTTP as `langchain-mcp-adapters` 0.3.2 offers them, as a `Tools.Mcp` layer; `deepagents run` does not wire it yet. See "MCP" |
 | Streaming of steps and tokens | to do | |
 | Middleware hooks | ported | the six hooks, `jump_to`, middleware tools and state; Blood middleware is a `Middleware` layer. A hook may return one `Command` with an update; a list of them, `goto`, `resume` and `graph` raise `NotPortedError`. The `config` hooks and tools get lacks LangGraph's own `metadata` and `configurable` entries |
+| `TodoListMiddleware` | ported | `src/middleware/todo.blood`; LangChain's, for `TODOS=1`. The shim keeps LangChain's own |
 | Host callbacks over RPC | ported | `src/rpc/host.blood`, `host_layers.blood`: Python models, tools, middleware and reducers answer the runtime's services. `src/rpc/lanes.blood` gives each concurrent tool call its own lane; `conformance/shim/deepagents/_agent.py` marshals |
 | Python text, time and value semantics | ported | `src/py` |
 
@@ -62,6 +63,7 @@ Gaps:
 - `parse_partial_json` gives up after 1000 trimmed characters, and JSON nested past 200 levels is refused.
 - `NaN` and `Infinity` in a reply are refused; Python reads them.
 - Token counts that do not fit in 64 bits after adding stop at the largest number; Python keeps counting.
+- OpenAI: a whole reply's message is taken as the assistant's whatever its `role`; LangChain refuses one without a role.
 - A streamed reply with tens of thousands of distinct tool call indexes adds up in quadratic time.
 
 ### MCP
@@ -126,11 +128,11 @@ Gaps:
 |---|---|---|---|
 | `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), fills the `SkillsMiddleware` slot for `skills`, and refuses async subagents, subagent `permissions`, `permissions`, `memory` with a `backend`, `interrupt_on`, `response_format`, `checkpointer`. It resolves model names and applies harness profiles. No `stream`, `get_state` or graph introspection |
 | `_models.py` | 212 | ported | `src/_models.blood`: model resolution specs, identifiers, providers, Bedrock detection and spec matching. The client reads the model object and calls LangChain's `init_chat_model` |
-| `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer. `deepagents run` still uses the simpler tools of `src/agent/tools.blood`. No videos; gaps below |
+| `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer. No videos; gaps below |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | ported | `src/middleware/message_eviction.blood`, `overflow_clip.blood`, `blob_offload.blood` |
 | `middleware/unsupported_content.py` | 215 | partial | `src/middleware/unsupported_content.blood` and `block_translators.blood`: LangChain's v0, OpenAI, Anthropic, Google GenAI and Bedrock input translators, profile and tool-message gates, OpenAI Responses inline-document MIME allowlist and placeholder text; `conformance/check_small_middleware.py` compares the normalized blocks and OpenAI request payload with upstream. Remaining end-to-end tests wait for profile wiring and subagents |
 | `middleware/_video.py` | 404 | to do | |
-| `middleware/subagents.py` | 1191 | partial | specs, the `task` tool, isolated, forked and compiled subagents, parallel calls and the state that crosses are in `src/middleware/subagents.blood`; `Tools.Task` in `task_tool.blood` runs them with no host, and no program wires it yet. Gaps below |
+| `middleware/subagents.py` | 1191 | partial | specs, the `task` tool, isolated, forked and compiled subagents, parallel calls and the state that crosses are in `src/middleware/subagents.blood`; `Tools.Task` in `task_tool.blood` runs them with no host, as `deepagents run` does. Gaps below |
 | `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `_parent_notifier.py` is in the stack and passes through; it only reports on the async path of an Agent Server run |
 | `middleware/summarization.py` | 2715 | ported | in the stack. Not translated: the OpenAI Responses and Anthropic MCP server-tool blocks, citations. "deepagents run" does not use it yet |
 | `middleware/skills.py`, `_skill_tools.py` | 1790 | ported | `src/middleware/skills*.blood`, `skill_tools.blood`, `skill_yaml*.blood`, `skill_chars.blood`: loading, `yaml.safe_load` as PyYAML reads it, the prompt, pinning, permission checks and skill tools, over any `BackendProtocol` layer. `create_deep_agent(skills=...)` fills the slot for the main, general-purpose, forked and declarative agents. Gaps below |
@@ -168,6 +170,8 @@ Gaps:
   Blood caller's `Options.skills` reads the files in the state.
 - A Blood caller's skill tools are resolved by exact name only; a resolver function is the RPC client's.
 - `system_prompt` templates take named fields, `{{` and `}}`. A conversion or format spec raises `NotPortedError`.
+
+`conformance/check_run.py` compares `deepagents run` with upstream on requests, answers and files.
 
 Gaps in the small middleware:
 
