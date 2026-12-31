@@ -66,7 +66,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 definitions, results, refused arguments, model requests and stored messages. It finds no difference.
 
 The tests that still fail stop at something else. In `test_middleware.py`, 6 call `StoreBackend._search_store_paginated`,
-a private Python helper that Blood's store does not have, 4 need `CompositeBackend` and 2 `subagents.py`. Most of
+a private Python helper that Blood's store does not have, 4 need `CompositeBackend` and 1 `subagents.py`. Most of
 `test_end_to_end.py` waits for the rest of the default middleware and options of `create_deep_agent`.
 
 Gaps:
