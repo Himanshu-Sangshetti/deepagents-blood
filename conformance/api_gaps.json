@@ -1,0 +1,282 @@
+[
+ {
+  "where": "deepagents.MemoryMiddleware.abefore_agent",
+  "what": "signature",
+  "detail": "upstream (self, state, runtime, config)\n          Blood    (self, state, runtime=..., config=...)"
+ },
+ {
+  "where": "deepagents.MemoryMiddleware.before_agent",
+  "what": "signature",
+  "detail": "upstream (self, state, runtime, config)\n          Blood    (self, state, runtime=..., config=...)"
+ },
+ {
+  "where": "deepagents.backends._posix_process.PosixProcessReader",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends._windows_process.WindowsProcessReader",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.context_hub.FILE_NOT_FOUND",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.context_hub.INVALID_PATH",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.filesystem.FILE_NOT_FOUND",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.filesystem.INVALID_PATH",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.filesystem.IS_DIRECTORY",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.filesystem.PERMISSION_DENIED",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.langsmith.MAX_BINARY_BYTES",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.langsmith.MAX_OUTPUT_BYTES",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.langsmith.TRUNCATION_MSG",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.local_shell.__all__",
+  "what": "exports",
+  "detail": "upstream ['DEFAULT_EXECUTE_TIMEOUT', 'LocalShellBackend']\n          Blood    []"
+ },
+ {
+  "where": "deepagents.backends.protocol.ExecuteArtifact",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.protocol.ExecuteOffloadResult.offloaded",
+  "what": "member",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.protocol.ExecuteOffloadResult.response",
+  "what": "member",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.sandbox.EMPTY_OLD_STRING_ERROR",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.sandbox.TRUNCATION_MARKER_TEMPLATE",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.utils.build_grep_results_dict",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.backends.utils.normalize_read_bounds",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.MemoryMiddleware.abefore_agent",
+  "what": "signature",
+  "detail": "upstream (self, state, runtime, config)\n          Blood    (self, state, runtime=..., config=...)"
+ },
+ {
+  "where": "deepagents.middleware.MemoryMiddleware.before_agent",
+  "what": "signature",
+  "detail": "upstream (self, state, runtime, config)\n          Blood    (self, state, runtime=..., config=...)"
+ },
+ {
+  "where": "deepagents.middleware.TaskEvent",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware._message_eviction.ContentPreview.lines_clipped",
+  "what": "member",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware._message_eviction.ContentPreview.lines_omitted",
+  "what": "member",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware._message_eviction.ContentPreview.text",
+  "what": "member",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware._message_eviction.TRUNCATION_MARKER_TEMPLATE",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware._skill_tools.DEFER_LOADING",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware._state.private_state_field_names",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.async_subagents.ASYNC_TASK_TOOL_DESCRIPTION",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.async_subagents.NUM_CHARS_PER_TOKEN",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.async_subagents.SUMMARIZATION_EVENT_KEY",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.async_subagents.TaskEvent",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.filesystem.DeleteSchema",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.filesystem.EditFileSchema",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.filesystem.ExecuteSchema",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.filesystem.GREP_GLOB_DESCRIPTION",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.filesystem.GREP_OUTPUT_MODE_DESCRIPTION",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.filesystem.GlobSchema",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.filesystem.LsSchema",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.filesystem.READ_FILE_VIDEO_TOOL_DESCRIPTION",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.filesystem.REMOVE_ALL_MESSAGES",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.filesystem.ReadFileSchema",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.filesystem.ReadVideoFileSchema",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.filesystem.WriteFileSchema",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.memory.MemoryMiddleware.abefore_agent",
+  "what": "signature",
+  "detail": "upstream (self, state, runtime, config)\n          Blood    (self, state, runtime=..., config=...)"
+ },
+ {
+  "where": "deepagents.middleware.memory.MemoryMiddleware.before_agent",
+  "what": "signature",
+  "detail": "upstream (self, state, runtime, config)\n          Blood    (self, state, runtime=..., config=...)"
+ },
+ {
+  "where": "deepagents.middleware.memory.MemoryStateUpdate",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.patch_tool_calls.REMOVE_ALL_MESSAGES",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.subagents.SUMMARIZATION_EVENT_KEY",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.subagents.SUMMARIZATION_SESSION_ID_KEY",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.middleware.summarization.DEFAULT_SUMMARY_PROMPT",
+  "what": "name",
+  "detail": "missing, or a stub that raises NotPortedError"
+ },
+ {
+  "where": "deepagents.profiles.harness.__all__",
+  "what": "exports",
+  "detail": "upstream ['GeneralPurposeSubagentProfile', 'HarnessProfile', 'HarnessProfileConfig', 'register_harness_profile']\n          Blood    []"
+ },
+ {
+  "where": "deepagents.profiles.provider.__all__",
+  "what": "exports",
+  "detail": "upstream ['ProviderProfile', 'apply_provider_profile', 'get_provider_profile', 'register_provider_profile']\n          Blood    []"
+ },
+ {
+  "where": "deepagents: an unknown attribute",
+  "what": "unknown name",
+  "detail": "upstream raises AttributeError, Blood answers with a stub"
+ }
+]
