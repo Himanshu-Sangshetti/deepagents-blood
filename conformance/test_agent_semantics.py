@@ -18,7 +18,7 @@ import pytest
 from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import InjectedState, InjectedStore, ToolRuntime
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import InjectedToolCallId, tool
 from langgraph.channels.delta import DeltaChannel
 from langgraph.errors import EmptyInputError, GraphRecursionError, InvalidUpdateError
@@ -444,3 +444,22 @@ def test_a_reducer_counts_only_as_the_last_annotation():
 def test_a_reducer_must_take_two_arguments():
     with pytest.raises(ValueError, match="^Invalid reducer signature"):
         agent(state_schema=state(key=Annotated[list, lambda only: only])).invoke(HELLO)
+
+
+# Jumps
+
+
+def test_a_jump_to_tools_with_nothing_pending_has_no_effect():
+    @tool(return_direct=True)
+    def direct_tool() -> str:
+        """Answer at once."""
+        return "old"
+
+    def jump(self, state):
+        return {"jump_to": "tools"}
+
+    jump.__can_jump_to__ = ["tools"]
+    history = [HumanMessage("hi"), calls("direct_tool", {}), ToolMessage("old", tool_call_id="0", name="direct_tool")]
+    made = agent(middleware=[hook(jump, "before_model")], tools=[direct_tool])
+    result = made.invoke({"messages": history})
+    assert [m.content for m in result["messages"]] == ["hi", "", "old", "done"]

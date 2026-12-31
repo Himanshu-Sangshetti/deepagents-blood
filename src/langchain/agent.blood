@@ -182,7 +182,7 @@ fn next_node(agent: Agent, node: Node, state: State) -> Node {
                 match jump(state) {
                     "model" => return loop_entry(agent),
                     "end" => return if hook == .AfterAgent { .End } else { exit(agent) },
-                    "tools" => return .Tools,
+                    "tools" if pending_calls(state.messages).len() > 0 => return .Tools,
                     _ => (),
                 }
             }
