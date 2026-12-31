@@ -45,12 +45,12 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 
 | upstream module | lines | status | notes |
 |---|---|---|---|
-| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` refuses `subagents`, `skills`, `memory`, `permissions`, `backend`, `interrupt_on`, `response_format`, `checkpointer` and model names. No `stream`, `get_state` or graph introspection |
+| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` refuses async subagents, subagent `skills` and `permissions`, `skills`, `memory`, `permissions`, `backend`, `interrupt_on`, `response_format`, `checkpointer` and model names. No `stream`, `get_state` or graph introspection |
 | `_models.py` | 212 | to do | |
 | `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer. `deepagents run` still uses the simpler tools of `src/agent/tools.blood`. No videos; gaps below |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | partial | `src/middleware/message_eviction.blood`, `blob_offload.blood`; `_overflow_clip.py` waits for summarization |
 | `middleware/_video.py`, `unsupported_content.py` | 619 | to do | |
-| `middleware/subagents.py` | 1191 | partial | parallel `task` calls in the loop; one built-in subagent type |
+| `middleware/subagents.py` | 1191 | partial | specs, the `task` tool, isolated, forked and compiled subagents, parallel calls and the state that crosses are in `src/middleware/subagents.blood`; `Tools.Task` in `task_tool.blood` runs them with no host, and no program wires it yet. Gaps below |
 | `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `_parent_notifier.py` is in the stack and passes through; it only reports on the async path of an Agent Server run |
 | `middleware/summarization.py` | 2715 | to do | |
 | `middleware/skills.py`, `_skill_tools.py` | 1790 | to do | |
@@ -67,7 +67,7 @@ definitions, results, refused arguments, model requests and stored messages. It 
 
 The tests that still fail stop at something else. In `test_middleware.py`, 6 call `StoreBackend._search_store_paginated`,
 a private Python helper that Blood's store does not have, 4 need `CompositeBackend` and 2 `subagents.py`. Most of
-`test_end_to_end.py` waits for `SubAgentMiddleware` and options of `create_deep_agent`.
+`test_end_to_end.py` waits for the rest of the default middleware and options of `create_deep_agent`.
 
 Gaps:
 
@@ -75,6 +75,20 @@ Gaps:
 - A long message's media in the input formats of OpenAI's Responses API, Google or Bedrock comes back as LangChain's
   `non_standard` block, where upstream converts it.
 - `ls` shows the entries above the error when a sandbox or store left out names that are not UTF-8. See `DECISIONS.md`.
+
+Gaps in subagents:
+
+- A declarative subagent needs `UnsupportedContentMiddleware`, and in `create_deep_agent` also the summarization,
+  prompt caching and refusal middleware, so `invoke` refuses it until those are ported. The same blocks
+  the `create_deep_agent` cases of `test_subagents.py`, `test_graph.py` and `test_end_to_end.py`, most of which also
+  pass a `checkpointer`.
+- Not ported: `response_format` on a declarative spec, `interrupt_on`, async subagents, and a profile's `task` and
+  general-purpose overrides.
+- A summarization event keeps the reasoning blocks of the messages after its cutoff; upstream drops the ones bound to
+  the earlier conversation. It comes with summarization.
+- A declarative subagent does not get the parent's `store`.
+- `test_create_sub_agent_defaults_to_no_system_prompt` patches LangChain's `create_agent`, which Blood replaces; the
+  Blood test of `create_deep_agent_with` in `subagents_tests.blood` covers the standalone path.
 
 Gaps in the permission rules:
 
