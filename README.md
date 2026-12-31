@@ -43,7 +43,7 @@ for chunk in agent.stream({"messages": [message]}, config, stream_mode="updates"
     print(chunk)
 ```
 
-To install it, build the wheel once. This works on macOS and Linux.
+To install it, build the wheel once. This works on Linux and Apple Silicon Macs, with Python 3.11 or newer.
 
 ```sh
 git clone https://github.com/Himanshu-Sangshetti/deepagents-blood && cd deepagents-blood
@@ -51,6 +51,7 @@ scripts/setup.sh
 export PATH="$HOME/.blood/bin:$PATH"
 blood build --release
 python3 scripts/build_wheel.py
+python3 -m venv venv && . venv/bin/activate
 pip install dist/*.whl langchain-openai
 ```
 
@@ -67,8 +68,8 @@ export API_KEY=your-key
 
 ## Benchmarks
 
-**No real model is used in these.** The agents and their tools are real, but the LLM is a local server that plays back
-the same script to both sides. So these measure what the agent itself costs, not how well it does a task.
+**No real model is used in these.** The agents and their tools are real, but the LLM is a stand-in that plays back the
+same script to both sides: a local server for the binary, and a model inside the process for the Python package. So these measure what the agent itself costs, not how well it does a task.
 
 With a real model, most of your waiting is for the model. If a call takes 2 s, 200 turns are about 400 s of model time,
 and the binary saves about 10 s of that. Where it really helps is starting up and running many agents on one machine.

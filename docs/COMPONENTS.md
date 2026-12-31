@@ -144,7 +144,7 @@ known way a swap can break, worst first, and `conformance/api_gaps.json` is the 
 
 Gaps:
 
-- Linux with glibc, or macOS, where the wheel is built on the machine that uses it. There is no Windows or musl (Alpine)
+- Linux with glibc, or Apple Silicon macOS, where the wheel is built on the machine that uses it. There is no Windows or musl (Alpine)
   wheel. The full test gate runs on Linux only.
 - The version is `0.7.58+blood`. It satisfies every specifier on upstream's `0.7.58`, and pip does not take it for the
   build PyPI has. PyPI refuses such a version, so it goes to a private index or is installed from the file.

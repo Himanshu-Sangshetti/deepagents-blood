@@ -177,7 +177,7 @@ These modules lack upstream's `__all__`, so `from deepagents.backends.local_shel
 
 ### 10. What the wheel and the binary are
 
-- Linux (glibc 2.34 or newer, x86_64 and aarch64) and macOS (built on the Mac that will use it; tried on Apple Silicon).
+- Linux (glibc 2.34 or newer, x86_64 and aarch64) and Apple Silicon macOS (built on the Mac that will use it).
   No Windows or musl wheel.
 - The distribution version is `0.7.58+blood`. It satisfies every specifier on `0.7.58`, and PyPI refuses such a version,
   so it must come from a private index or a file. A lock file that pins the hash of PyPI's `0.7.58` will refuse it.
