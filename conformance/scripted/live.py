@@ -16,15 +16,18 @@ import json
 import os
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Any
 from dataclasses import dataclass, field
 
 from fake_model import server
 
 FLAG = "--allow-spend"
 OUTPUT_LIMIT = 4096
+RATE_RETRIES, RATE_WAIT = 10, 90
 TIMEOUT = 300
 
 
@@ -114,6 +117,19 @@ def redact(value: object, secret: str) -> object:
     return value
 
 
+def paced(opener: urllib.request.OpenerDirector, call: urllib.request.Request) -> Any:
+    """Send, waiting out a per-minute rate limit as the provider asks. A refused request is not billed."""
+    for _ in range(RATE_RETRIES):
+        try:
+            return opener.open(call, timeout=TIMEOUT)
+        except urllib.error.HTTPError as error:
+            wait = error.headers.get("retry-after", "")
+            if error.code != 429 or not wait.replace(".", "", 1).isdigit() or float(wait) > RATE_WAIT:
+                raise
+            time.sleep(float(wait) + 1)
+    return opener.open(call, timeout=TIMEOUT)
+
+
 class Proxy(server.Model):
     def __init__(self, provider: Provider) -> None:
         super().__init__(0, "files", 0, 0.0)
@@ -128,11 +144,11 @@ class Proxy(server.Model):
         reserved = len(body) + OUTPUT_LIMIT
         if not budget.reserve(reserved):
             return 429, refusal("the call or token cap of this run is reached")
-        headers = {"Authorization": f"Bearer {provider.key}", "Content-Type": "application/json"}
+        headers = {"Authorization": f"Bearer {provider.key}", "Content-Type": "application/json", "User-Agent": "deepagents-e2e"}
         call = urllib.request.Request(f"{provider.url}/chat/completions", body, headers)
         try:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
-            with opener.open(call, timeout=TIMEOUT) as reply:
+            with paced(opener, call) as reply:
                 completion = json.load(reply)
             used = max(0, int(completion["usage"]["total_tokens"]))
         except urllib.error.HTTPError as error:
