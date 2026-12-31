@@ -514,6 +514,14 @@ SDK gaps the ports met:
 
 Deep Agents Code (`libs/code`), the terminal agent of about 255,000 lines, starts after the SDK reaches parity.
 
+Every other upstream package is a Blood package at its upstream path under `libs/`, each with its own module table
+in its `COMPONENTS.md`: [code](../libs/code/COMPONENTS.md), [acp](../libs/acp/COMPONENTS.md),
+[evals](../libs/evals/COMPONENTS.md), [talon](../libs/talon/COMPONENTS.md), and the partners
+[daytona](../libs/partners/daytona/COMPONENTS.md), [modal](../libs/partners/modal/COMPONENTS.md),
+[quickjs](../libs/partners/quickjs/COMPONENTS.md), [runloop](../libs/partners/runloop/COMPONENTS.md) and
+[vercel](../libs/partners/vercel/COMPONENTS.md). `conformance/packages.py summary` gives their test counts;
+[`libs/README.md`](../libs/README.md) says how they are laid out.
+
 ## `middleware/async_subagents.py`
 
 - `graph.Options.async_subagents` adds the five tools to `create_deep_agent`, run by `Tools.AsyncSubagents`
