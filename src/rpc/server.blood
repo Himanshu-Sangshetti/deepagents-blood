@@ -51,6 +51,8 @@ fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Host,
     if skills is .Some(name) { return deepagents.middleware.skills_rpc(name, p)? }
     let rubric: Option<str> = try std.text.strip_prefix(method, "middleware.rubric.")
     if rubric is .Some(name) { return deepagents.middleware.rubric_rpc(name, p)? }
+    let background: Option<str> = try std.text.strip_prefix(method, "middleware.async_subagents.")
+    if background is .Some(name) { return async_rpc(name, p)? }
     let middleware: Option<str> = try std.text.strip_prefix(method, "middleware.")
     if middleware is .Some(name) { return middleware_rpc(name, p)? }
     let graph: Option<str> = try std.text.strip_prefix(method, "graph.")

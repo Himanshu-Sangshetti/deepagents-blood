@@ -132,7 +132,7 @@ Gaps:
 | `middleware/unsupported_content.py` | 215 | partial | `src/middleware/unsupported_content.blood` and `block_translators.blood`: LangChain's v0, OpenAI, Anthropic, Google GenAI and Bedrock input translators, profile and tool-message gates, OpenAI Responses inline-document MIME allowlist and placeholder text; `conformance/check_small_middleware.py` compares the normalized blocks and OpenAI request payload with upstream. Remaining end-to-end tests wait for profile wiring and subagents |
 | `middleware/_video.py` | 404 | ported | `src/middleware/video.blood`: the sampling window, frame choice, caps, error text and what `read_file` answers. PyAV and Pillow decode and encode in the shim |
 | `middleware/subagents.py` | 1191 | partial | specs, the `task` tool, isolated, forked and compiled subagents, parallel calls and the state that crosses are in `src/middleware/subagents.blood`; `Tools.Task` in `task_tool.blood` runs them with no host, as `deepagents run` does. Gaps below |
-| `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `_parent_notifier.py` is in the stack and passes through; it only reports on the async path of an Agent Server run |
+| `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `src/middleware/async_subagents.blood`, `async_notify.blood`, `agent_protocol.blood`: the five tools, the pull hooks, notifications, the parent notifier and an HTTP Agent Protocol client; `create_deep_agent` routes `graph_id` specs under the shim. `conformance/check_async_subagents.py` compares 25 steps with upstream over HTTP and attacks the client. Gaps below |
 | `middleware/summarization.py` | 2715 | ported | in the stack. Not translated: the OpenAI Responses and Anthropic MCP server-tool blocks, citations. `Middleware.Summarization` keeps the history in the state, `Middleware.SummarizationOnBackend` in the agent's backend, as `deepagents run` does |
 | `middleware/skills.py`, `_skill_tools.py` | 1790 | ported | `src/middleware/skills*.blood`, `skill_tools.blood`, `skill_yaml*.blood`, `skill_chars.blood`: loading, `yaml.safe_load` as PyYAML reads it, the prompt, pinning, permission checks and skill tools, over any `BackendProtocol` layer. `create_deep_agent(skills=...)` fills the slot for the main, general-purpose, forked and declarative agents. Gaps below |
 | `middleware/memory.py` | 434 | ported | `src/middleware/memory.blood`, `memory_rpc.blood`: prompt, validation, HTML-comment stripping that keeps Markdown code, loading from a backend or state files, Anthropic cache breakpoint on the memory block, and the `create_deep_agent` memory slot (including forked subagent stacks). `memory_tests.blood` covers edge cases; the four `create_deep_agent` tests wait for `backend` and `checkpointer` |
@@ -269,7 +269,7 @@ Gaps:
 
 Gaps in subagents:
 
-- Not ported: `response_format` on a declarative spec, async subagents, and a profile's `task` and
+- Not ported: `response_format` on a declarative spec, async subagents on Blood's own graph (below), and a profile's `task` and
   general-purpose overrides.
 - A summarization event keeps the reasoning blocks of the messages after its cutoff; upstream drops the ones bound to
   the earlier conversation. Summarization ports that as `drop_bound_reasoning`; the fork does not call it yet.
@@ -410,3 +410,12 @@ because the replaced name can belong to another file:
 ## Phase 2
 
 Deep Agents Code (`libs/code`), the terminal agent of about 255,000 lines, starts after the SDK reaches parity.
+
+## `middleware/async_subagents.py`
+
+- No Blood `Middleware` or `Tools` layer yet: the tools and hooks are functions over the `AgentProtocol` service, wired
+  for the conformance shim. `src/graph.blood`'s `create_deep_agent` and `deepagents run` take no async subagents, and its
+  parent notifier slot passes through.
+- `AgentProtocol.Http` has no ASGI transport. A spec without a `url` means the `deployment` address the program gives the
+  layer, and is refused without one. It does not retry a failed connection (the SDK retries connecting five times).
+- The wording of a failed request follows the SDK's status errors; a transport failure says `Connection error.`.

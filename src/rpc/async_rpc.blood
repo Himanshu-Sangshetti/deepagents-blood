@@ -1,0 +1,142 @@
+/// `deepagents.middleware.async_subagents` over RPC. Blood decides what each tool and hook does; the requests to the
+/// Agent Protocol servers go through the client's own SDK objects.
+namespace deepagents.rpc
+
+layer deepagents.middleware.AgentProtocol.Client: deepagents.middleware.AgentProtocol needs { Host } {
+    fn call(server: std.json.Value, op: str, args: std.json.Value, budget_ms: Option<u64>) -> std.json.Value fails { deepagents.py.Raise } {
+        let o = std.json.object()
+        o.push("url", deepagents.py.field(server, "url"))
+        o.push("headers", deepagents.py.field(server, "headers"))
+        o.push("op", deepagents.py.text(op))
+        o.push("args", args.clone())
+        let budget: std.json.Value = .Null
+        if budget_ms is .Some(ms) { budget = deepagents.py.uint(ms) }
+        o.push("budget_ms", budget)
+        Host.call("agent_protocol", o.finish())?
+    }
+}
+
+fn async_specs(p: deepagents.py.Params) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for spec in p.items("specs") { out.push(spec.clone()) }
+    out
+}
+
+fn async_runtime(p: deepagents.py.Params) -> deepagents.middleware.AsyncRuntime {
+    let rt = p.raw("runtime")
+    let call_id = deepagents.py.opt_str(rt, "call_id")
+    deepagents.middleware.AsyncRuntime {
+        tasks: deepagents.py.field(rt, "tasks"),
+        forked: deepagents.py.truthy(deepagents.py.field(rt, "forked")),
+        call_id,
+        turn_calls: deepagents.py.field(rt, "turn_calls"),
+        configurable: deepagents.py.field(rt, "configurable"),
+        metadata: deepagents.py.field(rt, "metadata"),
+        context: deepagents.py.field(rt, "context"),
+        trace: deepagents.py.field(rt, "trace"),
+        sync: deepagents.py.bool_or(rt, "sync", false),
+    }
+}
+
+fn declare_async(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let specs = async_specs(p)
+    deepagents.middleware.check_async_specs(specs)?
+    let o = std.json.object()
+    o.push("forked", .Bool(deepagents.middleware.any_fork(specs)))
+    o.push("system_prompt", deepagents.py.opt_text(deepagents.middleware.async_prompt(p.opt_text("system_prompt"), specs)?))
+    o.finish()
+}
+
+fn async_tools(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let out: Vec<std.json.Value> = []
+    for (name, description) in deepagents.middleware.async_tool_descriptions(async_specs(p))? {
+        out.push(deepagents.py.texts([name.clone(), description.clone()]))
+    }
+    deepagents.py.list(move out)
+}
+
+/// `_fork_messages`: the client is told which of the parent's messages the plan picks, and serializes them.
+fn fork_from_client(rt: std.json.Value, task: str) -> Vec<std.json.Value> needs { Host } fails { deepagents.py.Raise } {
+    let ids: Vec<Option<str>> = []
+    let held = deepagents.py.field(rt, "ids")
+    for i in 0..held.len() {
+        if held.at_view(i) is .Some(v) { ids.push(v.as_str()) }
+    }
+    let plan = deepagents.middleware.fork_plan(ids, deepagents.py.truthy(deepagents.py.field(rt, "calling")), deepagents.py.field(rt, "event"))
+    let o = std.json.object()
+    o.push("summary", .Bool(plan.summary))
+    o.push("from", deepagents.py.uint(plan.from))
+    o.push("to", deepagents.py.uint(plan.to))
+    o.push("task", deepagents.py.text(task))
+    let found = Host.call("fork_messages", o.finish())?
+    let out: Vec<std.json.Value> = []
+    for i in 0..found.len() { if found.at_view(i) is .Some(m) { out.push(m.to_owned()) } }
+    out
+}
+
+/// The five tools and the hooks, over whichever `AgentProtocol` is provided. `fork` answers a forked launch with the
+/// parent's messages.
+pub fn async_call(name: str, p: deepagents.py.Params, fork: str -> Result<Vec<std.json.Value>, deepagents.py.Raise>) -> std.json.Value
+    needs { deepagents.middleware.AgentProtocol, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    match name {
+        "start" => deepagents.middleware.start_task(async_specs(p), p.text("description"), p.text("subagent_type"), async_runtime(p), fork)?,
+        "check" => deepagents.middleware.check_task(async_specs(p), p.text("task_id"), async_runtime(p))?,
+        "update" => deepagents.middleware.update_task(async_specs(p), p.text("task_id"), p.text("message"), async_runtime(p))?,
+        "cancel" => deepagents.middleware.cancel_task(async_specs(p), p.text("task_id"), async_runtime(p))?,
+        "list" => deepagents.middleware.list_tasks(async_specs(p), p.opt_text("status_filter"), async_runtime(p))?,
+        "hook" => async_hook(p)?,
+        "notification" => deepagents.middleware.notification_message(p.raw("update"))?,
+        "report" => {
+            deepagents.middleware.report_to_parent(p.raw("configurable"), p.raw("metadata"), p.raw("context"), p.opt_text("error"),
+                p.raw("values"))?
+            .Null
+        },
+        _ => fail deepagents.py.Raise.not_ported("middleware.async_subagents.$name"),
+    }
+}
+
+/// `before_agent`, `abefore_model` and the rest: what the hook adds to the state, or null.
+fn async_hook(p: deepagents.py.Params) -> std.json.Value
+    needs { deepagents.middleware.AgentProtocol, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let hook = p.text("hook")
+    let tasks = p.raw("tasks")
+    let budget_ms = if p.is_null("budget_ms") { deepagents.middleware.PULL_TIMEOUT_MS } else {
+        std.num.max(deepagents.py.to_int(p.raw("budget_ms"))?, 1).to_u64()
+    }
+    let starting = hook == "before_agent" || hook == "abefore_agent"
+    let recorded: std.json.Value = .Null
+    if starting { recorded = deepagents.middleware.record_notification(p.raw("last"), tasks)? }
+    if hook == "before_agent" { return recorded }
+    if hook == "aafter_model" && (p.raw("last").is_null() || p.flag("calling")) { return .Null }
+    let seen = deepagents.middleware.merge_tasks(tasks, deepagents.py.field(recorded, "tasks"))
+    let (records, messages) = deepagents.middleware.pull_tasks(async_specs(p), seen, budget_ms)?
+    let found: Vec<(str, std.json.Value)> = []
+    let records_value = deepagents.middleware.with_keys(.Null, records)
+    if starting {
+        if recorded.get_view("content") is .Some(content) { found.push(("content", content.to_owned())) }
+        found.push(("tasks", deepagents.middleware.merge_tasks(deepagents.py.field(recorded, "tasks"), records_value)))
+    } else if records.len() > 0 {
+        found.push(("tasks", records_value))
+    }
+    if messages.len() > 0 { found.push(("pulled", deepagents.py.list(messages.clone()))) }
+    if hook == "aafter_model" && messages.len() > 0 { found.push(("jump", .Bool(true))) }
+    if found.len() == 0 { return .Null }
+    deepagents.middleware.with_keys(.Null, found)
+}
+
+fn async_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { Host, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    if name == "declare" { return declare_async(p)? }
+    if name == "tools" { return async_tools(p)? }
+    if name == "headers" { return deepagents.middleware.resolve_headers(p.raw("spec")) }
+    if name == "merge_tasks" { return deepagents.middleware.merge_tasks(p.raw("existing"), p.raw("update")) }
+    if name == "gate" {
+        let kept = deepagents.middleware.report_gate(p.raw("configurable"), p.raw("metadata"), p.texts("reported"))
+        return match kept {
+            .Some(run_keys) => deepagents.py.texts(run_keys.clone()),
+            .None => .Null,
+        }
+    }
+    let runtime = p.raw("runtime")
+    provide { deepagents.middleware.AgentProtocol.Client } { async_call(name, p, { task => try fork_from_client(runtime, task) })? }
+}

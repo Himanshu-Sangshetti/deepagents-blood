@@ -21,6 +21,8 @@ from deepagents.middleware import filesystem as _filesystem
 from deepagents.middleware._fs_interrupt import _build_interrupt_on_from_permissions
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
+from deepagents.middleware._parent_notifier import _ParentNotifierMiddleware
+from deepagents.middleware.async_subagents import AsyncSubAgentMiddleware
 from deepagents.middleware.subagents import _DEEP_STACK_KEY, _FORK_INSTRUCTIONS_KEY, _RULES_KEY, _SKILLS_KEY, SubAgentMiddleware
 from deepagents.middleware.summarization import create_summarization_middleware
 from deepagents.profiles.harness.harness_profiles import _apply_profile_prompt, _harness_profile_for_model, _pack
@@ -159,6 +161,11 @@ def _replace_by_name(base: list[Any], custom: list[Any], *, name: Any = lambda m
     return [(base if pick["from"] == "base" else custom)[pick["at"]] for pick in picks]
 
 
+def _async_middleware(subagents: Sequence[Any] | None) -> list[AsyncSubAgentMiddleware]:
+    remote = [s for s in subagents or [] if "graph_id" in s]
+    return [AsyncSubAgentMiddleware(async_subagents=remote)] if remote else []
+
+
 def _on_backend(middleware: Sequence[Any], model: Any, backend: Any, skills: Any, profile: Any, permissions: Any) -> list[Any]:
     """`middleware` with the stack's own middleware over `backend` for the names it does not already hold.
 
@@ -194,6 +201,8 @@ def _subagent_specs(
     permissions: list[Any] | None,
 ) -> list[dict[str, Any]]:
     """The specs `SubAgentMiddleware` gets, each filled in as Blood's plan says."""
+    inherited = {id(m) for m in middleware}
+    async_middleware = _async_middleware(subagents)
     main_excluded = _excluded(profile)
     plan = _blood.call(
         "middleware.subagents.plan",
@@ -206,6 +215,7 @@ def _subagent_specs(
                 "has_tools": "tools" in s,
                 "graph_id": "graph_id" in s,
                 "skills": bool(s.get("skills")),
+                "own_async": any(isinstance(m, AsyncSubAgentMiddleware) and id(m) not in inherited for m in s.get("middleware", [])),
             }
             for s in subagents or []
         ],
@@ -233,6 +243,8 @@ def _subagent_specs(
         if entry["forked"]:
             own = list(spec.get("middleware", []))
             own = _replace_by_name(list(middleware), own) if middleware else own
+            if async_middleware and not any(m.name == async_middleware[0].name for m in own):
+                own = [*async_middleware, *own]
             filled["middleware"] = _on_backend(own, sub_model, backend, skills, sub_profile, sub_permissions)
             filled["system_prompt"] = system_prompt
             filled[_FORK_INSTRUCTIONS_KEY] = spec.get("system_prompt")
@@ -333,6 +345,9 @@ def create_deep_agent(
             state_schema=state_schema,
         )
         middleware = [task, *middleware]
+    given = {m.name for m in middleware}
+    stack_own = [_ParentNotifierMiddleware(), *_async_middleware(subagents)]
+    middleware = [*(m for m in stack_own if m.name not in given), *middleware]
     schemas = [{"name": None, "channels": wire.channels(state_schema)}] if state_schema is not None else []
     schemas += [{"name": m.name, "channels": wire.channels(m.state_schema)} for m in middleware]
     private = frozenset(

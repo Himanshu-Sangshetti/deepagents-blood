@@ -163,15 +163,19 @@ fn task(p: deepagents.py.Params) -> std.json.Value needs { Host } fails { deepag
 fn plan_subagents(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     let entries: Vec<std.json.Value> = []
     let named_general = false
-    let specs = subagent_specs(p)
+    // A spec with a `graph_id` runs on a server: `AsyncSubAgentMiddleware` has it, not the `task` tool.
+    let specs: Vec<deepagents.middleware.SubagentSpec> = []
+    for v in p.items("specs") { if !deepagents.py.bool_or(v, "graph_id", false) { specs.push(spec_of(v)) } }
     if specs.len() > 0 { deepagents.middleware.check_subagents(specs)? }
     let at: u64 = 0
     for v in p.items("specs") {
         let spec = spec_of(v)
-        for unported in ["graph_id"] {
-            if deepagents.py.bool_or(v, unported, false) {
-                fail deepagents.py.Raise.not_ported("create_deep_agent(subagents) with `$unported`")
-            }
+        if deepagents.py.bool_or(v, "graph_id", false) {
+            at += 1
+            continue
+        }
+        if spec.forked() && !spec.compiled && deepagents.py.bool_or(v, "own_async", false) {
+            fail deepagents.py.Raise.value_error("SubAgent '${spec.name}' cannot set its own `AsyncSubAgentMiddleware` under mode='fork'; a declarative fork cannot start async tasks. Remove it from the subagent's `middleware`.")
         }
         if spec.name == "general-purpose" { named_general = true }
         let o = std.json.object()

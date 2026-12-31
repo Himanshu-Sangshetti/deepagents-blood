@@ -62,5 +62,17 @@
  "test_nemotron_ultra_profile.py::test_read_file_continuation_notice_ignores_header_shaped_source_lines": "It expects Blood to do nothing here, so a Blood that answers nothing passes it too.",
  "test_nemotron_ultra_profile.py::test_read_file_continuation_notice_ignores_wrapped_rows": "It expects Blood to do nothing here, so a Blood that answers nothing passes it too.",
  "test_nemotron_ultra_profile.py::test_read_file_continuation_notice_skips_truncated_window": "It expects Blood to do nothing here, so a Blood that answers nothing passes it too.",
- "test_nemotron_ultra_profile.py::test_tool_call_shim_does_not_delete_existing_files": "It expects Blood to do nothing here, so a Blood that answers nothing passes it too."
+ "test_nemotron_ultra_profile.py::test_tool_call_shim_does_not_delete_existing_files": "It expects Blood to do nothing here, so a Blood that answers nothing passes it too.",
+ "test_async_subagents.py::TestParentNotifier::test_not_started_by_a_parent_does_nothing": "It expects no wake-up, so a notifier that does nothing passes it too.",
+ "test_async_subagents.py::TestTaskNotifications::test_failed_delivery_does_not_fail_the_subagent": "It expects no wake-up, so a notifier that does nothing passes it too.",
+ "test_async_subagents.py::TestTaskNotifications::test_lead_not_idle_is_left_alone[busy]": "It expects no wake-up, so a notifier that does nothing passes it too.",
+ "test_async_subagents.py::TestTaskNotifications::test_lead_not_idle_is_left_alone[interrupted]": "It expects no wake-up, so a notifier that does nothing passes it too.",
+ "test_async_subagents.py::TestTaskNotifications::test_lead_on_another_deployment_is_left_to_its_own_checks": "It expects no wake-up, so a notifier that does nothing passes it too.",
+ "test_async_subagents.py::TestTaskNotifications::test_no_parent_reference_no_notification": "It expects no wake-up, so a notifier that does nothing passes it too.",
+ "test_async_subagents.py::TestParentPull::test_finished_tasks_are_not_checked": "It expects the hook to add nothing, so a hook that does nothing passes it too.",
+ "test_async_subagents.py::TestParentPull::test_no_check_while_the_model_is_still_calling_tools": "It expects the hook to add nothing, so a hook that does nothing passes it too.",
+ "test_async_subagents.py::TestParentPull::test_no_extra_turn_without_a_status_update": "It expects the hook to add nothing, so a hook that does nothing passes it too.",
+ "test_async_subagents.py::TestParentPull::test_task_that_cannot_be_checked_is_skipped": "It expects the hook to add nothing, so a hook that does nothing passes it too.",
+ "test_async_subagents.py::TestParentPull::test_task_the_parent_cancelled_is_not_reported": "It expects the hook to add nothing, so a hook that does nothing passes it too.",
+ "test_async_subagents.py::TestParentPull::test_unresponsive_subagent_server_does_not_hold_up_the_model": "It expects the hook to add nothing, so a hook that does nothing passes it too."
 }

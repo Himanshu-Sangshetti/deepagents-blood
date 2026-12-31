@@ -295,6 +295,8 @@ fn fs_client_rpc(name: str, c: FsConfig, p: deepagents.py.Params) -> std.json.Va
         },
         "evict_reply" => evict_reply(c, deepagents.langchain.ToolReply.from_value(p.raw("reply"))?)?.to_value(),
         "model_call" => model_call(c, p)?,
+        "hydrate" => deepagents.langchain.messages_value(hydrated(deepagents.langchain.coerce_messages(p.raw("messages"))?, c.folder("blobs"),
+            mut Payloads.of(.Some(p.raw("payloads"))))?),
         "tool_call" => filesystem_tool_call(c, deepagents.langchain.ToolRequest.from_value(p.raw("request")),
             deepagents.langchain.coerce_messages(p.raw("messages"))?, |r| next_tool(r))?.to_value(),
         _ => fail deepagents.py.Raise.not_ported("middleware.filesystem.$name"),
@@ -327,7 +329,7 @@ layer FsRunner.Host: FsRunner needs { deepagents.rpc.Host } {
     }
 }
 
-const CLIENT_OPS: Vec<str> = ["run_tool", "check_args", "offer", "reword_grep", "reword_execute", "eviction_needed", "shorten_evicted", "evict_reply", "model_call", "tool_call"]
+const CLIENT_OPS: Vec<str> = ["run_tool", "check_args", "offer", "reword_grep", "reword_execute", "eviction_needed", "shorten_evicted", "evict_reply", "model_call", "tool_call", "hydrate"]
 
 pub fn filesystem_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
     needs { deepagents.rpc.Host, std.sys.Fs, std.sys.Random } fails { deepagents.py.Raise } {

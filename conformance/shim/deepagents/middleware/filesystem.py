@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import warnings
+from contextvars import ContextVar
 from collections.abc import Awaitable, Callable, Mapping
 from copy import copy
 from dataclasses import asdict, dataclass, replace
@@ -470,7 +471,11 @@ class FilesystemMiddleware(AgentMiddleware):
             return self._result_value(results[-1], held)
 
         params["host"].operations["next_tool"] = next_tool
-        value = _blood.call(method, **params)
+        token = _TOOL_BLOB_STORE.set(self)
+        try:
+            value = _blood.call(method, **params)
+        finally:
+            _TOOL_BLOB_STORE.reset(token)
         return self._result(results[-1], held, value)
 
     async def awrap_tool_call(self, request: Any, handler: Callable[[Any], Awaitable[Any]]) -> Any:
@@ -482,7 +487,11 @@ class FilesystemMiddleware(AgentMiddleware):
             return self._result_value(results[-1], held)
 
         params["host"].operations["next_tool"] = next_tool
-        value = await _blood.acall(method, **params)
+        token = _TOOL_BLOB_STORE.set(self)
+        try:
+            value = await _blood.acall(method, **params)
+        finally:
+            _TOOL_BLOB_STORE.reset(token)
         return self._result(results[-1], held, value)
 
 
@@ -506,3 +515,22 @@ def _tools(tools: Any, value: list[dict[str, Any]]) -> list[Any]:
             tool = {**tool, **changed} if isinstance(tool, dict) else tool.model_copy(update=changed)
         out.append(tool)
     return out
+
+
+# The filesystem middleware whose tool wrapper is running, whose backend holds offloaded media.
+_TOOL_BLOB_STORE: ContextVar[FilesystemMiddleware | None] = ContextVar("_TOOL_BLOB_STORE", default=None)
+
+
+def _hydrate_tool_messages(messages: list[Any], cache: dict[str, str]) -> list[Any]:
+    """Restore media on demand from the enclosing filesystem tool wrapper."""
+    store, held = _TOOL_BLOB_STORE.get(), Held()
+    if store is None:
+        return messages
+    return held.get_all(store._ask("hydrate", messages=held.put_all(messages), payloads=cache))
+
+
+async def _ahydrate_tool_messages(messages: list[Any], cache: dict[str, str]) -> list[Any]:
+    store, held = _TOOL_BLOB_STORE.get(), Held()
+    if store is None:
+        return messages
+    return held.get_all(await store._aask("hydrate", messages=held.put_all(messages), payloads=cache))
