@@ -247,7 +247,6 @@ pub fn middleware_rpc(name: str, p: deepagents.py.Params) -> std.json.Value need
         "utils.provider" => provider_fact(p),
         "utils.append_to_system" => {
             let system: Option<deepagents.langchain.Message> = if p.raw("system").is_null() {
-                deepagents.langchain.Message.coerce(.Null)?
                 .None
             } else {
                 .Some(deepagents.langchain.Message.coerce(p.raw("system"))?)
