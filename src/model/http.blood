@@ -1,0 +1,250 @@
+/// One HTTP exchange with a model API: the request, the reply or its events, and the errors the OpenAI and Anthropic
+/// SDKs raise, with the classes LangChain's wrappers add to them.
+namespace deepagents.model
+
+/// Where a model API is and how long to wait for it. `api_key` is sent in a header and scrubbed from every error.
+pub struct Endpoint {
+    pub base_url: str
+    pub api_key: str
+    /// The SDKs wait ten minutes for a reply to start and for each piece of it.
+    pub headers_timeout_ms: u64 = 600_000
+    pub idle_timeout_ms: u64 = 600_000
+    /// A whole call, a long stream included.
+    pub total_timeout_ms: u64 = 3_600_000
+    pub max_response_bytes: u64 = 67_108_864
+}
+
+/// Which SDK's names an error gets.
+@derive(Copy, Eq)
+enum Provider { OpenAI, Anthropic }
+
+fn Provider.prefix(p: Provider) -> str {
+    match p { .OpenAI => "OpenAI", .Anthropic => "Anthropic" }
+}
+
+fn scrub(endpoint: Endpoint, text: str) -> str {
+    if endpoint.api_key.len() < 4 { return text.clone() }
+    std.text.replace(text, endpoint.api_key, "***")
+}
+
+/// What the retry layer reads from a failure.
+@derive(Copy)
+struct Verdict {
+    retryable: bool = false
+    status: u16 = 0
+    /// Seconds the server asked to wait.
+    retry_after: Option<f64> = .None
+}
+
+fn raised(kind: str, classes: Vec<str>, message: str, verdict: Verdict) -> deepagents.py.Raise {
+    let cause = std.json.object()
+    cause.push("is", deepagents.py.texts(classes))
+    cause.push("retryable", .Bool(verdict.retryable))
+    if verdict.status != 0 { cause.push("status", deepagents.py.int(verdict.status.to_i64())) }
+    if verdict.retry_after is .Some(seconds) { cause.push("retry_after", std.json.Value.from_f64(seconds)) }
+    deepagents.py.Raise { kind: kind.clone(), message: message.clone(), cause: cause.finish() }
+}
+
+const MODEL_ERRORS: str = "ModelError"
+
+/// `APIConnectionError`, or `APITimeoutError` when the wait ran out.
+fn transport_error(provider: Provider, timed_out: bool, retryable: bool) -> deepagents.py.Raise {
+    let prefix = provider.prefix()
+    let verdict = Verdict { retryable }
+    if timed_out {
+        return raised("${prefix}TimeoutError", ["APITimeoutError", "APIConnectionError", "APIError", "ModelTimeoutError", MODEL_ERRORS],
+            "Request timed out.", verdict)
+    }
+    raised("${prefix}ConnectionError", ["APIConnectionError", "APIError", "ModelConnectionError", MODEL_ERRORS], "Connection error.", verdict)
+}
+
+/// A failure of the client itself. A reply over the size limit or a refused address does not improve on a second try.
+fn client_error(endpoint: Endpoint, provider: Provider, e: http.ClientError, retryable: bool) -> deepagents.py.Raise {
+    match e {
+        .Response { kind: .BodyTooLarge { max, .. }, .. } =>
+            raised("ValueError", [], "The model's reply is larger than $max bytes.", Verdict {}),
+        .Request { kind: .Timeout { .. }, .. } => transport_error(provider, true, retryable),
+        .Request { kind: .Insecure, .. } => raised("ValueError", [], "Plain http:// is refused for this model endpoint.", Verdict {}),
+        .Request { kind: .PrivateAddress { host, .. }, .. } =>
+            raised("ValueError", [], "The model endpoint $host is a private address, which the HTTP client refuses.", Verdict {}),
+        .Request { kind: .InvalidUrl { .. }, .. } =>
+            raised("ValueError", [], scrub(endpoint, "Invalid model endpoint URL: ${endpoint.base_url}"), Verdict {}),
+        _ => transport_error(provider, false, retryable),
+    }
+}
+
+fn sdk_classes(kind: str, sdk: str, shared: str) -> (str, Vec<str>) {
+    (kind.clone(), [sdk.clone(), "APIStatusError", "APIError", shared.clone(), MODEL_ERRORS])
+}
+
+/// The class and the LangChain classes of an HTTP error status, as `_make_status_error` and the wrappers choose them.
+fn status_classes(provider: Provider, status: u16) -> (str, Vec<str>) {
+    let prefix = provider.prefix()
+    match status {
+        400 => sdk_classes("${prefix}InvalidRequestError", "BadRequestError", "ModelInvalidRequestError"),
+        401 => sdk_classes("${prefix}AuthenticationError", "AuthenticationError", "ModelAuthenticationError"),
+        403 => sdk_classes("${prefix}PermissionDeniedError", "PermissionDeniedError", "ModelPermissionDeniedError"),
+        404 => sdk_classes("${prefix}ModelNotFoundError", "NotFoundError", "ModelNotFoundError"),
+        429 => sdk_classes("${prefix}RateLimitError", "RateLimitError", "ModelRateLimitError"),
+        409 => ("ConflictError", ["APIStatusError", "APIError"]),
+        413 if provider == .Anthropic => ("RequestTooLargeError", ["APIStatusError", "APIError"]),
+        422 => ("UnprocessableEntityError", ["APIStatusError", "APIError"]),
+        529 if provider == .Anthropic => sdk_classes("AnthropicOverloadedError", "OverloadedError", "ModelAPIError"),
+        _ if status >= 500 => sdk_classes("${prefix}APIError", "InternalServerError", "ModelAPIError"),
+        _ => ("APIStatusError", ["APIError"]),
+    }
+}
+
+/// `Error code: N - {body}`, the parsed body as Python prints it.
+fn status_message(status: u16, body: str) -> str {
+    let trimmed = std.text.trim(body)
+    match try std.json.Value.parse(trimmed) {
+        .Ok(v) => "Error code: $status - ${deepagents.py.display(v)}",
+        .Err(_) => if trimmed.is_empty() { "Error code: $status" } else { trimmed },
+    }
+}
+
+fn overflows(provider: Provider, message: str) -> bool {
+    match provider {
+        .OpenAI => message.contains("context_length_exceeded") || message.contains("Input tokens exceed the configured limit")
+            || message.contains("prompt is too long") || message.contains("ContextWindowExceededError"),
+        .Anthropic => message.contains("prompt is too long"),
+    }
+}
+
+/// A number of seconds in a header, as `float()` reads the digits a server sends.
+fn header_number(text: str) -> Option<f64> {
+    match try std.json.Value.parse(std.text.trim(text)) {
+        .Ok(v) => v.as_f64(),
+        .Err(_) => .None,
+    }
+}
+
+/// `Wed, 21 Oct 2015 07:28:00 GMT` in seconds since 1970.
+fn http_date(text: str) -> Option<f64> {
+    let parts = std.text.split(std.text.trim(text), " ")
+    if parts.len() < 5 { return .None }
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    let month = 0u64
+    for i in 0..months.len() { if months[i] == parts[2] { month = i + 1 } }
+    if month == 0 || parts[1].len() != 2 { return .None }
+    let pad = if month < 10 { "0" } else { "" }
+    match try std.time.parse_rfc3339("${parts[3]}-$pad$month-${parts[1]}T${parts[4]}Z") {
+        .Ok(at) => .Some((at.ns / 1_000_000_000).to_f64()),
+        .Err(_) => .None,
+    }
+}
+
+/// `retry-after-ms`, then `retry-after` in seconds or as a date.
+fn retry_after(headers: http.ClientHeaders, now_seconds: f64) -> Option<f64> {
+    if headers.get("retry-after-ms") is .Some(text) && header_number(text) is .Some(ms) { return .Some(ms / 1000.0) }
+    let .Some(text) = headers.get("retry-after") else { return .None }
+    if header_number(text) is .Some(seconds) { return .Some(seconds) }
+    let .Some(at) = http_date(text) else { return .None }
+    .Some(at - now_seconds)
+}
+
+/// The SDKs' `_should_retry`. OpenAI's gives up when asked to wait over a minute; Anthropic's does not.
+fn should_retry(provider: Provider, status: u16, headers: http.ClientHeaders, wait: Option<f64>) -> bool {
+    if provider == .OpenAI && wait is .Some(seconds) && seconds > 60.0 { return false }
+    match headers.get("x-should-retry") ?? "" {
+        "true" => true,
+        "false" => false,
+        _ => status == 408 || status == 409 || status == 429 || status >= 500,
+    }
+}
+
+fn status_error(endpoint: Endpoint, provider: Provider, status: u16, headers: http.ClientHeaders, body: str) -> deepagents.py.Raise
+    needs { std.sys.Clock } {
+    let message = scrub(endpoint, status_message(status, body))
+    let wait = retry_after(headers, (std.sys.Clock.wall().ns / 1_000_000_000).to_f64())
+    let verdict = Verdict { retryable: should_retry(provider, status, headers, wait), status, retry_after: wait }
+    let (kind, classes) = status_classes(provider, status)
+    if status == 400 && overflows(provider, message) {
+        let prefix = provider.prefix()
+        return raised("${prefix}ContextOverflowError",
+            ["BadRequestError", "APIStatusError", "APIError", "ContextOverflowError", MODEL_ERRORS], message, verdict)
+    }
+    raised(kind, classes, message, verdict)
+}
+
+fn model_request(endpoint: Endpoint, provider: Provider, path: str, headers: Vec<(str, str)>, body: str) -> http.ClientRequest
+    fails { deepagents.py.Raise } {
+    let base = std.text.trim_matches(endpoint.base_url, "/")
+    let req = http.ClientRequest.post("$base$path")
+        .with_json_body(body)
+        .with_timeout(http.ClientTimeout {
+            headers_ms: endpoint.headers_timeout_ms, idle_ms: endpoint.idle_timeout_ms, total_ms: endpoint.total_timeout_ms,
+        })
+        .with_max_response_bytes(endpoint.max_response_bytes)
+    for (name, value) in headers {
+        req = match try req.with_header(name, value) {
+            .Ok(r) => r,
+            .Err(_) => fail transport_error(provider, false, false),
+        }
+    }
+    req
+}
+
+/// The whole reply body of a successful call.
+fn send(endpoint: Endpoint, provider: Provider, request: http.ClientRequest) -> str
+    needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
+    let response = match try http.Client.execute(request) {
+        .Ok(r) => r,
+        .Err(e) => fail client_error(endpoint, provider, e, true),
+    }
+    let text = std.text.from_utf8_lossy(response.body)
+    if !response.is_ok() { fail status_error(endpoint, provider, response.status, response.headers, text) }
+    text
+}
+
+/// Sends the request and hands each server-sent event to `on_event` until it returns false or the reply ends.
+///
+/// Only a failure before the reply starts may be retried, as in the SDKs.
+fn stream_events(endpoint: Endpoint, provider: Provider, request: http.ClientRequest, on_event: http.SseEvent -> bool)
+    needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
+    let opened = match try http.Client.open(request) {
+        .Ok(r) => r,
+        .Err(e) => fail client_error(endpoint, provider, e, true),
+    }
+    let (status, headers, handle) = opened.into_parts()
+    let ok = status >= 200 && status < 300
+    let parser = http.SseParser.new()
+    let errored: Vec<u8> = []
+    let seen = 0u64
+    let failure: Option<deepagents.py.Raise> = .None
+    let going = true
+    while going {
+        let chunk = match try http.Client.read_body(mut handle, 65_536) {
+            .Ok(c) => c,
+            .Err(e) => {
+                failure = .Some(client_error(endpoint, provider, e, !ok))
+                break
+            },
+        }
+        seen += chunk.data.len()
+        if seen > endpoint.max_response_bytes {
+            failure = .Some(raised("ValueError", [], "The model's reply is larger than ${endpoint.max_response_bytes} bytes.", Verdict {}))
+            break
+        }
+        if !ok {
+            for b in chunk.data { errored.push(b) }
+        } else if chunk.data.len() > 0 {
+            let done = chunk.done
+            let bytes = std.bytes.Bytes.from_vec(chunk.data.clone())
+            let fed = try parser.feed(bytes, 0, bytes.len(), |event| {
+                going = on_event(event)
+                going
+            })
+            if fed is .Err(_) {
+                failure = .Some(raised("ValueError", [], "The model's event stream is malformed.", Verdict {}))
+                break
+            }
+            if done { break }
+        }
+        if chunk.done { break }
+    }
+    http.Client.close_body_quiet(move handle)
+    if move failure is .Some(e) { fail e }
+    if !ok { fail status_error(endpoint, provider, status, headers, std.text.from_utf8_lossy(errored)) }
+}

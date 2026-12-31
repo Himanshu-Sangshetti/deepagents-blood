@@ -1,0 +1,105 @@
+/// What both chat model layers do the same way.
+namespace deepagents.model
+
+fn str_of(v: std.json.Value, key: str) -> str { deepagents.py.str_or(v, key, "") }
+
+fn has(v: std.json.Value, key: str) -> bool { v.get_view(key).is_some() }
+
+fn obj(pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for (k, v) in pairs { o.push(k, v) }
+    o.finish()
+}
+
+fn list_items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v is .List(_) {
+        for i in 0..v.len() { if v.at_view(i) is .Some(item) { out.push(item.to_owned()) } }
+    }
+    out
+}
+
+/// `dict.update`: a later key replaces an earlier one in place.
+fn update(base: std.json.Value, more: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    if base is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if more.get_view(keys[i]) is .Some(v) { o.push(keys[i], v.to_owned()) } else { o.push(keys[i], values[i]) }
+        }
+    }
+    if more is .Object { keys, values } {
+        for i in 0..keys.len() { if !has(base, keys[i]) { o.push(keys[i], values[i]) } }
+    }
+    o.finish()
+}
+
+fn only(v: std.json.Value, keep: Vec<str>) -> std.json.Value {
+    let o = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if keep.contains(keys[i]) { o.push(keys[i], values[i]) } }
+    }
+    o.finish()
+}
+
+/// `langchain_core`'s `is_data_content_block`.
+fn is_data_block(block: std.json.Value) -> bool {
+    let kind = str_of(block, "type")
+    let kinds: Vec<str> = ["image", "file", "audio", "video", "text-plain"]
+    if !kinds.contains(kind) { return false }
+    if has(block, "url") || has(block, "base64") || has(block, "file_id") || has(block, "text") { return true }
+    let source = str_of(block, "source_type")
+    (source == "url" && has(block, "url")) || (source == "base64" && has(block, "data"))
+        || (source == "id" && has(block, "id")) || (source == "text" && has(block, "url"))
+}
+
+/// The model the request names, without its provider prefix, or the layer's own.
+fn model_name(request: deepagents.langchain.ChatRequest, prefix: str, fallback: str) -> str {
+    match request.model {
+        .Str(name) if !name.is_empty() => if name.starts_with(prefix) { name[prefix.len()..name.len()].clone() } else { name.clone() },
+        _ => fallback.clone(),
+    }
+}
+
+/// The messages a model is sent: `create_agent` puts the system message first.
+fn conversation(request: deepagents.langchain.ChatRequest) -> Vec<deepagents.langchain.Message> {
+    let out: Vec<deepagents.langchain.Message> = []
+    if request.system is .Some(system) { out.push(system.clone()) }
+    for m in request.messages { out.push(m.clone()) }
+    out
+}
+
+fn kwargs(m: deepagents.langchain.Message) -> std.json.Value { deepagents.py.field(m.rest, "additional_kwargs") }
+
+fn bad_json(text: str, f: deepagents.py.JsonFault) -> deepagents.py.Raise {
+    deepagents.py.Raise.of("JSONDecodeError", deepagents.py.json_fault_text(f, text))
+}
+
+/// A tool call a model wrote, as `AIMessage` keeps it: the arguments parsed, or why they could not be.
+fn sort_call(mut reply: deepagents.langchain.Message, id: Option<str>, name: Option<str>, move args: std.json.Value,
+    written: Option<str>, error: Option<str>) {
+    if args is .Object { .. } && error.is_none() {
+        reply.tool_calls.push(deepagents.langchain.ToolCall { id: id.clone(), name: name.clone() ?? "", args: move args })
+    } else {
+        reply.invalid_tool_calls.push(deepagents.langchain.InvalidToolCall {
+            id: id.clone(), name: name.clone(), args: written.clone(), error: error.clone(),
+        })
+    }
+}
+
+/// An `AIMessageChunk` as langchain-core writes it, with the fields a piece of a reply fills.
+fn chunk(move content: std.json.Value, move calls: Vec<std.json.Value>, move metadata: std.json.Value, move usage: std.json.Value) -> std.json.Value {
+    obj([
+        ("type", .Str("AIMessageChunk")),
+        ("content", move content),
+        ("tool_call_chunks", deepagents.py.list(move calls)),
+        ("response_metadata", move metadata),
+        ("usage_metadata", move usage),
+    ])
+}
+
+fn call_chunk(index: i64, move id: std.json.Value, move name: std.json.Value, move args: std.json.Value) -> std.json.Value {
+    obj([
+        ("name", move name), ("args", move args), ("id", move id), ("index", deepagents.py.int(index)),
+        ("type", .Str("tool_call_chunk")),
+    ])
+}
