@@ -10,6 +10,7 @@ Every run gets a new directory with its own files, HOME, checkpoints and model s
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
 import re
@@ -209,6 +210,29 @@ def setup() -> None:
     init_program.cache_clear()
     if init_program() is None:
         sys.exit("e2e: cannot build the PID 1 helper conformance/scripted/init.c")
+    setup_python()
+    subprocess.run(["blood", "build"], cwd=REPO, check=True, env=env)
+    install_blood(SETUP / "blood")
+
+
+def python_stamp() -> str:
+    """What the Python side is built from."""
+    pinned = (REPO / "conformance/upstream.json", HERE / "requirements.txt")
+    return hashlib.sha256(b"\0".join(path.read_bytes() for path in pinned)).hexdigest()
+
+
+def ensure_python() -> None:
+    """The Python side for a check that needs only that, built once. It needs conformance/setup.sh to have run."""
+    stamp = SETUP / "python/stamp"
+    if not stamp.exists() or stamp.read_text() != python_stamp():
+        shutil.rmtree(SETUP / "python", ignore_errors=True)
+        setup_python()
+
+
+def setup_python() -> None:
+    pin = json.loads((REPO / "conformance/upstream.json").read_text())
+    env, upstream = clean_env(), REPO / ".upstream/repo"
+    SETUP.mkdir(exist_ok=True)
     export = ["uv", "export", "-q", "--frozen", "--no-emit-project", "--no-emit-local", "--no-hashes"]
     pins = {}
     for package, name, extra in (("deepagents", "sdk", ["--no-default-groups"]), ("code", "code", [])):
@@ -226,13 +250,14 @@ def setup() -> None:
     subprocess.run([*install, *wanted], check=True, env=env)
     # A copy, so that building the wheel leaves nothing behind in the checkout.
     source = SETUP / "source"
+    shutil.rmtree(source, ignore_errors=True)
     shutil.copytree(upstream / "libs/deepagents", source, ignore=shutil.ignore_patterns("tests", "__pycache__"))
     subprocess.run([*install, "--no-deps", str(source)], check=True, env=env)
     shutil.rmtree(source)
     subprocess.run([str(PYTHON), "-m", "compileall", "-q", str(SETUP / "python/lib")], check=False, env=env)
-    subprocess.run(["blood", "build"], cwd=REPO, check=True, env=env)
-    install_blood(SETUP / "blood")
+    shutil.rmtree(SETUP / "bin", ignore_errors=True)
     link_commands(SETUP / "bin")
+    (SETUP / "python/stamp").write_text(python_stamp())
 
 
 def python_version() -> str:

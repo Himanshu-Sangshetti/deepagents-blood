@@ -431,6 +431,7 @@ def check_mcp_cases() -> int:
         for key in ("answer", "files", "server calls"):
             if want[key] != got[key]:
                 where = where or f"{key}: Python {want[key]!r}, Blood {got[key]!r}"
+    sides.ensure_python()
         if where:
             bad += 1
             print(f"FAIL {name}: {where}")
