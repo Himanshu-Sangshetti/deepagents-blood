@@ -9,7 +9,21 @@ fn middleware_config(specs: Vec<deepagents.langchain.MiddlewareSpec>, name: str)
     .Null
 }
 
-pub layer deepagents.langchain.Middleware.Deep(move specs: Vec<deepagents.langchain.MiddlewareSpec>): deepagents.langchain.Middleware needs { deepagents.langchain.Middleware } {
+/// The unconfigured deep layer, for tests and callers that do not need a middleware's `config`.
+pub layer deepagents.langchain.Middleware.Deep: deepagents.langchain.Middleware needs { deepagents.langchain.Middleware } {
+    fn before_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        if name == PATCH_TOOL_CALLS { return patched(state.messages) }
+        deepagents.langchain.Middleware.before_agent(name, state)?
+    }
+    fn after_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        if name == PARENT_NOTIFIER { return .None }
+        deepagents.langchain.Middleware.after_agent(name, state)?
+    }
+    ..
+}
+
+/// The deep layer with each middleware's configuration, such as the tools one excludes.
+pub layer deepagents.langchain.Middleware.DeepConfigured(move specs: Vec<deepagents.langchain.MiddlewareSpec>): deepagents.langchain.Middleware needs { deepagents.langchain.Middleware } {
     fn before_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
         if name == PATCH_TOOL_CALLS { return patched(state.messages) }
         deepagents.langchain.Middleware.before_agent(name, state)?

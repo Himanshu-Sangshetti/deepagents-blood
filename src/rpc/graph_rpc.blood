@@ -102,7 +102,7 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sy
         deepagents.backends.BackendProtocol.Bare, deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged,
         deepagents.middleware.PermissionPaths.Plain, deepagents.middleware.FsRunner.Native(false),
         deepagents.langchain.Tools.Filesystem(files.clone()), deepagents.langchain.Middleware.Filesystem(files.clone()),
-        deepagents.langchain.Middleware.Deep(agent.middleware.clone()), deepagents.langchain.Middleware.Host(hosted),
+        deepagents.langchain.Middleware.DeepConfigured(agent.middleware.clone()), deepagents.langchain.Middleware.Host(hosted),
     } {
         deepagents.langchain.invoke(agent, move input, run)?
     }
