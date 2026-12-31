@@ -220,8 +220,12 @@ class _Memory:
         self.fields: list[dict[str, Any] | None] = []
         self.extras: list[dict[str, Any] | None] = []
         self.by_id: dict[str, list[int]] = {}
-        # The numbers that comparing the fields is not enough for.
-        self.special: list[int] = []
+        # The numbers of the messages without a copy, which are None in `kept`.
+        self.anew: list[int] = []
+        # The fields that `==` is not enough for, in the order of their messages: number, name and `_exact` value.
+        self.exact_numbers: list[int] = []
+        self.exact_names: list[str] = []
+        self.exact_values: list[bytes | None] = []
         self.lock = threading.Lock()
 
     def grow(self, raw: list[dict[str, Any]], end: int, load: Callable[[dict[str, Any]], BaseMessage]) -> None:
@@ -230,8 +234,12 @@ class _Memory:
                 message = load(raw[number])
                 plain = not (_holds_reference(raw[number]) or message.__pydantic_extra__ or message.__pydantic_private__)
                 kept = _Kept(message) if plain else None
-                if kept is None or kept.exact:
-                    self.special.append(number)
+                if kept is None:
+                    self.anew.append(number)
+                for name, value in kept.exact if kept else ():
+                    self.exact_numbers.append(number)
+                    self.exact_names.append(name)
+                    self.exact_values.append(value)
                 if plain and isinstance(message.id, str):
                     self.by_id.setdefault(message.id, []).append(number)
                 self.fields.append(kept.fields if kept else None)
@@ -250,11 +258,14 @@ class _Memory:
                 return False
         except Exception:  # noqa: BLE001  # As in `_Kept.equals`.
             return False
-        for number in self.special[bisect.bisect_left(self.special, first) : bisect.bisect_left(self.special, end)]:
-            kept = self.kept[number]
-            if kept is None or not kept.same_exactly(copies.fields[number]):
-                return False
-        return True
+        if bisect.bisect_left(self.anew, first) != bisect.bisect_left(self.anew, end):
+            return False
+        span = slice(bisect.bisect_left(self.exact_numbers, first), bisect.bisect_left(self.exact_numbers, end))
+        # A list is its length and then its items, so all of them compare in one go.
+        fields = copies.fields
+        found = _exact([fields[number][name] for number, name in zip(self.exact_numbers[span], self.exact_names[span], strict=True)])
+        values = self.exact_values[span]
+        return found is not None and None not in values and found == b"[" + len(values).to_bytes(4, "little") + b"".join(values)
 
     def number(self, message: BaseMessage) -> int | None:
         numbers = self.by_id.get(message.id, ()) if isinstance(message.id, str) else ()
