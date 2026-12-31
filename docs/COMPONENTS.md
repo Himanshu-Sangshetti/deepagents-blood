@@ -94,7 +94,7 @@ Gaps:
 | `middleware/summarization.py` | 2715 | ported | in the stack. Not translated: the OpenAI Responses and Anthropic MCP server-tool blocks, citations. "deepagents run" does not use it yet |
 | `middleware/skills.py`, `_skill_tools.py` | 1790 | ported | `src/middleware/skills*.blood`, `skill_tools.blood`, `skill_yaml*.blood`, `skill_chars.blood`: loading, `yaml.safe_load` as PyYAML reads it, the prompt, pinning, permission checks and skill tools, over any `BackendProtocol` layer. `create_deep_agent(skills=...)` fills the slot for the main, general-purpose, forked and declarative agents. Gaps below |
 | `middleware/memory.py` | 434 | ported | `src/middleware/memory.blood`, `memory_rpc.blood`: prompt, validation, HTML-comment stripping that keeps Markdown code, loading from a backend or state files, Anthropic cache breakpoint on the memory block, and the `create_deep_agent` memory slot (including forked subagent stacks). `memory_tests.blood` covers edge cases; the four `create_deep_agent` tests wait for `backend` and `checkpointer`, and invoking the main stack waits for summarization |
-| `middleware/rubric.py` | 1439 | to do | |
+| `middleware/rubric.py` | 1439 | partial | `src/middleware/rubric*.blood`: the grading loop, verdict rules, transcript and payload, revision prompt, error text, and a `Middleware.Rubric` layer for Blood's runtime; all 122 of its tests run pass. The grader agent is LangChain's `create_agent`, see "`middleware/rubric.py`" below |
 | `middleware/patch_tool_calls.py` | 52 | ported | `src/middleware/patch_tool_calls.blood` |
 | `middleware/_prompt_caching.py` | 226 | partial | `src/middleware/prompt_caching.blood` and the default stack: Anthropic, Bedrock and OpenAI edits, including OpenAI gateway Anthropic `prompt_cache_key`. Fireworks is a no-op because the runtime carries no thread id; lazy provider discovery and provider SDK imports stay in the shim |
 | `middleware/_tool_exclusion.py` | 101 | partial | `src/middleware/tool_exclusion.blood`: request filtering, refusal message and hooks; `_ToolExclusionMiddleware` in the shim also expects profile/model-name resolution, so `middleware/test_tool_exclusion.py` and the profile-wiring graph tests wait for that |
@@ -161,6 +161,24 @@ Gaps:
 - A long message's media in the input formats of OpenAI's Responses API, Google or Bedrock comes back as LangChain's
   `non_standard` block, where upstream converts it.
 - `ls` shows the entries above the error when a sandbox or store left out names that are not UTF-8. See `DECISIONS.md`.
+
+### `middleware/rubric.py`
+
+`conformance/check_rubric.py`, run by `scripts/check.sh`, compares the shim with upstream on transcripts, payloads,
+evaluations, events, logs, diagnostics and whole fake-model runs under `create_agent` and `create_deep_agent`.
+
+Gaps:
+
+- The grader needs structured output, which Blood's agent does not have. The shim builds it with LangChain's
+  `create_agent`. A Blood program has to supply its own `Grader` layer; there is none over `ChatModel`. Its
+  `GraderResponse` check words schema errors its own way, not pydantic's.
+- On Blood's runtime there are no stream events, `on_evaluation` callback, grader tools, grader middleware or
+  message preparation hooks, and `effective_strategy` is always `unknown`.
+- The diagnostic label searches LangChain's model table with `rubric_regex.blood`, which refuses syntax the table
+  does not use today (lookarounds, lazy repeats, `\w`), and then reports `unknown`.
+- The 7 `TestRubricMiddlewareEndToEnd` tests pass `checkpointer=` to `create_deep_agent`, and the 8 parallel
+  subagent rubric tests need `SummarizationMiddleware`. Neither is ported.
+- `resolve_model` is not ported: a grader given as a name raises `NotPortedError`. A model object is used as it is.
 
 ### `middleware/memory.py`
 
