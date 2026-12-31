@@ -32,6 +32,13 @@ test "permission expansion fails only when a matching operation reaches the over
     assert e.message == "Permission path pattern exceeds the 1000 expansion limit: '/{1..1001}'"
 }
 
+test "an allow wildcard does not reach a dot name followed by a newline" {
+    let rules: Vec<Rule> = [rule(.Allow, "/work/*"), rule(.Deny, "/work/.*")]
+    assert decision(rules, "read", "/work/.\n")? == .Deny
+    assert decision(rules, "read", "/work/..\n")? == .Deny
+    assert decision(rules, "read", "/work/a\n")? == .Allow
+}
+
 test "recursive deletion protects denied descendants even after an earlier allow" {
     let rules: Vec<Rule> = [rule(.Allow, "/work/**"), rule(.Deny, "/work/*.log"), rule(.Deny, "/work/*.log")]
     assert delete_denials(rules, "/work/server.log", false)? == []

@@ -23,7 +23,8 @@ fn Guard.blocks(g: Guard, text: Vec<u32>, at: u64) -> bool {
     if g is .Hidden { return true }
     let end = at + 1
     if end < text.len() && text[end] == DOT { end += 1 }
-    end == text.len() || text[end] == SLASH
+    // Python's `$`, which ends wcmatch's guard, also matches before a final newline.
+    end == text.len() || text[end] == SLASH || (end + 1 == text.len() && text[end] == NEWLINE)
 }
 
 enum Token {
@@ -48,6 +49,7 @@ pub struct Glob {
 
 const SLASH: u32 = 47
 const DOT: u32 = 46
+const NEWLINE: u32 = 10
 const BACKSLASH: u32 = 92
 const STAR: u32 = 42
 const BRACKET: u32 = 91

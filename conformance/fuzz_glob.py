@@ -39,7 +39,7 @@ BRACE_PIECES = [
     "{", "{", "{", "}", "}", "}", ",", ",", "..", ".", "$", "${", "\\", "\\{", "\\}", "\\,", "a", "b", "z", "A", "1", "3", "01", "-1", "+2", "é",
     "{}", "{a}", "{,}", "{1..3}", "{a..c}", "{1..a}", "{a..b..2}", "{0..2..+2}", "{A..z}", "/", "**", "[", "]",
 ]  # fmt: skip
-PERMISSION_NAMES = [*NAMES, ".", "..", "...", "..a", ""]
+PERMISSION_NAMES = [*NAMES, ".", "..", "...", "..a", "", ".\n", "..\n", "a\n"]
 
 # wcmatch drops the opening bracket of these and matches what is left as a regular expression.
 REFUSED = "a bracket pattern with a backwards range after a backwards range is not ported to Blood"

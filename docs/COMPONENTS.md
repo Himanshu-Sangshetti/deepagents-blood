@@ -70,6 +70,10 @@ Gaps in the permission rules:
 - A bracket with a backwards range right after another whose end was escaped, such as `[b-\a-A]`, loses its `[` in wcmatch
   and is read as an arbitrary regular expression. Blood refuses the pattern, so a check fails instead of allowing.
 - Python gives up on braces nested about 490 deep, and on about 990 groups in a row. Blood keeps the first limit only.
+- A short brace pattern with long alternatives, such as `{000…01..1000}`, can take gigabytes before Blood answers.
+  Upstream does not finish it in any reasonable time either.
+- With `virtual_mode=False`, `delete` of a link whose target cannot be examined removes the link. Upstream answers
+  `Permission denied` and keeps it.
 - A rule's fields must be JSON values to cross the shim, so `operations={"read"}` raises `TypeError` there.
 
 ## Profiles and the rest
