@@ -1,0 +1,92 @@
+/// A test entry that drives the model layers as a program would, so `conformance/check_chat_models.py` can compare them
+/// with LangChain's clients:
+///
+///     blood build deepagents.chat_probe.main -o chat-probe      # `src/chat_probe.blood` wires the layers
+///     chat-probe CASES.json
+///
+/// The file holds a list of calls. Each prints one line: the message and its chunks, or the error.
+namespace deepagents.model
+
+fn number(v: std.json.Value, key: str, fallback: u64) -> u64 { deepagents.py.i64_or(v, key, fallback.to_i64()).to_u64() }
+
+fn endpoint_of(c: std.json.Value) -> Endpoint {
+    Endpoint {
+        base_url: str_of(c, "base_url"), api_key: str_of(c, "api_key"),
+        headers_timeout_ms: number(c, "headers_timeout_ms", 5_000), idle_timeout_ms: number(c, "idle_timeout_ms", 5_000),
+        total_timeout_ms: number(c, "total_timeout_ms", 30_000), max_response_bytes: number(c, "max_response_bytes", 1_000_000),
+    }
+}
+
+fn answer(c: std.json.Value) -> std.json.Value
+    needs { deepagents.langchain.ChatModel } fails { deepagents.py.Raise } {
+    let request = deepagents.langchain.ChatRequest.from_value(deepagents.py.field(c, "request"))?
+    let chunks: Vec<std.json.Value> = []
+    let stop_after = number(c, "stop_after", 0)
+    let message = deepagents.langchain.ChatModel.invoke(request, |piece| {
+        chunks.push(piece.clone())
+        stop_after == 0 || chunks.len() < stop_after
+    })?
+    obj([("message", message.to_value()), ("chunks", deepagents.py.list(move chunks))])
+}
+
+fn run_case(c: std.json.Value) -> std.json.Value
+    needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Env } fails { deepagents.py.Raise } {
+    let provider = str_of(c, "provider")
+    let model = str_of(c, "model")
+    let retry = RetryConfig { max_retries: number(c, "retries", 0), initial_ms: number(c, "retry_ms", 1), max_ms: 20 }
+    let max_tokens: Option<u64> = if has(c, "max_tokens") { .Some(number(c, "max_tokens", 0)) } else { .None }
+    let temperature = deepagents.py.field(c, "temperature").as_f64()
+    let stream_usage = deepagents.py.bool_or(c, "stream_usage", false)
+    if provider == "replay" {
+        let cassette = std.sync.Shared.new_mutex(Cassette.parse(str_of(c, "cassette"))?)
+        defer std.sync.Shared.release_mutex(move cassette)
+        let out: Vec<std.json.Value> = []
+        provide { deepagents.langchain.ChatModel.Replay(cassette.share()) } {
+            for turn in list_items(deepagents.py.field(c, "requests")) {
+                out.push(outcome(obj([("request", turn.clone())])))
+            }
+        }
+        return deepagents.py.list(move out)
+    }
+    let endpoint = if str_of(c, "from_env") == "yes" {
+        if provider == "openai" { OpenAIConfig.from_env(model)?.endpoint } else { AnthropicConfig.from_env(model)?.endpoint }
+    } else {
+        endpoint_of(c)
+    }
+    if provider == "openai" {
+        let config = OpenAIConfig { endpoint: move endpoint, model: model.clone(), temperature, max_tokens, stream_usage }
+        return provide { deepagents.langchain.ChatModel.OpenAI(config.clone()), deepagents.langchain.ChatModel.Retry(retry) } { answer(c)? }
+    }
+    let config = AnthropicConfig { endpoint: move endpoint, model: model.clone(), temperature, max_tokens }
+    provide { deepagents.langchain.ChatModel.Anthropic(config.clone()), deepagents.langchain.ChatModel.Retry(retry) } { answer(c)? }
+}
+
+fn error_value(e: deepagents.py.Raise) -> std.json.Value {
+    obj([("error", obj([("kind", deepagents.py.text(e.kind)), ("message", deepagents.py.text(e.message)), ("cause", e.cause.clone())]))])
+}
+
+fn outcome(c: std.json.Value) -> std.json.Value needs { deepagents.langchain.ChatModel } {
+    match try answer(c) {
+        .Ok(v) => v.clone(),
+        .Err(e) => error_value(e),
+    }
+}
+
+pub fn run_cases(text: str) -> u8 needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio } {
+    let cases = match try std.json.Value.parse(text) {
+        .Ok(v) => v,
+        .Err(_) => {
+            std.sys.Stdio.eprintln("probe: the case file is not JSON")
+            return 2
+        },
+    }
+    for c in list_items(cases) {
+        let line = match try run_case(c) {
+            .Ok(v) => v.clone(),
+            .Err(e) => error_value(e),
+        }
+        let written = try { std.sys.Stdio.write_out("${line.encode()}\n")? }
+        if written is .Err(_) { return 1 }
+    }
+    0
+}

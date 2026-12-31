@@ -23,6 +23,7 @@ conformance/setup.sh
 .venv/bin/python conformance/check_memory.py
 .venv/bin/python conformance/check_store.py
 .venv/bin/python conformance/check_composite.py
+.venv/bin/python conformance/check_chat_models.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runtime.py
 .venv/bin/python conformance/check_filesystem.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runtime.py conformance/test_agent_semantics.py

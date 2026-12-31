@@ -1,0 +1,33 @@
+/// The entry of the chat model probe, wired as a program that talks to a real endpoint would be. `PROBE_CA_FILE`
+/// replaces the machine's trust roots, for a test server with its own certificate.
+namespace deepagents.chat_probe
+
+fn file(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    if text is .None { std.sys.Stdio.eprintln("chat-probe: cannot read $path") }
+    text
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let .Some(path) = std.sys.Env.arg(0) else {
+        std.sys.Stdio.eprintln("usage: chat-probe CASES.json")
+        return 2
+    }
+    let .Some(text) = file(path) else { return 2 }
+    let client = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+    let ca = std.sys.Env.var("PROBE_CA_FILE") ?? ""
+    if ca.is_empty() {
+        return provide { tls.awslc.Sys } {
+            provide { http.DnsLookup, tls.awslc.Live, http.Client.Reactor(client), std.tasks.PoolTasks } {
+                deepagents.model.run_cases(text)
+            }
+        }
+    }
+    let .Some(pem) = file(ca) else { return 2 }
+    provide { std.sys.TlsRoots.Test, tls.awslc.Sys } {
+        std.sys.TlsRoots.TestControl.set_pem(std.bytes.of_str(pem))
+        provide { http.DnsLookup, tls.awslc.Live, http.Client.Reactor(client), std.tasks.PoolTasks } {
+            deepagents.model.run_cases(text)
+        }
+    }
+}

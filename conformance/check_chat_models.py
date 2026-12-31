@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+"""Compare the Blood chat model layers with `ChatOpenAI` and `ChatAnthropic`, then attack them.
+
+Both sides talk to the same local server, which records each request and serves a scripted reply. No model is called and
+no network is used. The Blood side is the probe binary (`src/chat_probe.blood`).
+
+    .venv/bin/python conformance/check_chat_models.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import warnings
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from langchain_anthropic import ChatAnthropic
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_openai import ChatOpenAI
+
+warnings.filterwarnings("ignore")
+
+REPO = Path(__file__).resolve().parent.parent
+KEY = "sk-local-secret-key"
+failures: list[str] = []
+
+
+def check(name: str, ok: bool, detail: Any = "") -> None:
+    if not ok:
+        failures.append(name)
+        print(f"FAIL {name}: {str(detail)[:700]}")
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.replies: list[dict] = []
+        self.requests: list[tuple[str, dict, Any]] = []
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def script(self, *replies: dict) -> None:
+        self.replies, self.requests = list(replies), []
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Server
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        headers = {k.lower(): v for k, v in self.headers.items()}
+        self.server.requests.append((self.path, headers, json.loads(body)))
+        replies = self.server.replies
+        reply = replies.pop(0) if len(replies) > 1 else replies[0]
+        if "raw" in reply:
+            self.wfile.write(reply["raw"])
+            return
+        payload = reply.get("body", b"")
+        if not isinstance(payload, bytes):
+            payload = (payload if isinstance(payload, str) else json.dumps(payload)).encode()
+        self.send_response(reply.get("status", 200))
+        self.send_header("content-type", reply.get("type", "application/json"))
+        for name, value in reply.get("headers", {}).items():
+            self.send_header(name, value)
+        if "pieces" not in reply:
+            self.send_header("content-length", str(reply.get("length", len(payload))))
+        self.end_headers()
+        if "pieces" not in reply:
+            self.wfile.write(payload)
+            return
+        for piece in reply["pieces"]:
+            if isinstance(piece, float):
+                time.sleep(piece)
+            else:
+                self.wfile.write(piece if isinstance(piece, bytes) else piece.encode())
+                self.wfile.flush()
+
+
+def sse(events: list[dict], done: bool = False) -> dict:
+    text = "".join(
+        (f"event: {e['type']}\n" if "type" in e else "") + f"data: {json.dumps(e)}\n\n" for e in events
+    )
+    return {"type": "text/event-stream", "body": text + ("data: [DONE]\n\n" if done else "")}
+
+
+class Probe:
+    def __init__(self, work: Path) -> None:
+        self.binary = work / "chat-probe"
+        subprocess.run(["blood", "build", "deepagents.chat_probe.main", "-o", str(self.binary)], cwd=REPO, check=True,
+                       stdout=subprocess.DEVNULL)
+        self.cases = work / "cases.json"
+        self.output = ""
+
+    def run(self, case: dict, env: dict | None = None) -> Any:
+        self.cases.write_text(json.dumps([case]))
+        done = subprocess.run([str(self.binary), str(self.cases)], capture_output=True, text=True, timeout=60,
+                              env={**os.environ, **(env or {})})
+        self.output = done.stdout + done.stderr
+        if done.returncode != 0 or not done.stdout:
+            return {"crash": done.returncode, "stderr": done.stderr[-500:]}
+        return json.loads(done.stdout.splitlines()[0])
+
+
+def drop_nulls(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: drop_nulls(v) for k, v in value.items() if v is not None}
+    return [drop_nulls(v) for v in value] if isinstance(value, list) else value
+
+
+def normal(message: dict) -> dict:
+    out = {
+        "content": message["content"],
+        "tool_calls": [{k: c[k] for k in ("name", "args", "id")} for c in message.get("tool_calls", [])],
+        "invalid": [drop_nulls({k: c.get(k) for k in ("name", "args", "id", "error")})
+                    for c in message.get("invalid_tool_calls", [])],
+        "additional_kwargs": message.get("additional_kwargs", {}),
+        "response_metadata": drop_nulls(message.get("response_metadata", {})),
+    }
+    if message.get("usage_metadata"):
+        out["usage"] = message["usage_metadata"]
+    return out
+
+
+def upstream(model: Any, case: dict) -> Any:
+    messages: list[BaseMessage] = ([case["system"]] if case.get("system") else []) + case["messages"]
+    bound = model
+    extra = dict(case.get("settings", {}))
+    if case.get("tools"):
+        if "tool_choice" in case:
+            extra["tool_choice"] = case["tool_choice"]
+        bound = model.bind_tools(case["tools"], **extra)
+    elif extra:
+        bound = model.bind(**extra)
+    try:
+        if not case.get("stream"):
+            return {"message": bound.invoke(messages).model_dump()}
+        total = None
+        for piece in bound.stream(messages):
+            total = piece if total is None else total + piece
+        return {"message": total.model_dump()}
+    except Exception as error:  # noqa: BLE001
+        return {"error": {"kind": type(error).__name__, "message": str(error),
+                          "is": [c.__name__ for c in type(error).__mro__]}}
+
+
+def request_of(case: dict) -> dict:
+    return {
+        "system": case["system"].model_dump() if case.get("system") else None,
+        "messages": [m.model_dump() for m in case["messages"]],
+        "tools": [{"name": t["function"]["name"], "definition": json.dumps(t)} for t in case.get("tools", [])],
+        "tool_choice": case.get("tool_choice"),
+        "settings": case.get("settings"),
+        "stream": case.get("stream", False),
+    }
+
+
+class Pair:
+    """One provider, on both sides."""
+
+    def __init__(self, provider: str, model: str, server: Server, probe: Probe, scheme: str = "http") -> None:
+        self.provider, self.model, self.server, self.probe = provider, model, server, probe
+        root = f"{scheme}://127.0.0.1:{server.server_port}"
+        self.url = root + ("/v1" if provider == "openai" else "")
+
+    def client(self, retries: int = 0) -> Any:
+        cls = ChatOpenAI if self.provider == "openai" else ChatAnthropic
+        return cls(model=self.model, api_key=KEY, base_url=self.url, max_retries=retries)
+
+    def blood_case(self, case: dict, **extra: Any) -> dict:
+        return {"provider": self.provider, "model": self.model, "base_url": self.url, "api_key": KEY,
+                "request": request_of(case), **extra}
+
+    def compare(self, name: str, case: dict, *replies: dict, retries: int = 0) -> None:
+        name = f"{self.provider} {name}"
+        self.server.script(*replies)
+        theirs = upstream(self.client(retries), case)
+        their_requests = self.server.requests
+        self.server.script(*replies)
+        ours = self.probe.run(self.blood_case(case, retries=retries))
+        our_requests = self.server.requests
+        check(f"{name}: number of requests", len(our_requests) == len(their_requests),
+              f"{len(our_requests)} != {len(their_requests)} {ours}")
+        if our_requests and their_requests:
+            (path, headers, body), (their_path, their_headers, their_body) = our_requests[0], their_requests[0]
+            check(f"{name}: path", path == their_path, f"{path} != {their_path}")
+            for header in ("authorization", "x-api-key", "anthropic-version", "anthropic-beta"):
+                check(f"{name}: {header}", headers.get(header) == their_headers.get(header), headers.get(header))
+            check(f"{name}: request", body == their_body,
+                  f"\n  blood {json.dumps(body, sort_keys=True)}\n  upstream {json.dumps(their_body, sort_keys=True)}")
+        if "message" in theirs:
+            got = normal(ours["message"]) if "message" in ours else ours
+            check(f"{name}: message", got == normal(theirs["message"]),
+                  f"\n  blood {json.dumps(got, sort_keys=True)}\n  upstream {json.dumps(normal(theirs['message']), sort_keys=True)}")
+        elif "error" not in ours:
+            check(f"{name}: error", False, f"upstream raised {theirs['error']}, blood answered {ours}")
+        else:
+            error, want = ours["error"], theirs["error"]
+            check(f"{name}: error class", error["kind"] == want["kind"], f"{error['kind']} != {want['kind']}")
+            check(f"{name}: error text", error["message"] == want["message"], f"{error['message']!r} != {want['message']!r}")
+            classes = set((error["cause"] or {}).get("is", []))
+            check(f"{name}: error bases", classes <= set(want["is"]), classes - set(want["is"]))
+            for base in ("ContextOverflowError", "ModelRateLimitError", "APIStatusError", "APIConnectionError"):
+                check(f"{name}: is_a {base}", (base in want["is"]) == (base in classes or base == error["kind"]), classes)
+
+
+def tool(name: str, description: str = "Does a thing.") -> dict:
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": {
+        "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}}
+
+
+def conversations() -> dict[str, dict]:
+    call = {"name": "ls", "args": {"path": "é \"q\"\n", "n": 1.5, "deep": [None, True]}, "id": "call_1"}
+    png = "data:image/png;base64,AAAA"
+    plain = {"system": SystemMessage("Be brief."), "messages": [HumanMessage("hi")]}
+    loop = {
+        "system": SystemMessage("sys"),
+        "messages": [
+            HumanMessage("list"), AIMessage("", tool_calls=[call, {"name": "ls", "args": {}, "id": "other.provider:2"}]),
+            ToolMessage("out", tool_call_id="call_1", name="ls"),
+            ToolMessage("no", tool_call_id="other.provider:2", status="error"),
+            AIMessage("done  \n"), HumanMessage("more"), HumanMessage([{"type": "text", "text": "and more"}]),
+            AIMessage(""), HumanMessage("last"), AIMessage("prefill  "),
+        ],
+        "tools": [tool("ls"), tool("cat", "")],
+    }
+    blocks = {
+        "system": SystemMessage([{"type": "text", "text": "a", "cache_control": {"type": "ephemeral"}},
+                                 {"type": "text", "text": "b"}]),
+        "messages": [
+            HumanMessage([{"type": "text", "text": "see"}, {"type": "image_url", "image_url": {"url": png}},
+                          {"type": "image", "base64": "BBBB", "mime_type": "image/jpeg"},
+                          {"type": "image", "url": "https://example.com/a.png"},
+                          {"type": "file", "base64": "CCCC", "mime_type": "application/pdf", "filename": "a.pdf"},
+                          {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "DDDD"}}]),
+            AIMessage([{"type": "thinking", "thinking": "hm", "signature": "s"}, {"type": "text", "text": "ok"},
+                       {"type": "tool_use", "id": "call_1", "name": "ls", "input": {"path": "/"}},
+                       {"type": "text", "text": "  "}],
+                      tool_calls=[{"name": "ls", "args": {"path": "/"}, "id": "call_1"}]),
+            ToolMessage([{"type": "text", "text": "r", "cache_control": {"type": "ephemeral"}, "id": "x"}],
+                        tool_call_id="call_1"),
+        ],
+    }
+    garbled = {
+        "messages": [
+            HumanMessage("x"),
+            AIMessage("", invalid_tool_calls=[{"name": "ls", "args": "{bad", "id": "call_9", "error": "no"}]),
+            ToolMessage("could not", tool_call_id="call_9", status="error"),
+        ],
+    }
+    return {
+        "plain": plain, "tool loop": loop, "content blocks": blocks, "garbled call": garbled,
+        "forced tool": {**plain, "tools": [tool("ls")], "tool_choice": "ls"},
+        "any tool": {**plain, "tools": [tool("ls")], "tool_choice": "any"},
+        "settings": {**plain, "settings": {"max_tokens": 77}},
+        "second system": {"system": SystemMessage("a"), "messages": [HumanMessage("x"), SystemMessage("b")]},
+        "file url": {"messages": [HumanMessage([{"type": "file", "url": "https://x/a.pdf"}])]},
+    }
+
+
+def openai_reply(message: dict, finish: str = "stop", **extra: Any) -> dict:
+    return {"body": {"id": "chatcmpl-1", "object": "chat.completion", "created": 1, "model": "served-model",
+                     "choices": [{"index": 0, "finish_reason": finish, "message": {"role": "assistant", **message}}],
+                     **extra}}
+
+
+def anthropic_reply(content: list, stop: str | None = "end_turn", **usage: Any) -> dict:
+    return {"body": {"id": "msg_1", "type": "message", "role": "assistant", "model": "served-model", "content": content,
+                     "stop_reason": stop, "stop_sequence": None,
+                     "usage": {"input_tokens": 11, "output_tokens": 7, **usage}}}
+
+
+def called(id: str, args: str, name: str = "ls") -> dict:
+    return {"id": id, "type": "function", "function": {"name": name, "arguments": args}}
+
+
+def chunk(delta: dict, finish: str | None = None, **extra: Any) -> dict:
+    return {"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "served-model",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}], **extra}
+
+
+def openai_stream(*arguments: str, finish: str = "tool_calls") -> dict:
+    events = [chunk({"role": "assistant", "content": ""}), chunk({"content": "he"}), chunk({"content": "y é"}),
+              chunk({"tool_calls": [{"index": 0, **called("call_1", "")}]})]
+    events += [chunk({"tool_calls": [{"index": 0, "function": {"arguments": a}}]}) for a in arguments]
+    events += [chunk({"tool_calls": [{"index": 1, **called("call_2", "")}]}), chunk({}, finish, system_fingerprint="fp"),
+               {"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "served-model", "choices": [],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7,
+                          "completion_tokens_details": {"reasoning_tokens": 2}}}]
+    return sse(events, done=True)
+
+
+def anthropic_events(blocks: list[tuple[dict, list[dict]]], stop: str = "tool_use") -> list[dict]:
+    events: list[dict] = [{"type": "message_start", "message": {
+        "id": "msg_1", "type": "message", "role": "assistant", "model": "served-model", "content": [], "stop_reason": None,
+        "stop_sequence": None, "usage": {"input_tokens": 9, "output_tokens": 1, "cache_read_input_tokens": 4}}}]
+    for index, (start, deltas) in enumerate(blocks):
+        events.append({"type": "content_block_start", "index": index, "content_block": start})
+        events += [{"type": "content_block_delta", "index": index, "delta": d} for d in deltas]
+        events.append({"type": "content_block_stop", "index": index})
+    return [*events, {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
+                      "usage": {"output_tokens": 12}}, {"type": "message_stop"}]
+
+
+def anthropic_stream(*partial: str) -> dict:
+    return sse(anthropic_events([
+        ({"type": "thinking", "thinking": "", "signature": ""},
+         [{"type": "thinking_delta", "thinking": "hm "}, {"type": "thinking_delta", "thinking": "ok"},
+          {"type": "signature_delta", "signature": "sig"}]),
+        ({"type": "text", "text": ""}, [{"type": "text_delta", "text": "he"}, {"type": "text_delta", "text": "y"}]),
+        ({"type": "tool_use", "id": "toolu_1", "name": "ls", "input": {}},
+         [{"type": "input_json_delta", "partial_json": p} for p in partial]),
+    ]))
+
+
+ERRORS: list[tuple[str, int, Any]] = [
+    ("context code", 400, {"error": {"message": "maximum context length is 1", "code": "context_length_exceeded"}}),
+    ("context text", 400, {"type": "error", "error": {"type": "invalid_request_error", "message": "prompt is too long: 2 > 1"}}),
+    ("bad request", 400, {"error": {"message": "it's \"bad\"", "n": 1.50, "list": [None, False]}}),
+    ("unauthorised", 401, {"error": {"message": "bad key"}}), ("forbidden", 403, "no"), ("missing", 404, "nope"),
+    ("conflict", 409, {}), ("too large", 413, "big"), ("unprocessable", 422, {"detail": "x"}),
+    ("rate limit", 429, {"error": {"message": "slow down"}}), ("server", 500, ""), ("bad gateway", 502, "<html>é</html>"),
+    ("overloaded", 529, {"type": "error"}), ("teapot", 418, "{}"),
+]
+
+
+def differential(server: Server, probe: Probe) -> None:
+    openai = Pair("openai", "gpt-4.1-mini", server, probe)
+    anthropic = Pair("anthropic", "claude-sonnet-4-5", server, probe)
+    text = {"type": "text", "text": "ok"}
+    for name, case in conversations().items():
+        openai.compare(name, case, openai_reply({"content": "ok"}))
+        anthropic.compare(name, case, anthropic_reply([text]))
+    for model in ("gpt-5", "o3-mini"):
+        Pair("openai", model, server, probe).compare(model, conversations()["plain"], openai_reply({"content": "ok"}))
+    Pair("anthropic", "claude-sonnet-4-6", server, probe).compare("profile max_tokens", conversations()["plain"],
+                                                                  anthropic_reply([text]))
+
+    ask = {"messages": [HumanMessage("go")], "tools": [tool("ls")]}
+    usage = {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12,
+             "prompt_tokens_details": {"cached_tokens": 3, "audio_tokens": 0},
+             "completion_tokens_details": {"reasoning_tokens": 1}}
+    for finish in ("stop", "length", "content_filter", "weird"):
+        openai.compare(f"finish {finish}", ask, openai_reply({"content": "part"}, finish, usage=usage))
+    openai.compare("tool calls", ask, openai_reply(
+        {"content": None, "tool_calls": [called("call_1", '{"path": "/"}'), called("call_2", "")]}, "tool_calls",
+        usage=usage, system_fingerprint="fp", service_tier="flex"))
+    for bad in ("{bad", '{"a": 1,}', '{"a" 1}', '{"a": "x', "[1,\n 2", '{"é": 1} x', "nul", '{"a": "\\q"}'):
+        openai.compare(f"arguments {bad!r}", ask, openai_reply({"content": "", "tool_calls": [called("c", bad)]}, "tool_calls"))
+    openai.compare("refusal", ask, openai_reply({"content": None, "refusal": "I will not."}))
+    openai.compare("error in body", ask, {"body": {"error": {"message": "inside 200"}}})
+    openai.compare("not json", ask, {"body": "<html>"})
+
+    use = {"type": "tool_use", "id": "toolu_1", "name": "ls", "input": {"path": "/"}}
+    anthropic.compare("tool use", ask, anthropic_reply([text, use], "tool_use", cache_read_input_tokens=5,
+                                                       cache_creation_input_tokens=6))
+    anthropic.compare("cache ages", ask, anthropic_reply([text], cache_creation_input_tokens=6, cache_creation={
+        "ephemeral_5m_input_tokens": 6, "ephemeral_1h_input_tokens": 0}, output_tokens_details={"thinking_tokens": 2}))
+    for stop in ("max_tokens", "stop_sequence", "refusal", "pause_turn", "new_reason"):
+        anthropic.compare(f"stop {stop}", ask, anthropic_reply([text], stop))
+    anthropic.compare("empty content", ask, anthropic_reply([]))
+    anthropic.compare("thinking", ask, anthropic_reply([{"type": "thinking", "thinking": "t", "signature": "s"}, text]))
+
+    streamed = {**ask, "stream": True}
+    for name, pieces in {"whole": ('{"path":', ' "/é"}'), "cut off": ('{"path": "/a', ), "cut in key": ('{"pa', ),
+                         "garbage": ("}{",), "a list": ("[1]",), "trailing comma": ('{"a": [1,',)}.items():
+        openai.compare(f"stream {name}", streamed, openai_stream(*pieces))
+        anthropic.compare(f"stream {name}", streamed, anthropic_stream(*pieces))
+    plain_stream = {"messages": [HumanMessage("go")], "stream": True}
+    openai.compare("stream text", plain_stream, sse([chunk({"content": "a"}), chunk({"content": "b"}, "stop")], done=True))
+    anthropic.compare("stream text", plain_stream, sse(anthropic_events(
+        [({"type": "text", "text": ""}, [{"type": "text_delta", "text": "a"}, {"type": "text_delta", "text": "b"}])], "end_turn")))
+    openai.compare("stream of nothing", plain_stream, sse([], done=True))
+    openai.compare("stream error", plain_stream, sse([chunk({"content": "a"}), {"error": {"message": "boom", "type": "server_error"}}]))
+    openai.compare("stream other error", plain_stream, sse([{"error": {"code": "x"}}]))
+    anthropic.compare("stream error", plain_stream, sse([anthropic_events([])[0], {
+        "type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}]))
+
+    for name, status, body in ERRORS:
+        for pair in (openai, anthropic):
+            pair.compare(f"status {name}", ask, {"status": status, "body": body})
+    for pair in (openai, anthropic):
+        pair.compare("status in a stream call", plain_stream, {"status": 429, "body": {"error": {"message": "slow"}}})
+        good = openai_reply({"content": "ok"}) if pair is openai else anthropic_reply([text])
+        fast = {"retry-after-ms": "5"}
+        for status in (408, 409, 429, 500, 529, 400, 404):
+            pair.compare(f"retry {status}", ask, {"status": status, "body": "x", "headers": fast}, good, retries=2)
+        pair.compare("retry gives up", ask, {"status": 503, "body": "x", "headers": fast}, retries=2)
+        pair.compare("retry on the server's say", ask, {"status": 400, "body": "x", "headers": {**fast, "x-should-retry": "true"}},
+                     good, retries=2)
+        pair.compare("no retry on the server's say", ask, {"status": 500, "body": "x", "headers": {"x-should-retry": "false"}},
+                     good, retries=2)
+        pair.compare("no retry on a long wait", ask, {"status": 429, "body": "x", "headers": {"retry-after": "3600"}}, good,
+                     retries=2)
+        pair.compare("connection dropped", ask, {"raw": b""}, retries=1)
+
+
+def hostile(server: Server, probe: Probe) -> None:
+    for pair in (Pair("openai", "m", server, probe), Pair("anthropic", "m", server, probe)):
+        name = pair.provider
+        ask = {"messages": [HumanMessage("go")]}
+        streamed = {**ask, "stream": True}
+
+        def kind(case: dict, reply: dict, **extra: Any) -> str:
+            server.script(reply)
+            out = probe.run(pair.blood_case(case, **extra))
+            check(f"{name}: no key in output", KEY not in probe.output, probe.output[:200])
+            check(f"{name}: no crash", "crash" not in out, out)
+            return out.get("error", {}).get("kind", "message" if "message" in out else "crash")
+
+        def expect(label: str, got: str, *want: str) -> None:
+            check(f"{name}: {label}", got in want, got)
+
+        prefix = "OpenAI" if name == "openai" else "Anthropic"
+        expect("echoed key", kind(ask, {"status": 401, "body": {"error": {"message": f"bad key {KEY}"}}}),
+               f"{prefix}AuthenticationError")
+        expect("silent server", kind(ask, {"pieces": [1.5]}, headers_timeout_ms=200, idle_timeout_ms=200),
+               f"{prefix}TimeoutError")
+        first = "data: {}\n\n"
+        expect("stalled stream", kind(streamed, {"type": "text/event-stream", "pieces": [first, 1.5]}, idle_timeout_ms=200),
+               f"{prefix}TimeoutError")
+        expect("endless drip", kind(streamed, {"type": "text/event-stream", "pieces": [": x\n\n", 0.1] * 30},
+                                    total_timeout_ms=500), f"{prefix}TimeoutError")
+        expect("huge reply", kind(ask, {"body": b"x" * 2000}, max_response_bytes=1000), "ValueError")
+        expect("huge stream", kind(streamed, {"type": "text/event-stream", "pieces": [": " + "x" * 600 + "\n\n"] * 5},
+                                   max_response_bytes=1000), "ValueError")
+        expect("short body", kind(ask, {"body": b"{}", "length": 100}), f"{prefix}ConnectionError")
+        expect("not http", kind(ask, {"raw": b"SSH-2.0\r\n"}), f"{prefix}ConnectionError")
+        expect("redirect", kind(ask, {"status": 302, "headers": {"location": "http://127.0.0.1:1/"}}), "APIStatusError")
+        for label, body in {"deep": "[" * 5000, "wrong shapes": '{"choices": 1, "content": 1, "usage": []}',
+                            "null": "null", "list": "[]", "nothing": "", "bytes": b"\xff\xfe{",
+                            "odd fields": '{"choices": [{"message": {"tool_calls": [1, {"function": 2}]}}], "content": [1, "a", {}]}',
+                            "huge numbers": '{"choices": [], "content": [], "usage": {"input_tokens": 1e999}}'}.items():
+            kind(ask, {"body": body})
+        for label, body in {"noise": b"\xff\x00data: \n\n:::\n", "bad json": "data: {\n\n", "shapes": "data: []\n\ndata: 1\n\n",
+                            "cut": "data: {\"type\": \"content_block_delta\"", "huge index": 'data: {"choices": [{"delta": {"tool_calls": [{"index": 999999999999, "function": {}}]}}]}\n\n'}.items():
+            kind(streamed, {"type": "text/event-stream", "body": body})
+
+        good = openai_stream('{}', finish="stop") if name == "openai" else anthropic_stream("{}")
+        server.script(good)
+        out = probe.run(pair.blood_case(streamed, stop_after=1))
+        check(f"{name}: a caller can stop a stream", len(out.get("chunks", [])) == 1, out)
+        server.script({"status": 500, "body": "x", "headers": {"retry-after-ms": "1"}}, good)
+        out = probe.run(pair.blood_case(streamed, retries=1))
+        check(f"{name}: a refused stream is retried", "message" in out and len(server.requests) == 2, out)
+        server.script({"type": "text/event-stream", "pieces": [good["body"][:good["body"].find("\n\n") + 2], 1.5]}, good)
+        out = probe.run(pair.blood_case(streamed, retries=2, idle_timeout_ms=200))
+        check(f"{name}: a started stream is not retried", "error" in out and len(server.requests) == 1, out)
+
+
+def environment(server: Server, probe: Probe) -> None:
+    reply = openai_reply({"content": "ok"})
+    for provider, variables in {"openai": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "/v1", "authorization", f"Bearer {KEY}"),
+                                "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "", "x-api-key", KEY)}.items():
+        key, base, path, header, value = variables
+        server.script(reply if provider == "openai" else anthropic_reply([{"type": "text", "text": "ok"}]))
+        case = {"provider": provider, "model": "m", "from_env": "yes", "request": {"messages": [{"role": "user", "content": "x"}]}}
+        out = probe.run(case, {key: KEY, base: f"http://127.0.0.1:{server.server_port}{path}"})
+        sent = server.requests[0][1].get(header) if server.requests else None
+        check(f"{provider}: key and address from the environment", "message" in out and sent == value, out)
+        out = probe.run(case, {key: ""})
+        check(f"{provider}: a missing key is refused", "error" in out, out)
+
+
+def tls(probe: Probe, work: Path) -> None:
+    def openssl(*args: str) -> None:
+        subprocess.run(["openssl", *args], cwd=work, check=True, capture_output=True)
+
+    ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"]
+    openssl("req", "-x509", *ec, "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=test ca",
+            "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign")
+    openssl("req", *ec, "-keyout", "key.pem", "-out", "cert.csr", "-subj", "/CN=localhost")
+    (work / "ext").write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\n"
+                              "extendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature\n")
+    openssl("x509", "-req", "-in", "cert.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "cert.pem",
+            "-days", "2", "-extfile", "ext")
+    server = Server()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(work / "cert.pem", work / "key.pem")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    for provider in ("openai", "anthropic"):
+        pair = Pair(provider, "m", server, probe, "https")
+        pair.url = pair.url.replace("127.0.0.1", "localhost")
+        reply = openai_reply({"content": "ok"}) if provider == "openai" else anthropic_reply([{"type": "text", "text": "ok"}])
+        server.script(reply)
+        out = probe.run(pair.blood_case({"messages": [HumanMessage("x")]}), {"PROBE_CA_FILE": str(work / "ca.pem")})
+        check(f"{provider}: TLS with a trusted certificate", out.get("message", {}).get("content") == "ok", out)
+        out = probe.run(pair.blood_case({"messages": [HumanMessage("x")]}))
+        check(f"{provider}: TLS refuses an unknown certificate", "error" in out and len(server.requests) == 1, out)
+
+
+def replay(probe: Probe) -> None:
+    lines = [{"message": {"role": "assistant", "content": "first"}}, {"lane": "sub", "message": ["ai", "for the subagent"]},
+             {"error": {"kind": "OpenAIRateLimitError", "message": "slow"}}]
+    requests = [{"messages": [], "lane": lane} for lane in ("", "sub", "", "")]
+    out = probe.run({"provider": "replay", "cassette": "\n".join(map(json.dumps, lines)), "requests": requests})
+    got = [o.get("message", {}).get("content") or o.get("error", {}).get("kind") for o in out]
+    check("replay: turns by lane, errors and the end",
+          got == ["first", "for the subagent", "OpenAIRateLimitError", "ReplayExhaustedError"], out)
+    for cassette in ("{", '{"lane": "x"}', "[1]"):
+        out = probe.run({"provider": "replay", "cassette": cassette, "requests": requests})
+        check(f"replay: refuses {cassette!r}", out.get("error", {}).get("kind") == "ValueError", out)
+
+
+def main() -> int:
+    for name in ("OPENAI_API_KEY", "OPENAI_API_BASE", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
+                 "ANTHROPIC_API_URL", "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"):
+        os.environ.pop(name, None)
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        probe = Probe(work)
+        server = Server()
+        differential(server, probe)
+        hostile(server, probe)
+        environment(server, probe)
+        tls(probe, work)
+        replay(probe)
+    print(f"check_chat_models: {len(failures)} failures")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,139 @@
+/// Edge cases the comparison with LangChain (`conformance/check_chat_models.py`) does not reach.
+namespace deepagents.model
+
+layer deepagents.langchain.ChatModel.Failing(move calls: std.sync.Shared<std.sync.Mutex<u64>>, fail_first: u64, retryable: bool,
+    speak_first: bool): deepagents.langchain.ChatModel {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+        -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        let call = std.sync.Shared.with_mutex(calls) { mut n =>
+            n += 1
+            n + 0
+        }
+        if call <= fail_first {
+            if speak_first { let _ = on_chunk(.Str("part")) }
+            fail raised("Boom", [], "boom", Verdict { retryable })
+        }
+        deepagents.langchain.Message { kind: .Ai, content: .Str("ok") }
+    }
+}
+
+/// How often the model was asked, and whether an answer came out.
+fn tried(fail_first: u64, retryable: bool, speak_first: bool, max_retries: u64) -> (u64, bool)
+    needs { std.sys.Clock, std.sys.Random } {
+    let calls = std.sync.Shared.new_mutex(0u64)
+    defer std.sync.Shared.release_mutex(move calls)
+    let config = RetryConfig { max_retries, initial_ms: 1, max_ms: 2 }
+    let answered = provide {
+        deepagents.langchain.ChatModel.Failing(calls.share(), fail_first, retryable, speak_first),
+        deepagents.langchain.ChatModel.Retry(config),
+    } {
+        let outcome = try deepagents.langchain.ChatModel.invoke(deepagents.langchain.ChatRequest { model: .Null }, |_| true)
+        outcome.is_ok()
+    }
+    (std.sync.Shared.with_mutex(calls) { mut n => n + 0 }, answered)
+}
+
+test "the retry layer asks again only for a failure worth another try that said nothing" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        assert tried(2, true, false, 2) == (3, true)
+        assert tried(3, true, false, 2) == (3, false)
+        assert tried(1, false, false, 2) == (1, false)
+        assert tried(1, true, true, 2) == (1, false)
+        assert tried(1, true, false, 0) == (1, false)
+    }
+}
+
+test "the wait doubles up to the cap, and a short wait the server asked for is kept" {
+    let config = RetryConfig {}
+    assert retry_delay_ms(config, 0, .None, 0) == 500
+    assert retry_delay_ms(config, 1, .None, 0) == 1000
+    assert retry_delay_ms(config, 4, .None, 0) == 8000
+    assert retry_delay_ms(config, 100000, .None, 0) == 8000
+    assert retry_delay_ms(config, 0, .None, 255) == 375
+    assert retry_delay_ms(config, 0, .Some(7.5), 0) == 7500
+    assert retry_delay_ms(config, 0, .Some(60.0), 0) == 60000
+    assert retry_delay_ms(config, 0, .Some(61.0), 0) == 500
+    assert retry_delay_ms(config, 0, .Some(-3.0), 0) == 500
+}
+
+test "retry-after is read as milliseconds, seconds or a date" {
+    assert http_date("Thu, 01 Jan 1970 00:01:40 GMT") == .Some(100.0)
+    assert http_date("Thu, 1 Jan 1970 00:01:40 GMT") is .None
+    assert http_date("soon") is .None
+    assert header_number(" 2.5 ") == .Some(2.5)
+    assert header_number("2,5") is .None
+}
+
+test "an api key is scrubbed from error text" {
+    let endpoint = Endpoint { base_url: "http://x", api_key: "sk-secret" }
+    assert scrub(endpoint, "sk-secret and sk-secret") == "*** and ***"
+    assert scrub(Endpoint { base_url: "http://x", api_key: "" }, "text") == "text"
+}
+
+test "a tool call id the Anthropic API would refuse is hashed, a good one kept" {
+    assert tool_use_id(.Some("toolu_1-A")) == .Str("toolu_1-A")
+    assert tool_use_id(.None) == .Null
+    let hashed = tool_use_id(.Some("a b")).as_str() ?? ""
+    assert hashed.starts_with("toolu_") && hashed.len() == 30
+}
+
+test "a cassette serves each lane in order and names a bad line" {
+    let cassette = std.sync.Shared.new_mutex(Cassette.parse(
+        "{\"message\": [\"ai\", \"one\"]}\n\n{\"lane\": \"s\", \"message\": [\"ai\", \"sub\"]}\n{\"message\": [\"ai\", \"two\"]}")?)
+    defer std.sync.Shared.release_mutex(move cassette)
+    let said: Vec<str> = []
+    provide { deepagents.langchain.ChatModel.Replay(cassette.share()) } {
+        for lane in ["", "s", "", "s"] {
+            let request = deepagents.langchain.ChatRequest { model: .Null, lane: lane.clone(), stream: true }
+            let outcome = try deepagents.langchain.ChatModel.invoke(request, |_| true)
+            match outcome {
+                .Ok(m) => said.push(m.content.as_str() ?? ""),
+                .Err(e) => said.push(e.kind.clone()),
+            }
+        }
+    }
+    assert said == ["one", "sub", "two", "ReplayExhaustedError"]
+    let bad = try Cassette.parse("{\"message\": 1}\nnope")
+    assert bad is .Err(_)
+}
+
+/// Every cut and a few damaged copies of `text`.
+fn damaged(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let so_far = std.text.Builder.with_capacity(text.len())
+    let junk: Vec<str> = ["{", "}", "[", "]", "\"", "\\", ",", ":", "\n", "é", "0", "-", "e", "u", "\t"]
+    let i = 0u64
+    for c in text.chars() {
+        let before = so_far.clone().finish()
+        out.push("$before${junk[i % junk.len()]}")
+        out.push("$before${junk[(i * 7 + 3) % junk.len()]}${junk[(i * 5 + 1) % junk.len()]}")
+        so_far.push_char(c)
+        out.push(so_far.clone().finish())
+        i += 1
+    }
+    out
+}
+
+test "no damaged reply or event crashes a parser" {
+    let reply = "{\"choices\": [{\"message\": {\"content\": \"a\\u00e9\", \"tool_calls\": [{\"id\": \"c\", \"function\": {\"name\": \"f\", \"arguments\": \"{\\\"a\\\": [1.5e3, null, true]}\"}}]}, \"finish_reason\": \"stop\"}], \"usage\": {\"prompt_tokens\": 1}}"
+    let answer = "{\"content\": [{\"type\": \"tool_use\", \"id\": \"t\", \"name\": \"f\", \"input\": {}}], \"stop_reason\": \"tool_use\", \"usage\": {\"input_tokens\": 1}}"
+    let event = "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\"}}"
+    let config = OpenAIConfig { endpoint: Endpoint { base_url: "http://x", api_key: "k" }, model: "m" }
+    for text in damaged(reply) {
+        let first = try openai_reply(config, text)
+        let _ = first.is_ok()
+        let stream = OpenAIStream {}
+        let _ = openai_add(config, mut stream, text)
+        let _ = deepagents.py.parse_partial_json(text)
+    }
+    for text in damaged(answer) {
+        let second = try anthropic_reply(text)
+        let _ = second.is_ok()
+    }
+    for text in damaged(event) {
+        let stream = AnthropicStream { plain: false }
+        if deepagents.py.json_loads(text) is .Ok(v) { let _ = anthropic_add(mut stream, v) }
+        let _ = try anthropic_streamed(stream)
+    }
+    assert damaged(reply).len() > 500
+}
