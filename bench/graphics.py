@@ -90,19 +90,6 @@ def standalone(data: dict) -> str:
     return f'{HEAD}<div class="cols">{cols}</div>'
 
 
-def package(data: dict) -> str:
-    cols = "".join(
-        panel(
-            f"{turns} tool turns", "agent.invoke(), seconds",
-            median(data, f"SDK, {turns} tool turns", "Python", "wall_ms"),
-            median(data, f"SDK, {turns} tool turns", "Blood", "wall_ms"),
-            seconds, "same Python code",
-        )
-        for turns in (50, 200, 800)
-    )
-    return f'{HEAD}<div class="cols">{cols}</div>'
-
-
 def replay(data: dict, at: float) -> str:
     case = "200 tool turns"
     body = panel(
@@ -125,7 +112,7 @@ def main() -> None:
             page.evaluate("document.fonts.ready")
             return page.screenshot(full_page=full_page)
 
-        for name, html in (("banner", BANNER), ("standalone", standalone(data)), ("package", package(data))):
+        for name, html in (("banner", BANNER), ("standalone", standalone(data))):
             page.set_viewport_size({"width": 1600, "height": 580 if name == "banner" else 100})
             (ASSETS / f"{name}.png").write_bytes(shot(html, full_page=name != "banner"))
 

@@ -68,16 +68,8 @@ export API_KEY=your-key
 
 ## Benchmarks
 
-**No real model is used in these.** The agents and their tools are real, but the LLM is a stand-in that plays back the
-same script to both sides: a local server for the binary, and a model inside the process for the Python package. So these measure what the agent itself costs, not how well it does a task.
-
-With a real model, most of your waiting is for the model. If a call takes 2 s, 200 turns are about 400 s of model time,
-and the binary saves about 10 s of that. Where it really helps is starting up and running many agents on one machine.
-
-### As one binary
-
-The binary has no Python in it, so these don't include Python tools of your own. One short task is mostly Python's
-startup. In the long runs, most of Python's time goes into the OpenAI client preparing the whole history for every call.
+The standalone Blood binary against Python deepagents. The agents and their tools are real, and the model is scripted, so
+both sides get the same replies and you see what the agent itself costs.
 
 ![One task: Blood 13 ms, Python 2.24 s. 50 agents: 797 MB against 5.6 GB. 200 tool turns: 318 ms against 9.84 s.](docs/assets/standalone.png)
 
@@ -94,17 +86,12 @@ startup. In the long runs, most of Python's time goes into the OpenAI client pre
 | Memory for those 50 | 5.6 GB | 797 MB | **7.2x less** |
 | 50 agents, model takes 500 ms | 10.86 s | 2.56 s | **4.2x faster** |
 
-### Inside your Python code
+Used as a package inside your Python code, most long runs are about 1.5x faster today. It takes more memory, and a long
+saved thread is still a bit slower.
 
-This is the like-for-like comparison: the same Python code, with the model and tools still in Python. The gain is much
-smaller.
-
-![agent.invoke() time. 50 tool turns: Blood 208 ms, Python 296 ms. 200: 1.04 s against 1.61 s. 800: 7.16 s against 11.03 s.](docs/assets/package.png)
-
-It costs more memory, 105 to 139 MB against 93 to 98 MB, because Python and Blood are both running. A 200 turn run on a
-saved thread is also still slower, 1.76 s against 1.57 s. I'm working on both.
-
-<sub>Medians on a 16 vCPU cloud machine, upstream 0.7.58 with Python 3.12. [All the numbers, and how to run them](docs/BENCHMARKS.md).</sub>
+<sub>Medians on a 16 vCPU cloud machine, upstream 0.7.58 with Python 3.12. Much of the gap in long runs is the Python
+OpenAI client preparing the history on every call, and with a real model you mostly wait for the model.
+[All the numbers, and how to run them](docs/BENCHMARKS.md).</sub>
 
 ## Does it behave the same?
 
