@@ -1,0 +1,170 @@
+/// What the model is told about an MCP tool: `convert_to_openai_tool` of a tool whose schema is a plain dict.
+/// References are inlined and titles removed, as `langchain_core` does.
+namespace deepagents.mcp
+
+/// Inlining can grow a small hostile schema exponentially.
+const SCHEMA_NODES: u64 = 100_000
+const SCHEMA_DEPTH: u64 = 100
+
+struct Inliner {
+    root: std.json.Value
+    active: Vec<str> = []
+    nodes: u64 = 0
+    depth: u64 = 0
+}
+
+fn missing(path: str) -> deepagents.py.Raise { deepagents.py.Raise.of("KeyError", "Reference '$path' not found.") }
+
+fn hex_digit(b: u8) -> Option<u8> {
+    let (zero, nine, lower, upper): (u8, u8, u8, u8) = ('0', '9', 'a', 'A')
+    if b >= zero && b <= nine { return .Some(b - zero) }
+    if b >= lower && b < lower + 6 { return .Some(b - lower + 10) }
+    if b >= upper && b < upper + 6 { return .Some(b - upper + 10) }
+    .None
+}
+
+/// `urllib.parse.unquote`.
+fn unquote(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let out: Vec<u8> = []
+    let i = 0u64
+    let percent: u8 = '%'
+    while i < bytes.len() {
+        if bytes[i] == percent && i + 2 < bytes.len() && hex_digit(bytes[i + 1]) is .Some(hi) && hex_digit(bytes[i + 2]) is .Some(lo) {
+            out.push(hi * 16 + lo)
+            i += 3
+        } else {
+            out.push(bytes[i])
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// What a `#/...` reference points to.
+fn Inliner.target(s: Inliner, path: str) -> std.json.Value fails { deepagents.py.Raise } {
+    if !path.starts_with("#") {
+        fail deepagents.py.Raise.value_error("ref paths are expected to be URI fragments, meaning they should start with #.")
+    }
+    let pointer = unquote(path[1..path.len()].clone())
+    let at = s.root.clone()
+    if pointer.is_empty() { return at }
+    if !pointer.starts_with("/") { fail missing(path) }
+    let parts = std.text.split(pointer[1..pointer.len()].clone(), "/")
+    for part in parts {
+        let key = std.text.replace(std.text.replace(part, "~1", "/"), "~0", "~")
+        let next: Option<std.json.Value> = match at {
+            .List { .. } => {
+                let index: Option<u64> = try std.text.parse_u64(key)
+                match index {
+                    .Some(i) => match at.at_view(i) { .Some(v) => .Some(v.to_owned()), .None => .None },
+                    .None => .None,
+                }
+            },
+            _ => match at.get_view(key) { .Some(v) => .Some(v.to_owned()), .None => .None },
+        }
+        match next {
+            .Some(v) => at = v,
+            .None => fail missing(path),
+        }
+    }
+    at
+}
+
+fn Inliner.visit(mut s: Inliner, v: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    s.nodes += 1
+    s.depth += 1
+    if s.nodes > SCHEMA_NODES || s.depth > SCHEMA_DEPTH {
+        fail deepagents.py.Raise.value_error("The MCP tool's schema is too large to convert")
+    }
+    let out = if v.is_array() {
+        let items: Vec<std.json.Value> = []
+        for i in 0..v.len() { if v.at_view(i) is .Some(x) { items.push(s.visit(x.to_owned())?) } }
+        deepagents.py.list(move items)
+    } else if v.get_view("$$ref") is .Some(reference) {
+        s.follow(v, reference.to_owned())?
+    } else if v is .Object { .. } {
+        s.members(v, "")?
+    } else {
+        v.clone()
+    }
+    s.depth -= 1
+    out
+}
+
+/// The object's members, inlined, without `skip`.
+fn Inliner.members(mut s: Inliner, v: std.json.Value, skip: str) -> std.json.Value fails { deepagents.py.Raise } {
+    let o = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == skip { continue }
+            let child = if keys[i] == "$$defs" { values[i].clone() } else { s.visit(values[i])? }
+            o.push(keys[i], child)
+        }
+    }
+    o.finish()
+}
+
+fn Inliner.follow(mut s: Inliner, v: std.json.Value, reference: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    let .Some(path) = reference.as_str() else { fail deepagents.py.Raise.type_error("$$ref must be a string") }
+    let alone = v.len() == 1
+    if s.active.contains(path) { return s.members(v, "$$ref")? }
+    s.active.push(path.clone())
+    let target = s.target(path)?
+    let resolved = s.visit(target)?
+    s.active.retain(|p| p != path)
+    if alone { return resolved }
+    let extra = s.members(v, "$$ref")?
+    let o = std.json.object()
+    if resolved is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let value = match extra.get_view(keys[i]) { .Some(x) => x.to_owned(), .None => values[i].clone() }
+            o.push(keys[i], value)
+        }
+    }
+    if extra is .Object { keys, values } {
+        for i in 0..keys.len() { if resolved.get_view(keys[i]).is_none() { o.push(keys[i], values[i]) } }
+    }
+    o.finish()
+}
+
+/// `_rm_titles`: every `title` goes, except a property that is called that.
+fn without_titles(v: std.json.Value, parent: str) -> std.json.Value {
+    let .Object { keys, values } = v else { return v.clone() }
+    let o = std.json.object()
+    for i in 0..keys.len() {
+        if keys[i] == "title" && !(values[i] is .Object { .. } && parent == "properties") { continue }
+        o.push(keys[i], without_titles(values[i], keys[i]))
+    }
+    o.finish()
+}
+
+/// The `function` object for a tool with this description and `inputSchema`.
+fn function_of(name: str, description: str, schema: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    let o = std.json.object()
+    o.push("name", deepagents.py.text(name))
+    // `tool_call_schema` adds the tool's description to its schema, so only a tool with neither is "empty".
+    if schema.len() == 0 && description.is_empty() {
+        o.push("description", deepagents.py.text(description))
+        let argument = obj([("title", .Str("__arg1")), ("type", .Str("string"))])
+        o.push("parameters", obj([
+            ("properties", obj([("__arg1", argument)])),
+            ("required", deepagents.py.texts(["__arg1"])),
+            ("type", .Str("object")),
+        ]))
+        return o.finish()
+    }
+    let inliner = Inliner { root: schema.clone() }
+    let inlined = inliner.visit(schema)?
+    let shown = if description.is_empty() { deepagents.py.str_or(inlined, "description", "") } else { description.clone() }
+    let parameters = std.json.object()
+    if inlined is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let key = keys[i]
+            if key != "definitions" && key != "$$defs" && key != "title" && key != "description" { parameters.push(key, values[i]) }
+        }
+    }
+    o.push("description", .Str(shown))
+    o.push("parameters", without_titles(parameters.finish(), ""))
+    o.finish()
+}

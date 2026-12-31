@@ -1,0 +1,81 @@
+/// Which MCP servers to use, in the shape of `MultiServerMCPClient`'s connections:
+///
+///     {"desk": {"command": "python3", "args": ["server.py"]}, "web": {"url": "http://127.0.0.1:8000/mcp"}}
+///
+/// An `{"mcpServers": ...}` wrapper is accepted. Without `transport`, `command` means stdio and `url` streamable HTTP.
+namespace deepagents.mcp
+
+pub enum Connection {
+    Stdio { command: str, args: Vec<str>, env: Vec<(str, str)>, cwd: str },
+    Http { url: str, headers: Vec<(str, str)> },
+}
+
+pub struct ServerConfig {
+    pub name: str
+    pub connection: Connection
+    /// The longest one request may take. Upstream sets no limit on stdio.
+    pub timeout_ms: u64 = 300_000
+    /// The largest message a server may send.
+    pub max_message_bytes: u64 = 33_554_432
+}
+
+fn config_error(message: str) -> deepagents.py.Raise { deepagents.py.Raise.value_error(message) }
+
+fn text_of(v: std.json.Value, what: str) -> str fails { deepagents.py.Raise } {
+    let .Some(s) = v.as_str() else { fail config_error("MCP server setting $what must be a string") }
+    s
+}
+
+fn texts_of(v: std.json.Value, what: str) -> Vec<str> fails { deepagents.py.Raise } {
+    if !v.is_array() { fail config_error("MCP server setting $what must be a list of strings") }
+    let out: Vec<str> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(text_of(x.to_owned(), what)?) } }
+    out
+}
+
+fn pairs_of(v: std.json.Value, what: str) -> Vec<(str, str)> fails { deepagents.py.Raise } {
+    let out: Vec<(str, str)> = []
+    if v.is_null() { return out }
+    let .Object { keys, values } = v else { fail config_error("MCP server setting $what must be an object of strings") }
+    for i in 0..keys.len() { out.push((keys[i].clone(), text_of(values[i], what)?)) }
+    out
+}
+
+fn connection_of(v: std.json.Value) -> Connection fails { deepagents.py.Raise } {
+    let transport = deepagents.py.opt_str(v, "transport") ?? if v.get_view("command").is_some() {
+        "stdio"
+    } else if v.get_view("url").is_some() {
+        "streamable_http"
+    } else {
+        fail config_error("Configuration error: Missing 'transport' key in server configuration. Each server must include 'transport' with one of: 'stdio', 'sse', 'websocket', 'http'. Please refer to the langchain-mcp-adapters documentation for more details.")
+    }
+    if transport == "stdio" {
+        if v.get_view("command").is_none() { fail config_error("'command' parameter is required for stdio connection") }
+        if v.get_view("args").is_none() { fail config_error("'args' parameter is required for stdio connection") }
+        return .Stdio {
+            command: text_of(deepagents.py.field(v, "command"), "command")?,
+            args: texts_of(deepagents.py.field(v, "args"), "args")?,
+            env: pairs_of(deepagents.py.field(v, "env"), "env")?,
+            cwd: deepagents.py.str_or(v, "cwd", ""),
+        }
+    }
+    if transport == "http" || transport == "streamable_http" || transport == "streamable-http" {
+        if v.get_view("url").is_none() { fail config_error("'url' parameter is required for Streamable HTTP connection") }
+        return .Http { url: text_of(deepagents.py.field(v, "url"), "url")?, headers: pairs_of(deepagents.py.field(v, "headers"), "headers")? }
+    }
+    if transport == "sse" || transport == "websocket" { fail deepagents.py.Raise.not_ported("the ${transport} MCP transport") }
+    fail config_error("Unsupported transport: $transport. Must be one of: 'stdio', 'sse', 'websocket', 'http'")
+}
+
+/// The servers in the order the settings list them, which is the order their tools are offered in.
+pub fn parse_servers(settings: std.json.Value) -> Vec<ServerConfig> fails { deepagents.py.Raise } {
+    let servers = match settings.get_view("mcpServers") { .Some(v) => v.to_owned(), .None => settings.clone() }
+    let .Object { keys, values } = servers else { fail config_error("MCP servers must be an object of name to connection") }
+    let out: Vec<ServerConfig> = []
+    for i in 0..keys.len() {
+        let server = ServerConfig { name: keys[i].clone(), connection: connection_of(values[i])? }
+        if deepagents.py.opt_i64(values[i], "timeout_ms") is .Some(ms) && ms > 0 { server.timeout_ms = ms.to_u64() }
+        out.push(move server)
+    }
+    out
+}

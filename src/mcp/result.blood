@@ -1,0 +1,122 @@
+/// A `tools/call` result as the tool message `langchain-mcp-adapters` makes of it.
+namespace deepagents.mcp
+
+fn bad_result(what: str) -> deepagents.py.Raise {
+    deepagents.py.Raise.value_error("Invalid tool result from the MCP server: $what")
+}
+
+fn required(v: std.json.Value, key: str) -> str fails { deepagents.py.Raise } {
+    let .Some(found) = v.get_view(key) else { fail bad_result("missing '$key'") }
+    let .Some(s) = found.as_str() else { fail bad_result("'$key' is not a string") }
+    s
+}
+
+/// A MIME type that is missing or empty counts as none.
+fn mime_of(v: std.json.Value) -> Option<str> {
+    match deepagents.py.opt_str(v, "mimeType") {
+        .Some(m) => if m.is_empty() { .None } else { .Some(m.clone()) },
+        .None => .None,
+    }
+}
+
+fn is_image(mime: Option<str>) -> bool { mime is .Some(m) && m.starts_with("image/") }
+
+/// How pydantic's `AnyUrl` prints a URL: a lower-case scheme and host, and a path for web addresses.
+fn url_text(url: str) -> str {
+    let (scheme, rest) = deepagents.py.partition(url, "://") ?? return url.clone()
+    let scheme = scheme.lower()
+    let web = scheme == "http" || scheme == "https" || scheme == "ws" || scheme == "wss" || scheme == "ftp"
+    if !web { return "$scheme://$rest" }
+    let end = rest.len()
+    for mark in ["/", "?", "#"] {
+        let at = std.text.find(rest, mark) ?? end
+        if at < end { end = at }
+    }
+    let host = rest[0..end].clone().lower()
+    let path = rest[end..rest.len()].clone()
+    let slash = if path.starts_with("/") { "" } else { "/" }
+    "$scheme://$host$slash$path"
+}
+
+fn new_block_id() -> str needs { std.sys.Random } fails { deepagents.py.Raise } {
+    match try std.Uuid.v4() {
+        .Ok(id) => "lc_${id.text()}",
+        .Err(e) => fail deepagents.py.Raise.of("OSError", "no random bytes for a content block id: $e"),
+    }
+}
+
+fn text_block(text: str) -> std.json.Value needs { std.sys.Random } fails { deepagents.py.Raise } {
+    obj([("type", .Str("text")), ("text", deepagents.py.text(text)), ("id", .Str(new_block_id()?))])
+}
+
+/// An image or file block with its data under `source`: `base64` or `url`.
+fn data_block(kind: str, source: str, data: str, mime: Option<str>) -> std.json.Value
+    needs { std.sys.Random } fails { deepagents.py.Raise } {
+    if kind == "file" && source == "base64" && mime.is_none() {
+        fail deepagents.py.Raise.value_error("mime_type is required when using base64 data")
+    }
+    let o = std.json.object()
+    o.push("type", deepagents.py.text(kind))
+    o.push("id", .Str(new_block_id()?))
+    o.push(source, deepagents.py.text(data))
+    if mime is .Some(m) { o.push("mime_type", deepagents.py.text(m)) }
+    o.finish()
+}
+
+fn content_block(block: std.json.Value) -> std.json.Value needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let kind = required(block, "type")?
+    match kind {
+        "text" => text_block(required(block, "text")?)?,
+        "image" => data_block("image", "base64", required(block, "data")?, .Some(required(block, "mimeType")?))?,
+        "audio" => {
+            let _ = required(block, "data")?
+            let mime = required(block, "mimeType")?
+            fail deepagents.py.Raise.of("NotImplementedError",
+                "AudioContent conversion to LangChain content blocks is not yet supported. Received audio with mime type: $mime")
+        },
+        "resource_link" => {
+            let _ = required(block, "name")?
+            let mime = mime_of(block)
+            data_block(if is_image(mime) { "image" } else { "file" }, "url", url_text(required(block, "uri")?), mime)?
+        },
+        "resource" => {
+            let resource = deepagents.py.field(block, "resource")
+            let _ = required(resource, "uri")?
+            if resource.get_view("text") is .Some(t) && t.is_str() {
+                return text_block(required(resource, "text")?)?
+            }
+            let mime = mime_of(resource)
+            data_block(if is_image(mime) { "image" } else { "file" }, "base64", required(resource, "blob")?, mime)?
+        },
+        _ => fail bad_result("unknown content type '$kind'"),
+    }
+}
+
+/// The message for a result. A failed call (`isError`) keeps the server's content and is marked as an error.
+fn tool_message(tool: str, call: deepagents.langchain.ToolCall, result: std.json.Value, has_output_schema: bool)
+    -> deepagents.langchain.Message needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let content = deepagents.py.field(result, "content")
+    if !content.is_array() { fail bad_result("'content' is not a list") }
+    let failed = match result.get_view("isError") {
+        .Some(v) => if v.is_null() { false } else {
+            match v.as_bool() { .Some(b) => b, .None => fail bad_result("'isError' is not a boolean") }
+        },
+        .None => false,
+    }
+    let structured = deepagents.py.field(result, "structuredContent")
+    if !structured.is_null() && !(structured is .Object { .. }) { fail bad_result("'structuredContent' is not an object") }
+    if has_output_schema && !failed && structured.is_null() {
+        fail deepagents.py.Raise.of("RuntimeError", "Tool $tool has an output schema but did not return structured content")
+    }
+    let blocks: Vec<std.json.Value> = []
+    for i in 0..content.len() {
+        if content.at_view(i) is .Some(block) { blocks.push(content_block(block.to_owned())?) }
+    }
+    if failed && blocks.len() == 0 { blocks.push(text_block("MCP tool returned an error with empty content.")?) }
+    let rest: std.json.Value = .Null
+    if !failed && !structured.is_null() { rest = obj([("artifact", obj([("structured_content", structured)]))]) }
+    deepagents.langchain.Message {
+        kind: .Tool, content: deepagents.py.list(move blocks), name: .Some(call.name.clone()),
+        tool_call_id: call.id.clone(), failed: failed, rest: rest,
+    }
+}

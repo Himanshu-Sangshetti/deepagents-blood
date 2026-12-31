@@ -1,0 +1,91 @@
+namespace deepagents.mcp
+
+fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+fn refused(settings: str) -> str {
+    match try parse_servers(json(settings)) {
+        .Ok(_) => "",
+        .Err(e) => e.message.clone(),
+    }
+}
+
+test "servers are read in order, with or without the mcpServers wrapper" {
+    let .Ok(servers) = try parse_servers(json(r##"{"mcpServers": {"b": {"command": "x", "args": ["1"], "timeout_ms": 5}, "a": {"url": "http://h/mcp", "transport": "streamable-http"}}}"##)) else { assert false; return }
+    assert servers.len() == 2
+    assert servers[0].name == "b" && servers[0].timeout_ms == 5 && servers[0].connection is .Stdio { .. }
+    assert servers[1].name == "a" && servers[1].timeout_ms == 300_000 && servers[1].connection is .Http { .. }
+}
+
+test "bad settings are refused with the adapters' text" {
+    assert refused(r##"[]"##) == "MCP servers must be an object of name to connection"
+    assert refused(r##"{"a": {"transport": "stdio", "args": []}}"##) == "'command' parameter is required for stdio connection"
+    assert refused(r##"{"a": {"command": "x"}}"##) == "'args' parameter is required for stdio connection"
+    assert refused(r##"{"a": {"transport": "http"}}"##) == "'url' parameter is required for Streamable HTTP connection"
+    assert refused(r##"{"a": {"command": 1, "args": []}}"##) == "MCP server setting command must be a string"
+    assert refused(r##"{"a": {"command": "x", "args": "-v"}}"##) == "MCP server setting args must be a list of strings"
+    assert refused(r##"{"a": {"transport": "carrier"}}"##).starts_with("Unsupported transport: carrier.")
+    assert refused(r##"{"a": {"transport": "websocket"}}"##) == "the websocket MCP transport is not ported to Blood"
+}
+
+fn converted(description: str, schema: str) -> str {
+    match try function_of("t", description, json(schema)) {
+        .Ok(v) => v.encode(),
+        .Err(e) => "${e.kind}: ${e.message}",
+    }
+}
+
+test "schemas are inlined and lose their titles" {
+    let schema = r##"{"type": "object", "title": "T", "properties": {"title": {"title": "kept"}, "a": {"$ref": "#/$defs/A"}}, "$defs": {"A": {"type": "string", "title": "A"}}}"##
+    let expected = r##"{"name":"t","description":"d","parameters":{"type":"object","properties":{"title":{},"a":{"type":"string"}}}}"##
+    assert converted("d", schema) == expected
+    assert converted("", r##"{}"##).contains("__arg1")
+    assert converted("d", r##"{}"##) == r##"{"name":"t","description":"d","parameters":{}}"##
+}
+
+test "references that lead nowhere, outside the schema or round in circles" {
+    assert converted("", r##"{"a": {"$ref": "#/missing"}}"##) == "KeyError: Reference '#/missing' not found."
+    assert converted("", r##"{"a": {"$ref": "http://x/y"}}"##).starts_with("ValueError: ref paths are expected to be URI fragments")
+    assert converted("", r##"{"a": {"$ref": 3}}"##).starts_with("TypeError")
+    assert converted("", r##"{"type": "object", "a": {"$ref": "#"}}"##).starts_with(r##"{"name":"t""##)
+}
+
+test "resource addresses print as AnyUrl prints them" {
+    assert url_text("HTTPS://Example.COM") == "https://example.com/"
+    assert url_text("http://h?q=1") == "http://h/?q=1"
+    assert url_text("file:///a.txt") == "file:///a.txt"
+    assert url_text("urn:x") == "urn:x"
+}
+
+test "messages from a server" {
+    assert incoming("not json", 1) is .Nothing
+    assert incoming("[1]", 1) is .Nothing
+    assert incoming(r##"{"id": 2, "result": {}}"##, 1) is .Nothing
+    assert incoming(r##"{"id": "1", "result": {}}"##, 1) is .Answer(_)
+    assert incoming(r##"{"id": 1, "result": 5}"##, 1) is .Nothing
+    assert incoming(r##"{"method": "notifications/x"}"##, 1) is .Nothing
+    let .Failed(e) = incoming(r##"{"id": 1, "error": {"code": 1, "message": "no"}}"##, 1) else { assert false; return }
+    assert e.message == "no"
+    let .Reply(line) = incoming(r##"{"id": 7, "method": "roots/list"}"##, 1) else { assert false; return }
+    assert line.contains("List roots not supported")
+}
+
+fn message_of(result: str, has_output_schema: bool = false) -> str needs { std.sys.Random } {
+    let call = deepagents.langchain.ToolCall { id: .Some("c"), name: "t", args: .Null }
+    match try tool_message("t", call, json(result), has_output_schema) {
+        .Ok(m) => "${m.failed} ${m.content.len()}",
+        .Err(e) => e.kind.clone(),
+    }
+}
+
+test "results of the wrong shape end the run instead of reaching the model" {
+    provide { std.sys.Random.Live } {
+        for bad in [r##"{}"##, r##"{"content": {}}"##, r##"{"content": [{}]}"##, r##"{"content": [{"type": "text", "text": 1}]}"##,
+            r##"{"content": [], "isError": "yes"}"##, r##"{"content": [], "structuredContent": []}"##,
+            r##"{"content": [{"type": "resource", "resource": {}}]}"##, r##"{"content": [{"type": "resource_link", "uri": "a:b"}]}"##] {
+            assert message_of(bad) == "ValueError"
+        }
+        assert message_of(r##"{"content": [], "isError": true}"##) == "true 1"
+        assert message_of(r##"{"content": []}"##, true) == "RuntimeError"
+        assert message_of(r##"{"content": [], "isError": true}"##, true) == "true 1"
+    }
+}

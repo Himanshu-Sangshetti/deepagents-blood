@@ -1,0 +1,110 @@
+/// JSON-RPC as MCP uses it: what the client sends, and what each line or event from a server means.
+namespace deepagents.mcp
+
+const PROTOCOL_VERSION: str = "2025-11-25"
+const SUPPORTED_VERSIONS: Vec<str> = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]
+
+fn obj(fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for (k, v) in fields { o.push(k, v) }
+    o.finish()
+}
+
+fn request_line(id: u64, method: str, params: std.json.Value) -> str {
+    let o = std.json.object()
+    o.push("jsonrpc", .Str("2.0"))
+    o.push("id", deepagents.py.uint(id))
+    o.push("method", deepagents.py.text(method))
+    if !params.is_null() { o.push("params", params) }
+    o.finish().encode()
+}
+
+fn initialize_params() -> std.json.Value {
+    obj([
+        ("protocolVersion", .Str(PROTOCOL_VERSION.clone())),
+        ("capabilities", obj([])),
+        ("clientInfo", obj([("name", .Str("mcp")), ("version", .Str("0.1.0"))])),
+    ])
+}
+
+fn initialized_line() -> str {
+    obj([("jsonrpc", .Str("2.0")), ("method", .Str("notifications/initialized"))]).encode()
+}
+
+fn mcp_error(message: str) -> deepagents.py.Raise { deepagents.py.Raise.of("McpError", message) }
+
+fn closed() -> deepagents.py.Raise { mcp_error("Connection closed") }
+
+fn timed_out(ms: u64) -> deepagents.py.Raise {
+    let seconds = if ms % 1000 == 0 { "${ms / 1000}.0" } else { "${ms.to_f64() / 1000.0}" }
+    mcp_error("Timed out while waiting for response to ClientRequest. Waited $seconds seconds.")
+}
+
+fn too_large(config: ServerConfig) -> deepagents.py.Raise {
+    mcp_error("The MCP server sent a message larger than ${config.max_message_bytes} bytes")
+}
+
+/// The version the server settled on.
+fn check_initialized(result: std.json.Value) -> str fails { deepagents.py.Raise } {
+    let version = match result.get_view("protocolVersion") {
+        .Some(v) => v.as_str() ?? v.to_owned().encode(),
+        .None => fail mcp_error("Invalid initialize result from the MCP server"),
+    }
+    if !SUPPORTED_VERSIONS.contains(version) {
+        fail deepagents.py.Raise.of("RuntimeError", "Unsupported protocol version from the server: $version")
+    }
+    version
+}
+
+/// What one message from a server asks of us.
+enum Incoming {
+    /// The answer to the request we are waiting for.
+    Answer(std.json.Value),
+    Failed(deepagents.py.Raise),
+    /// A request of the server's own, answered with this line.
+    Reply(str),
+    /// Notifications, answers to other requests and anything that is not JSON-RPC.
+    Nothing,
+}
+
+fn answers_id(v: std.json.Value, id: u64) -> bool {
+    match v.get_view("id") {
+        .Some(got) => got.as_u64() == .Some(id) || got.as_str() == .Some("$id"),
+        .None => false,
+    }
+}
+
+fn server_reply(id: std.json.Value, method: str) -> str {
+    let refusal: Option<(i64, str)> = match method {
+        "ping" => .None,
+        "sampling/createMessage" => .Some((-32600, "Sampling not supported")),
+        "elicitation/create" => .Some((-32600, "Elicitation not supported")),
+        "roots/list" => .Some((-32600, "List roots not supported")),
+        _ => .Some((-32602, "Invalid request parameters")),
+    }
+    let answer = match refusal {
+        .Some((code, message)) => ("error", obj([("code", deepagents.py.int(code)), ("message", .Str(message.clone()))])),
+        .None => ("result", obj([])),
+    }
+    obj([("jsonrpc", .Str("2.0")), ("id", id.clone()), answer]).encode()
+}
+
+fn incoming(text: str, id: u64) -> Incoming {
+    let .Ok(v) = try std.json.Value.parse(text) else { return .Nothing }
+    if !(v is .Object { .. }) { return .Nothing }
+    if v.get_view("method") is .Some(method) {
+        let .Some(name) = method.as_str() else { return .Nothing }
+        return match v.get_view("id") {
+            .Some(theirs) => .Reply(server_reply(theirs.to_owned(), name)),
+            .None => .Nothing,
+        }
+    }
+    if !answers_id(v, id) { return .Nothing }
+    if v.get_view("error") is .Some(error) && !error.is_null() {
+        return .Failed(mcp_error(deepagents.py.str_or(error.to_owned(), "message", "")))
+    }
+    match v.get_view("result") {
+        .Some(result) => if result.is_object() { .Answer(result.to_owned()) } else { .Nothing },
+        .None => .Nothing,
+    }
+}
