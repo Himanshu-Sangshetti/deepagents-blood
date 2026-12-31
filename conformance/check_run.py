@@ -98,6 +98,57 @@ CASES |= {
 }
 
 
+class Odd:
+    """A reply no OpenAI server should give: `message` as it is, or streamed as `deltas`."""
+
+    def __init__(self, message: object, *deltas: dict) -> None:
+        self.message, self.deltas = message, list(deltas)
+
+
+def odd_calls(tool_calls: object) -> Odd:
+    message = {"role": "assistant", "content": None, "tool_calls": tool_calls}
+    items = [{"index": i, **item} if isinstance(item, dict) else item for i, item in enumerate(tool_calls)] if isinstance(tool_calls, list) else tool_calls
+    return Odd(message, {**message, "tool_calls": items})
+
+
+def text_blocks(*texts: str) -> list:
+    return [{"type": "text", "text": text} for text in texts]
+
+
+DELEGATE = calls(call("task", {"description": "look", "subagent_type": "general-purpose"}))
+CASES |= {
+    "a refusal in a subagent": ({}, [DELEGATE, {"content": None, "refusal": "no"}]),
+    "a refusal in a subagent of a thread": ({"THREAD": "1"}, [DELEGATE, {"content": None, "refusal": "no"}]),
+    "an error in a subagent": ({}, [DELEGATE, (400, {"error": {"message": "bad"}})]),
+    "a bad message in a subagent": ({}, [DELEGATE, Odd({"role": "assistant", "content": 5}, {"content": 5})]),
+    "bad arguments in a subagent": ({}, [DELEGATE, odd_calls([{"id": "c", "type": "function", "function": {"name": "ls", "arguments": 7}}])]),
+    "a bad call in a subagent": ({}, [DELEGATE, odd_calls([None])]),
+    "text in blocks": ({}, [{"content": text_blocks("hello", " world")}]),
+    "text in blocks over turns": ({"THREAD": "1"}, [{"content": text_blocks("hello", " world")}]),
+    "text in blocks over chunks": ({}, [Odd({"role": "assistant", "content": text_blocks("hello", " world")}, {"role": "assistant", "content": text_blocks("hello")}, {"content": text_blocks(" world")})]),
+    "text, then blocks": ({}, [Odd({"role": "assistant", "content": text_blocks("a", "b")}, {"role": "assistant", "content": "a"}, {"content": text_blocks("b")})]),
+    "a name": ({"THREAD": "1"}, [{"content": "one", "name": "bob"}]),
+    "audio": ({"THREAD": "1"}, [{"content": "one", "audio": {"id": "au", "data": "", "expires_at": 1, "transcript": "t"}}]),
+    "a function call of the old kind": ({"THREAD": "1"}, [{"content": None, "function_call": {"name": "f", "arguments": "{}"}}]),
+    "a function call with text": ({"THREAD": "1"}, [{"content": "one", "function_call": {"name": "f", "arguments": "{}"}}]),
+    "a message that is text": ({}, [Odd("hi", {"role": "assistant", "content": "hi"})]),
+    "content that is a number": ({}, [Odd({"role": "assistant", "content": 5}, {"role": "assistant", "content": 5})]),
+    "content that is false": ({}, [Odd({"role": "assistant", "content": False}, {"role": "assistant", "content": False})]),
+    "content that is an object": ({}, [Odd({"role": "assistant", "content": {"a": 1}}, {"role": "assistant", "content": {"a": 1}})]),
+    "calls that are an object": ({}, [odd_calls({"a": 1})]),
+    "calls that are text": ({}, [odd_calls("x")]),
+    "a call without a function": ({}, [odd_calls([{"id": "c", "type": "function"}])]),
+    "a call that is null": ({}, [odd_calls([None])]),
+    "a function that is null": ({}, [odd_calls([{"id": "c", "type": "function", "function": None}])]),
+    "a call without a name": ({}, [odd_calls([{"id": "c", "type": "function", "function": {"arguments": "{}"}}])]),
+    "a call without arguments": ({}, [odd_calls([{"id": "c", "type": "function", "function": {"name": "ls"}}])]),
+    "arguments that are a number": ({}, [odd_calls([{"id": "c", "type": "function", "function": {"name": "ls", "arguments": 7}}])]),
+    "arguments that are false": ({}, [odd_calls([{"id": "c", "type": "function", "function": {"name": "ls", "arguments": False}}])]),
+    "arguments that are an object": ({}, [odd_calls([{"id": "c", "type": "function", "function": {"name": "ls", "arguments": {}}}])]),
+    "arguments that are null": ({}, [odd_calls([{"id": "c", "type": "function", "function": {"name": "ls", "arguments": None}}])]),
+}
+
+
 def serve(replies: list) -> server.Model:
     model = server.start()
     left = [*replies]
@@ -106,6 +157,10 @@ def serve(replies: list) -> server.Model:
         reply = left.pop(0) if left else {"content": "finished"}
         if isinstance(reply, tuple):
             return reply
+        if isinstance(reply, Odd):
+            if request.get("stream"):
+                return 200, {"deltas": reply.deltas}
+            return 200, {"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [{"index": 0, "message": reply.message, "finish_reason": "stop"}]}
         choice = {"index": 0, "message": {"role": "assistant", **reply}, "finish_reason": "stop"}
         usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
         return 200, {"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [choice], "usage": usage}

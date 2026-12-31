@@ -189,7 +189,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.server.held.set()
         time.sleep(self.server.delay)
         status, completion = self.server.respond(request)
-        if status == 200 and request.get("stream"):
+        if "deltas" in completion:
+            chunks = [{"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in completion["deltas"]]
+            text = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+            self.reply(text.encode(), "text/event-stream")
+        elif status == 200 and request.get("stream"):
             choice = completion["choices"][0]
             delta = dict(choice["message"])
             if "tool_calls" in delta:
