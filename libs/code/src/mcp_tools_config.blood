@@ -421,9 +421,9 @@ fn with_servers(config: std.json.Value, servers: std.json.Value) -> std.json.Val
     if config is .Object { keys, values } {
         for i in 0..keys.len() {
             if keys[i] == "mcpServers" {
-                o.push(keys[i], servers.clone())
+                o.push(keys[i], servers)
             } else {
-                o.push(keys[i], values[i].clone())
+                o.push(keys[i], values[i])
             }
         }
     }
