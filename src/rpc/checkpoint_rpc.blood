@@ -1,11 +1,13 @@
 /// The runtime's threads kept by the client's checkpointer, in the shape LangGraph gives a checkpoint, and what a client
 /// asks of a thread over RPC.
 ///
-/// What LangGraph has no field for goes where its own runtime keeps the same thing: the next node in a `branch:to:`
-/// channel, the last one in `versions_seen`.
+/// The shape is LangGraph's own down to the ids of tasks and the versions of channels, so that a thread can go on under
+/// upstream's agent, and one of upstream's here.
 namespace deepagents.rpc
 
 const BRANCH: str = "branch:to:"
+/// Where LangGraph keeps the tool calls to run, as `Send`s.
+const TASKS: str = "__pregel_tasks"
 
 fn thread_value(t: deepagents.langchain.Thread) -> std.json.Value {
     let o = std.json.object()
@@ -14,33 +16,53 @@ fn thread_value(t: deepagents.langchain.Thread) -> std.json.Value {
     o.finish()
 }
 
+/// The channels that get a new version with `c`: those whose value changed, and the ones that start a node, which are
+/// emptied when it runs.
+fn changed_channels(c: deepagents.langchain.Checkpoint) -> Vec<str> {
+    let out = c.changed.clone()
+    for node in [c.marks.next.clone(), c.next.clone()] {
+        let .Some(name) = node else { continue }
+        let channel = deepagents.langchain.channel_of(name)
+        if !out.contains(channel) { out.push(move channel) }
+    }
+    out
+}
+
+/// LangGraph's `versions_seen` once the node before `c` ran. An input takes the place of the node that waited, which counts
+/// as a run of it.
+fn seen_by(c: deepagents.langchain.Checkpoint) -> std.json.Value {
+    let o = std.json.object()
+    let ran: Option<str> = if c.source == "loop" || c.source == "input" { c.marks.next.clone() } else { .None }
+    if c.marks.seen is .Object { keys, values } {
+        for i in 0..keys.len() { if ran != .Some(keys[i].clone()) { o.push(keys[i], values[i]) } }
+    }
+    if ran is .Some(node) {
+        let channel = deepagents.langchain.channel_of(node)
+        let saw = std.json.object()
+        if channel != TASKS && c.marks.versions.get_view(channel) is .Some(v) { saw.push(channel, v) }
+        o.push(node, saw.finish())
+    }
+    o.finish()
+}
+
 fn langgraph_checkpoint(c: deepagents.langchain.Checkpoint) -> std.json.Value needs { Kept } fails { deepagents.py.Raise } {
-    let version = deepagents.py.text(c.id)
     let values = std.json.object()
-    let versions = std.json.object()
     if c.values is .Object { keys, values: kept } {
-        for i in 0..keys.len() {
-            values.push(keys[i], if keys[i] == "messages" { Kept.refer_values(kept[i])? } else { kept[i].clone() })
-            versions.push(keys[i], deepagents.py.opt_text(c.versions.get_cloned(keys[i])))
-        }
+        for i in 0..keys.len() { values.push(keys[i], if keys[i] == "messages" { Kept.refer_values(kept[i])? } else { kept[i].clone() }) }
     }
     if c.next is .Some(node) {
-        values.push("$BRANCH$node", .Null)
-        versions.push("$BRANCH$node", version)
+        let channel = deepagents.langchain.channel_of(node)
+        if channel != TASKS && c.values.get_view(channel).is_none() { values.push(channel, .Null) }
     }
-    let seen = std.json.object()
-    if c.last is .Some(node) {
-        let channels = std.json.object()
-        channels.push("$BRANCH$node", version)
-        seen.push(node, channels.finish())
-    }
+    let versions = std.json.object()
+    for (channel, version) in c.marks.versions.entries() { versions.push(channel, version) }
     let o = std.json.object()
     o.push("v", deepagents.py.int(4))
     o.push("id", deepagents.py.text(c.id))
     o.push("ts", deepagents.py.text(c.created_at))
     o.push("channel_values", values.finish())
     o.push("channel_versions", versions.finish())
-    o.push("versions_seen", seen.finish())
+    o.push("versions_seen", seen_by(c))
     o.push("updated_channels", .Null)
     o.finish()
 }
@@ -67,15 +89,56 @@ fn checkpoint_of(v: std.json.Value) -> deepagents.langchain.Checkpoint {
     if deepagents.py.field(raw, "channel_values") is .Object { keys, values } {
         for i in 0..keys.len() {
             let next: Option<str> = try std.text.strip_prefix(keys[i], BRANCH)
-            if next is .Some(node) { c.next = .Some(node.clone()) } else { kept.push(keys[i], values[i]) }
+            if next is .Some(node) {
+                if c.next.is_none() { c.next = .Some(node.clone()) }
+            } else if keys[i] == TASKS {
+                if values[i].len() > 0 { c.next = .Some("tools") }
+            } else {
+                if keys[i] == "__start__" { c.next = .Some("__start__") }
+                kept.push(keys[i], values[i])
+            }
         }
     }
     if deepagents.py.field(raw, "channel_versions") is .Object { keys, values } {
-        for i in 0..keys.len() { if values[i].as_str() is .Some(v) { c.versions.insert(keys[i].clone(), v.clone()) } }
+        for i in 0..keys.len() {
+            // Blood once wrote the checkpoint's id here, which no checkpointer can count on from.
+            if values[i] != deepagents.py.text(c.id) { c.marks.versions.insert(keys[i].clone(), values[i].clone()) }
+        }
     }
-    if deepagents.py.field(raw, "versions_seen") is .Object { keys, .. } && keys.len() > 0 { c.last = .Some(keys[0].clone()) }
+    c.marks.seen = deepagents.py.field(raw, "versions_seen")
+    c.marks.next = c.next.clone()
+    c.last = last_run(c.marks.seen)
+    let replays = deepagents.py.field(v, "replays")
+    for i in 0..replays.len() {
+        let .Some(r) = replays.at_view(i) else { continue }
+        c.replays.push(deepagents.langchain.Replay {
+            key: deepagents.py.str_or(r, "key", ""),
+            seed: match r.get_view("seed") { .Some(seed) => .Some(seed.to_owned()), .None => .None },
+            writes: deepagents.langchain.values_of(deepagents.py.field(r, "writes")),
+        })
+    }
     c.values = kept.finish()
     c
+}
+
+/// Versions of one checkpointer are all numbers or all text that sorts.
+fn newer(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a.as_str(), b.as_str()) {
+        (.Some(x), .Some(y)) => x > y,
+        _ => (a.as_f64() ?? 0.0) > (b.as_f64() ?? 0.0),
+    }
+}
+
+/// `_infer_as_node` of LangGraph: the node that saw the newest version.
+fn last_run(seen: std.json.Value) -> Option<str> {
+    let .Object { keys, values } = seen else { return .None }
+    let last: Option<(str, std.json.Value)> = .None
+    for i in 0..keys.len() {
+        if keys[i].starts_with("__") { continue }
+        let .Object { values: versions, .. } = values[i] else { continue }
+        for k in 0..versions.len() { if !(last is .Some(l) && !newer(versions[k], l.1)) { last = .Some((keys[i].clone(), versions[k].clone())) } }
+    }
+    match last { .Some(l) => .Some(l.0.clone()), .None => .None }
 }
 
 fn write_value(channel: str, value: std.json.Value) -> std.json.Value { deepagents.py.list([deepagents.py.text(channel), value.clone()]) }
@@ -87,6 +150,9 @@ fn pending_writes(task: deepagents.langchain.TaskRecord) -> std.json.Value {
         for u in updates {
             if u.to_value() is .Object { keys, values } { for i in 0..keys.len() { out.push(write_value(keys[i], values[i])) } }
         }
+        // The calls of a turn are `Send`s, which the client makes of them.
+        for call in task.calls { out.push(write_value(TASKS, call)) }
+        if task.next is .Some(node) && task.calls.len() == 0 { out.push(write_value(deepagents.langchain.channel_of(node), .Null)) }
         if out.len() == 0 { out.push(write_value("__no_writes__", .Null)) }
         return deepagents.py.list(move out)
     }
@@ -110,7 +176,9 @@ fn records_of(v: std.json.Value) -> Vec<deepagents.langchain.TaskRecord> fails {
                 "__interrupt__" => out[k].interrupts = deepagents.langchain.interrupts_of(value),
                 "__resume__" => out[k].resume = deepagents.langchain.values_of(value),
                 "__error__" => out[k].error = value.as_str(),
-                "__no_writes__" => out[k].writes = .Some([]),
+                "__error_source_node__" | "__scheduled__" => (),
+                // Where the task leads follows from what it wrote.
+                channel if channel == TASKS || channel == "__no_writes__" || channel.starts_with(BRANCH) => out[k].writes = .Some(out[k].writes.clone() ?? []),
                 channel => {
                     let o = std.json.object()
                     o.push(channel, value)
@@ -144,19 +212,26 @@ pub layer deepagents.langchain.Checkpoints.Host: deepagents.langchain.Checkpoint
         }
         out
     }
-    fn save(thread: deepagents.langchain.Thread, checkpoint: deepagents.langchain.Checkpoint) fails { deepagents.py.Raise } {
+    fn save(thread: deepagents.langchain.Thread, checkpoint: deepagents.langchain.Checkpoint) -> deepagents.langchain.Marks fails { deepagents.py.Raise } {
+        let changed = changed_channels(checkpoint)
         let o = std.json.object()
         o.push("ns", deepagents.py.text(thread.ns))
         o.push("parent", deepagents.py.opt_text(checkpoint.parent))
         o.push("checkpoint", langgraph_checkpoint(checkpoint)?)
         o.push("metadata", metadata_value(checkpoint))
-        let _ = Host.call("checkpoint.save", o.finish())?
+        o.push("changed", deepagents.py.texts(changed))
+        o.push("calls", deepagents.py.list(checkpoint.calls.clone()))
+        let version = Host.call("checkpoint.save", o.finish())?
+        let marks = deepagents.langchain.Marks { versions: checkpoint.marks.versions.clone(), seen: seen_by(checkpoint), next: checkpoint.next.clone() }
+        for channel in changed { marks.versions.insert(channel.clone(), version.clone()) }
+        marks
     }
     fn record(thread: deepagents.langchain.Thread, checkpoint_id: str, task: deepagents.langchain.TaskRecord) fails { deepagents.py.Raise } {
         let o = std.json.object()
         o.push("ns", deepagents.py.text(thread.ns))
         o.push("checkpoint_id", deepagents.py.text(checkpoint_id))
         o.push("task", deepagents.py.text(task.id))
+        o.push("path", deepagents.py.text(task.path))
         o.push("writes", pending_writes(task))
         let _ = Host.call("checkpoint.record", o.finish())?
     }
@@ -176,7 +251,7 @@ fn portable(v: std.json.Value) fails { deepagents.py.Raise } {
 
 /// Refuses a reference to one of the client's objects: it would mean nothing, or another object, after a restart.
 layer deepagents.langchain.Checkpoints.Portable: deepagents.langchain.Checkpoints needs { deepagents.langchain.Checkpoints } {
-    fn save(thread: deepagents.langchain.Thread, checkpoint: deepagents.langchain.Checkpoint) fails { deepagents.py.Raise } {
+    fn save(thread: deepagents.langchain.Thread, checkpoint: deepagents.langchain.Checkpoint) -> deepagents.langchain.Marks fails { deepagents.py.Raise } {
         portable(checkpoint.values)?
         deepagents.langchain.Checkpoints.save(thread, checkpoint)?
     }

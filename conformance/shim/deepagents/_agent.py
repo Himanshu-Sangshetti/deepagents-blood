@@ -64,6 +64,7 @@ from langgraph._internal._constants import (
     CONFIG_KEY_TASK_ID,
     CONFIG_KEY_THREAD_ID,
     RESUME,
+    TASKS,
 )
 from langgraph._internal._fields import get_cached_annotated_keys, get_update_as_tuples
 from langgraph._internal._runnable import ANY_TYPE, KWARGS_CONFIG_KEYS, VALID_KINDS
@@ -76,13 +77,15 @@ from langgraph.channels.ephemeral_value import EphemeralValue
 from langgraph.channels.last_value import LastValue
 from langgraph.channels.topic import Topic
 from langgraph.channels.untracked_value import UntrackedValue
+from langgraph.checkpoint.serde.types import _DeltaSnapshot
+from langgraph.constants import START
 from langgraph.errors import EmptyInputError, GraphInterrupt, GraphRecursionError, InvalidUpdateError, NodeCancelledError, ParentCommand
 from langgraph.graph.message import _messages_delta_reducer, add_messages
 from langgraph.graph.state import _get_channel
 from langgraph.pregel._messages import StreamMessagesHandler
 from langgraph.pregel.protocol import StreamProtocol
 from langgraph.runtime import Runtime
-from langgraph.types import Command, GraphOutput, Interrupt, Overwrite, PregelTask, StateSnapshot
+from langgraph.types import Command, GraphOutput, Interrupt, Overwrite, PregelTask, Send, StateSnapshot
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from deepagents import _blood, _stream
@@ -1069,18 +1072,47 @@ class Session:
         if self.is_async:
 
             async def listed() -> list[Any]:
-                return [self.saved_value(saved) async for saved in self.saver.alist(config, **options)]
+                found = [saved async for saved in self.saver.alist(config, **options)]
+                return [await self.asaved_value(saved) for saved in found]
 
             return listed()
-        return [self.saved_value(saved) for saved in self.saver.list(config, **options)]
+        # All of them first: SQLite's checkpointer is locked while its list is read.
+        return [self.saved_value(saved) for saved in list(self.saver.list(config, **options))]
 
     def checkpoint_load(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
         config = self.saver_config(params["ns"], params["checkpoint_id"])
         if self.is_async:
-            return self._then(self.saver.aget_tuple(config), self.saved_value)
+
+            async def loaded() -> Any:
+                return await self.asaved_value(await self.saver.aget_tuple(config))
+
+            return loaded()
         return self.saved_value(self.saver.get_tuple(config))
 
+    def unstored(self, saved: Any) -> list[str]:
+        """The channels LangGraph stored as writes only at this checkpoint."""
+        if saved is None:
+            return []
+        checkpoint = saved.checkpoint
+        folded = [c["key"] for c in self.agent.agent["channels"] if c["kind"] in ("messages", "messages_delta", "fold", "delta")]
+        return [k for k in folded if k in checkpoint["channel_versions"] and k not in checkpoint["channel_values"]]
+
     def saved_value(self, saved: Any) -> dict[str, Any] | None:
+        missing = self.unstored(saved)
+        return self.checkpoint_value(saved, self.saver.get_delta_channel_history(config=saved.config, channels=missing) if missing else {})
+
+    async def asaved_value(self, saved: Any) -> dict[str, Any] | None:
+        missing = self.unstored(saved)
+        return self.checkpoint_value(saved, await self.saver.aget_delta_channel_history(config=saved.config, channels=missing) if missing else {})
+
+    def stored(self, channel: str, value: Any) -> Any:
+        if channel == TASKS:
+            return [send.node for send in value if isinstance(send, Send)]
+        if channel == START:
+            return self.wire.update(value)
+        return self.wire.write(channel, value.value if isinstance(value, _DeltaSnapshot) else value)
+
+    def checkpoint_value(self, saved: Any, history: Any) -> dict[str, Any] | None:
         if saved is None:
             return None
         checkpoint = saved.checkpoint
@@ -1089,34 +1121,51 @@ class Session:
             "checkpoint": {
                 "id": checkpoint["id"],
                 "ts": checkpoint["ts"],
-                "channel_values": {k: self.wire.write(k, v) for k, v in checkpoint["channel_values"].items()},
+                "channel_values": {k: self.stored(k, v) for k, v in checkpoint["channel_values"].items()},
                 "channel_versions": checkpoint["channel_versions"],
                 "versions_seen": checkpoint["versions_seen"],
             },
             "parent": saved.parent_config["configurable"][CONFIG_KEY_CHECKPOINT_ID] if saved.parent_config else None,
             "metadata": {key: saved.metadata.get(key) for key in ("source", "step")},
             "writes": [{"task": task, "channel": c, "value": self.saved_write(c, v)} for task, c, v in saved.pending_writes or []],
+            "replays": [
+                {"key": k, "writes": [self.wire.write(k, v) for _, _, v in h["writes"]], **({"seed": self.stored(k, h["seed"])} if "seed" in h else {})}
+                for k, h in history.items()
+            ],
         }
 
     def saved_write(self, channel: str, value: Any) -> Any:
         if channel == "__error__":
             return value if isinstance(value, str) else repr(value)
+        if channel == TASKS:
+            return None
         return self.wire.interrupt_values(value) if channel == "__interrupt__" else self.wire.write(channel, value)
 
     def checkpoint_save(self, params: dict[str, Any], _next: Callable[..., Any], copies: _Copies) -> Any:
         config = self.saver_config(params["ns"], params["parent"])
         checkpoint = params["checkpoint"]
         checkpoint["channel_values"] = self.wire.state(checkpoint["channel_values"], copies)
+        if START in checkpoint["channel_values"]:
+            checkpoint["channel_values"][START] = self.wire.state(checkpoint["channel_values"][START])
+        if params["calls"]:
+            checkpoint["channel_values"][TASKS] = [self.send(call) for call in params["calls"]]
+        version = self.saver.get_next_version(max(checkpoint["channel_versions"].values(), default=None), None)
+        changed = dict.fromkeys(params["changed"], version)
+        checkpoint["channel_versions"] |= changed
         put = self.saver.aput if self.is_async else self.saver.put
-        done = put(config, checkpoint, params["metadata"], checkpoint["channel_versions"])
-        return self._then(done, lambda _config: None) if self.is_async else None
+        done = put(config, checkpoint, params["metadata"], changed)
+        return self._then(done, lambda _config: version) if self.is_async else version
+
+    def send(self, call: dict[str, Any]) -> Send:
+        return Send("tools", [self.wire.decode(call)])
 
     def checkpoint_record(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
         config = self.saver_config(params["ns"], params["checkpoint_id"])
-        writes = [(c, self.wire.interrupts(v) if c == "__interrupt__" else self.wire.state({c: v})[c]) for c, v in params["writes"]]
-        if self.is_async:
-            return self.saver.aput_writes(config, writes, params["task"])
-        return self.saver.put_writes(config, writes, params["task"])
+        special = {"__interrupt__": self.wire.interrupts, TASKS: self.send}
+        writes = [(c, special[c](v) if c in special else self.wire.state({c: v})[c]) for c, v in params["writes"]]
+        put = self.saver.aput_writes if self.is_async else self.saver.put_writes
+        path = (params["path"],) if "task_path" in inspect.signature(put).parameters else ()
+        return put(config, writes, params["task"], *path)
 
     # `interrupt_on`
 

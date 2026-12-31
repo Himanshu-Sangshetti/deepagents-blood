@@ -75,8 +75,9 @@ pub layer Checkpoints.Memory(threads: std.sync.Shared<std.sync.Mutex<MemoryThrea
     fn list(thread: Thread, listing: Listing) -> Vec<Saved> fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(threads) { mut m => memory_list(m, thread, listing)? }
     }
-    fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise } {
+    fn save(thread: Thread, checkpoint: Checkpoint) -> Marks fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(threads) { mut m => memory_save(mut m, thread, checkpoint) }
+        Marks {}
     }
     fn record(thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(threads) { mut m => memory_record(mut m, thread, checkpoint_id, task)? }

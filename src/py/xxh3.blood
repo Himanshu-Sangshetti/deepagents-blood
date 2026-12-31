@@ -76,9 +76,10 @@ fn long_hash(data: [u8], secret: [u8]) -> Pair {
     Pair { low: merge_lanes(acc, secret, 11, n * P64_1), high: merge_lanes(acc, secret, 117, ~(n * P64_2)) }
 }
 
+pub fn xxh3_128_hex(text: str) -> str requires text.len() > 16 { xxh3_128_hex_of(std.bytes.of_str(text)) }
+
 @overflow(wrap)
-pub fn xxh3_128_hex(text: str) -> str requires text.len() > 16 {
-    let data = std.bytes.of_str(text)
+pub fn xxh3_128_hex_of(data: [u8]) -> str requires data.len() > 16 {
     let digits = std.bytes.of_str(SECRET)
     let secret: Vec<u8> = []
     for i in 0u64..192 { secret.push((std.enc.hex_nibble(digits[2 * i]) ?? 0) * 16 + (std.enc.hex_nibble(digits[2 * i + 1]) ?? 0)) }

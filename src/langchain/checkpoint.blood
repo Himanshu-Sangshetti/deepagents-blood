@@ -25,10 +25,35 @@ pub struct Checkpoint {
     pub next: Option<str> = .None
     /// The node that ran last. `.None` right after the input.
     pub last: Option<str> = .None
+    /// The tool calls that run next, when `next` is the tools.
+    pub calls: Vec<std.json.Value> = []
     /// Every value a checkpoint keeps, by channel, conversation included.
     pub values: std.json.Value = .Null
-    /// The version of each value, for a store that keeps one copy of a value that did not change.
-    pub versions: Map<str, str> = Map.new()
+    /// The channels whose value is not that of `parent`, those that lost theirs included.
+    pub changed: Vec<str> = []
+    /// What `Checkpoints.save` gave back for `parent`.
+    pub marks: Marks = Marks {}
+    /// The channels a store has only as what was written to them since an older checkpoint.
+    pub replays: Vec<Replay> = []
+}
+
+/// What LangGraph's own checkpointers keep beside the values, to know which node saw which of them. Blood's stores do not
+/// use it.
+@derive(std.Default)
+pub struct Marks {
+    /// The version of each channel: what the client's checkpointer counts with, a number or text.
+    pub versions: Map<str, std.json.Value> = Map.new()
+    /// The versions each node saw when it ran last, by node and channel.
+    pub seen: std.json.Value = .Null
+    /// The node that ran next.
+    pub next: Option<str> = .None
+}
+
+/// A channel LangGraph keeps as a `DeltaChannel`: an older value, and every write since.
+pub struct Replay {
+    pub key: str
+    pub seed: Option<std.json.Value> = .None
+    pub writes: Vec<std.json.Value> = []
 }
 
 /// `langgraph.types.Interrupt`: a question for the caller.
@@ -48,6 +73,11 @@ pub struct TaskRecord {
     pub writes: Option<Vec<Update>> = .None
     /// How it failed, as Python's `repr` has it.
     pub error: Option<str> = .None
+    /// LangGraph's name of its place in the step, which other tasks' writes are sorted by.
+    pub path: str = ""
+    /// Where it leads once it is done, and the tool calls if that is the tools. LangGraph counts this among the writes.
+    pub next: Option<str> = .None
+    pub calls: Vec<std.json.Value> = []
 }
 
 /// Which checkpoints of a thread to list.
@@ -85,7 +115,8 @@ pub shareable service Checkpoints default Checkpoints.None {
     fn load(thread: Thread) -> Option<Saved> fails { deepagents.py.Raise }
     /// The thread's checkpoints, newest first; only `thread.at` when it is set.
     fn list(thread: Thread, listing: Listing) -> Vec<Saved> fails { deepagents.py.Raise }
-    fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise }
+    /// What it gives back is the `marks` of the next checkpoint.
+    fn save(thread: Thread, checkpoint: Checkpoint) -> Marks fails { deepagents.py.Raise }
     /// Keep the newest record of a task of the step after `checkpoint_id`.
     fn record(thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise }
     /// An id for a new checkpoint that sorts after `parent`, and the time.
@@ -97,24 +128,33 @@ fn no_checkpointer() -> deepagents.py.Raise { deepagents.py.Raise.value_error("N
 pub layer Checkpoints.None: Checkpoints {
     fn load(thread: Thread) -> Option<Saved> fails { deepagents.py.Raise } { fail no_checkpointer() }
     fn list(thread: Thread, listing: Listing) -> Vec<Saved> fails { deepagents.py.Raise } { fail no_checkpointer() }
-    fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise } { fail no_checkpointer() }
+    fn save(thread: Thread, checkpoint: Checkpoint) -> Marks fails { deepagents.py.Raise } { fail no_checkpointer() }
     fn record(thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise } { fail no_checkpointer() }
     fn stamp(parent: Option<str>) -> (str, str) fails { deepagents.py.Raise } { fail no_checkpointer() }
 }
 
+/// 100 ns steps from the start of the Gregorian calendar, where UUIDs count from, to 1970.
+const GREGORIAN: u64 = 0x01B21DD213814000
+
+/// A UUID of version 6, as LangGraph names its checkpoints. Those of both have to sort by time in one thread.
+fn uuid6() -> str needs { std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
+    let random = new_id()?
+    let ticks = std.time.wall_ns().to_u64() / 100 + GREGORIAN
+    let bytes: Vec<u8> = []
+    for i in 0u64..8 { bytes.push(((ticks >> (56 - 8 * i)) & 0xFF).to_u8()) }
+    let hex = std.enc.hex_str(bytes)
+    "${hex[1..9]}-${hex[9..13]}-6${hex[13..16]}-${random[19..36]}"
+}
+
 /// The clock may stand still or go back between two checkpoints, but the newer one still has to sort last.
 pub fn new_stamp(parent: Option<str>) -> (str, str) needs { std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
-    let id = match try std.Uuid.v7() {
-        .Ok(u) => u,
-        .Err(e) => fail deepagents.py.Raise.of("OSError", "no random bytes for a checkpoint id: $e"),
-    }
-    let text = id.text()
+    let text = uuid6()?
     if parent is .Some(p) && text <= p {
         let old: Option<std.Uuid> = try std.Uuid.parse(p)
         let .Some(u) = old else { fail deepagents.py.Raise.value_error("checkpoint id ${deepagents.py.repr(p)} is no UUID") }
         text = u.after().text()
     }
-    (move text, std.time.format_rfc3339(std.sys.Clock.wall()))
+    (move text, deepagents.py.utc_now_iso())
 }
 
 pub fn interrupts_value(interrupts: Vec<Interrupt>) -> std.json.Value {

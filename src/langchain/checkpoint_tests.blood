@@ -147,11 +147,20 @@ test "ids sort after their parent when the clock does not move" {
         for _ in 0..50 {
             let (id, _) = new_stamp(last)?
             if last is .Some(before) { assert before < id }
+            let version: u8 = std.Uuid.parse(id)?.version()
+            assert version == 6
             last = .Some(id)
         }
         let (after, _) = new_stamp(.Some("ffffffff-0000-7000-8000-000000000000"))?
         assert after > "ffffffff-0000-7000-8000-000000000000"
     }
+}
+
+test "tasks have the ids LangGraph gives them" {
+    let place = Place { id: "1f0e6f0a-1b2c-6d3e-8f40-a1b2c3d4e5f6", step: 3, salt: "" }
+    assert task_id(place, "", "model", 0) == "b848c3d2-19a5-b3b5-6f6d-c6b9cd2a3efb"
+    assert task_id(place, "tools:x", "tools", 1) == "54d9e8dc-8d4d-a670-b786-237b5fbc2662"
+    assert task_id(place, "", "__start__", 0) == "36df2ebb-df17-f651-3a0b-d8f85eb714b2"
 }
 
 test "a store that is damaged says so" {

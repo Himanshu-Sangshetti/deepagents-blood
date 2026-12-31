@@ -215,6 +215,33 @@ pub fn State.restored(channels: Vec<Channel>, kept: std.json.Value) -> State fai
     s
 }
 
+/// `restored`, with what the store has only as writes put together.
+pub fn State.resumed(channels: Vec<Channel>, c: Checkpoint) -> State needs { Middleware, std.sys.Random } fails { deepagents.py.Raise } {
+    let s = State.restored(channels, c.values)?
+    for channel in channels {
+        let .Some(r) = c.replays.find({ r => r.key == channel.key }) else { continue }
+        let own = State.restored([channel.clone()], match r.seed { .Some(v) => deepagents.py.object(r.key, v.clone()), .None => .Null })?
+        // An `Overwrite` may only come once in a step, and these are of many.
+        let batch: Vec<Update> = []
+        for w in r.writes {
+            let update = Update.from_value(deepagents.py.object(r.key, w.clone()))?
+            if overwrite(w).is_some() {
+                own.apply(std.mem.take(mut batch))?
+                own.apply([move update])?
+            } else {
+                batch.push(move update)
+            }
+        }
+        if batch.len() > 0 { own.apply(move batch)? }
+        if r.key == "messages" && channel.holds_messages() {
+            s.messages = std.mem.take(mut own.messages)
+        } else if own.get(r.key) is .Some(v) {
+            s.values.insert(r.key.clone(), v.to_owned())
+        }
+    }
+    s
+}
+
 /// The values a caller gets back.
 pub fn State.output(s: State) -> std.json.Value {
     let o = std.json.object()

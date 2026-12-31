@@ -98,7 +98,7 @@ pub fn ask(task: Option<Task>, asked: u64, value: std.json.Value) -> std.json.Va
 }
 
 /// What is known of a task that has not ended.
-fn Task.record(t: Task) -> TaskRecord { TaskRecord { id: t.id.clone(), interrupts: t.asked.clone(), resume: t.resume.clone() } }
+fn Task.record(t: Task) -> TaskRecord { TaskRecord { id: t.id.clone(), interrupts: t.asked.clone(), resume: t.resume.clone(), path: t.path() } }
 
 /// The record of a task that ended with `e`: the questions it asks, or how it failed.
 fn record_of(task: Task, e: deepagents.py.Raise) -> TaskRecord {
@@ -154,14 +154,41 @@ struct Place {
     step: i64
     /// Sets the tasks of a run without checkpoints apart from those of any other.
     salt: str
-    /// The values it keeps, and the version of each.
+    /// The values it keeps, but for those its store has as writes only.
     values: std.json.Value = .Null
-    versions: Map<str, str> = Map.new()
+    marks: Marks = Marks {}
 }
 
+/// LangGraph's own id for the task, so that it finds what Blood recorded of a step, and Blood what it did.
 fn task_id(place: Place, ns: str, node: str, index: u64) -> str {
-    let h = deepagents.py.xxh3_128_hex("${place.id}|${place.salt}|$ns|${place.step}|$node|$index")
+    let id: Option<std.Uuid> = try std.Uuid.parse(if place.id.is_empty() { place.salt } else { place.id })
+    let from: Vec<u8> = []
+    if id is .Some(u) { for half in [u.hi, u.lo] { for i in 0u64..8 { from.push(((half >> (56 - 8 * i)) & 0xFF).to_u8()) } } }
+    let within = if ns.is_empty() { node.clone() } else { "$ns|$node" }
+    let trigger = if node == TOOLS { "$PUSH$index" } else { "$PULL${channel_of(node)}" }
+    for b in std.bytes.of_str("$within${place.step + 1}$node$trigger") { from.push(b) }
+    let h = deepagents.py.xxh3_128_hex_of(from)
     "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+/// The channel that starts a node.
+pub fn channel_of(node: str) -> str {
+    match node {
+        "tools" => "__pregel_tasks",
+        "__start__" => START.clone(),
+        _ => "branch:to:$node",
+    }
+}
+
+const PUSH: str = "__pregel_push"
+const PULL: str = "__pregel_pull"
+
+/// `task_path_str` of LangGraph.
+fn Task.path(t: Task) -> str {
+    let .Some(i) = t.call else { return "~$PULL, ${t.name}" }
+    let at = ""
+    std.text.push_pad_start(mut at, "$i", 10, std.text.Char(48))
+    "~$PUSH, $at, 0000000000"
 }
 
 fn find_record(records: Vec<TaskRecord>, id: str) -> Option<TaskRecord> {

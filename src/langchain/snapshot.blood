@@ -31,7 +31,7 @@ pub fn Snapshot.next(s: Snapshot) -> Vec<str> {
 /// A live snapshot shows how things stand: what the finished tasks of the next step wrote, and the questions still open.
 /// Any other shows the checkpoint as the step began, and every question it led to.
 fn snapshot(agent: Agent, thread: Thread, saved: Saved, live: bool) -> Snapshot needs { Middleware, std.sys.Random } fails { deepagents.py.Raise } {
-    let state = State.restored(agent.channels, saved.checkpoint.values)?
+    let state = State.resumed(agent.channels, saved.checkpoint)?
     let tasks: Vec<TaskState> = []
     let done: Vec<Update> = []
     if saved.checkpoint.next is .Some(name) && (name == START || node_named(agent, name).is_some()) {
@@ -77,7 +77,7 @@ pub fn update_state(agent: Agent, thread: Thread, move update: Update, as_node: 
     let place = Place { id: "", step: -1, salt: "" }
     let last: Option<str> = .None
     if saved is .Some(s) {
-        state = State.restored(agent.channels, s.checkpoint.values)?
+        state = State.resumed(agent.channels, s.checkpoint)?
         place = Place.of(s, state)
         last = s.checkpoint.last.clone()
     }

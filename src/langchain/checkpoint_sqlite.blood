@@ -274,8 +274,9 @@ pub layer Checkpoints.Sqlite(threads: std.sync.Shared<std.sync.Mutex<bsqlite.Dat
     fn list(thread: Thread, listing: Listing) -> Vec<Saved> fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(threads) { mut db => sqlite_list(mut db, thread, listing)? }
     }
-    fn save(thread: Thread, checkpoint: Checkpoint) fails { deepagents.py.Raise } {
+    fn save(thread: Thread, checkpoint: Checkpoint) -> Marks fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(threads) { mut db => sqlite_save(mut db, thread, checkpoint)? }
+        Marks {}
     }
     fn record(thread: Thread, checkpoint_id: str, task: TaskRecord) fails { deepagents.py.Raise } {
         let key: Vec<str> = [thread.id.clone(), thread.ns.clone(), checkpoint_id.clone(), task.id.clone()]
