@@ -7,14 +7,21 @@ namespace deepagents.rpc
 /// How `create_agent` binds the model for a call: with the tools when there are any, else with the settings alone,
 /// even empty ones.
 fn binding(request: deepagents.langchain.ChatRequest) -> str {
-    let provider = deepagents.py.str_or(request.response_format, "kind", "") == "provider"
-    if request.tools.len() > 0 || provider { "tools" } else { "settings" }
+    if request.tools.len() > 0 || provider_format(request) { "tools" } else { "settings" }
+}
+
+fn provider_format(request: deepagents.langchain.ChatRequest) -> bool {
+    deepagents.py.str_or(request.response_format, "kind", "") == "provider"
 }
 
 fn model_params(request: deepagents.langchain.ChatRequest) -> std.json.Value needs { Kept } fails { deepagents.py.Raise } {
     let o = std.json.object()
     if request.with_messages(Kept.refer(request.messages)?) is .Object { keys, values } {
-        for i in 0..keys.len() { o.push(keys[i], values[i]) }
+        let provider = provider_format(request)
+        for i in 0..keys.len() {
+            // `create_agent` binds a provider strategy with no tool choice at all.
+            if !(provider && keys[i] == "tool_choice") { o.push(keys[i], values[i]) }
+        }
     }
     o.push("bind", .Str(binding(request)))
     o.finish()

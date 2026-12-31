@@ -536,6 +536,7 @@ class Wire:
         """One schema of a structured output, with the tool LangChain makes of it."""
         return {
             "name": spec.name,
+            "class_name": getattr(spec.schema, "__name__", "response_format"),
             "schema": spec.json_schema,
             "strict": spec.strict,
             "tool": self.tool(OutputToolBinding.from_schema_spec(spec).tool),
@@ -1006,7 +1007,8 @@ class Session:
         settings = self.wire.decode(params.get("settings") or {})
         tools = self.wire.tools_from_specs(params.get("tools"))
         if params.get("bind") == "tools":
-            model = model.bind_tools(tools, tool_choice=self.wire.decode(params.get("tool_choice")), **settings)
+            choice = {"tool_choice": self.wire.decode(params["tool_choice"])} if "tool_choice" in params else {}
+            model = model.bind_tools(tools, **choice, **settings)
         elif params.get("bind") == "settings":
             model = model.bind(**settings)
         return model, messages

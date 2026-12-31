@@ -209,7 +209,7 @@ fn handle_output(declared: std.json.Value, format: std.json.Value, output: Messa
     let schemas = schemas_of(format)
     if format_kind(format) == "provider" {
         if output.tool_calls.len() > 0 || schemas.len() == 0 { return ([output.clone()], .None) }
-        let name = schema_name(schemas[0])
+        let name = deepagents.py.str_or(schemas[0], "class_name", schema_name(schemas[0]))
         let why = ""
         match deepagents.py.json_loads(content_text(output.content)) {
             .Ok(data) => match parse_with(schemas[0], data)? {

@@ -5,6 +5,7 @@ import asyncio
 import pytest
 from langchain.agents.structured_output import (
     MultipleStructuredOutputsError,
+    ProviderStrategy,
     StructuredOutputValidationError,
     ToolStrategy,
 )
@@ -71,3 +72,18 @@ def test_another_class_or_tuple_raises(handled):
 def test_what_the_function_raises_comes_out():
     with pytest.raises(ZeroDivisionError):
         run(BAD, ToolStrategy(Answer, handle_errors=lambda _: 1 / 0))
+
+
+def test_a_provider_dict_schema_is_named_response_format():
+    schema = {"title": "MyT", "type": "object", "properties": {"n": {"type": "integer"}}}
+    with pytest.raises(StructuredOutputValidationError) as raised:
+        run([AIMessage(content="not json")], ProviderStrategy(schema))
+    assert raised.value.tool_name == "response_format"
+    assert "expected valid JSON for response_format," in str(raised.value)
+
+
+def test_a_provider_strategy_binds_no_tool_choice():
+    model = Model(messages=iter([AIMessage(content='{"n": 1}')]))
+    create_deep_agent(model=model, response_format=ProviderStrategy(Answer)).invoke({"messages": [("user", "go")]})
+    assert model.bound
+    assert all("tool_choice" not in kwargs for kwargs in model.bound)
