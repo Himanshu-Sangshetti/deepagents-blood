@@ -15,7 +15,7 @@ fn retry_delay_ms(config: RetryConfig, attempt: u64, asked: Option<f64>, longest
     let wait = config.initial_ms
     for _ in 0..attempt {
         if wait >= config.max_ms { break }
-        wait = wait * 2
+        wait = wait.saturating_mul(2)
     }
     if wait > config.max_ms { wait = config.max_ms }
     wait - wait / 4 * (chance % 256) / 255
@@ -29,7 +29,9 @@ fn chance() -> u64 needs { std.sys.Random } {
 }
 
 fn pause(ms: u64) needs { std.sys.Clock } {
-    std.sys.Clock.sleep(std.time.Duration { ns: ms.to_i64() * 1_000_000 })
+    let longest: u64 = 9_000_000_000_000
+    let bounded = if ms > longest { longest } else { ms }
+    std.sys.Clock.sleep(std.time.Duration { ns: bounded.to_i64() * 1_000_000 })
 }
 
 fn retryable(e: deepagents.py.Raise) -> bool { deepagents.py.bool_or(e.cause, "retryable", false) }

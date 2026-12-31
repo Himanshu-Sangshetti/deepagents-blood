@@ -513,17 +513,19 @@ fn anthropic_usage(usage: std.json.Value) -> std.json.Value {
     let cache = deepagents.py.field(usage, "cache_creation")
     let specific = 0i64
     let by_age: Vec<str> = ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"]
-    if cache is .Object { .. } { for key in by_age { specific += deepagents.py.i64_or(cache, key, 0) } }
+    if cache is .Object { .. } { for key in by_age { specific = specific.saturating_add(deepagents.py.i64_or(cache, key, 0)) } }
     let created = if specific > 0 { deepagents.py.int(0) } else { deepagents.py.field(usage, "cache_creation_input_tokens") }
     push_counted(mut details, "cache_creation", created)
     if cache is .Object { .. } { for key in by_age { push_counted(mut details, key, deepagents.py.field(cache, key)) } }
     let writes = if specific > 0 { specific } else { deepagents.py.i64_or(usage, "cache_creation_input_tokens", 0) }
-    let input = deepagents.py.i64_or(usage, "input_tokens", 0) + deepagents.py.i64_or(usage, "cache_read_input_tokens", 0) + writes
+    let input = deepagents.py.i64_or(usage, "input_tokens", 0)
+        .saturating_add(deepagents.py.i64_or(usage, "cache_read_input_tokens", 0))
+        .saturating_add(writes)
     let output = deepagents.py.i64_or(usage, "output_tokens", 0)
     let o = std.json.object()
     o.push("input_tokens", deepagents.py.int(input))
     o.push("output_tokens", deepagents.py.int(output))
-    o.push("total_tokens", deepagents.py.int(input + output))
+    o.push("total_tokens", deepagents.py.int(input.saturating_add(output)))
     o.push("input_token_details", details.finish())
     let thinking = deepagents.py.field(deepagents.py.field(usage, "output_tokens_details"), "thinking_tokens")
     if !thinking.is_null() { o.push("output_token_details", obj([("reasoning", move thinking)])) }

@@ -255,13 +255,13 @@ fn openai_usage(usage: std.json.Value, tier: str) -> std.json.Value {
     push_counted(mut output_details, "audio", deepagents.py.field(completion, "audio_tokens"))
     push_counted(mut output_details, "${prefix}reasoning", deepagents.py.field(completion, "reasoning_tokens"))
     if !special.is_empty() {
-        input_details.push(special, deepagents.py.int(input - deepagents.py.i64_or(prompt, "cached_tokens", 0)))
-        output_details.push(special, deepagents.py.int(output - deepagents.py.i64_or(completion, "reasoning_tokens", 0)))
+        input_details.push(special, deepagents.py.int(input.saturating_sub(deepagents.py.i64_or(prompt, "cached_tokens", 0))))
+        output_details.push(special, deepagents.py.int(output.saturating_sub(deepagents.py.i64_or(completion, "reasoning_tokens", 0))))
     }
     obj([
         ("input_tokens", deepagents.py.int(input)),
         ("output_tokens", deepagents.py.int(output)),
-        ("total_tokens", deepagents.py.int(deepagents.py.i64_or(usage, "total_tokens", input + output))),
+        ("total_tokens", deepagents.py.int(deepagents.py.i64_or(usage, "total_tokens", input.saturating_add(output)))),
         ("input_token_details", input_details.finish()),
         ("output_token_details", output_details.finish()),
     ])
