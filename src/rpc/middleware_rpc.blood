@@ -5,7 +5,9 @@ fn state_messages(p: deepagents.py.Params) -> Vec<deepagents.langchain.Message> 
     deepagents.langchain.coerce_messages(deepagents.py.field(p.raw("state"), "messages"))?
 }
 
-pub fn middleware_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+pub fn middleware_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { Host } fails { deepagents.py.Raise } {
+    let subagents: Option<str> = try std.text.strip_prefix(name, "subagents.")
+    if subagents is .Some(op) { return subagents_rpc(op, p)? }
     match name {
         "patch_tool_calls.before_agent" => match deepagents.middleware.patched(state_messages(p)?) {
             .Some(update) => update.to_value(),

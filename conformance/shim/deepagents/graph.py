@@ -14,6 +14,7 @@ from langgraph.graph.message import _messages_delta_reducer
 import deepagents._agent as _agent
 from deepagents import _blood, _stubs
 from deepagents.middleware.filesystem import FilesystemMiddleware
+from deepagents.middleware.subagents import _DEEP_STACK_KEY, _FORK_INSTRUCTIONS_KEY, SubAgentMiddleware
 
 __getattr__ = _stubs.attribute(__name__)
 
@@ -49,6 +50,62 @@ def _apply_custom_middleware(
     return [m._with_permissions(rules) if pick.get("inherits") else m for m, pick in zip(merged, picks, strict=True)]
 
 
+def _replace_by_name(base: list[Any], custom: list[Any]) -> list[Any]:
+    """A fork's middleware: the agent's, its own replacing those of the same name. No permission rules pass over."""
+    picks = _blood.call(
+        "graph.apply_custom_middleware",
+        base=[m.name for m in base],
+        custom=[m.name for m in custom],
+        core_names=None,
+        base_rules=[],
+        custom_rules=[],
+    )
+    return [(base if pick["from"] == "base" else custom)[pick["at"]] for pick in picks]
+
+
+def _subagent_specs(
+    model: Any, tools: Any, system_prompt: Any, middleware: Sequence[Any], subagents: Sequence[Any] | None
+) -> list[dict[str, Any]]:
+    """The specs `SubAgentMiddleware` gets, each filled in as Blood's plan says."""
+    plan = _blood.call(
+        "middleware.subagents.plan",
+        specs=[
+            {
+                "name": s["name"],
+                "mode": s.get("mode"),
+                "compiled": "runnable" in s,
+                "graph_id": "graph_id" in s,
+                "permissions": "permissions" in s,
+                "skills": bool(s.get("skills")),
+            }
+            for s in subagents or []
+        ],
+    )
+    out = []
+    if general := plan["general_purpose"]:
+        inherited = [m for m in middleware if m.name in plan["general_purpose_inherits"]]
+        out.append({**general, "model": model, "tools": list(tools or []), "middleware": inherited, _DEEP_STACK_KEY: True})
+    for entry in plan["subagents"]:
+        spec = subagents[entry["at"]]
+        if entry["compiled"]:
+            out.append(spec)
+            continue
+        filled = {
+            **spec,
+            "model": spec.get("model", model),
+            "tools": list((spec["tools"] if "tools" in spec else tools) or []),
+            "system_prompt": spec.get("system_prompt", ""),
+            _DEEP_STACK_KEY: True,
+        }
+        if entry["forked"]:
+            own = list(spec.get("middleware", []))
+            filled["middleware"] = _replace_by_name(list(middleware), own) if middleware else own
+            filled["system_prompt"] = system_prompt
+            filled[_FORK_INSTRUCTIONS_KEY] = spec.get("system_prompt")
+        out.append(filled)
+    return out
+
+
 def create_deep_agent(
     model: Any = None,
     tools: Sequence[Any] | None = None,
@@ -73,7 +130,6 @@ def create_deep_agent(
     """Create a deep agent."""
     unported = {
         "model=None or a model name": model is None or isinstance(model, str),
-        "subagents": subagents is not None,
         "skills": skills is not None,
         "memory": memory is not None,
         "permissions": permissions is not None,
@@ -85,6 +141,13 @@ def create_deep_agent(
     for option, given in unported.items():
         if given:
             raise _blood.NotPortedError(f"create_deep_agent({option}) is not ported to Blood")
+    state_keys = state_schema if state_schema is not None else DeepAgentState
+    task = SubAgentMiddleware(
+        backend=backend,
+        subagents=_subagent_specs(model, tools, system_prompt, middleware, subagents),
+        state_schema=state_schema,
+    )
+    middleware = [task, *middleware]
     wire = _agent.Wire(_blood.Host())
     agent = _blood.call(
         "graph.create_deep_agent",
@@ -93,7 +156,7 @@ def create_deep_agent(
         tools=[wire.tool(t) for t in tools or []],
         system_prompt=wire.dump(system_prompt) if isinstance(system_prompt, SystemMessage) else system_prompt,
         middleware=[wire.middleware(m) for m in middleware],
-        channels=wire.channels(state_schema if state_schema is not None else DeepAgentState),
+        channels=wire.channels(state_keys),
         name=name,
         has_store=store is not None,
     )

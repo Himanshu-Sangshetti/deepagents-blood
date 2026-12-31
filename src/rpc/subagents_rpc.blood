@@ -1,0 +1,198 @@
+/// `deepagents.middleware.subagents` over RPC. The client keeps the specs, their runnables and the state; Blood decides
+/// what a `task` call does with them.
+namespace deepagents.rpc
+
+fn spec_of(v: std.json.Value) -> deepagents.middleware.SubagentSpec {
+    deepagents.middleware.SubagentSpec {
+        name: deepagents.py.str_or(v, "name", ""),
+        description: deepagents.py.str_or(v, "description", ""),
+        mode: deepagents.py.field(v, "mode"),
+        compiled: deepagents.py.bool_or(v, "compiled", false),
+        skills: deepagents.py.bool_or(v, "skills", false),
+    }
+}
+
+fn subagent_specs(p: deepagents.py.Params) -> Vec<deepagents.middleware.SubagentSpec> {
+    let out: Vec<deepagents.middleware.SubagentSpec> = []
+    for v in p.items("specs") { out.push(spec_of(v)) }
+    out
+}
+
+/// What `SubAgentMiddleware` is made of.
+fn declare_subagents(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let specs = subagent_specs(p)
+    deepagents.middleware.check_subagents(specs)?
+    let o = std.json.object()
+    o.push("description", deepagents.py.text(deepagents.middleware.task_description(specs, p.opt_text("task_description"))?))
+    o.push("system_prompt", deepagents.py.opt_text(deepagents.middleware.subagent_prompt(p.opt_text("system_prompt"), specs)))
+    o.push("forked", .Bool(specs.any({ s => s.forked() })))
+    o.finish()
+}
+
+fn unknown_args(p: deepagents.py.Params) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for (key, message) in deepagents.middleware.unknown_task_args(p.texts("keys")) { out.push(deepagents.py.texts([key.clone(), message.clone()])) }
+    deepagents.py.list(move out)
+}
+
+/// `append_to_system_message`.
+fn append_prompt(p: deepagents.py.Params) -> std.json.Value {
+    let blocks: Vec<std.json.Value> = []
+    for b in p.items("blocks") { blocks.push(b.clone()) }
+    let text = p.opt_text("text") ?? ""
+    let block = std.json.object()
+    block.push("type", .Str("text"))
+    block.push("text", deepagents.py.text(if blocks.len() > 0 { "\n\n$text" } else { text }))
+    blocks.push(block.finish())
+    deepagents.py.list(move blocks)
+}
+
+fn refused(e: deepagents.py.Raise) -> std.json.Value needs { Host } fails { deepagents.py.Raise } {
+    let model = e.is_a("ModelRefusalError")
+    if !model && !e.is_a("StructuredOutputValidationError") { fail e.clone() }
+    let o = std.json.object()
+    o.push("cause", e.cause)
+    let block = Host.call("subagent.refusal", o.finish())?
+    if block.is_null() {
+        if !model { fail e.clone() }
+        let own = std.json.object()
+        own.push("type", .Str("refusal"))
+        own.push("refusal", deepagents.py.text(e.message))
+        block = own.finish()
+    }
+    let out = std.json.object()
+    out.push("text", deepagents.py.text(deepagents.middleware.refusal_notice(block)))
+    out.finish()
+}
+
+/// One `task` call: `subagent.run` invokes the runnable with the state named here and describes what it returned.
+fn task(p: deepagents.py.Params) -> std.json.Value needs { Host } fails { deepagents.py.Raise } {
+    let specs = subagent_specs(p)
+    let names: Vec<str> = []
+    for s in specs { names.push(s.name.clone()) }
+    let wanted = p.opt_text("subagent_type") ?? ""
+    let call_id = p.opt_text("call_id")
+    if deepagents.middleware.task_refusal(p.flag("forked_state"), names, wanted, call_id.clone())? is .Some(answer) {
+        let o = std.json.object()
+        o.push("text", deepagents.py.text(answer))
+        return o.finish()
+    }
+    let at: u64 = 0
+    for i in 0..specs.len() { if specs[i].name == wanted { at = i } }
+    let spec = specs[at].clone()
+    let variant = !p.is_null("response_format")
+    if variant && spec.compiled {
+        fail deepagents.py.Raise.value_error("response_schema cannot be used with compiled subagent \"${spec.name}\"; dynamic schemas require a raw SubAgent spec.")
+    }
+    let private_keys = p.texts("private_keys")
+    let description = p.opt_text("description") ?? ""
+    let run = std.json.object()
+    run.push("index", deepagents.py.uint(at))
+    run.push("variant", .Bool(variant))
+    run.push("keys", deepagents.py.texts(deepagents.middleware.inherited_keys(p.texts("state_keys"), spec, private_keys)))
+    let mark = spec.forked() && !spec.compiled
+    run.push("mark", if mark { deepagents.py.text(deepagents.middleware.FORKED_CONTEXT_KEY) } else { .Null })
+    let summary = false
+    let from: u64 = 0
+    let to: u64 = 0
+    let said = description.clone()
+    if spec.forked() {
+        let ids: Vec<Option<str>> = []
+        for v in p.items("ids") { ids.push(if v is .Str(s) { .Some(s.clone()) } else { .None }) }
+        let plan = deepagents.middleware.fork_plan(ids, p.flag("calling"), p.raw("event"))
+        summary = plan.summary
+        from = plan.from
+        to = plan.to
+        said = deepagents.middleware.fork_task(description, deepagents.py.opt_str(p.items("specs")[at], "instructions"))
+    }
+    run.push("summary", .Bool(summary))
+    run.push("from", deepagents.py.uint(from))
+    run.push("to", deepagents.py.uint(to))
+    run.push("task", deepagents.py.text(said))
+    let done = match try Host.call("subagent.run", run.finish()) {
+        .Ok(v) => v.clone(),
+        .Err(e) => return refused(e)?,
+    }
+    if !deepagents.py.bool_or(done, "has_messages", false) { fail deepagents.middleware.missing_messages() }
+    let keys = deepagents.middleware.returned_keys(deepagents.py.str_list(done, "keys"), deepagents.py.str_list(done, "unchanged"),
+        private_keys, mark)
+    let messages = deepagents.langchain.coerce_messages(deepagents.py.field(done, "messages"))?
+    let o = std.json.object()
+    o.push("keys", deepagents.py.texts(keys))
+    o.push("content", deepagents.py.text(deepagents.middleware.task_result(
+        deepagents.py.opt_str(done, "structured"), deepagents.py.field(done, "refusal"), messages)))
+    let ns = deepagents.py.opt_str(done, "checkpoint_ns") ?? ""
+    let artifact: std.json.Value = .Null
+    if !ns.is_empty() {
+        let a = std.json.object()
+        a.push("checkpoint_ns", deepagents.py.text(ns))
+        artifact = a.finish()
+    }
+    o.push("artifact", artifact)
+    o.finish()
+}
+
+/// `create_deep_agent`'s subagent specs, for the client to build: each entry is the general-purpose subagent or one of
+/// the caller's.
+fn plan_subagents(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let entries: Vec<std.json.Value> = []
+    let named_general = false
+    let specs = subagent_specs(p)
+    if specs.len() > 0 { deepagents.middleware.check_subagents(specs)? }
+    let at: u64 = 0
+    for v in p.items("specs") {
+        let spec = spec_of(v)
+        for unported in ["graph_id", "permissions", "skills"] {
+            if deepagents.py.bool_or(v, unported, false) {
+                fail deepagents.py.Raise.not_ported("create_deep_agent(subagents) with `$unported`")
+            }
+        }
+        if spec.name == "general-purpose" { named_general = true }
+        let o = std.json.object()
+        o.push("at", deepagents.py.uint(at))
+        o.push("compiled", .Bool(spec.compiled))
+        o.push("forked", .Bool(spec.forked()))
+        entries.push(o.finish())
+        at += 1
+    }
+    let general = std.json.object()
+    general.push("name", .Str("general-purpose"))
+    general.push("description", deepagents.py.text(deepagents.middleware.DEFAULT_GENERAL_PURPOSE_DESCRIPTION))
+    general.push("system_prompt", deepagents.py.text(deepagents.middleware.DEFAULT_SUBAGENT_PROMPT))
+    let o = std.json.object()
+    o.push("general_purpose", if named_general { .Null } else { general.finish() })
+    o.push("general_purpose_inherits", deepagents.py.texts(deepagents.graph.subagent_slot_names()))
+    o.push("subagents", deepagents.py.list(move entries))
+    o.finish()
+}
+
+pub fn subagents_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { Host } fails { deepagents.py.Raise } {
+    match name {
+        "declare" => declare_subagents(p)?,
+        "task" => task(p)?,
+        "plan" => plan_subagents(p)?,
+        "unknown_args" => unknown_args(p),
+        "append_prompt" => append_prompt(p),
+        "forked" => .Bool(spec_of(p.raw("spec")).forked() && spec_of(p.raw("spec")).compiled == p.flag("compiled")),
+        "fork_position" => {
+            let at: u64 = 0
+            let names = p.texts("names")
+            for i in 0..names.len() { if names[i] == "FilesystemMiddleware" && at == 0 { at = i + 1 } }
+            deepagents.py.uint(at)
+        },
+        "task_tool_description" => deepagents.py.text(deepagents.middleware.TASK_TOOL_DESCRIPTION),
+        "general_purpose_description" => deepagents.py.text(deepagents.middleware.DEFAULT_GENERAL_PURPOSE_DESCRIPTION),
+        "general_purpose" => {
+            let o = std.json.object()
+            o.push("name", .Str("general-purpose"))
+            o.push("description", deepagents.py.text(deepagents.middleware.DEFAULT_GENERAL_PURPOSE_DESCRIPTION))
+            o.push("system_prompt", deepagents.py.text(deepagents.middleware.DEFAULT_SUBAGENT_PROMPT))
+            o.finish()
+        },
+        "default_prompt" => deepagents.py.text(deepagents.middleware.DEFAULT_SUBAGENT_PROMPT),
+        "fork_recursion_refusal" => deepagents.py.text(deepagents.middleware.FORK_RECURSION_REFUSAL),
+        "fork_task_preamble" => deepagents.py.text(deepagents.middleware.FORK_TASK_PREAMBLE),
+        "forked_context_key" => deepagents.py.text(deepagents.middleware.FORKED_CONTEXT_KEY),
+        _ => fail deepagents.py.Raise.not_ported("middleware.subagents.$name"),
+    }
+}

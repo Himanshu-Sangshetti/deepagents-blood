@@ -41,6 +41,24 @@ fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagen
     deepagents.graph.create_deep_agent(move options)?.to_value()
 }
 
+fn create_sub_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    let name = p.opt_text("name") ?? ""
+    let model: Option<std.json.Value> = if p.flag("has_model") { .Some(p.raw("model")) } else { .None }
+    let tools: Option<Vec<deepagents.langchain.ToolSpec>> = if p.flag("has_tools") { .Some(tool_specs(p, "tools")) } else { .None }
+    deepagents.middleware.check_declared(name, model.is_some(), tools.is_some())?
+    if p.flag("response_format") { fail deepagents.py.Raise.not_ported("create_sub_agent(response_format)") }
+    deepagents.graph.create_sub_agent(deepagents.graph.SubAgentOptions {
+        name: move name,
+        model: move model,
+        tools: move tools,
+        system_prompt: p.opt_text("system_prompt") ?? "",
+        middleware: middleware_specs(p)?,
+        channels: channel_specs(p)?,
+        interrupt_on: p.flag("interrupt_on"),
+        deep: p.flag("deep"),
+    })?.to_value()
+}
+
 fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let agent = deepagents.langchain.Agent.from_value(p.raw("agent"))?
     let config = p.raw("config")
@@ -100,6 +118,7 @@ fn apply_custom_middleware(p: deepagents.py.Params) -> std.json.Value fails { de
 pub fn graph_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     match name {
         "create_deep_agent" => create_deep_agent(p)?,
+        "create_sub_agent" => create_sub_agent(p)?,
         "invoke" => invoke(p)?,
         "apply_custom_middleware" => apply_custom_middleware(p)?,
         _ => fail deepagents.py.Raise.not_ported("graph.$name"),

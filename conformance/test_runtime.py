@@ -73,7 +73,7 @@ def agent_with_replacements(model):
 
 
 def test_missing_defaults_block_invocation():
-    with pytest.raises(NotPortedError, match="SubAgentMiddleware"):
+    with pytest.raises(NotPortedError, match="SummarizationMiddleware"):
         create_deep_agent(model=Model()).invoke({"messages": ["hello"]})
 
 
@@ -120,3 +120,52 @@ async def test_tasks():
 
     assert await asyncio.gather(run("one"), run("two")) == [["one"] * 3, ["two"] * 3]
     assert len(agent.wire.host._objects) == kept
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_subagents_and_forks(use_async):
+    class Scripted(Model):
+        def __init__(self, *replies):
+            self.replies = list(replies)
+            self.seen = []
+
+        def invoke(self, messages):
+            self.seen.append(messages)
+            return self.replies.pop(0)
+
+        def bind(self, **kwargs):
+            return self
+
+    def stand_ins():
+        names = [
+            "SummarizationMiddleware",
+            "AnthropicPromptCachingMiddleware", "BedrockPromptCachingMiddleware",
+            "FireworksPromptCachingMiddleware", "OpenAIPromptCachingMiddleware",
+            "UnsupportedContentMiddleware", "ModelRefusalMiddleware",
+        ]
+        return [type(name, (AgentMiddleware,), {})() for name in names]
+
+    def delegate(call_id, to):
+        args = {"description": f"job {call_id}", "subagent_type": to}
+        return {"name": "task", "args": args, "id": call_id, "type": "tool_call"}
+
+    parent = Scripted(AIMessage(content="", tool_calls=[delegate("a", "plain"), delegate("b", "forked")]), AIMessage(content="over"))
+    plain = Scripted(AIMessage(content="plain done"))
+    forked = Scripted(AIMessage(content="", tool_calls=[delegate("c", "plain")]), AIMessage(content="fork done"))
+    agent = create_deep_agent(
+        model=parent,
+        system_prompt="P",
+        middleware=stand_ins(),
+        subagents=[
+            {"name": "plain", "description": "d", "model": plain, "middleware": stand_ins()},
+            {"name": "forked", "description": "d", "model": forked, "mode": "fork", "system_prompt": "EXTRA", "middleware": stand_ins()},
+        ],
+    )
+    inputs = {"messages": ["go"]}
+    result = asyncio.run(agent.ainvoke(inputs)) if use_async else agent.invoke(inputs)
+
+    assert [m.content for m in result["messages"] if m.type == "tool"] == ["plain done", "fork done"]
+    assert [m.content for m in plain.seen[0]] == ["job a"]
+    assert [m.content for m in forked.seen[0][:-1]] == ["P", "go"]
+    assert forked.seen[0][-1].content.endswith("EXTRA\n\njob b")
+    assert "cannot delegate" in forked.seen[1][-1].content
