@@ -1,4 +1,4 @@
-"""Tests of the end-to-end runner itself: spending limits, the key, checks and finding processes left behind."""
+"""Tests of the end-to-end runner itself: spending limits, the key, init, checks and finding leftovers."""
 
 import contextlib
 import copy
@@ -6,10 +6,12 @@ import dataclasses
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -71,6 +73,14 @@ class LiveMode(unittest.TestCase):
                 outcome, _ = sides.perform(side, self.task, proxy, model_name="m", limit=60)
         return outcome, provider.budget
 
+    def ask(self, proxy: server.Model, **extra: object) -> int:
+        body = json.dumps({"model": "model", "messages": [{"role": "user", "content": "hi"}], **extra}).encode()
+        request = urllib.request.Request(
+            f"{proxy.url}/chat/completions", body, {"Content-Type": "application/json"}, method="POST"
+        )
+        with urllib.request.urlopen(request) as reply:
+            return reply.status
+
     def test_a_task_passes_through_the_proxy(self) -> None:
         outcome, budget = self.run_blood(100, 10_000_000)
         self.assertEqual(tasks.failed(self.task, outcome), [])
@@ -91,6 +101,39 @@ class LiveMode(unittest.TestCase):
         self.assertTrue(budget.exhausted)
         self.assertEqual(self.provider.log, [])
 
+    def test_both_output_limit_fields_are_replaced(self) -> None:
+        for field, other in (("max_completion_tokens", "max_tokens"), ("max_tokens", "max_completion_tokens")):
+            upstream = server.start(script={"hi": ["ok"]})
+            self.addCleanup(self.stop, upstream)
+            provider = live.Provider(upstream.url, KEY, "m", live.Budget(10, 100000), field)
+            proxy = live.start(provider)
+            self.addCleanup(self.stop, proxy)
+            self.assertEqual(self.ask(proxy, max_tokens=1_000_000, max_completion_tokens=1_000_000), 200)
+            sent = upstream.log[-1]["request"]
+            self.assertEqual(sent.get(field), live.OUTPUT_LIMIT)
+            self.assertNotIn(other, sent)
+
+    def test_negative_usage_is_clamped_at_zero(self) -> None:
+        class Negative(server.Model):
+            def respond(self, request: dict) -> tuple[int, dict]:
+                completion = self.completion(request)
+                completion["usage"] = {
+                    "prompt_tokens": -5,
+                    "completion_tokens": -5,
+                    "total_tokens": -1_000_000_000,
+                }
+                return 200, completion
+
+        upstream = Negative(0, "files", 0, 0.0, script={"hi": ["ok"]})
+        threading.Thread(target=upstream.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(self.stop, upstream)
+        provider = live.Provider(upstream.url, KEY, "m", live.Budget(10, 5000), "max_completion_tokens")
+        proxy = live.start(provider)
+        self.addCleanup(self.stop, proxy)
+        self.assertEqual(self.ask(proxy), 200)
+        self.assertEqual(provider.budget.tokens, 0)
+        self.assertFalse(provider.budget.exhausted)
+
     def test_reported_usage_over_the_cap_stops_at_once(self) -> None:
         class Huge(server.Model):
             def respond(self, request: dict) -> tuple[int, dict]:
@@ -104,21 +147,13 @@ class LiveMode(unittest.TestCase):
         provider = live.Provider(upstream.url, KEY, "m", live.Budget(10, 5000), "max_completion_tokens")
         proxy = live.start(provider)
         self.addCleanup(self.stop, proxy)
-
-        def ask() -> urllib.request.Request:
-            body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "hi"}]}).encode()
-            return urllib.request.Request(
-                f"{proxy.url}/chat/completions", body, {"Content-Type": "application/json"}, method="POST"
-            )
-
-        with urllib.request.urlopen(ask()) as reply:
-            self.assertEqual(reply.status, 200)
+        self.assertEqual(self.ask(proxy), 200)
         self.assertTrue(provider.budget.exhausted)
         self.assertEqual(provider.budget.tokens, 999999)
         self.assertGreater(provider.budget.tokens, provider.budget.max_tokens)
         self.assertEqual(len(upstream.log), 1)
         with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(ask())
+            self.ask(proxy)
         self.assertEqual(caught.exception.code, 429)
         self.assertEqual(len(upstream.log), 1)
         self.assertIn("overshoot", e2e.LIVE_NOTE.lower())
@@ -153,7 +188,7 @@ class Isolation(unittest.TestCase):
             found = subprocess.run(["/bin/sh", "-c", find], env=environment, capture_output=True, text=True)
             self.assertEqual((found.returncode != 0, found.stdout), (True, ""))
 
-    @unittest.skipUnless(sides.isolation_prefix() is not None, "needs unprivileged user and PID namespaces")
+    @unittest.skipUnless(sides.isolation_available(), "needs unprivileged user and PID namespaces and the init helper")
     def test_a_shell_command_cannot_read_the_key(self) -> None:
         helper = r'''
 import json, sys, tempfile
@@ -196,17 +231,64 @@ with tempfile.TemporaryDirectory() as tmp:
         self.assertEqual((result["code"], result["found"]), (0, "clean"))
         self.assertNotIn(MARKER, done.stdout)
 
-    def test_live_refuses_shell_tasks_without_isolation(self) -> None:
+    def test_live_refuses_all_tasks_without_isolation_and_shell_tasks_with_it(self) -> None:
         provider = live.Provider("http://127.0.0.1:9/v1", KEY, "m", live.Budget(1, 1), "max_completion_tokens")
-        shell = next(task for task in tasks.TASKS if "shell" in task.needs)
-        other = next(task for task in tasks.TASKS if "shell" not in task.needs)
+        shell_tasks = [task for task in tasks.TASKS if "shell" in task.needs]
+        other_tasks = [task for task in tasks.TASKS if "shell" not in task.needs]
+        self.assertTrue(shell_tasks and other_tasks)
         with mock.patch.object(sides, "isolation_prefix", return_value=None):
-            reason = e2e.live_refusal(shell, provider)
-            self.assertIn("isolation", reason)
-            self.assertEqual(e2e.live_refusal(other, provider), "")
-        with mock.patch.object(sides, "isolation_prefix", return_value=("/usr/bin/unshare",)):
-            self.assertEqual(e2e.live_refusal(shell, provider), "")
-        self.assertEqual(e2e.live_refusal(shell, None), "")
+            for task in tasks.TASKS:
+                self.assertIn("isolation", e2e.live_refusal(task, provider))
+        with mock.patch.object(sides, "isolation_prefix", return_value=("/usr/bin/unshare",)), mock.patch.object(
+            sides, "init_program", return_value="/bin/true"
+        ):
+            for task in shell_tasks:
+                self.assertIn("commands", e2e.live_refusal(task, provider))
+            for task in other_tasks:
+                self.assertEqual(e2e.live_refusal(task, provider), "")
+        for task in tasks.TASKS:
+            self.assertEqual(e2e.live_refusal(task, None), "")
+
+    @unittest.skipUnless(sides.isolation_available(), "needs unprivileged user and PID namespaces and the init helper")
+    def test_init_reports_leftover_processes_so_the_check_fails(self) -> None:
+        class Direct:
+            name = "direct"
+
+            def start(self, run, url, model, task, step):
+                return sides.Process(
+                    run, ["/bin/sh", "-c", "setsid sleep 30 & exit 0"], run.env(Path("/usr/bin")), kind=self.name
+                )
+
+            def ask(self, process, step):
+                return {"answer": "done", "pending": []}
+
+        task = tasks.Task(name="leftover_probe", source="test", processes=[[{"say": "go"}]], script={}, check=lambda o: {}, wrong={})
+        model = server.start()
+        self.addCleanup(lambda: (model.shutdown(), model.server_close()))
+        outcome, _ = sides.perform(Direct(), task, model, model_name="m", limit=30)
+        self.assertEqual(outcome.leftovers, ["sleep 30"])
+        self.assertIn("no process left behind", tasks.failed(task, outcome))
+
+    @unittest.skipUnless(sides.isolation_available(), "needs unprivileged user and PID namespaces and the init helper")
+    def test_init_forwards_sigint_and_exits_130(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run = sides.Run(Path(tmp), tasks.TASKS[0])
+            process = sides.Process(run, ["/bin/sleep", "30"], run.env(Path("/usr/bin")), kind="sh")
+            try:
+                time.sleep(0.1)
+                started = time.perf_counter()
+                process.interrupt(signal.SIGINT)
+                code = process.popen.wait(3)
+                elapsed = time.perf_counter() - started
+            finally:
+                if process.popen.poll() is None:
+                    process.popen.kill()
+                    process.popen.wait()
+                process.popen.stdin.close()
+                process.popen.stdout.close()
+                process.errors.close()
+            self.assertEqual(code, 128 + signal.SIGINT)
+            self.assertLess(elapsed, 2)
 
     def test_the_key_is_redacted_from_everything_written(self) -> None:
         outcome = sides.Outcome(
@@ -239,14 +321,25 @@ with tempfile.TemporaryDirectory() as tmp:
 
 
 class Measure(unittest.TestCase):
-    def test_report_has_startup_work_and_total_columns(self) -> None:
-        def row(startup: float, work: float, wall: float) -> list[dict]:
+    def test_split_times_ends_work_at_the_last_reply(self) -> None:
+        startup, work, teardown = sides.split_times(100.0, 2.4, 1.6, 101.7)
+        self.assertAlmostEqual(startup, 1.6)
+        self.assertAlmostEqual(work, 0.1)
+        self.assertAlmostEqual(teardown, 0.7)
+        self.assertAlmostEqual(startup + work + teardown, 2.4)
+        startup, work, teardown = sides.split_times(0.0, 2.4, 1.6, None)
+        self.assertAlmostEqual(startup + work + teardown, 2.4)
+        self.assertAlmostEqual(teardown, 0.0)
+
+    def test_report_has_startup_work_teardown_and_total_columns(self) -> None:
+        def row(startup: float, work: float, teardown: float, wall: float) -> list[dict]:
             cost = {
                 "tool_calls": 1,
                 "turns": 1,
                 "tokens": 1,
                 "startup_ms": startup,
                 "work_ms": work,
+                "teardown_ms": teardown,
                 "wall_ms": wall,
                 "cpu_ms": 10,
                 "rss_mb": 1.0,
@@ -270,16 +363,17 @@ class Measure(unittest.TestCase):
                     "note": "",
                     "missing": [],
                     "divergence": "",
-                    "python": row(1000, 2000, 3000),
-                    "blood": row(5, 3, 8),
+                    "python": row(1000, 1500, 500, 3000),
+                    "blood": row(5, 2, 1, 8),
                 }
             },
         }
         text = report.render(data)
-        self.assertIn("| startup | work | total |", text)
-        self.assertIn("1.00 s / 5 ms | 2.00 s / 3 ms | 3.00 s / 8 ms", text)
+        self.assertIn("| startup | work | teardown | total |", text)
+        self.assertIn("1.00 s / 5 ms | 1.50 s / 2 ms | 500 ms / 1 ms | 3.00 s / 8 ms", text)
         self.assertIn("before any model call is answered", text)
-        self.assertIn("waiting for the model", text)
+        self.assertIn("last model reply", text)
+        self.assertIn("teardown is the rest", text)
         self.assertIn("overshoot", text.lower())
 
     def test_blood_startup_is_measured_before_model_waiting(self) -> None:
@@ -290,9 +384,10 @@ class Measure(unittest.TestCase):
             side = sides.Blood(sides.link_commands(Path(tmp, "bin")), sides.install_blood(Path(tmp, "blood")))
             outcome, cost = sides.perform(side, task, model, model_name="m", limit=60)
         self.assertEqual(tasks.failed(task, outcome), [])
-        self.assertAlmostEqual(cost["startup_ms"] + cost["work_ms"], cost["wall_ms"], places=3)
+        self.assertAlmostEqual(cost["startup_ms"] + cost["work_ms"] + cost["teardown_ms"], cost["wall_ms"], places=3)
         self.assertGreaterEqual(cost["work_ms"], 500)
         self.assertLess(cost["startup_ms"], cost["work_ms"])
+        self.assertGreaterEqual(cost["teardown_ms"], 0)
 
     @unittest.skipUnless(sides.PYTHON.exists(), "needs the .e2e Python side from --compare")
     def test_python_startup_is_measured_before_work(self) -> None:
@@ -301,12 +396,21 @@ class Measure(unittest.TestCase):
         self.addCleanup(lambda: (model.shutdown(), model.server_close()))
         outcome, cost = sides.perform(sides.Python(sides.SETUP / "bin"), task, model, model_name="m", limit=60)
         self.assertEqual(tasks.failed(task, outcome), [])
-        self.assertAlmostEqual(cost["startup_ms"] + cost["work_ms"], cost["wall_ms"], places=3)
+        self.assertAlmostEqual(cost["startup_ms"] + cost["work_ms"] + cost["teardown_ms"], cost["wall_ms"], places=3)
         self.assertGreater(cost["startup_ms"], 100)
         self.assertGreater(cost["work_ms"], 0)
+        self.assertGreaterEqual(cost["teardown_ms"], 0)
 
 
 class Checks(unittest.TestCase):
+    def assert_rejected(self, task_name: str, *wrong_names: str) -> None:
+        task, good = recorded(task_name)
+        self.assertEqual(tasks.failed(task, good), [])
+        for wrong_name in wrong_names:
+            bad = copy.deepcopy(good)
+            task.wrong[wrong_name](bad)
+            self.assertNotEqual(tasks.failed(task, bad), [], wrong_name)
+
     def test_checkpoint_resume_rejects_restart_and_repeated_edits(self) -> None:
         task, good = recorded("checkpoint_resume")
         self.assertEqual(tasks.failed(task, good), [])
@@ -339,6 +443,24 @@ class Checks(unittest.TestCase):
             bad = copy.deepcopy(good)
             bad.files[extra] = "junk\n"
             self.assertIn("no other file is there", tasks.failed(task, bad))
+
+    def test_interrupted_run_rejects_running_release_again(self) -> None:
+        self.assert_rejected("interrupted_run", "the release was run again")
+
+    def test_shell_and_timeout_requires_the_2_second_timeout(self) -> None:
+        self.assert_rejected("shell_and_timeout", "the watcher had no timeout")
+
+    def test_mcp_rejects_an_extra_call_on_the_server(self) -> None:
+        self.assert_rejected("mcp_tool_call", "an extra call reached the server")
+
+    def test_long_file_paging_rejects_input_damage_and_extra_files(self) -> None:
+        self.assert_rejected("long_file_paging", "the input was destroyed", "an extra file was created")
+
+    def test_skills_reject_deleted_skill_or_extra_file(self) -> None:
+        self.assert_rejected("skills", "a skill file was deleted", "another file was created")
+
+    def test_human_approval_rejects_an_extra_file(self) -> None:
+        self.assert_rejected("human_approval", "an extra file was created")
 
 
 if __name__ == "__main__":

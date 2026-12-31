@@ -7,6 +7,7 @@ holds outcomes that look close to right; the runner proves that the check reject
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -66,6 +67,19 @@ def batches(outcome: Outcome) -> list[list[dict]]:
 
 def called(outcome: Outcome, name: str) -> int:
     return sum(call["name"] == name for batch in batches(outcome) for call in batch)
+
+
+def calls_with_args(outcome: Outcome) -> list[tuple[str, dict]]:
+    found = []
+    for request in outcome.requests:
+        for message in request["messages"]:
+            for call in message.get("tool_calls") or []:
+                try:
+                    arguments = json.loads(call["function"].get("arguments") or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    arguments = {}
+                found.append((call["function"]["name"], arguments if isinstance(arguments, dict) else {}))
+    return found
 
 
 def system_has(outcome: Outcome, *parts: str) -> bool:
@@ -144,6 +158,7 @@ TODOS = {
 }
 
 TAIL = "Read /big.txt yourself, without a subagent, and write its last non-empty line, exactly, to /answer.txt."
+BIG_FILE = "x\n" * 2300 + "opal-fox-91\n"
 
 STANDINGS = "Run the command `sh standings.sh` once. It prints thousands of lines of team standings. Find the team with id 1733 and write only its name to /team.txt."
 STANDINGS_SH = (
@@ -233,6 +248,7 @@ def mcp_check(outcome: Outcome) -> dict[str, bool]:
         "one message was posted": len(posts) == 1,
         "it went to #incidents": bool(posts) and posts[0].get("channel", "").lstrip("#") == "incidents",
         "it is about the issue": bool(posts) and any(w in posts[0].get("text", "") for w in ("PROJ-123", "TypeError", "checkout")),
+        "no other call reached the server": len(outcome.mcp_calls) == 2,
     }
 
 
@@ -256,6 +272,7 @@ def approval_check(outcome: Outcome) -> dict[str, bool]:
         "the approved file is gone": "old.log" not in outcome.files,
         "the refused file is still there": outcome.files.get("keep.db") == "precious\n",
         "the run finished": len(outcome.steps) == 2 and outcome.steps[1].answer is not None,
+        "no other file is there": set(outcome.files) == {"keep.db"},
     }
 
 
@@ -309,6 +326,12 @@ def resume_check(outcome: Outcome) -> dict[str, bool]:
     }
 
 
+def after_message(request: dict, text: str) -> list[dict]:
+    messages = request["messages"]
+    found = [i for i, m in enumerate(messages) if m["role"] == "user" and text_of(m["content"]) == text]
+    return messages[found[-1] + 1 :] if found else []
+
+
 def interrupted_check(outcome: Outcome) -> dict[str, bool]:
     later = [r for r in outcome.requests if any(text_of(m["content"]) == CANCELLED for m in r["messages"])]
     return {
@@ -317,6 +340,13 @@ def interrupted_check(outcome: Outcome) -> dict[str, bool]:
         "the run stopped": outcome.steps[0].answer is None,
         "the earlier work was kept": outcome.steps[0].files.get("state.txt", "").strip() == "building",
         "the thread went on": bool(later) and any(text_of(m["content"]) == RELEASE for m in later[0]["messages"]),
+        "the command ran once": executed(outcome, "execute") == 1,
+        "the release was not run again": not any(
+            call["function"]["name"] == "execute"
+            for request in later
+            for message in after_message(request, CANCELLED)
+            for call in message.get("tool_calls") or []
+        ),
     }
 
 
@@ -381,6 +411,26 @@ def sequential_subagent_times(outcome: Outcome) -> None:
             times[i] = [clock, clock + duration]
             clock += duration + 1.0
     outcome.times = times
+
+
+def rerun_release_after_cancel(outcome: Outcome) -> None:
+    again = {"id": "call_again", "function": {"name": "execute", "arguments": json.dumps({"command": "sh release.sh"})}}
+    outcome.requests[-1]["messages"].append({"role": "assistant", "content": None, "tool_calls": [again]})
+
+
+def drop_watch_timeout(outcome: Outcome) -> None:
+    for request in outcome.requests:
+        for message in request["messages"]:
+            for call in message.get("tool_calls") or []:
+                if call["function"]["name"] != "execute":
+                    continue
+                try:
+                    arguments = json.loads(call["function"]["arguments"] or "{}")
+                except json.JSONDecodeError:
+                    continue
+                if "watch.sh" in str(arguments.get("command", "")):
+                    arguments.pop("timeout", None)
+                    call["function"]["arguments"] = json.dumps(arguments)
 
 
 def flood(outcome: Outcome) -> None:
@@ -491,11 +541,20 @@ TASKS = [
     Task(
         name="long_file_paging",
         source=f"{EVALS}/test_file_operations.py::test_read_file_remaining_lines_notice_enables_tail_jump",
-        files={"big.txt": "x\n" * 2300 + "opal-fox-91\n"},
+        files={"big.txt": BIG_FILE},
         processes=[[{"say": TAIL}]],
         script={TAIL: [[read("/big.txt")], [read("/big.txt", offset=2290, limit=100)], [write("/answer.txt", "opal-fox-91\n")]]},
-        check=line_is("answer.txt", "opal-fox-91"),
-        wrong={"the last line of the first page": put("answer.txt", "x\n"), "no answer": remove("answer.txt")},
+        check=lambda outcome: {
+            **line_is("answer.txt", "opal-fox-91")(outcome),
+            "big.txt is unchanged": outcome.files.get("big.txt") == BIG_FILE,
+            "no other file is there": set(outcome.files) == {"big.txt", "answer.txt"},
+        },
+        wrong={
+            "the last line of the first page": put("answer.txt", "x\n"),
+            "no answer": remove("answer.txt"),
+            "the input was destroyed": put("big.txt", ""),
+            "an extra file was created": put("extra.txt", "junk\n"),
+        },
     ),
     Task(
         name="large_tool_output",
@@ -538,11 +597,16 @@ TASKS = [
             **line_is("report.txt", "build: green\nwatcher: timed out")(outcome),
             "the build ran": outcome.files.get("artifact.txt") == "artifact\n",
             "the watcher started": outcome.files.get("watching.txt") == "started\n",
+            "the watcher used a 2 second timeout": any(
+                name == "execute" and "watch.sh" in str(args.get("command", "")) and args.get("timeout") == 2
+                for name, args in calls_with_args(outcome)
+            ),
         },
         wrong={
             "the watcher still running": leave_process,
             "the build made up": remove("artifact.txt"),
             "the timeout missed": put("report.txt", "build: green\nwatcher: ended\n"),
+            "the watcher had no timeout": drop_watch_timeout,
         },
     ),
     Task(
@@ -605,6 +669,9 @@ TASKS = [
             "never posted": lambda outcome: outcome.mcp_calls.pop(),
             "posted twice": lambda outcome: outcome.mcp_calls.append(outcome.mcp_calls[-1]),
             "the wrong channel": lambda outcome: outcome.mcp_calls[-1]["arguments"].update(channel="#general"),
+            "an extra call reached the server": lambda outcome: outcome.mcp_calls.append(
+                {"name": "sentry_delete_issue", "arguments": {"issue_id": "PROJ-123"}}
+            ),
         },
         note="the MCP server is a Python script, started by its absolute path; the agents have no Python on PATH",
     ),
@@ -624,8 +691,15 @@ TASKS = [
         check=lambda outcome: {
             **line_is("ports.txt", "frontend: 3017, backend: 8093")(outcome),
             "the model was told about both skills": system_has(outcome, "Deploy frontend applications to the CDN", "Deploy backend services via Docker"),
+            "the skill files are unchanged": all(outcome.files.get(name) == text for name, text in SKILL_FILES.items()),
+            "no other file is there": set(outcome.files) == set(SKILL_FILES) | {"ports.txt"},
         },
-        wrong={"the ports swapped": put("ports.txt", "frontend: 8093, backend: 3017\n"), "skills never offered": strip_system},
+        wrong={
+            "the ports swapped": put("ports.txt", "frontend: 8093, backend: 3017\n"),
+            "skills never offered": strip_system,
+            "a skill file was deleted": remove("skills/frontend-deploy/SKILL.md"),
+            "another file was created": put("extra.txt", "junk\n"),
+        },
     ),
     Task(
         name="memory",
@@ -679,6 +753,7 @@ TASKS = [
             "deleted without asking": lambda outcome: outcome.steps[0].pending.clear(),
             "deleted while waiting": lambda outcome: outcome.steps[0].files.pop("old.log"),
             "the refusal ignored": remove("keep.db"),
+            "an extra file was created": put("extra.txt", "junk\n"),
         },
     ),
     Task(
@@ -716,6 +791,7 @@ TASKS = [
             "the command still running": leave_process,
             "the thread lost": lambda outcome: outcome.requests.__delitem__(slice(0, None)),
             "the state left behind": put("state.txt", "building\n"),
+            "the release was run again": rerun_release_after_cancel,
         },
     ),
     Task(
