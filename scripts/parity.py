@@ -169,6 +169,7 @@ def dedent(match: re.Match) -> str:
 def blood_strings(source: str) -> list[str]:
     """Every literal outside `test` blocks; literals joined by `+` count as one."""
     out: list[str] = []
+    inner: list[str] = []
     depth, test_depth, pending_test, joined = 0, None, False, False
     for match in TOKEN.finditer(source):
         kind = match.lastgroup
@@ -187,6 +188,10 @@ def blood_strings(source: str) -> list[str]:
                 depth -= 1
         elif kind in ("raw", "text", "indent") and test_depth is None and not pending_test:
             value = match["raw"] if kind == "raw" else dedent(match) if kind == "indent" else decode(match["text"])
+            if kind == "text":
+                for piece in PIECE.finditer(match["text"]):
+                    if piece["hole"] and piece["hole"].startswith("${"):
+                        inner += blood_strings(piece["hole"][2:-1])
             if joined and out:
                 out[-1] += value
             else:
@@ -195,7 +200,7 @@ def blood_strings(source: str) -> list[str]:
             joined = bool(out)
         else:
             joined = False
-    return out
+    return out + inner
 
 
 def corpus() -> str:

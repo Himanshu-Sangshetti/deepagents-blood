@@ -40,6 +40,7 @@ def test_gate_fails(change, want: str) -> None:
 
 
 def test_blood_literals_are_read_as_their_values() -> None:
+    """A literal nested in an interpolation counts too, after the rest."""
     source = '''
 const A: str = "one \\"two\\"\\n$$three $name ${a.b("}")} four"
 const B: str = "five " +
@@ -52,7 +53,7 @@ const C: str = """
 test "a { brace" { let x = "only in a test" }
 const D: str = r#"nine {"#
 '''
-    assert parity.blood_strings(source) == ['one "two"\n$three \0 \0 four', "five six", "seven\n  eight", "nine {"]
+    assert parity.blood_strings(source) == ['one "two"\n$three \0 \0 four', "five six", "seven\n  eight", "nine {", "}"]
 
 
 def moved(module: str, old: str, new: str, monkeypatch) -> str:
