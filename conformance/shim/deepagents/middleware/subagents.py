@@ -21,6 +21,7 @@ from langsmith.run_helpers import get_tracing_context, tracing_context
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from deepagents import _blood, _stubs
+from deepagents.middleware.summarization import _DeepAgentsSummarizationMiddleware
 
 SUBAGENT_RESPONSE_FORMAT_CONFIG_KEY = "__deepagents_subagent_response_format"
 _FORK_INSTRUCTIONS_KEY = "_deepagents_fork_instructions"
@@ -286,9 +287,9 @@ class _Call:
         inputs = {key: state[key] for key in params["keys"]}
         if params["mark"]:
             inputs[params["mark"]] = True
-        history = list(state.get("messages", []))[params["from"] : params["to"]]
+        history = list(state.get("messages", []))[: params["to"]]
         if params["summary"]:
-            history.insert(0, state["_summarization_event"]["summary_message"])
+            history = _DeepAgentsSummarizationMiddleware._apply_event_to_messages(history, state["_summarization_event"])
         inputs["messages"] = [*history, HumanMessage(content=params["task"])]
         self.inputs = inputs
         runnable = self.variant(params["index"]) if params["variant"] else self.runnables[params["index"]]

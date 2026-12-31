@@ -762,3 +762,33 @@ def test_a_subagent_built_directly_resolves_its_model_name(monkeypatch):
     built = create_sub_agent({"name": "w", "description": "d", "model": "openai:gpt-5", "tools": []})
     assert asked == [("openai:gpt-5", {"use_responses_api": True})]
     assert built.invoke(HELLO)["messages"][-1].content == "done"
+
+
+class Seeing(Model):
+    seen: list = []
+
+    def _generate(self, messages, *args, **kwargs):
+        self.seen.append(messages)
+        return super()._generate(messages, *args, **kwargs)
+
+
+def thought(text, key):
+    blocks = [{"type": "thinking", "thinking": text, "signature": "s"}, {"type": "text", "text": text}]
+    return AIMessage(blocks, id=key, response_metadata={"model_provider": "anthropic"})
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_fork_drops_the_reasoning_bound_to_what_was_summarized(asynchronous):
+    worker = Seeing(messages=iter([AIMessage("forked")]), seen=[])
+    spec = {"name": "worker", "description": "w", "system_prompt": "p", "model": worker, "tools": [], "mode": "fork"}
+    main = Model(messages=iter([calls("task", {"description": "look", "subagent_type": "worker"}), AIMessage("done")]))
+    history = [HumanMessage("first", id="h0"), thought("before", "a1"), HumanMessage("next", id="h2"), thought("after", "a3")]
+    event = {"cutoff_index": 1, "cutoff_message_id": "a1", "summary_message": HumanMessage("summary", id="s"),
+             "file_path": None, "created_at_index": 3}
+    summarized = hook(lambda self, state, runtime: {"_summarization_event": event})
+    graph = create_deep_agent(model=main, subagents=[spec], middleware=[summarized])
+    given = {"messages": history}
+    asyncio.run(graph.ainvoke(given)) if asynchronous else graph.invoke(given)
+    kinds = {m.id: [b["type"] for b in m.content] for m in worker.seen[0] if m.id in ("a1", "a3")}
+    assert worker.seen[0][0].content == "summary"
+    assert kinds == {"a1": ["text"], "a3": ["thinking", "text"]}

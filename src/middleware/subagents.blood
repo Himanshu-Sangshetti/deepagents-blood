@@ -212,12 +212,14 @@ pub fn returned_keys(keys: Vec<str>, unchanged: Vec<str>, private_keys: Vec<str>
 }
 
 /// A fork's history, as positions in the parent's: the summary message if there was a summary, then
-/// `messages[from..to]`, then the task.
+/// `messages[from..to]`, then the task. Messages before `bound_until` were kept from before the summary and lose their
+/// bound reasoning.
 @derive(Copy)
 pub struct ForkPlan {
     pub summary: bool = false
     pub from: u64 = 0
     pub to: u64
+    pub bound_until: u64 = 0
 }
 
 /// `_fork_messages`. `calling` says the last message is the AI message that made the calls, which the fork does not see.
@@ -236,7 +238,13 @@ pub fn fork_plan(ids: Vec<Option<str>>, calling: bool, event: std.json.Value) ->
     }
     if cutoff > to.to_i64() { return ForkPlan { summary: true, from: to, to } }
     let from = if cutoff < 0 { cutoff + to.to_i64() } else { cutoff }
-    ForkPlan { summary: true, from: std.num.clamp(from, 0, to.to_i64()).to_u64(), to }
+    let kept_from = match deepagents.py.opt_i64(event, "created_at_index") {
+        .Some(n) => n + (cutoff - stored),
+        .None => cutoff,
+    }
+    let start = std.num.clamp(from, 0, to.to_i64())
+    let bound_until = std.num.clamp(start + (kept_from - cutoff), start, to.to_i64()).to_u64()
+    ForkPlan { summary: true, from: start.to_u64(), to, bound_until }
 }
 
 /// The last message of a fork's history. Its own instructions go here, after the inherited conversation, so the request

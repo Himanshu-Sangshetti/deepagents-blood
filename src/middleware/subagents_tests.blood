@@ -53,6 +53,22 @@ test "a fork's history drops the calling message and applies the summary" {
 
 fn ai(content: str) -> deepagents.langchain.Message { deepagents.langchain.Message { kind: .Ai, content: .Str(content.clone()) } }
 
+fn bound(ids: u64, event: str) -> u64 {
+    let all: Vec<Option<str>> = []
+    for i in 0..ids { all.push(.Some("m$i")) }
+    let value: std.json.Value = .Null
+    match try std.json.Value.parse(event) { .Ok(v) => value = v.clone(), .Err(_) => () }
+    fork_plan(all, false, value).bound_until
+}
+
+test "a fork drops bound reasoning only from what was kept from before the summary" {
+    assert bound(4, "null") == 0
+    assert bound(4, "{\"cutoff_index\": 1}") == 1
+    assert bound(4, "{\"cutoff_index\": 1, \"created_at_index\": 3}") == 3
+    assert bound(4, "{\"cutoff_index\": 1, \"created_at_index\": 9}") == 4
+    assert bound(4, "{\"cutoff_index\": 0, \"cutoff_message_id\": \"m2\", \"created_at_index\": 1}") == 3
+}
+
 test "the result is the structured response, else a refusal, else the last AI text" {
     assert task_result(.None, .Null, [ai("first  \n"), ai(""), ai("  ")]) == "first"
     assert task_result(.Some("{}"), .Null, [ai("text")]) == "{}"

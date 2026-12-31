@@ -79,7 +79,9 @@ priv fn start_state(sub: Subagent, state: deepagents.langchain.State, descriptio
     if event.get_view("summary_message").is_none() { event = .Null }
     let plan = fork_plan(ids, calling, event)
     if plan.summary { input.messages.push(summary_message(event)) }
-    for i in plan.from..plan.to { input.messages.push(state.messages[i].clone()) }
+    for i in plan.from..plan.to {
+        input.messages.push(if i < plan.bound_until { drop_bound_reasoning(state.messages[i]) } else { state.messages[i].clone() })
+    }
     input.messages.push(deepagents.langchain.Message {
         kind: .Human,
         content: .Str(fork_task(description, sub.instructions.clone())),

@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from deepagents import _blood, _stubs
 from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.filesystem import _BLOB_PAYLOADS_KEY, _ahydrate_tool_messages, _hydrate_tool_messages
+from deepagents.middleware.summarization import _DeepAgentsSummarizationMiddleware
 
 _PREFIX = "middleware.async_subagents."
 _PULL_TIMEOUT_SECONDS = 5
@@ -179,9 +180,9 @@ class _Clients:
 
 def _fork_history(state: Mapping[str, Any], plan: dict[str, Any]) -> list[dict[str, Any]]:
     """The parent's messages Blood's plan picks, then the task, as the SDK sends them."""
-    history = list(state.get("messages", []))[plan["from"] : plan["to"]]
+    history = list(state.get("messages", []))[: plan["to"]]
     if plan["summary"]:
-        history.insert(0, state["_summarization_event"]["summary_message"])
+        history = _DeepAgentsSummarizationMiddleware._apply_event_to_messages(history, state["_summarization_event"])
     history.append(HumanMessage(content=plan["task"]))
     history = deepcopy([m.model_copy(update={"artifact": None}) if isinstance(m, ToolMessage) else m for m in history])
     return history
