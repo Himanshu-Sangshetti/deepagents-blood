@@ -40,13 +40,13 @@ from langchain_core.exceptions import ModelRefusalError
 from langchain.tools import InjectedState, InjectedStore, ToolRuntime
 from langchain_core.messages import AIMessage, BaseMessage, BaseMessageChunk, message_chunk_to_message, messages_from_dict
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool
-from langchain_core.runnables.config import merge_configs, var_child_runnable_config
+from langchain_core.runnables.config import var_child_runnable_config
 from langchain_core.tools import tool as as_tool
 from langchain_core.tools.base import get_all_basemodel_annotations
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_core.runnables.graph import Graph
-from langgraph._internal._config import ensure_config, get_async_callback_manager_for_config, get_callback_manager_for_config
+from langgraph._internal._config import ensure_config, get_async_callback_manager_for_config, get_callback_manager_for_config, merge_configs
 from langgraph._internal._constants import (
     CONFIG_KEY_CHECKPOINT_ID,
     CONFIG_KEY_CHECKPOINT_NS,
