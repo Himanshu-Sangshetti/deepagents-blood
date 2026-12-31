@@ -61,7 +61,7 @@ def comment_output(mode: str) -> list[str]:
 
 
 def template_cases() -> list[str]:
-    return [
+    cases = [
         "{agent_memory}",
         "{agent_memory}{agent_memory:}",
         "{agent_memory!s}",
@@ -113,7 +113,34 @@ def template_cases() -> list[str]:
         "{x}",
         "{1}",
         "{-1}",
+        "{agent_memory:é>30}",
+        "{agent_memory:é^30}",
+        "{agent_memory}{agent_memory:é}",
+        "{agent_memory}{agent_memory!é}",
+        "{agent_memory}{agent_memory:é{agent_memory}}",
+        "{agent_memory}{agent_memory!rx}",
     ]
+    rng = random.Random(20261230)
+    fills = ["", " ", "*", "é", "日", "😀"]
+    aligns = ["", ">", "<", "^", "="]
+    widths = ["", "0", "12", "30"]
+    precisions = ["", ".2", ".0"]
+    types = ["", "s", "é", "日"]
+    conversions = ["", "!s", "!r", "!a", "!é", "!日", "!rx"]
+    prefixes = ["", "é ", "日:", "😀"]
+    suffixes = ["", " é", " 日", " 😀"]
+    for _ in range(200):
+        fill = rng.choice(fills)
+        align = rng.choice(aligns) or (rng.choice([">", "<", "^", "="]) if fill else "")
+        spec = fill + align + rng.choice(widths) + rng.choice(precisions) + rng.choice(types)
+        template = rng.choice(prefixes) + "{agent_memory" + rng.choice(conversions)
+        if spec and rng.choice([True, True, False]):
+            template += ":" + spec
+        template += "}" + rng.choice(suffixes)
+        if rng.random() < 0.2:
+            template += "|{agent_memory}"
+        cases.append(template)
+    return cases
 
 
 def template_output(mode: str) -> list[dict[str, Any]]:

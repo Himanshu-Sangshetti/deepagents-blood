@@ -280,6 +280,18 @@ fn pad_string(value: str, fill: str, align: u8, width: u64) -> str {
     out.finish()
 }
 
+/// How Python renders a single format code in its error messages.
+fn escape_code_char(s: str) -> str {
+    for c in s.chars() {
+        let u: u32 = c
+        if u < 32 || u >= 128 { return "\\x${std.text.fmt_hex_u64(u.to_u64(), 1)}" }
+        let out = std.text.Builder.with_capacity(2)
+        out.push_char(c)
+        return out.finish()
+    }
+    s.clone()
+}
+
 fn format_string(value: str, spec: str) -> str fails { deepagents.py.Raise } {
     if spec.is_empty() { return value.clone() }
     let b: [u8] = spec
@@ -287,19 +299,24 @@ fn format_string(value: str, spec: str) -> str fails { deepagents.py.Raise } {
     let i: u64 = 0
     let fill = " "
     let align: u8 = 60
+    let equal_align = false
     if i < len {
         let step = std.text.scalar_len(b[i])
         let next = i + step
         if next < len && (b[next] == 60 || b[next] == 62 || b[next] == 94 || b[next] == 61) {
-            if b[next] == 61 { fail deepagents.py.Raise.value_error("'=' alignment not allowed in string format specifier") }
-            fill = deepagents.py.cut(spec, i, next)
-            align = b[next]
+            if b[next] == 61 {
+                equal_align = true
+            } else {
+                fill = deepagents.py.cut(spec, i, next)
+                align = b[next]
+            }
             i = next + 1
         } else if b[i] == 60 || b[i] == 62 || b[i] == 94 {
             align = b[i]
             i += 1
         } else if b[i] == 61 {
-            fail deepagents.py.Raise.value_error("'=' alignment not allowed in string format specifier")
+            equal_align = true
+            i += 1
         }
     }
     if i < len && (b[i] == 43 || b[i] == 45) { fail deepagents.py.Raise.value_error("Sign not allowed in string format specifier") }
@@ -319,16 +336,18 @@ fn format_string(value: str, spec: str) -> str fails { deepagents.py.Raise } {
         precision = try std.num.parse_u64(deepagents.py.cut(spec, pstart, i))
     }
     if i < len {
-        if i + 1 == len && (b[i] < 48 || b[i] > 57) {
+        let step = std.text.scalar_len(b[i])
+        if step == len - i && (b[i] < 48 || b[i] > 57) {
             if b[i] != 115 {
-                fail deepagents.py.Raise.value_error("Unknown format code '${deepagents.py.cut(spec, i, i + 1)}' for object of type 'str'")
+                fail deepagents.py.Raise.value_error("Unknown format code '${escape_code_char(deepagents.py.cut(spec, i, i + step))}' for object of type 'str'")
             }
-            i += 1
+            i += step
         }
     }
     if i != len {
         fail deepagents.py.Raise.value_error("Invalid format specifier '$spec' for object of type 'str'")
     }
+    if equal_align { fail deepagents.py.Raise.value_error("'=' alignment not allowed in string format specifier") }
     let text = match precision {
         .Some(n) => if n < deepagents.py.char_len(value) { deepagents.py.char_prefix(value, n) } else { value.clone() },
         .None => value.clone(),
@@ -358,14 +377,21 @@ fn format_field(content: str, slot: str, value: str) -> str fails { deepagents.p
     if bang is .Some(at) && (colon.is_none() || at < (colon ?? len)) {
         if at + 1 >= len { fail deepagents.py.Raise.value_error("unmatched '{' in format spec") }
         let conv = b[at + 1]
+        let conv_len = std.text.scalar_len(conv)
         if conv == 114 { converted = deepagents.py.repr(base) }
         else if conv == 97 { converted = repr_ascii(base) }
         else if conv == 115 { converted = base.clone() }
-        else { fail deepagents.py.Raise.value_error("Unknown conversion specifier ${deepagents.py.cut(content, at + 1, at + 2)}") }
-        spec_from = if colon is .Some(c) { c } else { len }
-        if colon is .Some(c) && c > at + 2 {
-            // Anything between the conversion and the colon is not a field.
-            fail deepagents.py.Raise.value_error("expected ':' after conversion specifier")
+        else { fail deepagents.py.Raise.value_error("Unknown conversion specifier ${escape_code_char(deepagents.py.cut(content, at + 1, at + 1 + conv_len))}") }
+        let after = at + 1 + conv_len
+        if colon is .Some(c) {
+            if c != after {
+                // Anything between the conversion and the colon is not a field.
+                fail deepagents.py.Raise.value_error("expected ':' after conversion specifier")
+            }
+            spec_from = c
+        } else {
+            if after != len { fail deepagents.py.Raise.value_error("expected ':' after conversion specifier") }
+            spec_from = len
         }
     } else if colon is .Some(c) {
         spec_from = c
@@ -380,7 +406,12 @@ fn resolve_spec(spec: str, slot: str, value: str) -> str fails { deepagents.py.R
     let out = std.text.Builder.with_capacity(len)
     let i: u64 = 0
     while i < len {
-        if b[i] != 123 { out.push_str(deepagents.py.cut(spec, i, i + 1)); i += 1; continue }
+        if b[i] != 123 {
+            let start = i
+            while i < len && b[i] != 123 { i += 1 }
+            out.push_str(deepagents.py.cut(spec, start, i))
+            continue
+        }
         let j = i + 1
         while j < len && b[j] != 125 { j += 1 }
         if j >= len { fail deepagents.py.Raise.value_error("unmatched '{' in format spec") }

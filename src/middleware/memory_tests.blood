@@ -108,6 +108,12 @@ test "a template formats like str.format for its one slot" {
     assert mem_result(try format_agent_memory(["/a"], body, "{agent_memory:{}}")) == "IndexError: Replacement index 0 out of range for positional args tuple"
     assert mem_result(try format_agent_memory(["/a"], body, "{agent_memory:d}")) == "ValueError: Unknown format code 'd' for object of type 'str'"
     assert mem_result(try format_agent_memory(["/a"], body, "{agent_memory:+5}")) == "ValueError: Sign not allowed in string format specifier"
+    assert format_agent_memory(["/a"], body, "{agent_memory:é>10}")? == "éééé/a\n\nAb"
+    assert format_agent_memory(["/a"], body, "{agent_memory:é^10}")? == "éé/a\n\nAbéé"
+    assert mem_result(try format_agent_memory(["/a"], body, "{agent_memory}{agent_memory:é}")) == "ValueError: Unknown format code '\\xe9' for object of type 'str'"
+    assert mem_result(try format_agent_memory(["/a"], body, "{agent_memory}{agent_memory!é}")) == "ValueError: Unknown conversion specifier \\xe9"
+    assert mem_result(try format_agent_memory(["/a"], body, "{agent_memory}{agent_memory!rx}")) == "ValueError: expected ':' after conversion specifier"
+    assert mem_result(try format_agent_memory(["/a"], body, "{agent_memory}{agent_memory:é{agent_memory}}")) == "ValueError: Invalid format specifier 'é/a\n\nAb' for object of type 'str'"
 }
 
 test "the constructor validates the prompt in Blood with upstream's messages" {
