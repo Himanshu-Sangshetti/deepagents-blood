@@ -158,15 +158,15 @@ fn run_command(servers: Vec<mcp.ServerConfig>) -> u8 needs { http.Client, run.St
 }
 
 /// `run_command`, with commands that end before the program does when it is told to stop.
-fn run_stoppable(servers: Vec<mcp.ServerConfig>, stoppable: bool) -> u8
+fn run_stoppable(servers: Vec<mcp.ServerConfig>, signals: Vec<std.sys.Signal>) -> u8
     needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.Log, std.tasks.Tasks } {
-    if !stoppable { return provide { run.Stops.None } { run_command(servers) } }
+    if signals.len() == 0 { return provide { run.Stops.None } { run_command(servers) } }
     let state = std.sync.Shared.new(run.StopState.new())
     let code: u8 = 0
     scope {
-        let waiting = fork { run.exit_on_signal(state) }
+        let waiting = fork { run.exit_on_signal(state, signals) }
         code = provide { run.Stops.Signalled(state) } { run_command(servers) }
-        run.finish(state)
+        run.finish(state, signals)
         // Told to stop, the other task ends the program here.
         waiting.join_ok()
     }
@@ -238,10 +238,10 @@ fn rpc_command() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
 }
 
 /// Holds back the signals that end the program, for `exit_on_signal` to read. Opened before there are other threads, which
-/// would take them. Without commands a signal just ends the program.
-fn open_watcher() -> Option<std.sys.SignalWatcher> needs { std.sys.Env, std.sys.Signals } {
-    if !env_flag("EXECUTE") { return .None }
-    let opened: Result<std.sys.SignalWatcher, std.sys.IoError> = try std.sys.Signals.open(run.STOPS.clone())
+/// would take them.
+fn open_watcher(signals: Vec<std.sys.Signal>) -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
+    if signals.len() == 0 { return .None }
+    let opened: Result<std.sys.SignalWatcher, std.sys.IoError> = try std.sys.Signals.open(signals.clone())
     match move opened { .Ok(w) => .Some(w), .Err(_) => .None }
 }
 
@@ -255,19 +255,21 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     return 2
                 },
             }
-            let watcher = open_watcher()
-            let stoppable = watcher.is_some()
+            // Without commands a signal just ends the program.
+            let signals = if env_flag("EXECUTE") { provide { std.sys.ProcSys } { run.stops() } } else { [] }
+            let watcher = open_watcher(signals)
+            if watcher.is_none() { signals = [] }
             let client = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
             let remote = servers.any({ s => s.connection is .Http { url, .. } && is_https(url) })
             let code = if remote || is_https(std.sys.Env.var("URL") ?? "") {
                 provide { tls.awslc.Sys } {
                     provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.awslc.Live, http.Client.Reactor(client), std.tasks.PoolTasks } {
-                        run_stoppable(servers, stoppable)
+                        run_stoppable(servers, signals)
                     }
                 }
             } else {
                 provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client), std.tasks.PoolTasks } {
-                    run_stoppable(servers, stoppable)
+                    run_stoppable(servers, signals)
                 }
             }
             if move watcher is .Some(w) {

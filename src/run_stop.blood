@@ -51,17 +51,28 @@ layer deepagents.backends.SandboxBackendProtocol.Counted: deepagents.backends.Sa
 /// How long commands may take to go.
 const PATIENCE_NS: u64 = 3_000_000_000
 
-pub const STOPS: Vec<std.sys.Signal> = [.Int, .Term, .Hup]
+/// The signals that stop the program: those it was not started to ignore, as `nohup` has it ignore SIGHUP and a script's
+/// `&` SIGINT.
+pub fn stops() -> Vec<std.sys.Signal> needs { std.sys.ProcSys } {
+    let all: Vec<std.sys.Signal> = [.Int, .Term, .Hup]
+    all.filter({ s => !ignored(s) })
+}
 
-/// Wait for one of `STOPS`, then for the commands to be gone, and exit as a shell reports a death by that signal. Returns
+fn ignored(s: std.sys.Signal) -> bool needs { std.sys.ProcSys } {
+    let old = std.os.LinuxSigaction { handler: 0, mask: [0; 16], flags: 0, pad: 0, restorer: 0 }
+    let asked: Result<i32, std.os.Errno> = try std.sys.ProcSys.linux_sigaction(s.number(), .None, mut old)
+    asked is .Ok(_) && old.handler == std.os.SIG_IGN
+}
+
+/// Wait for one of `signals`, then for the commands to be gone, and exit as a shell reports a death by that signal. Returns
 /// after `finish`.
-pub fn exit_on_signal(state: std.sync.Shared<StopState>) needs { std.sys.Clock, std.sys.ProcSys, std.sys.Signals } {
-    let opened: Result<std.sys.SignalWatcher, std.sys.IoError> = try std.sys.Signals.open(STOPS.clone())
+pub fn exit_on_signal(state: std.sync.Shared<StopState>, signals: Vec<std.sys.Signal>) needs { std.sys.Clock, std.sys.ProcSys, std.sys.Signals } {
+    let opened: Result<std.sys.SignalWatcher, std.sys.IoError> = try std.sys.Signals.open(signals.clone())
     let .Ok(watcher) = move opened else { return }
     while true {
         let got: Result<Option<std.sys.Signal>, std.sys.IoError> = try std.sys.Signals.wait(watcher, .None)
         let .Ok(.Some(signal)) = got else { continue }
-        if signal is .Hup && state.with(|s| s.finished.load(.SeqCst)) == 1 { break }
+        if signal == signals[0] && state.with(|s| s.finished.load(.SeqCst)) == 1 { break }
         let number = signal.number()
         state.with(|s| s.signal.store(number.to_u64(), .SeqCst))
         let until = std.sys.Clock.now() + PATIENCE_NS
@@ -72,7 +83,7 @@ pub fn exit_on_signal(state: std.sync.Shared<StopState>) needs { std.sys.Clock, 
 }
 
 /// The run is over. Cancelling a task does not end its wait for a signal, so `exit_on_signal` is sent one.
-pub fn finish(state: std.sync.Shared<StopState>) needs { std.sys.ProcSys } {
+pub fn finish(state: std.sync.Shared<StopState>, signals: Vec<std.sys.Signal>) needs { std.sys.ProcSys } {
     state.with(|s| s.finished.store(1, .SeqCst))
-    let _ = std.sys.ProcSys.kill(std.os.current_pid().to_i32(), std.sys.Signal.Hup.number())
+    let _ = std.sys.ProcSys.kill(std.os.current_pid().to_i32(), signals[0].number())
 }

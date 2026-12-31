@@ -768,6 +768,50 @@ def check_command_signals() -> None:
         model.server_close()
 
 
+def check_ignored_signals() -> None:
+    """A signal the program was started to ignore, as `nohup` does, changes nothing: while a command runs, or waiting for a line."""
+    every = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+    for ignored in ((signal.SIGHUP,), (signal.SIGINT,), (signal.SIGHUP, signal.SIGINT), every):
+        model = serve([run("echo > started; while [ ! -e go ]; do sleep 0.01; done; echo > ended"), {"content": "one"}, {"content": "two"},
+                       run("echo > again; sleep 60")])
+        with tempfile.TemporaryDirectory() as root:
+            def started(name: str) -> None:
+                until = time.monotonic() + 20
+                while not Path(root, name).exists():
+                    assert time.monotonic() < until and program.poll() is None, (ignored, name, program.poll())
+                    time.sleep(0.01)
+
+            def say(text: str) -> None:
+                program.stdin.write(json.dumps({"say": text}) + "\n")
+                program.stdin.flush()
+
+            env = {**os.environ, "ROOT": root, "URL": f"{model.url}/chat/completions", "EXECUTE": "1", "THREAD": "1"}
+            program = subprocess.Popen([str(REPO / "deepagents"), "run"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                       preexec_fn=lambda: [signal.signal(sig, signal.SIG_IGN) for sig in ignored])
+            say("a")
+            started("started")
+            for sig in ignored:
+                program.send_signal(sig)
+            time.sleep(0.2)
+            Path(root, "go").touch()
+            assert json.loads(program.stdout.readline()) == {"answer": "one"} and Path(root, "ended").exists(), ignored
+            for sig in ignored:
+                program.send_signal(sig)
+            time.sleep(0.2)
+            say("b")
+            assert json.loads(program.stdout.readline()) == {"answer": "two"}, ignored
+            heeded = [sig for sig in every if sig not in ignored]
+            if heeded:
+                say("c")
+                started("again")
+                program.send_signal(heeded[-1])
+            program.stdin.close()
+            assert program.wait(timeout=20) == (128 + heeded[-1] if heeded else 0), (ignored, "the others still stop it")
+            program.stdout.close()
+        model.shutdown()
+        model.server_close()
+
+
 def check_late_answer() -> None:
     """An approval that names its question by id does nothing once another process has answered it."""
     model = serve([calls(call("delete", {"file_path": "/a.txt"})), calls(call("delete", {"file_path": "/b.txt"}))])
@@ -836,6 +880,7 @@ def main() -> int:
     check_thread_settings()
     check_checkpoint_files()
     check_command_signals()
+    check_ignored_signals()
     check_late_answer()
     bad = check_mcp_cases() + check_thread_cases()
     different = bad
