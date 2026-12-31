@@ -31,6 +31,7 @@ fn config_param(v: std.json.Value) -> FsConfig fails { deepagents.py.Raise } {
         enabled: if p.is_list("tools") { .Some(p.texts("tools")) } else { .None }, system_prompt: p.text("system_prompt"),
         offload_binary: p.flag("offload_binary_content"), glob_seconds: p.raw("glob_timeout").as_f64() ?? 10.0,
         glob_shown: deepagents.py.display(p.raw("glob_timeout")),
+        video: p.flag("video"), max_video_bytes: p.opt_uint("max_video_bytes") ?? MAX_VIDEO_INPUT_BYTES,
     }
     if p.raw("custom_tool_descriptions") is .Object { keys, values } {
         for i in 0..keys.len() { c.descriptions.insert(keys[i].clone(), values[i].as_str() ?? "") }
@@ -67,7 +68,7 @@ fn check_rules(c: FsConfig) fails { deepagents.py.Raise } {
 fn schema_title(tool: str, c: FsConfig) -> str {
     match tool {
         "ls" => "LsSchema",
-        "read_file" => "ReadFileSchema",
+        "read_file" => if c.video { "ReadVideoFileSchema" } else { "ReadFileSchema" },
         "write_file" => "WriteFileSchema",
         "edit_file" => "EditFileSchema",
         "delete" => "DeleteSchema",
@@ -99,7 +100,7 @@ fn tools_reply(c: FsConfig) -> std.json.Value {
         o.push("name", deepagents.py.text(t.name))
         o.push("description", deepagents.py.text(t.description))
         o.push("title", .Str(schema_title(t.name, c)))
-        o.push("args", args_value(tool_args(t.name, c.traits.ignores_case)))
+        o.push("args", args_value(tool_args(t.name, c.traits.ignores_case, c.video)))
         tools.push(o.finish())
     }
     deepagents.py.list(move tools)
@@ -194,7 +195,7 @@ fn fs_text_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { std
         "legacy_template" => legacy_template(p.text("name")),
         "deprecated_permissions" => deprecated_permissions(),
         "configure" => configured(p)?,
-        "schema" => args_value(tool_args(p.text("tool"), p.flag("ignore_case"))),
+        "schema" => args_value(tool_args(p.text("tool"), p.flag("ignore_case"), p.flag("video"))),
         "supports_execution" => .Bool(BackendTraits.from_value(p.raw("backend")).can_execute()),
         "route_prompt" => deepagents.py.text(route_prompt(BackendTraits.from_value(p.raw("backend")))),
         "glob_text" => deepagents.py.text(glob_text(path_list(p.texts("paths")), p.flag("truncated"), p.opt_text("truncation_reason"))),
@@ -263,10 +264,19 @@ fn model_call(c: FsConfig, p: deepagents.py.Params) -> std.json.Value
 
 /// The layer that runs one of the middleware's operations for the client's backend.
 fn fs_client_rpc(name: str, c: FsConfig, p: deepagents.py.Params) -> std.json.Value
-    needs { deepagents.backends.BackendProtocol, deepagents.rpc.Host, FsRunner, PermissionPaths, std.sys.Fs, std.sys.Random } fails { deepagents.py.Raise } {
+    needs { VideoFrames, deepagents.backends.BackendProtocol, deepagents.rpc.Host, FsRunner, PermissionPaths, std.sys.Fs, std.sys.Random } fails { deepagents.py.Raise } {
     match name {
-        "run_tool" => run_fs_tool(c, p.text("name"), p.raw("args"), p.opt_text("tool_call_id"))?.to_value(),
-        "check_args" => checked_args(tool_args(p.text("tool"), c.traits.ignores_case), p.raw("args"))?,
+        "run_tool" => match run_fs_tool(c, p.text("name"), p.raw("args"), p.opt_text("tool_call_id"))? {
+            .Message { message } => message.to_value(),
+            // Only a video read answers with more than one message.
+            .Command { command } => {
+                let o = std.json.object()
+                o.push("messages", deepagents.langchain.messages_value(command.update.messages))
+                o.finish()
+            },
+            other => other.to_value(),
+        },
+        "check_args" => checked_args(tool_args(p.text("tool"), c.traits.ignores_case, c.video), p.raw("args"))?,
         "offer" => offer_reply(c, p),
         "reword_grep" => {
             let tools = deepagents.langchain.tools_of(p.raw("tools"))
@@ -324,5 +334,5 @@ pub fn filesystem_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
     if !CLIENT_OPS.contains(name) { return fs_text_rpc(name, p)? }
     let c = config_param(p.raw("config"))?
     let backend = deepagents.py.Params.of(deepagents.py.field(p.raw("config"), "backend"))
-    provide { deepagents.backends.BackendProtocol.Host, FsRunner.Host, PermissionPaths.Backend(backend) } { fs_client_rpc(name, c, p)? }
+    provide { deepagents.backends.BackendProtocol.Host, FsRunner.Host, PermissionPaths.Backend(backend), VideoFrames.Host } { fs_client_rpc(name, c, p)? }
 }

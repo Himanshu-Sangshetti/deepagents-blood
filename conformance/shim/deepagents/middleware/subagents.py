@@ -158,6 +158,9 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
             "memory": stack["memory"],
             "middleware_classes": [_middleware_class(m) for m in spec.get("middleware", [])],
         }
+    from deepagents.middleware import filesystem
+
+    video = filesystem.video_dependencies_available()
     agent = _blood.call(
         "graph.create_sub_agent",
         host=wire.host,
@@ -173,10 +176,11 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
         interrupt_on=wire.encode(spec.get("interrupt_on")),
         response_format=response_format is not None or spec.get("response_format") is not None,
         deep=bool(stack),
+        video=video,
         skills=spec.get(_SKILLS_KEY),
         **profiled,
     )
-    return _agent.Agent(wire, agent, None, None)
+    return _agent.Agent(wire, agent, None, None, video=video)
 
 
 _STREAM_MODES = ["values", "checkpoints"]

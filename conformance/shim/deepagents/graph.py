@@ -17,6 +17,7 @@ from deepagents._api.deprecation import deprecated, warn_deprecated
 from deepagents._models import resolve_model
 from deepagents._tools import _apply_tool_description_overrides
 from deepagents.backends.state import StateBackend
+from deepagents.middleware import filesystem as _filesystem
 from deepagents.middleware._fs_interrupt import _build_interrupt_on_from_permissions
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
@@ -362,8 +363,9 @@ def create_deep_agent(
         skills=None if backend is not None else skills,
         harness=main,
         middleware_classes=[_middleware_class(m) for m in middleware],
+        video=_filesystem.video_dependencies_available(),
         no_subagents=not specs,
         general_purpose=general_purpose,
         interrupt_on=wire.encode(interrupt_on),
     )
-    return _agent.Agent(wire, agent, store, context_schema, checkpointer)
+    return _agent.Agent(wire, agent, store, context_schema, checkpointer, video=_filesystem.video_dependencies_available())

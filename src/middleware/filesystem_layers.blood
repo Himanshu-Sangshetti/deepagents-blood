@@ -58,17 +58,17 @@ fn is_filesystem_tool(request: deepagents.langchain.ToolRequest) -> bool {
 
 pub layer deepagents.langchain.Tools.Filesystem(move config: FsConfig): deepagents.langchain.Tools
     needs { deepagents.langchain.Tools, deepagents.backends.BackendProtocol, FsRunner, PermissionPaths, deepagents.backends.SandboxBackendProtocol,
-        deepagents.backends.SandboxLog, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+        deepagents.backends.SandboxLog, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks, VideoFrames } {
     fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State) -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
         if !is_filesystem_tool(request) { return deepagents.langchain.Tools.call(request, state)? }
         let call = request.call
-        if !config.traits.in_state { return .Message(run_fs_tool(config, call.name, call.args, call.id)?) }
+        if !config.traits.in_state { return run_fs_tool(config, call.name, call.args, call.id)? }
         let step = step_of(state)
         defer std.sync.Shared.release_mutex(move step)
-        let message = provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.StateBackend, FsRunner.Native(false), PermissionPaths.Plain } {
+        let reply = provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.StateBackend, FsRunner.Native(false), PermissionPaths.Plain } {
             run_fs_tool(config, call.name, call.args, call.id)?
         }
-        with_files(.Message(message), sent_files(step))
+        with_files(reply, sent_files(step))
     }
 }
 

@@ -25,11 +25,19 @@ fn FsConfig.custom_description(c: FsConfig, tool: str) -> Option<str> {
     match c.descriptions.lookup(tool) { .Some(d) if d != "" => .Some(d), _ => .None }
 }
 
+/// `READ_FILE_VIDEO_TOOL_DESCRIPTION`: the text one, with what differs for videos.
+fn video_read_description() -> str {
+    READ_FILE_TOOL_DESCRIPTION
+        .replace("- By default, it reads up to", "- For text files, by default it reads up to")
+        .replace("- For images and PDFs, pagination via `offset`/`limit` is text-only - supply `file_path` only",
+            "- For images and PDFs, pagination via `offset`/`limit` is text-only - supply `file_path` only\n- For videos, `offset`/`limit` are interpreted as seconds (default window 1000 s; sampled at a fixed rate). Use smaller windows when you need more temporal detail.")
+}
+
 /// The description a tool is made with, before LangChain strips it. `grep` and `execute` get theirs again for each request.
 fn FsConfig.description(c: FsConfig, tool: str) -> str {
     c.custom_description(tool) ?? match tool {
         "ls" => LIST_FILES_TOOL_DESCRIPTION,
-        "read_file" => READ_FILE_TOOL_DESCRIPTION,
+        "read_file" => if c.video { video_read_description() } else { READ_FILE_TOOL_DESCRIPTION },
         "write_file" => WRITE_FILE_TOOL_DESCRIPTION,
         "edit_file" => EDIT_FILE_TOOL_DESCRIPTION,
         "delete" => DELETE_TOOL_DESCRIPTION,
@@ -57,7 +65,7 @@ fn FsConfig.tools(c: FsConfig) -> Vec<deepagents.langchain.ToolSpec> {
     let out: Vec<deepagents.langchain.ToolSpec> = []
     for name in c.tool_names() {
         let description = deepagents.py.strip_space(c.description(name))
-        let definition = tool_definition(name, description, tool_args(name, c.traits.ignores_case)).encode()
+        let definition = tool_definition(name, description, tool_args(name, c.traits.ignores_case, c.video)).encode()
         out.push(deepagents.langchain.ToolSpec { name: name.clone(), description, definition })
     }
     out
@@ -111,7 +119,7 @@ fn FsConfig.reword(c: FsConfig, mut tools: Vec<deepagents.langchain.ToolSpec>, n
     let changed = false
     for i in 0..tools.len() {
         if tools[i].name != name || tools[i].description == now || !defaults.contains(tools[i].description) { continue }
-        if tools[i].definition != "" { tools[i].definition = tool_definition(name, now, tool_args(name, c.traits.ignores_case)).encode() }
+        if tools[i].definition != "" { tools[i].definition = tool_definition(name, now, tool_args(name, c.traits.ignores_case, c.video)).encode() }
         tools[i].description = now.clone()
         changed = true
     }

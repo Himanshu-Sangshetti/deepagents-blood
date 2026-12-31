@@ -1,0 +1,87 @@
+/// `middleware.video.*` over RPC, and the client's decoder behind the two video services.
+namespace deepagents.middleware
+
+/// The client's `extract_video_frames`.
+pub layer VideoFrames.Host: VideoFrames needs { deepagents.rpc.Host } {
+    fn extract(content: str, offset_seconds: f64, duration_seconds: f64, sampling_rate: f64) -> Extraction fails { deepagents.py.Raise } {
+        let o = std.json.object()
+        o.push("content", deepagents.py.text(content))
+        o.push("offset_seconds", std.json.Value.from_f64(offset_seconds))
+        o.push("duration_seconds", std.json.Value.from_f64(duration_seconds))
+        o.push("sampling_rate", std.json.Value.from_f64(sampling_rate))
+        let reply = deepagents.rpc.Host.call("video.extract", o.finish())?
+        if failed_reply(reply, "error") is .Some(e) { return .Failed(e.clone()) }
+        .Blocks(deepagents.py.Params.of(reply).items("blocks"))
+    }
+}
+
+pub layer VideoDecoder.Host: VideoDecoder needs { deepagents.rpc.Host } {
+    fn stream() -> std.json.Value fails { deepagents.py.Raise } { deepagents.rpc.Host.call("video.stream", .Null)? }
+    fn seek(pts: i64) -> std.json.Value fails { deepagents.py.Raise } {
+        let o = std.json.object()
+        o.push("pts", deepagents.py.int(pts))
+        deepagents.rpc.Host.call("video.seek", o.finish())?
+    }
+    fn next_frame() -> std.json.Value fails { deepagents.py.Raise } { deepagents.rpc.Host.call("video.next", .Null)? }
+    fn encode() -> std.json.Value fails { deepagents.py.Raise } { deepagents.rpc.Host.call("video.encode", .Null)? }
+    fn now() -> f64 fails { deepagents.py.Raise } { deepagents.rpc.Host.call("video.now", .Null)?.as_f64() ?? 0.0 }
+}
+
+fn video_constants() -> std.json.Value {
+    let o = std.json.object()
+    o.push("MISSING_VIDEO_HINT", deepagents.py.text(MISSING_VIDEO_HINT))
+    o.push("MAX_VIDEO_SAMPLED_FRAMES", deepagents.py.int(MAX_VIDEO_SAMPLED_FRAMES))
+    o.push("MAX_VIDEO_FRAME_PIXELS", deepagents.py.int(MAX_VIDEO_FRAME_PIXELS))
+    o.push("MAX_VIDEO_FRAME_SIDE", deepagents.py.int(MAX_VIDEO_FRAME_SIDE))
+    o.push("MAX_VIDEO_OUTPUT_WIDTH", deepagents.py.int(MAX_VIDEO_OUTPUT_WIDTH))
+    o.push("MAX_VIDEO_OUTPUT_HEIGHT", deepagents.py.int(MAX_VIDEO_OUTPUT_HEIGHT))
+    o.push("MAX_VIDEO_EMITTED_BYTES", deepagents.py.int(MAX_VIDEO_EMITTED_BYTES))
+    o.push("MAX_VIDEO_DECODE_SECONDS", std.json.Value.parse("10.0") ?? .Null)
+    o.push("_JPEG_QUALITY", deepagents.py.int(JPEG_QUALITY))
+    o.finish()
+}
+
+fn limits_param(p: deepagents.py.Params) -> VideoLimits {
+    VideoLimits {
+        sampled_frames: p.int("MAX_VIDEO_SAMPLED_FRAMES", MAX_VIDEO_SAMPLED_FRAMES),
+        emitted_bytes: p.int("MAX_VIDEO_EMITTED_BYTES", MAX_VIDEO_EMITTED_BYTES),
+        decode_seconds: p.raw("MAX_VIDEO_DECODE_SECONDS").as_f64() ?? MAX_VIDEO_DECODE_SECONDS,
+    }
+}
+
+fn window_param(p: deepagents.py.Params) -> VideoWindow {
+    VideoWindow {
+        offset_seconds: p.raw("offset_seconds").as_f64() ?? 0.0,
+        duration_seconds: p.raw("duration_seconds").as_f64() ?? 0.0,
+        sampling_rate: p.raw("sampling_rate").as_f64() ?? 0.0,
+    }
+}
+
+/// `{"blocks": [...]}` or `{"error": text}`.
+fn blocks_reply(result: Result<Vec<std.json.Value>, str>) -> std.json.Value {
+    let o = std.json.object()
+    match result {
+        .Ok(blocks) => o.push("blocks", deepagents.py.list(blocks.clone())),
+        .Err(e) => o.push("error", deepagents.py.text(e)),
+    }
+    o.finish()
+}
+
+pub fn video_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.rpc.Host } fails { deepagents.py.Raise } {
+    match name {
+        "constants" => video_constants(),
+        "available" => .Bool(!p.flag("failed") && p.items("found").all({ v => deepagents.py.truthy(v) })),
+        "check_window" => deepagents.py.opt_text(check_window(p.raw("offset_seconds"), p.raw("duration_seconds"), p.raw("sampling_rate"))),
+        "check_dimensions" => deepagents.py.opt_text(dimension_error(p.int("width", 0), p.int("height", 0))),
+        "needs_downscale" => .Bool(needs_downscale(p.int("width", 0), p.int("height", 0))),
+        "extract" => provide { VideoDecoder.Host } { blocks_reply(extract_frames(window_param(p), limits_param(p))?) },
+        "sample" => {
+            let deadline: Option<f64> = p.raw("deadline_seconds").as_f64()
+            provide { VideoDecoder.Host } {
+                blocks_reply(sample_frames(window_param(p), limits_param(p), p.raw("time_base").as_f64() ?? 0.0,
+                    p.raw("stream_start_seconds").as_f64() ?? 0.0, deadline)?)
+            }
+        },
+        _ => fail deepagents.py.Raise.not_ported("middleware.video.$name"),
+    }
+}

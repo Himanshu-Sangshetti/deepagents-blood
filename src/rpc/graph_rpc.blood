@@ -52,6 +52,13 @@ fn harness(v: std.json.Value) -> deepagents.graph.Harness fails { deepagents.py.
     out
 }
 
+/// The state filesystem of the agents `create_deep_agent` builds; `video` says whether the client can decode videos.
+fn files_param(p: deepagents.py.Params) -> deepagents.middleware.FsConfig {
+    let files = deepagents.middleware.FsConfig.in_state()
+    files.video = p.flag("video")
+    files
+}
+
 fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     let options = deepagents.graph.Options {
         model: p.raw("model"),
@@ -65,6 +72,7 @@ fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagen
         excluded_tools: deepagents.py.str_list(p.raw("harness"), "excluded_tools"),
         harness: harness(p.raw("harness"))?,
         middleware_classes: p.texts("middleware_classes"),
+        files: files_param(p),
         no_subagents: p.flag("no_subagents"),
         general_purpose: p.flag("general_purpose"),
         memory: if p.raw("memory").is_null() { .None } else { .Some(p.texts("memory")) },
@@ -90,6 +98,7 @@ fn create_sub_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagent
         channels: channel_specs(p)?,
         interrupt_on: p.raw("interrupt_on"),
         deep: p.flag("deep"),
+        files: files_param(p),
         skills: skill_paths(p),
         harness: harness(p.raw("harness"))?,
         main_excluded: exclusion(p.raw("main")),
@@ -196,8 +205,9 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchai
     }
     // The middleware `create_deep_agent` adds keeps files in the state. The client's own answers for its backend itself.
     let files = deepagents.middleware.FsConfig.in_state()
+    files.video = p.flag("video")
     let outcome = provide {
-        deepagents.langchain.ReviewRules.Host,
+        deepagents.langchain.ReviewRules.Host, deepagents.middleware.VideoFrames.Host,
         deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host, deepagents.langchain.Pace.Host, deepagents.langchain.Middleware.None,
         deepagents.langchain.Middleware.Summarization,
         deepagents.backends.BackendProtocol.Bare, deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged,

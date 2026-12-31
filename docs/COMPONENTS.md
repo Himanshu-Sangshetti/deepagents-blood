@@ -127,10 +127,10 @@ Gaps:
 |---|---|---|---|
 | `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), fills the `SkillsMiddleware` slot for `skills`, and refuses async subagents, subagent `permissions`, `permissions`, `memory` with a `backend`, `response_format`. `interrupt_on` goes to the main agent and to subagents without their own. It resolves model names and applies harness profiles. No `stream` or graph introspection |
 | `_models.py` | 212 | ported | `src/_models.blood`: model resolution specs, identifiers, providers, Bedrock detection and spec matching. The client reads the model object and calls LangChain's `init_chat_model` |
-| `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer. No videos; gaps below |
+| `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer; gaps below |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | ported | `src/middleware/message_eviction.blood`, `overflow_clip.blood`, `blob_offload.blood` |
 | `middleware/unsupported_content.py` | 215 | partial | `src/middleware/unsupported_content.blood` and `block_translators.blood`: LangChain's v0, OpenAI, Anthropic, Google GenAI and Bedrock input translators, profile and tool-message gates, OpenAI Responses inline-document MIME allowlist and placeholder text; `conformance/check_small_middleware.py` compares the normalized blocks and OpenAI request payload with upstream. Remaining end-to-end tests wait for profile wiring and subagents |
-| `middleware/_video.py` | 404 | to do | |
+| `middleware/_video.py` | 404 | ported | `src/middleware/video.blood`: the sampling window, frame choice, caps, error text and what `read_file` answers. PyAV and Pillow decode and encode in the shim |
 | `middleware/subagents.py` | 1191 | partial | specs, the `task` tool, isolated, forked and compiled subagents, parallel calls and the state that crosses are in `src/middleware/subagents.blood`; `Tools.Task` in `task_tool.blood` runs them with no host, as `deepagents run` does. Gaps below |
 | `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `_parent_notifier.py` is in the stack and passes through; it only reports on the async path of an Agent Server run |
 | `middleware/summarization.py` | 2715 | ported | in the stack. Not translated: the OpenAI Responses and Anthropic MCP server-tool blocks, citations. `Middleware.Summarization` keeps the history in the state, `Middleware.SummarizationOnBackend` in the agent's backend, as `deepagents run` does |
@@ -203,7 +203,10 @@ a private Python helper that Blood's store does not have. Most of
 
 Gaps:
 
-- `read_file` does not read videos, and its schema and description are those of upstream without the video packages.
+- A Blood program has no video decoder, so `deepagents run` reads a video as upstream does without its `[video]` extra.
+  Under the shim, `conformance/check_video.py` compares frames, errors and whole runs with upstream on real clips.
+- A video crosses between the client and Blood as base64 text, and Blood asks the client for each decoded frame, so a
+  read takes more memory and time than upstream's.
 - A long message's media in the input formats of OpenAI's Responses API, Google or Bedrock comes back as LangChain's
   `non_standard` block, where upstream converts it.
 - `ls` shows the entries above the error when a sandbox or store left out names that are not UTF-8. See `DECISIONS.md`.

@@ -57,3 +57,48 @@ test "base64 decodes as Python does" {
     let odd: Result<Vec<u8>, Raise> = try b64decode("aGkhY")
     assert odd is .Err(e2) && e2.message.contains("(5) cannot be 1 more")
 }
+
+/// The length `base64.b64decode(s, validate=True)` would give, or its error.
+pub fn b64_strict_len(s: str) -> u64 fails { Raise } {
+    for i in 0..s.len() {
+        if s.byte(i) >= 0x80 { fail Raise.value_error("string argument should contain only ASCII characters") }
+    }
+    if s.len() > 0 && s.byte(0) == '=' { fail Raise.of("Error", "Leading padding not allowed") }
+    let digits: u64 = 0
+    let pads: u64 = 0
+    let padding = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '=' {
+            padding = true
+            if digits % 4 >= 2 {
+                pads += 1
+                if digits % 4 + pads >= 4 {
+                    if i + 1 < s.len() { fail Raise.of("Error", "Excess data after padding") }
+                    return digits / 4 * 3 + digits % 4 - 1
+                }
+            }
+            continue
+        }
+        if sextet(b).is_none() { fail Raise.of("Error", "Only base64 data is allowed") }
+        if padding { fail Raise.of("Error", "Discontinuous padding not allowed") }
+        pads = 0
+        digits += 1
+    }
+    if digits % 4 == 0 { return digits / 4 * 3 }
+    fail Raise.of("Error", if digits % 4 == 1 {
+        "Invalid base64-encoded string: number of data characters ($digits) cannot be 1 more than a multiple of 4"
+    } else {
+        "Incorrect padding"
+    })
+}
+
+test "strict base64 refuses what Python refuses" {
+    assert b64_strict_len("abcd=")? == 3
+    assert b64_strict_len("aGk=")? == 2
+    for case in [("!!!", "Only base64 data is allowed"), ("=abc", "Leading padding not allowed"), ("ab=c", "Discontinuous padding not allowed"),
+        ("ab==cd", "Excess data after padding"), ("abc", "Incorrect padding")] {
+        let got: Result<u64, Raise> = try b64_strict_len(case.0)
+        assert got is .Err(e) && e.message == case.1
+    }
+}

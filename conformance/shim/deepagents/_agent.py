@@ -986,10 +986,16 @@ class Session:
             "checkpoint.list": self.checkpoint_list,
             "checkpoint.save": self.checkpoint_save,
             "checkpoint.record": self.checkpoint_record,
+            "video.extract": self.video_extract,
         }
         for hook in JUMPING_HOOKS:
             ops[f"middleware.{hook}"] = self.in_task(self.hook(hook))
         return ops
+
+    def video_extract(self, params: dict[str, Any], _next: Any) -> dict[str, Any]:
+        from deepagents.middleware.filesystem import _video_extract  # noqa: PLC0415  # That module imports this one.
+
+        return _video_extract(params)
 
     def params(self, graph_input: Any) -> dict[str, Any]:
         limits = {key: self.config.get(key) for key in ("recursion_limit", "max_concurrency")}
@@ -1001,6 +1007,7 @@ class Session:
             "config": limits,
             "is_async": self.is_async,
             "thread": self.thread(),
+            "video": self.agent.video,
         }
 
     def result(self, answer: dict[str, Any], version: str) -> Any:
@@ -1044,8 +1051,9 @@ class Session:
 class Agent:
     """What `create_deep_agent` returns: the agent Blood assembled, and the objects it names."""
 
-    def __init__(self, wire: Wire, agent: dict[str, Any], store: Any, context_schema: type | None, checkpointer: Any = None) -> None:
+    def __init__(self, wire: Wire, agent: dict[str, Any], store: Any, context_schema: type | None, checkpointer: Any = None, *, video: bool = False) -> None:
         self.wire = wire
+        self.video = video
         self.agent = agent
         self.store = store
         self.context_schema = context_schema

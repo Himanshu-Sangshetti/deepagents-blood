@@ -43,7 +43,7 @@ fn play(config: FsConfig, prompt: str, turns: Vec<deepagents.langchain.Message>)
     defer std.sync.Shared.release_mutex(move script)
     let agent = agent_with(config)?
     let state = provide {
-        deepagents.langchain.ChatModel.Turns(script.share()), deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged,
+        deepagents.langchain.ChatModel.Turns(script.share()), deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged, VideoFrames.None,
         FsRunner.Native(false), deepagents.langchain.Tools.Big, deepagents.langchain.Tools.Filesystem(config.clone()),
         deepagents.langchain.Pace.Free, deepagents.langchain.Checkpoints.None, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Filesystem(config.clone()),
     } {

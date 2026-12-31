@@ -1,0 +1,272 @@
+/// `deepagents/middleware/_video.py` and the video branch of `read_file`: which frames of a video a read shows and how
+/// they are worded. Decoding and JPEG encoding are the client's, behind `VideoDecoder`; a program without one of its
+/// own has no video support, as upstream without its `[video]` extra.
+namespace deepagents.middleware
+
+const MISSING_VIDEO_HINT: str = "Reading video files requires the optional video dependencies. Install them with `uv add 'deepagents[video]'`."
+const MAX_VIDEO_SAMPLED_FRAMES: i64 = 64
+const MAX_VIDEO_FRAME_PIXELS: i64 = 1920 * 1080
+const MAX_VIDEO_FRAME_SIDE: i64 = 4096
+const MAX_VIDEO_OUTPUT_WIDTH: i64 = 1920
+const MAX_VIDEO_OUTPUT_HEIGHT: i64 = 1080
+const MAX_VIDEO_EMITTED_BYTES: i64 = 4 * 1024 * 1024
+const MAX_VIDEO_DECODE_SECONDS: f64 = 10.0
+pub const MAX_VIDEO_INPUT_BYTES: u64 = 1024 * 1024 * 1024
+const JPEG_QUALITY: i64 = 85
+/// Frames per second shown to the model.
+const VIDEO_SAMPLING_RATE: f64 = 0.5
+
+/// What a client's decoder answered for one video.
+pub enum Extraction {
+    Blocks { blocks: Vec<std.json.Value> }
+    /// The message of upstream's `VideoExtractionError`.
+    Failed { message: str }
+}
+
+/// The client's whole frame extraction, which `read_file` calls.
+pub shareable service VideoFrames default VideoFrames.None {
+    fn extract(content: str, offset_seconds: f64, duration_seconds: f64, sampling_rate: f64) -> Extraction fails { deepagents.py.Raise }
+}
+
+pub layer VideoFrames.None: VideoFrames {
+    fn extract(content: str, offset_seconds: f64, duration_seconds: f64, sampling_rate: f64) -> Extraction fails { deepagents.py.Raise } {
+        .Failed(MISSING_VIDEO_HINT.clone())
+    }
+}
+
+/// An open video, decoded by the client. A reply `{"failed": text}` is a decoder error, `.Null` the end.
+pub shareable service VideoDecoder {
+    /// `{"missing": text}`, `{"open_failed": text}`, `{"failed": text}`, `{"no_stream": true}`, or `{"time_base", "start_time"}`.
+    fn stream() -> std.json.Value fails { deepagents.py.Raise }
+    fn seek(pts: i64) -> std.json.Value fails { deepagents.py.Raise }
+    /// The next frame: `{"pts", "time", "now"}`.
+    fn next_frame() -> std.json.Value fails { deepagents.py.Raise }
+    /// The frame `next_frame` gave last, as a base64 JPEG in `jpeg`.
+    fn encode() -> std.json.Value fails { deepagents.py.Raise }
+    /// The client's monotonic clock, in seconds.
+    fn now() -> f64 fails { deepagents.py.Raise }
+}
+
+pub struct VideoLimits {
+    sampled_frames: i64 = MAX_VIDEO_SAMPLED_FRAMES
+    emitted_bytes: i64 = MAX_VIDEO_EMITTED_BYTES
+    decode_seconds: f64 = MAX_VIDEO_DECODE_SECONDS
+}
+
+pub struct VideoWindow {
+    offset_seconds: f64
+    duration_seconds: f64
+    sampling_rate: f64
+}
+
+/// Python's `round`: half goes to the even neighbour.
+fn round_even(x: f64) -> i64 {
+    let floor = std.f64.floor(x)
+    let rest = x - floor
+    let low = floor.to_i64()
+    if rest > 0.5 || (rest == 0.5 && low % 2 != 0) { low + 1 } else { low }
+}
+
+fn padded(n: i64, width: u64) -> str {
+    let out = "$n"
+    while out.len() < width { out = "0$out" }
+    out
+}
+
+fn format_timestamp(seconds: f64) -> str {
+    let total = round_even(std.num.max(seconds, 0.0) * 1000.0)
+    "${padded(total / 3_600_000, 2)}:${padded(total % 3_600_000 / 60_000, 2)}:${padded(total % 60_000 / 1000, 2)}.${padded(total % 1000, 3)}"
+}
+
+fn seconds_text(x: f64) -> str { std.text.fmt_f64_fixed_ties_even(x, 3) }
+
+fn video_window_header(path: str, offset_seconds: f64, duration_seconds: f64) -> str {
+    if offset_seconds <= 0.0 { return "Reading first ${duration_seconds.to_i64()}s of $path at 0.5 fps." }
+    "Reading [${seconds_text(offset_seconds)}s, ${seconds_text(offset_seconds + duration_seconds)}s) of $path at 0.5 fps."
+}
+
+/// `_validate_video_window`, with the arguments as the caller gave them.
+fn check_window(offset: std.json.Value, duration: std.json.Value, rate: std.json.Value) -> Option<str> {
+    if (offset.as_f64() ?? 0.0) < 0.0 { return .Some("offset_seconds must be >= 0, got ${deepagents.py.repr_value(offset)}") }
+    if (rate.as_f64() ?? 0.0) <= 0.0 { return .Some("sampling_rate must be > 0, got ${deepagents.py.repr_value(rate)}") }
+    if (duration.as_f64() ?? 0.0) <= 0.0 { return .Some("duration_seconds must be > 0, got ${deepagents.py.repr_value(duration)}") }
+    .None
+}
+
+fn video_text_block(text: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push("type", .Str("text"))
+    o.push("text", deepagents.py.text(text))
+    o.finish()
+}
+
+fn decode_failure(reason: str) -> str { "Failed to decode video frames: $reason" }
+
+fn failed_reply(reply: std.json.Value, key: str) -> Option<str> {
+    let v = deepagents.py.field(reply, key)
+    if v.is_null() { .None } else { .Some(v.as_str() ?? "") }
+}
+
+/// `_sample_frames_in_window`: a text header and a JPEG per frame, or why there are none.
+fn sample_frames(window: VideoWindow, limits: VideoLimits, time_base: f64, stream_start: f64, deadline: Option<f64>)
+    -> Result<Vec<std.json.Value>, str> needs { VideoDecoder } fails { deepagents.py.Raise } {
+    let interval = 1.0 / window.sampling_rate
+    let end = window.offset_seconds + window.duration_seconds
+    let target = window.offset_seconds
+    let blocks: Vec<std.json.Value> = []
+    let frames: i64 = 0
+    let bytes: i64 = 0
+    let last: f64 = 0.0
+    let truncated = false
+    loop {
+        let frame = VideoDecoder.next_frame()?
+        if frame.is_null() { break }
+        if failed_reply(frame, "failed") is .Some(e) { return .Err(decode_failure(e)) }
+        if deadline is .Some(limit) && (deepagents.py.field(frame, "now").as_f64() ?? 0.0) > limit {
+            return .Err("Video decoding exceeded the ${std.text.fmt_f64_fixed_ties_even(limits.decode_seconds, 1)}s safety budget")
+        }
+        let at: f64 = 0.0
+        if deepagents.py.field(frame, "pts").as_f64() is .Some(pts) {
+            at = std.num.max(0.0, pts * time_base - stream_start)
+        } else if deepagents.py.field(frame, "time").as_f64() is .Some(t) {
+            at = std.num.max(0.0, t - stream_start)
+        } else {
+            continue
+        }
+        if at >= end { break }
+        if at + 0.000001 < target { continue }
+        if frames >= limits.sampled_frames {
+            truncated = true
+            break
+        }
+        let encoded = VideoDecoder.encode()?
+        if failed_reply(encoded, "failed") is .Some(e) { return .Err(decode_failure(e)) }
+        let jpeg = deepagents.py.str_or(encoded, "jpeg", "")
+        let text = "Frame at t=${format_timestamp(at)}"
+        let next = text.len().to_i64() + jpeg.len().to_i64()
+        if bytes + next > limits.emitted_bytes {
+            if frames == 0 { return .Err("Video frame output exceeded the ${limits.emitted_bytes} byte safety budget before emitting a frame") }
+            truncated = true
+            break
+        }
+        blocks.push(video_text_block(text))
+        let image = std.json.object()
+        image.push("type", .Str("image"))
+        image.push("base64", deepagents.py.text(jpeg))
+        image.push("mime_type", .Str("image/jpeg"))
+        blocks.push(image.finish())
+        frames += 1
+        bytes += next
+        last = at
+        let index = std.f64.floor((at - window.offset_seconds) / interval) + 1.0
+        target = std.num.max(target + interval, window.offset_seconds + interval * index)
+    }
+    if truncated && frames > 0 {
+        blocks.push(video_text_block("Coverage truncated at t=${format_timestamp(last)}: the output or frame cap was reached before the full window was decoded. Continue from offset=${seconds_text(last)} to see the remaining frames."))
+    }
+    .Ok(blocks)
+}
+
+/// `extract_video_frames`, once the window is known to be good.
+fn extract_frames(window: VideoWindow, limits: VideoLimits) -> Result<Vec<std.json.Value>, str>
+    needs { VideoDecoder } fails { deepagents.py.Raise } {
+    let stream = VideoDecoder.stream()?
+    if failed_reply(stream, "missing") is .Some(e) { return .Err("$MISSING_VIDEO_HINT (underlying error: $e)") }
+    if failed_reply(stream, "open_failed") is .Some(e) { return .Err("Failed to open video payload: $e") }
+    if failed_reply(stream, "failed") is .Some(e) { return .Err(decode_failure(e)) }
+    if deepagents.py.truthy(deepagents.py.field(stream, "no_stream")) { return .Err("Video payload contains no video stream") }
+    let .Some(time_base) = deepagents.py.field(stream, "time_base").as_f64() else {
+        return .Err("Video stream has no time_base; cannot determine frame timestamps")
+    }
+    if time_base == 0.0 { return .Err("Video stream time_base is zero; cannot determine frame timestamps") }
+    let start_pts = deepagents.py.field(stream, "start_time").as_i64() ?? 0
+    if window.offset_seconds > 0.0 {
+        let reply = VideoDecoder.seek(start_pts + (window.offset_seconds / time_base).to_i64())?
+        if failed_reply(reply, "failed") is .Some(e) { return .Err(decode_failure(e)) }
+    }
+    let deadline = VideoDecoder.now()? + limits.decode_seconds
+    let blocks = match sample_frames(window, limits, time_base, start_pts.to_f64() * time_base, .Some(deadline))? {
+        .Ok(found) => found.clone(),
+        .Err(e) => return .Err(e.clone()),
+    }
+    if blocks.is_empty() {
+        return .Err("No frames decoded for window [${seconds_text(window.offset_seconds)}s, ${seconds_text(window.offset_seconds + window.duration_seconds)}s)")
+    }
+    .Ok(blocks)
+}
+
+/// `_validate_dimensions`.
+fn dimension_error(width: i64, height: i64) -> Option<str> {
+    if width <= 0 || height <= 0 || (width <= MAX_VIDEO_FRAME_SIDE && height <= MAX_VIDEO_FRAME_SIDE) { return .None }
+    .Some("Video frame dimensions ${width}x$height exceed the maximum ${MAX_VIDEO_FRAME_SIDE}px side")
+}
+
+/// Whether a frame of this size is made smaller before it is encoded.
+fn needs_downscale(width: i64, height: i64) -> bool {
+    width * height > MAX_VIDEO_FRAME_PIXELS || width > MAX_VIDEO_OUTPUT_WIDTH || height > MAX_VIDEO_OUTPUT_HEIGHT
+}
+
+/// `_handle_video_read`: the answer to a `read_file` of a video, a tool message and the frames in a message after it.
+fn video_read(path: str, content: str, offset: i64, limit: i64, max_bytes: u64, call_id: Option<str>)
+    -> Result<deepagents.langchain.ToolReply, str> needs { VideoFrames } fails { deepagents.py.Raise } {
+    if limit <= 0 { return .Err("Error reading video $path: limit must be > 0, got $limit") }
+    let start = std.num.max(0.0, offset.to_f64())
+    let duration = limit.to_f64()
+    let header = video_window_header(path, start, duration)
+    let size = match try deepagents.py.b64_strict_len(content) {
+        .Ok(n) => n,
+        .Err(e) => return .Err("Error reading video $path: video bytes are not valid base64 (${e.message})\n$header"),
+    }
+    if size > max_bytes { return .Err("Error reading video $path: video payload exceeds maximum input size of $max_bytes bytes\n$header") }
+    let found = match VideoFrames.extract(content, start, duration, VIDEO_SAMPLING_RATE)? {
+        .Blocks { blocks } => blocks.clone(),
+        .Failed { message } => return .Err("Error reading video $path: $message\n$header"),
+    }
+    let images: i64 = 0
+    let blocks: Vec<std.json.Value> = [video_text_block(header)]
+    for b in found {
+        if deepagents.py.str_or(b, "type", "") == "image" { images += 1 }
+        blocks.push(b.clone())
+    }
+    let said = std.json.object()
+    said.push("read_file_path", deepagents.py.text(path))
+    said.push("read_file_frame_count", deepagents.py.int(images))
+    let said_rest = std.json.object()
+    said_rest.push("additional_kwargs", said.finish())
+    let tool = deepagents.langchain.Message {
+        kind: .Tool,
+        content: .Str("Read video $path: sampled $images ${if images == 1 { "frame" } else { "frames" }}. The sampled frames are attached in the following message."),
+        name: .Some("read_file"), tool_call_id: call_id.clone(), rest: said_rest.finish(),
+    }
+    let data = std.json.object()
+    data.push("path", deepagents.py.text(path))
+    data.push("tool_call_id", deepagents.py.opt_text(call_id))
+    let kwargs = std.json.object()
+    kwargs.push(MEDIA_RESULT, .Bool(true))
+    kwargs.push("read_file_path", deepagents.py.text(path))
+    kwargs.push("read_file_tool_call_id", deepagents.py.opt_text(call_id))
+    kwargs.push("lc_source", .Str("read_file_media"))
+    kwargs.push("lc_data", data.finish())
+    let media_rest = std.json.object()
+    media_rest.push("additional_kwargs", kwargs.finish())
+    let media = deepagents.langchain.Message { kind: .Human, content: deepagents.py.list(move blocks), rest: media_rest.finish() }
+    .Ok(.Command(deepagents.langchain.Command { update: deepagents.langchain.Update { messages: [move tool, move media] } }))
+}
+
+test "video timestamps and headers are Python's" {
+    assert format_timestamp(-1.0) == "00:00:00.000"
+    assert format_timestamp(3723.4565) == "01:02:03.456"
+    assert format_timestamp(0.0025) == "00:00:00.002"
+    assert video_window_header("/a.mp4", 0.0, 1000.0) == "Reading first 1000s of /a.mp4 at 0.5 fps."
+    assert video_window_header("/a.mp4", 12.0, 90.0) == "Reading [12.000s, 102.000s) of /a.mp4 at 0.5 fps."
+}
+
+test "video windows and frame sizes are refused" {
+    assert check_window(.Number(std.json.Number { text: "-0.1" }), deepagents.py.int(1), deepagents.py.int(1)) == .Some("offset_seconds must be >= 0, got -0.1")
+    assert check_window(deepagents.py.int(0), deepagents.py.int(1), deepagents.py.int(0)) == .Some("sampling_rate must be > 0, got 0")
+    assert dimension_error(4097, 1).is_some()
+    assert dimension_error(4096, 4096).is_none()
+    assert dimension_error(0, 9999).is_none()
+    assert needs_downscale(2218, 1440)
+    assert !needs_downscale(1920, 1080)
+}

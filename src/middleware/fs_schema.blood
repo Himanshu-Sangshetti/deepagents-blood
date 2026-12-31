@@ -36,13 +36,13 @@ fn defaulted(name: str, help: str, kind: ArgKind, value: std.json.Value) -> Tool
 const FS_TOOLS: Vec<str> = ["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute"]
 
 /// `ignore_case` is offered only when the backend's search knows it.
-fn tool_args(tool: str, ignore_case: bool) -> Vec<ToolArg> {
+fn tool_args(tool: str, ignore_case: bool, video: bool) -> Vec<ToolArg> {
     match tool {
         "ls" => [needed("path", LS_PATH_HELP)],
         "read_file" => [
             needed("file_path", READ_FILE_PATH_HELP),
-            defaulted("offset", READ_FILE_OFFSET_HELP, .Int, deepagents.py.int(0)),
-            defaulted("limit", READ_FILE_LIMIT_HELP, .Int, deepagents.py.int(DEFAULT_READ_LIMIT)),
+            defaulted("offset", if video { VIDEO_OFFSET_HELP } else { READ_FILE_OFFSET_HELP }, .Int, deepagents.py.int(0)),
+            defaulted("limit", if video { VIDEO_LIMIT_HELP } else { READ_FILE_LIMIT_HELP }, .Int, deepagents.py.int(DEFAULT_READ_LIMIT)),
         ],
         "write_file" => [needed("file_path", WRITE_FILE_PATH_HELP), needed("content", WRITE_FILE_CONTENT_HELP)],
         "edit_file" => [

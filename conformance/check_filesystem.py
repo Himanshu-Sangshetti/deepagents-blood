@@ -245,7 +245,7 @@ def definitions():
     if os.environ["SIDE"] == "blood":
         from deepagents import _blood
 
-        agent = _blood.call("graph.create_deep_agent", model=None, tools=[], middleware=[], channels=[])
+        agent = _blood.call("graph.create_deep_agent", model=None, tools=[], middleware=[], channels=[], video=True)
         return [json.loads(t["definition"]) for t in agent["tools"] if t["name"] != "task"]
     from langchain_core.utils.function_calling import convert_to_openai_tool
 
@@ -257,11 +257,6 @@ def definitions():
 def child(rounds):
     # ripgrep lists files in the order its threads finish. With one processor it uses one thread.
     os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
-    if os.environ["SIDE"] == "upstream":
-        # Reading videos is not ported, so upstream runs as without its optional packages.
-        from deepagents.middleware import filesystem
-
-        filesystem.video_dependencies_available = lambda: False
     out = [("definitions", definitions())]
     for seed in range(rounds):
         rng = random.Random(seed)

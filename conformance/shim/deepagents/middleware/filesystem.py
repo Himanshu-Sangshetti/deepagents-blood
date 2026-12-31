@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import warnings
 from collections.abc import Awaitable, Callable, Mapping
 from copy import copy
@@ -30,8 +31,10 @@ from deepagents import _blood, _stubs
 from deepagents._api.deprecation import warn_deprecated
 from deepagents.backends.protocol import BackendProtocol, FileData
 from deepagents.backends.state import StateBackend
+from deepagents.backends.utils import MAX_VIDEO_INPUT_BYTES
 from deepagents.middleware._fs_host import GLOB_WORKERS as _SYNC_GLOB_WORKERS  # noqa: F401
 from deepagents.middleware._fs_host import GlobPool, Held, answering, describe, made, operations
+from deepagents.middleware._video import VideoExtractionError, extract_video_frames, video_dependencies_available
 
 
 def _call(name: str, /, **params: Any) -> Any:
@@ -201,6 +204,22 @@ def _read_header(fields):
     return _call("read_header", fields=list(fields))
 
 
+def _answered(reply: dict[str, Any]) -> ToolMessage | Command:
+    """A tool's answer: one message, or a video read's message and the frames after it."""
+    if "messages" in reply:
+        return Command(update={"messages": [made(message) for message in reply["messages"]]})
+    return made(reply)
+
+
+def _video_extract(params: dict[str, Any], _next: Any = None) -> dict[str, Any]:
+    """`extract_video_frames` for Blood. Its own error is an answer; any other passes through."""
+    content = base64.b64decode(params.pop("content"))
+    try:
+        return {"blocks": extract_video_frames(content, **params)}
+    except VideoExtractionError as error:
+        return {"error": str(error)}
+
+
 class FilesystemMiddleware(AgentMiddleware):
     """Gives an agent the filesystem tools, and `execute` when its backend can run commands."""
 
@@ -235,6 +254,7 @@ class FilesystemMiddleware(AgentMiddleware):
         self._grep_max_count = grep_max_count
         self._enabled_tools = tools
         self._offload_binary_content = offload_binary_content
+        self._video = video_dependencies_available()
         self._globs = GlobPool()
         self._glob_executor = self._globs.executor
         made = self._configure(both_permissions=both)
@@ -273,11 +293,13 @@ class FilesystemMiddleware(AgentMiddleware):
             "tools": self._enabled_tools,
             "offload_binary_content": self._offload_binary_content,
             "glob_timeout": GLOB_TIMEOUT,  # noqa: F821
+            "video": self._video,
+            "max_video_bytes": MAX_VIDEO_INPUT_BYTES,
         }
 
     def _request(self, name: str, /, *, is_async: bool = False, **params: Any) -> tuple[str, dict[str, Any]]:
         host = _blood.Host()
-        host.operations = operations(host, self.backend, self._globs, is_async=is_async)
+        host.operations = {**operations(host, self.backend, self._globs, is_async=is_async), "video.extract": _video_extract}
         return f"middleware.filesystem.{name}", {"host": host, "config": self._config(), **params}
 
     def _ask(self, name: str, /, **params: Any) -> Any:
@@ -291,15 +313,11 @@ class FilesystemMiddleware(AgentMiddleware):
     def _tool(self, tool: dict[str, Any]) -> BaseTool:
         def run(runtime: ToolRuntime[None, FilesystemState], **args: Any) -> ToolMessage:
             """Run the tool."""
-            return made(
-                self._ask("run_tool", name=tool["name"], args=args, tool_call_id=runtime.tool_call_id)
-            )
+            return _answered(self._ask("run_tool", name=tool["name"], args=args, tool_call_id=runtime.tool_call_id))
 
         async def arun(runtime: ToolRuntime[None, FilesystemState], **args: Any) -> ToolMessage:
             """Run the tool."""
-            return made(
-                await self._aask("run_tool", name=tool["name"], args=args, tool_call_id=runtime.tool_call_id)
-            )
+            return _answered(await self._aask("run_tool", name=tool["name"], args=args, tool_call_id=runtime.tool_call_id))
 
         return StructuredTool.from_function(
             name=tool["name"],

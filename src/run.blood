@@ -107,6 +107,7 @@ fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, next: () 
     needs { deepagents.backends.SandboxBackendProtocol, deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     provide {
+        deepagents.middleware.VideoFrames.None,
         deepagents.langchain.ChatModel.OwnTools(s.tools, s.todos, s.stream),
         deepagents.backends.DiskBackend(disk.clone()), deepagents.middleware.PermissionPaths.Disk(disk.clone()),
         deepagents.backends.SandboxLog.Logged, deepagents.middleware.FsRunner.Native(false),

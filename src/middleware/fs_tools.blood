@@ -23,6 +23,9 @@ struct FsConfig {
     glob_seconds: f64 = 10.0
     /// `glob_seconds` as the caller spells it.
     glob_shown: str = "10.0"
+    /// Whether `read_file` shows frames of videos.
+    video: bool = false
+    max_video_bytes: u64 = MAX_VIDEO_INPUT_BYTES
 }
 
 /// A folder of the middleware's own, such as `large_tool_results`.
@@ -107,8 +110,8 @@ fn media_message(path: str, kind: str, content: str) -> deepagents.langchain.Mes
     deepagents.langchain.Message { kind: .Tool, content: deepagents.py.list([block.finish()]), rest: rest.finish() }
 }
 
-fn read_tool(cfg: FsConfig, given: str, offset: i64, limit: i64) -> Result<deepagents.langchain.Message, str>
-    needs { deepagents.backends.BackendProtocol, PermissionPaths, std.sys.Fs } fails { deepagents.py.Raise } {
+fn read_tool(cfg: FsConfig, given: str, offset: i64, limit: i64, call_id: Option<str>) -> Result<deepagents.langchain.ToolReply, str>
+    needs { deepagents.backends.BackendProtocol, PermissionPaths, VideoFrames, std.sys.Fs } fails { deepagents.py.Raise } {
     let path = match allowed_path(cfg, "read", given)? { .Ok(p) => p.clone(), .Err(e) => return .Err(e.clone()) }
     let r = deepagents.backends.BackendProtocol.read(path, offset, limit)?
     if failure_text(r.error) is .Some(e) { return .Err("Error: $e") }
@@ -117,11 +120,20 @@ fn read_tool(cfg: FsConfig, given: str, offset: i64, limit: i64) -> Result<deepa
     let whole = match r.page { .Some(p) => p.start_line == 1 && p.total_lines == .Some(p.end_line), .None => true }
     if deepagents.backends.check_empty_content(file.content) is .Some(warning) && whole {
         if file.content == "" && r.no_lines_requested { warning = NO_LINES_REQUESTED_WARNING.replace("{limit}", "$limit") }
-        return .Ok(tool_said(.Ok(warning), "read_file", .None))
+        return .Ok(named(tool_said(.Ok(warning), "read_file", .None), "read_file", call_id))
     }
-    let kind = deepagents.backends.file_type(path)
-    if file.encoding == "base64" || kind != "text" { return .Ok(media_message(path, kind, file.content)) }
-    .Ok(tool_said(.Ok(show_page(path, file.content, r.page, offset, cfg.token_limit)), "read_file", .None))
+    let kind = if cfg.video { deepagents.backends.backend_file_type(path) } else { deepagents.backends.file_type(path) }
+    if cfg.video && kind == "video" { return video_read(path, file.content, offset, limit, cfg.max_video_bytes, call_id)? }
+    let message = if file.encoding == "base64" || kind != "text" { media_message(path, kind, file.content) }
+        else { tool_said(.Ok(show_page(path, file.content, r.page, offset, cfg.token_limit)), "read_file", .None) }
+    .Ok(named(message, "read_file", call_id))
+}
+
+/// A tool's message as the call's.
+fn named(move message: deepagents.langchain.Message, name: str, call_id: Option<str>) -> deepagents.langchain.ToolReply {
+    message.name = .Some(name.clone())
+    message.tool_call_id = call_id.clone()
+    .Message(message)
 }
 
 fn or_none(s: Option<str>) -> str { s.clone() ?? "None" }
@@ -310,12 +322,15 @@ fn execute_tool(cfg: FsConfig, command: str, timeout: Option<i64>, call_id: str)
 }
 
 /// Runs one filesystem tool. Arguments that do not fit its schema fail as `ValidationError`.
-fn run_fs_tool(cfg: FsConfig, name: str, given: std.json.Value, call_id: Option<str>) -> deepagents.langchain.Message
-    needs { deepagents.backends.BackendProtocol, FsRunner, PermissionPaths, std.sys.Fs } fails { deepagents.py.Raise } {
-    let a = deepagents.py.Params.of(checked_args(tool_args(name, true), given)?)
+fn run_fs_tool(cfg: FsConfig, name: str, given: std.json.Value, call_id: Option<str>) -> deepagents.langchain.ToolReply
+    needs { deepagents.backends.BackendProtocol, FsRunner, PermissionPaths, VideoFrames, std.sys.Fs } fails { deepagents.py.Raise } {
+    let a = deepagents.py.Params.of(checked_args(tool_args(name, true, cfg.video), given)?)
     let path = a.text("file_path")
     let done: Result<deepagents.langchain.Message, str> = match name {
-        "read_file" => read_tool(cfg, path, deepagents.py.to_int(a.raw("offset"))?, deepagents.py.to_int(a.raw("limit"))?)?,
+        "read_file" => match read_tool(cfg, path, deepagents.py.to_int(a.raw("offset"))?, deepagents.py.to_int(a.raw("limit"))?, call_id)? {
+            .Ok(reply) => return reply.clone(),
+            .Err(e) => .Err(e.clone()),
+        },
         "execute" => {
             let timeout: Option<i64> = if a.is_null("timeout") { .None } else { .Some(deepagents.py.to_int(a.raw("timeout"))?) }
             execute_tool(cfg, a.text("command"), timeout, call_id ?? "")?
@@ -333,16 +348,11 @@ fn run_fs_tool(cfg: FsConfig, name: str, given: std.json.Value, call_id: Option<
                 })?,
                 _ => fail deepagents.py.Raise.value_error("no filesystem tool named '$name'"),
             }
-            return tool_said(text, name, call_id)
+            return .Message(tool_said(text, name, call_id))
         },
     }
     match done {
-        .Ok(m) => {
-            let out = m.clone()
-            out.name = .Some(name.clone())
-            out.tool_call_id = call_id.clone()
-            out
-        },
-        .Err(e) => tool_said(.Err(e), name, call_id),
+        .Ok(message) => named(message.clone(), name, call_id),
+        .Err(e) => .Message(tool_said(.Err(e), name, call_id)),
     }
 }
