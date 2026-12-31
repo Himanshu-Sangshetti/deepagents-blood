@@ -22,6 +22,7 @@ conformance/setup.sh
 .venv/bin/python conformance/check_small_middleware.py
 .venv/bin/python conformance/check_memory.py
 .venv/bin/python conformance/check_skills.py
+.venv/bin/python conformance/check_rubric.py
 .venv/bin/python conformance/check_store.py
 .venv/bin/python conformance/check_composite.py
 .venv/bin/python conformance/check_chat_models.py
