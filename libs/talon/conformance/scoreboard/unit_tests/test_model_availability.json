@@ -1,0 +1,8 @@
+{
+ "test_model_availability[error0-True]": "fail",
+ "test_model_availability[error1-True]": "fail",
+ "test_model_availability[error2-False]": "fail",
+ "test_model_availability[error3-False]": "fail",
+ "test_model_availability_from_context": "fail",
+ "test_turn_reports_model_availability": "fail"
+}

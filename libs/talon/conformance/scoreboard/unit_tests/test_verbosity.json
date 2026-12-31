@@ -1,0 +1,19 @@
+{
+ "test_invalid_verbosity[-1]": "fail",
+ "test_invalid_verbosity[0]": "fail",
+ "test_invalid_verbosity[2.0]": "fail",
+ "test_invalid_verbosity[4]": "fail",
+ "test_invalid_verbosity[]": "fail",
+ "test_invalid_verbosity[silent]": "fail",
+ "test_multistep_turns_through_host[1-0]": "fail",
+ "test_multistep_turns_through_host[2-2]": "fail",
+ "test_multistep_turns_through_host[3-6]": "fail",
+ "test_progress_scope_cleans_up_after_failure": "fail",
+ "test_progress_tool_guidance[2]": "fail",
+ "test_progress_tool_guidance[3]": "fail",
+ "test_sparse_budget_is_shared_by_parallel_calls_and_isolated_by_turn": "fail",
+ "test_verbosity_configuration[1]": "fail",
+ "test_verbosity_configuration[2]": "fail",
+ "test_verbosity_configuration[3]": "fail",
+ "test_verbosity_configuration[None]": "fail"
+}

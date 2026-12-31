@@ -1,0 +1,22 @@
+{
+ "test_a_completed_turn_without_the_request_marker_is_ignored": "fail",
+ "test_codex_tools_are_off_by_default": "fail",
+ "test_failed_handshake_never_reuses_the_server": "fail",
+ "test_interruption_with_a_completion_time_ends_the_watch": "fail",
+ "test_listing_rejects_malformed_ids_and_denies_nonoperators": "fail",
+ "test_message_size_is_bounded_before_queueing": "fail",
+ "test_persistent_interruption_requires_a_live_turn[None-interrupted]": "fail",
+ "test_persistent_interruption_requires_a_live_turn[completed-daemon reply]": "fail",
+ "test_persistent_interruption_requires_a_live_turn[inProgress-eventual reply]": "fail",
+ "test_persistent_interruption_requires_a_live_turn[interrupted-interrupted]": "fail",
+ "test_queue_keeps_text_inside_its_option_and_reports_resume[Queued message for thread x\\n-True]": "fail",
+ "test_queue_keeps_text_inside_its_option_and_reports_resume[Warning: message was queued, but could not resume thread x\\n-False]": "fail",
+ "test_relayed_message_is_framed_as_from_talon_not_the_user": "fail",
+ "test_send_delivers_only_the_correlated_reply_as_untrusted_data": "fail",
+ "test_send_honors_approval_policy[False]": "fail",
+ "test_send_honors_approval_policy[None]": "fail",
+ "test_send_honors_approval_policy[True]": "fail",
+ "test_send_reports_a_failed_resume_without_waiting": "fail",
+ "test_stopped_conversation_drops_reply_arriving_during_read": "fail",
+ "test_watcher_waits_for_a_turn_running_in_another_server": "fail"
+}

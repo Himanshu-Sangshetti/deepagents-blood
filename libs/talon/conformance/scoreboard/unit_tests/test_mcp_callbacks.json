@@ -1,0 +1,6 @@
+{
+ "test_callbacks_preserve_issuer[None-False]": "fail",
+ "test_callbacks_preserve_issuer[None-True]": "fail",
+ "test_callbacks_preserve_issuer[https://auth.example/tenant-False]": "fail",
+ "test_callbacks_preserve_issuer[https://auth.example/tenant-True]": "fail"
+}

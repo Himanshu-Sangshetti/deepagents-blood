@@ -1,0 +1,10 @@
+{
+ "test_dcode_tools_are_off_by_default": "fail",
+ "test_discovery_skips_symlinks_dead_pids_and_shared_dirs": "fail",
+ "test_rejected_or_uncorrelated_ack_is_reported": "fail",
+ "test_send_honors_approval_policy[False]": "fail",
+ "test_send_honors_approval_policy[None]": "fail",
+ "test_send_honors_approval_policy[True]": "fail",
+ "test_send_queues_a_framed_prompt_and_nothing_else": "fail",
+ "test_tools_deny_nonoperators_subagents_and_unlisted_targets": "fail"
+}

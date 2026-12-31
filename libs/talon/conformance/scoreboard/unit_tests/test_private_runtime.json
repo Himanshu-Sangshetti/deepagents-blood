@@ -1,0 +1,4 @@
+{
+ "test_private_session_reopens_outside_history_until_discarded": "fail",
+ "test_retry_tool_approval_and_recovery_ignore_ambient_tracing": "fail"
+}

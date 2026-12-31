@@ -1,0 +1,7 @@
+{
+ "test_privacy_status_and_permissions": "fail",
+ "test_private_history_is_not_indexed_or_replayed": "fail",
+ "test_private_home_does_not_forward_to_other_threads": "fail",
+ "test_private_session_survives_restart_until_reset_or_exit": "fail",
+ "test_undelivered_exit_warning_keeps_chat_private": "fail"
+}

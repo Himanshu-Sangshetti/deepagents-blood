@@ -1,0 +1,15 @@
+{
+ "test_invalid_interrupt_ids_never_prompt[ids0]": "fail",
+ "test_invalid_interrupt_ids_never_prompt[ids1]": "fail",
+ "test_malformed_batch_never_prompts[None]": "fail",
+ "test_malformed_batch_never_prompts[value1]": "fail",
+ "test_malformed_batch_never_prompts[value2]": "fail",
+ "test_malformed_batch_never_prompts[value3]": "fail",
+ "test_mixed_batch_cancels_elicitation[approve]": "fail",
+ "test_mixed_batch_cancels_elicitation[reject]": "fail",
+ "test_parallel_interrupts_share_one_decision[approve]": "fail",
+ "test_parallel_interrupts_share_one_decision[reject]": "fail",
+ "test_unattended_batch_is_denied[metadata0]": "fail",
+ "test_unattended_batch_is_denied[metadata1]": "fail",
+ "test_unattended_batch_is_denied[metadata2]": "fail"
+}

@@ -1,0 +1,10 @@
+{
+ "test_custom_backend_cleanup": "fail",
+ "test_invalid_configuration[mongodb://host]": "fail",
+ "test_invalid_configuration[postgresql://host]": "fail",
+ "test_invalid_configuration[sqlite://host/db]": "fail",
+ "test_invalid_configuration[unknown://host/db]": "fail",
+ "test_sqlite_persists[False]": "fail",
+ "test_sqlite_persists[True]": "fail",
+ "test_startup_error_sanitized": "fail"
+}

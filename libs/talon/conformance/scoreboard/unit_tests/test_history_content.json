@@ -1,0 +1,11 @@
+{
+ "test_duplicate_only_batches_persist_progress_and_reindex_unique_content": "fail",
+ "test_legacy_index_backfills_without_reembedding": "fail",
+ "test_partial_content_catalog_write_recovers_before_indexing[deletion-reference]": "fail",
+ "test_partial_content_catalog_write_recovers_before_indexing[journal-clear]": "fail",
+ "test_partial_content_catalog_write_recovers_before_indexing[mapping]": "fail",
+ "test_revisions_reuse_vectors_after_restart_and_delete_cleanly[memory]": "fail",
+ "test_revisions_reuse_vectors_after_restart_and_delete_cleanly[server]": "fail",
+ "test_revisions_reuse_vectors_after_restart_and_delete_cleanly[sqlite]": "fail",
+ "test_sqlite_vectors_survive_connection_reopen": "fail"
+}

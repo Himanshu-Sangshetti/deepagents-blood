@@ -1,0 +1,5 @@
+{
+ "test_store_constructor_path_annotation[CronJobStore-cron_dir]": "fail",
+ "test_store_constructor_path_annotation[PairingStore-path]": "fail",
+ "test_store_constructor_path_annotation[ToolApprovalStore-path]": "fail"
+}

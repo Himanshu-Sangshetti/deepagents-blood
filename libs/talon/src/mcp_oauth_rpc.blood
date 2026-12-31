@@ -1,0 +1,8 @@
+/// `deepagents_talon.mcp_oauth` over RPC.
+namespace deepagents_talon
+
+pub fn mcp_oauth_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_talon.mcp_oauth:$name"),
+    }
+}

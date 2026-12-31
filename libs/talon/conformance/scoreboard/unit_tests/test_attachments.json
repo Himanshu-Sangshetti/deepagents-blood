@@ -1,0 +1,11 @@
+{
+ "test_failed_documents_are_not_advertised_as_accessible[missing]": "fail",
+ "test_failed_documents_are_not_advertised_as_accessible[outside]": "fail",
+ "test_failed_documents_are_not_advertised_as_accessible[oversized]": "fail",
+ "test_failed_documents_are_not_advertised_as_accessible[symlink]": "fail",
+ "test_failed_documents_are_not_advertised_as_accessible[upload]": "fail",
+ "test_host_exposes_readable_sandbox_documents_without_inline_contents[slack]": "fail",
+ "test_host_exposes_readable_sandbox_documents_without_inline_contents[telegram]": "fail",
+ "test_host_exposes_readable_sandbox_documents_without_inline_contents[whatsapp]": "fail",
+ "test_local_documents_are_read_on_demand": "fail"
+}

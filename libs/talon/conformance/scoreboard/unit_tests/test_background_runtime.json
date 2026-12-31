@@ -1,0 +1,5 @@
+{
+ "test_background_subagent_keeps_the_hosts_history_scope": "fail",
+ "test_real_graph_launch_and_child_approval[prepared]": "fail",
+ "test_real_graph_launch_and_child_approval[researcher]": "fail"
+}

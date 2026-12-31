@@ -1,0 +1,9 @@
+{
+ "test_artifact_symlink_does_not_modify_target[False]": "fail",
+ "test_artifact_symlink_does_not_modify_target[True]": "fail",
+ "test_custom_backend_is_preserved": "fail",
+ "test_history_offloads_inside_assistant_home[False-False]": "fail",
+ "test_history_offloads_inside_assistant_home[False-True]": "fail",
+ "test_history_offloads_inside_assistant_home[True-False]": "fail",
+ "test_history_offloads_inside_assistant_home[True-True]": "fail"
+}

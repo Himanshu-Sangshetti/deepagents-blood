@@ -1,0 +1,4 @@
+{
+ "test_only_scheduled_turns_pin_skills[None-False]": "fail",
+ "test_only_scheduled_turns_pin_skills[cron-True]": "fail"
+}

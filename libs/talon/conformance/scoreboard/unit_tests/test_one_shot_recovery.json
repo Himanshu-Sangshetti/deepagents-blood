@@ -1,0 +1,16 @@
+{
+ "test_auth_approval_and_unconfirmed_effects_are_not_replayed[approval]": "fail",
+ "test_auth_approval_and_unconfirmed_effects_are_not_replayed[auth]": "fail",
+ "test_auth_approval_and_unconfirmed_effects_are_not_replayed[no-tool-result]": "fail",
+ "test_auth_approval_and_unconfirmed_effects_are_not_replayed[post-dispatch]": "fail",
+ "test_cancellation_or_deadline_before_retry[deadline]": "fail",
+ "test_cancellation_or_deadline_before_retry[disable]": "fail",
+ "test_cancellation_or_deadline_before_retry[remove]": "fail",
+ "test_exhaustion_notifies_owner_once": "fail",
+ "test_first_attempt_at_deadline_allows_tick_latency": "fail",
+ "test_overlapping_tick_does_not_report_live_claim_as_orphaned": "fail",
+ "test_restart_with_unsettled_claim_reports_unknown_without_replay": "fail",
+ "test_safe_retry_keeps_occurrence_across_restart_and_runs_once": "fail",
+ "test_transient_delivery_failure_retries_only_the_send[False]": "fail",
+ "test_transient_delivery_failure_retries_only_the_send[True]": "fail"
+}

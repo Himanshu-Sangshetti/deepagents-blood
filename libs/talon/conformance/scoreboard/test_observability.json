@@ -1,0 +1,11 @@
+{
+ "test_agent_activity_callback_bounds_nested_preview_traversal": "fail",
+ "test_agent_activity_callback_emits_bounded_redacted_info_events": "fail",
+ "test_agent_activity_logging_requires_explicit_opt_in": "fail",
+ "test_host_wraps_agent_run_in_langsmith_context": "fail",
+ "test_langsmith_tracing_requires_opt_in_and_api_key": "fail",
+ "test_log_debug_event_requires_debug_level_and_redacts_fields": "fail",
+ "test_log_event_emits_json_payload": "fail",
+ "test_log_event_redacts_secrets_and_url_credentials": "fail",
+ "test_only_activity_logging_strips_whitespace": "fail"
+}

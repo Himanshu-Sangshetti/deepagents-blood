@@ -1,0 +1,22 @@
+{
+ "test_archive_failure_retries_exact_checkpoint_after_reopen[AsyncSqliteSaver]": "fail",
+ "test_archive_failure_retries_exact_checkpoint_after_reopen[InMemorySaver]": "fail",
+ "test_async_delta_steps_do_not_reread_parents": "fail",
+ "test_backend_delete_failure_can_retry_after_archive_reopens": "fail",
+ "test_cancelled_write_finishes_archiving_before_return_or_reset[False-archive]": "fail",
+ "test_cancelled_write_finishes_archiving_before_return_or_reset[False-checkpoint]": "fail",
+ "test_cancelled_write_finishes_archiving_before_return_or_reset[True-archive]": "fail",
+ "test_cancelled_write_finishes_archiving_before_return_or_reset[True-checkpoint]": "fail",
+ "test_failed_checkpoint_does_not_archive_uncommitted_messages": "fail",
+ "test_idless_occurrences_survive_checkpoint_retries_and_reopening": "fail",
+ "test_later_checkpoint_repairs_failed_parent_archive[AsyncSqliteSaver-False]": "fail",
+ "test_later_checkpoint_repairs_failed_parent_archive[AsyncSqliteSaver-True]": "fail",
+ "test_later_checkpoint_repairs_failed_parent_archive[InMemorySaver-False]": "fail",
+ "test_later_checkpoint_repairs_failed_parent_archive[InMemorySaver-True]": "fail",
+ "test_scope_reassignment_rejected_before_checkpoint_mutation": "fail",
+ "test_snapshot_append_skips_read_but_earlier_edit_does_not": "fail",
+ "test_snapshot_archiving_cost_depends_on_new_messages[False]": "fail",
+ "test_snapshot_archiving_cost_depends_on_new_messages[True]": "fail",
+ "test_snapshot_filter_preserves_edits_and_idless_occurrences": "fail",
+ "test_unscoped_and_nested_writes_do_not_enter_archive": "fail"
+}

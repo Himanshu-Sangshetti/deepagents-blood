@@ -1,0 +1,13 @@
+{
+ "test_archive_keeps_internal_text_but_embeds_only_user_and_delivered_reply[memory]": "fail",
+ "test_archive_keeps_internal_text_but_embeds_only_user_and_delivered_reply[sqlite]": "fail",
+ "test_delivery_promotion_survives_restart_after_cursor_passed_reply": "fail",
+ "test_host_indexes_only_acknowledged_final_delivery[delivered]": "fail",
+ "test_host_indexes_only_acknowledged_final_delivery[failed]": "fail",
+ "test_host_indexes_only_acknowledged_final_delivery[superseded]": "fail",
+ "test_host_indexes_only_acknowledged_final_delivery[suppressed]": "fail",
+ "test_policy_upgrade_removes_old_vectors_without_losing_keyword_history": "fail",
+ "test_runtime_marks_real_inputs_separately_from_subagents_and_nudges[metadata0]": "fail",
+ "test_runtime_marks_real_inputs_separately_from_subagents_and_nudges[metadata1]": "fail",
+ "test_runtime_marks_real_inputs_separately_from_subagents_and_nudges[metadata2]": "fail"
+}

@@ -1,0 +1,15 @@
+{
+ "test_checkpoint_path_rejects_symlinked_assistant_home": "fail",
+ "test_ensure_home_materializes_usable_tool_approvals": "fail",
+ "test_ensure_home_preserves_custom_tool_approvals": "fail",
+ "test_ensure_home_rejects_invalid_tool_approvals[not-json-Expecting value]": "fail",
+ "test_ensure_home_rejects_invalid_tool_approvals[{\"execute\": \"true\"}-Invalid tool approval entry]": "fail",
+ "test_from_env_creates_assistant_home": "fail",
+ "test_from_env_defaults_to_deepagents_home": "fail",
+ "test_from_env_rejects_unsafe_assistant_id[../bad]": "fail",
+ "test_from_env_rejects_unsafe_assistant_id[..]": "fail",
+ "test_from_env_rejects_unsafe_assistant_id[.]": "fail",
+ "test_from_env_rejects_unsafe_assistant_id[]": "fail",
+ "test_from_env_rejects_unsafe_assistant_id[bad space]": "fail",
+ "test_from_env_rejects_unsafe_assistant_id[bad/slash]": "fail"
+}

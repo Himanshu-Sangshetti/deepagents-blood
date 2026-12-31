@@ -1,0 +1,4 @@
+{
+ "test_discovery_reports_unavailable_servers[False]": "fail",
+ "test_discovery_reports_unavailable_servers[True]": "fail"
+}

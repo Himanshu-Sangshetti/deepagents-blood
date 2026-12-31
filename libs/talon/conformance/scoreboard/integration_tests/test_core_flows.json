@@ -1,0 +1,5 @@
+{
+ "test_agent_can_create_job_that_later_runs": "fail",
+ "test_inbound_channel_message_produces_reply": "fail",
+ "test_persisted_cron_execution_delivers_to_origin_channel": "fail"
+}

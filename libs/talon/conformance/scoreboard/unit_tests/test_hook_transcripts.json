@@ -1,0 +1,11 @@
+{
+ "test_agent_projections_and_backup_only_artifacts_are_erased": "fail",
+ "test_cleanup_does_not_follow_symlinks": "fail",
+ "test_cleanup_failure_retains_ownership_for_restart_retry[archive]": "fail",
+ "test_cleanup_failure_retains_ownership_for_restart_retry[checkpoints]": "fail",
+ "test_cleanup_failure_retains_ownership_for_restart_retry[later_session]": "fail",
+ "test_cleanup_failure_retains_ownership_for_restart_retry[transcripts]": "fail",
+ "test_erasure_survives_restart_and_removed_hooks[False]": "fail",
+ "test_erasure_survives_restart_and_removed_hooks[True]": "fail",
+ "test_inflight_materialization_finishes_before_erasure": "fail"
+}

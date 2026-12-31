@@ -1,0 +1,8 @@
+{
+ "test_one_shot_repeat_cap[job]": "fail",
+ "test_one_shot_repeat_cap[wake]": "fail",
+ "test_switch_to_one_shot_clears_repeat_state[1-job]": "fail",
+ "test_switch_to_one_shot_clears_repeat_state[1-wake]": "fail",
+ "test_switch_to_one_shot_clears_repeat_state[None-job]": "fail",
+ "test_switch_to_one_shot_clears_repeat_state[None-wake]": "fail"
+}

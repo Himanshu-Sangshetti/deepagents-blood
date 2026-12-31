@@ -1,0 +1,6 @@
+{
+ "test_discord_privacy_exit_waits_for_earlier_thread_history": "fail",
+ "test_privacy_requires_a_dm_or_existing_thread": "fail",
+ "test_slack_failed_exit_warning_keeps_dm_private": "fail",
+ "test_slack_privacy_exit_waits_for_earlier_dm_download": "fail"
+}

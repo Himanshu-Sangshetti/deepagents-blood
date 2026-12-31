@@ -1,0 +1,8 @@
+/// `deepagents_talon.memory_backend` over RPC.
+namespace deepagents_talon
+
+pub fn memory_backend_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_talon.memory_backend:$name"),
+    }
+}

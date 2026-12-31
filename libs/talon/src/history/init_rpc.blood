@@ -1,0 +1,8 @@
+/// `deepagents_talon.history` over RPC.
+namespace deepagents_talon.history
+
+pub fn init_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_talon.history:$name"),
+    }
+}

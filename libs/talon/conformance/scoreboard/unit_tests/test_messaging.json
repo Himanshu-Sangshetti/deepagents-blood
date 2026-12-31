@@ -1,0 +1,15 @@
+{
+ "test_explicit_progress_is_not_duplicated": "fail",
+ "test_host_progress_precedes_final_and_expires[False]": "fail",
+ "test_host_progress_precedes_final_and_expires[True]": "fail",
+ "test_message_requires_channel": "fail",
+ "test_message_validation_and_delivery[False]": "fail",
+ "test_message_validation_and_delivery[True]": "fail",
+ "test_narration_precedes_remaining_tools_after_rejection": "fail",
+ "test_narration_precedes_tools[  -False-False-expected2]": "fail",
+ "test_narration_precedes_tools[content1-False-False-expected1]": "fail",
+ "test_narration_precedes_tools[working-False-False-expected0]": "fail",
+ "test_narration_precedes_tools[working-False-True-expected4]": "fail",
+ "test_narration_precedes_tools[working-True-False-expected3]": "fail",
+ "test_runtime_scopes_progress_to_concurrent_requests": "fail"
+}

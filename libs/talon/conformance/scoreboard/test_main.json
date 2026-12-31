@@ -1,0 +1,16 @@
+{
+ "test_channel_log_level_matches_dcode_environment[env0-20]": "fail",
+ "test_channel_log_level_matches_dcode_environment[env1-10]": "fail",
+ "test_channel_log_level_matches_dcode_environment[env2-10]": "fail",
+ "test_channel_log_level_matches_dcode_environment[env3-10]": "fail",
+ "test_channel_log_level_matches_dcode_environment[env4-20]": "fail",
+ "test_channel_log_level_matches_dcode_environment[env5-10]": "fail",
+ "test_channel_log_level_matches_dcode_environment[env6-30]": "fail",
+ "test_channel_log_level_matches_dcode_environment[env7-20]": "fail",
+ "test_channel_log_level_matches_dcode_environment[env8-10]": "fail",
+ "test_channel_log_level_matches_dcode_environment[env9-20]": "fail",
+ "test_channel_log_level_reports_invalid_value_without_echoing_it": "fail",
+ "test_configure_logging_enables_only_channel_debug_logs": "fail",
+ "test_run_host_hands_sandbox_to_runtime": "fail",
+ "test_run_host_persists_langgraph_checkpoints": "fail"
+}

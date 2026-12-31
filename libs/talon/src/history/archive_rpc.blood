@@ -1,0 +1,8 @@
+/// `deepagents_talon.history.archive` over RPC.
+namespace deepagents_talon.history
+
+pub fn archive_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_talon.history.archive:$name"),
+    }
+}

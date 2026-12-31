@@ -1,0 +1,15 @@
+{
+ "test_oauth_tls_preserves_hostname_and_pinned_address[False--auth.slack.com]": "fail",
+ "test_oauth_tls_preserves_hostname_and_pinned_address[False--mcp.slack.com]": "fail",
+ "test_oauth_tls_preserves_hostname_and_pinned_address[False-None-auth.slack.com]": "fail",
+ "test_oauth_tls_preserves_hostname_and_pinned_address[False-None-mcp.slack.com]": "fail",
+ "test_oauth_tls_preserves_hostname_and_pinned_address[False-custom-talon/1.0-auth.slack.com]": "fail",
+ "test_oauth_tls_preserves_hostname_and_pinned_address[False-custom-talon/1.0-mcp.slack.com]": "fail",
+ "test_oauth_tls_preserves_hostname_and_pinned_address[True--auth.slack.com]": "fail",
+ "test_oauth_tls_preserves_hostname_and_pinned_address[True--mcp.slack.com]": "fail",
+ "test_oauth_tls_preserves_hostname_and_pinned_address[True-None-auth.slack.com]": "fail",
+ "test_oauth_tls_preserves_hostname_and_pinned_address[True-None-mcp.slack.com]": "fail",
+ "test_oauth_tls_preserves_hostname_and_pinned_address[True-custom-talon/1.0-auth.slack.com]": "fail",
+ "test_oauth_tls_preserves_hostname_and_pinned_address[True-custom-talon/1.0-mcp.slack.com]": "fail",
+ "test_oauth_transport_rejects_mixed_public_private_dns": "fail"
+}

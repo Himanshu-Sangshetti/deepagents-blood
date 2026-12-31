@@ -1,0 +1,14 @@
+{
+ "test_channel_mention_does_not_open_dm_for_known_sender": "fail",
+ "test_channel_mention_respects_pairing_reply_flag": "fail",
+ "test_channel_mention_sends_code_in_requesters_dm_only": "fail",
+ "test_channel_mention_without_dm_access_does_not_create_request": "fail",
+ "test_cli_approves_slack_codes": "fail",
+ "test_command_argument_is_passed_through": "fail",
+ "test_open_dm_uses_slack_user_id_and_checks_channel": "fail",
+ "test_operator_pairs_a_coworker_with_talon_pair[C1]": "fail",
+ "test_operator_pairs_a_coworker_with_talon_pair[DOPERATOR]": "fail",
+ "test_paired_coworker_is_admitted_in_any_chat": "fail",
+ "test_slack_pairing_is_opt_in_and_refused_with_open_exposure": "fail",
+ "test_unknown_dm_gets_one_code": "fail"
+}

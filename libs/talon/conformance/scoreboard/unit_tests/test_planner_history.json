@@ -1,0 +1,14 @@
+{
+ "test_host_planner_turn_passes_home_history_scope_and_reloads_history_chat": "fail",
+ "test_planner_history_rechecks_binding_after_archive_error[cursor-bound]": "fail",
+ "test_planner_history_rechecks_binding_after_archive_error[cursor-revoked]": "fail",
+ "test_planner_history_rechecks_binding_after_archive_error[scan-limit-bound]": "fail",
+ "test_planner_history_rechecks_binding_after_archive_error[scan-limit-revoked]": "fail",
+ "test_planner_history_rechecks_binding_after_archive_error[unexpected-bound]": "fail",
+ "test_planner_history_rechecks_binding_after_archive_error[unexpected-revoked]": "fail",
+ "test_planner_history_tools_are_home_only_and_search_across_reset": "fail",
+ "test_planner_history_vector_search_indexes_planner_turns": "fail",
+ "test_planner_reads_home_conversation_archive_read_only": "fail",
+ "test_planner_turns_archive_under_planner_scope_and_survive_reset": "fail",
+ "test_source_selection_and_pagination": "fail"
+}

@@ -1,0 +1,16 @@
+{
+ "test_download_within_size_limit_is_private[65536-]": "fail",
+ "test_download_within_size_limit_is_private[65537-y]": "fail",
+ "test_download_within_size_limit_is_private[None-y]": "fail",
+ "test_download_within_size_limit_is_private[invalid-y]": "fail",
+ "test_failed_download_preserves_destination[False-declared-overflow]": "fail",
+ "test_failed_download_preserves_destination[False-malformed-length]": "fail",
+ "test_failed_download_preserves_destination[False-read-failure]": "fail",
+ "test_failed_download_preserves_destination[False-short-body]": "fail",
+ "test_failed_download_preserves_destination[False-stream-overflow]": "fail",
+ "test_failed_download_preserves_destination[True-declared-overflow]": "fail",
+ "test_failed_download_preserves_destination[True-malformed-length]": "fail",
+ "test_failed_download_preserves_destination[True-read-failure]": "fail",
+ "test_failed_download_preserves_destination[True-short-body]": "fail",
+ "test_failed_download_preserves_destination[True-stream-overflow]": "fail"
+}

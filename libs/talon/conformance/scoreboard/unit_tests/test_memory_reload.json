@@ -1,0 +1,9 @@
+{
+ "test_memory_reloads_all_sources_on_checkpointed_turns[False]": "fail",
+ "test_memory_reloads_all_sources_on_checkpointed_turns[True]": "fail",
+ "test_only_private_turns_read_memory_without_updating_it[False]": "fail",
+ "test_only_private_turns_read_memory_without_updating_it[True]": "fail",
+ "test_planner_reloads_default_core_memory_on_the_same_thread": "fail",
+ "test_runtime_sees_file_tool_memory_edits_on_next_turn[edit_file]": "fail",
+ "test_runtime_sees_file_tool_memory_edits_on_next_turn[write_file]": "fail"
+}

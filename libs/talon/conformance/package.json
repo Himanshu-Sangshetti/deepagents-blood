@@ -1,0 +1,14 @@
+{
+ "blood": "deepagents_talon",
+ "imports": [
+  "deepagents_talon"
+ ],
+ "python": "3.14",
+ "tests": [
+  "tests/"
+ ],
+ "pytest_args": [
+  "--disable-socket",
+  "--allow-unix-socket"
+ ]
+}

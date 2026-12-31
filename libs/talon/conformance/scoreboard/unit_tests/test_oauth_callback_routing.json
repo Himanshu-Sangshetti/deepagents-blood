@@ -1,0 +1,12 @@
+{
+ "test_callback_shape_recognizes_ipv6_loopback_denial": "fail",
+ "test_callback_shape_rejects_unsafe_or_incomplete_urls[http://127.0.0.1:0/callback?code=secret&state=opaque]": "fail",
+ "test_callback_shape_rejects_unsafe_or_incomplete_urls[http://127.0.0.1:6359/callback?code=secret&state=opaque#fragment]": "fail",
+ "test_callback_shape_rejects_unsafe_or_incomplete_urls[http://127.0.0.1:6359/callback?code=secret&state=opaque\\nextra]": "fail",
+ "test_callback_shape_rejects_unsafe_or_incomplete_urls[http://127.0.0.1:6359/callback?code=secret]": "fail",
+ "test_callback_shape_rejects_unsafe_or_incomplete_urls[http://[::1]:65536/callback?code=secret&state=opaque]": "fail",
+ "test_callback_shape_rejects_unsafe_or_incomplete_urls[http://attacker.example:6359/callback?code=secret&state=opaque]": "fail",
+ "test_callback_shape_rejects_unsafe_or_incomplete_urls[http://localhost.attacker.example/callback?code=secret&state=opaque]": "fail",
+ "test_callback_shape_rejects_unsafe_or_incomplete_urls[http://user@127.0.0.1:6359/callback?code=secret&state=opaque]": "fail",
+ "test_configured_callback_requires_exact_redirect_endpoint": "fail"
+}

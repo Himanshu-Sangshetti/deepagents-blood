@@ -1,0 +1,21 @@
+{
+ "test_build_inbound_text_includes_video_path": "fail",
+ "test_build_inbound_text_references_document_without_inlining[document]": "fail",
+ "test_build_inbound_text_references_document_without_inlining[file]": "fail",
+ "test_build_inbound_text_references_large_and_binary_documents[large.txt]": "fail",
+ "test_build_inbound_text_references_large_and_binary_documents[report.pdf]": "fail",
+ "test_build_inbound_text_references_sandbox_path_without_filesystem_access": "fail",
+ "test_build_inbound_text_reports_unavailable_media_without_error_details[]": "fail",
+ "test_build_inbound_text_reports_unavailable_media_without_error_details[see attached]": "fail",
+ "test_build_inbound_text_serializes_untrusted_relative_path": "fail",
+ "test_build_inbound_text_without_media_is_unchanged": "fail",
+ "test_build_model_content_uses_inbound_image_base64_block": "fail",
+ "test_mixed_image_and_document_uses_path_notice_and_only_image_block[application/pdf]": "fail",
+ "test_mixed_image_and_document_uses_path_notice_and_only_image_block[text/plain]": "fail",
+ "test_mixed_media_preserves_order_within_documents_and_fallbacks": "fail",
+ "test_resolve_bounded_media_path_rejects_symlink_escape": "fail",
+ "test_resolve_bounded_media_path_rejects_unsafe_paths[../secret.png]": "fail",
+ "test_resolve_bounded_media_path_rejects_unsafe_paths[/etc/passwd.png]": "fail",
+ "test_resolve_bounded_media_path_rejects_unsafe_paths[file:///tmp/secret.png]": "fail",
+ "test_resolve_bounded_media_path_rejects_unsafe_paths[~/secret.png]": "fail"
+}

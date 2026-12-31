@@ -1,0 +1,8 @@
+/// `deepagents_talon.model_selection` over RPC.
+namespace deepagents_talon
+
+pub fn model_selection_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_talon.model_selection:$name"),
+    }
+}

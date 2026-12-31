@@ -1,0 +1,13 @@
+{
+ "test_approval_inside_slack_thread_uses_reactions[+1-approve]": "fail",
+ "test_approval_inside_slack_thread_uses_reactions[-1-reject]": "fail",
+ "test_channel_mention_is_answered_in_its_thread": "fail",
+ "test_slack_approval_route_is_replaced_on_resend_and_cleared_on_stop": "fail",
+ "test_talon_help_is_answered_through_the_command": "fail",
+ "test_thread_context_does_not_interfere_with_commands[/help-/new]": "fail",
+ "test_thread_context_does_not_interfere_with_commands[/model-Model switching is unavailable.]": "fail",
+ "test_thread_context_does_not_interfere_with_commands[/new-Started a fresh conversation.]": "fail",
+ "test_thread_context_does_not_interfere_with_commands[/stop-No in-flight run to stop.]": "fail",
+ "test_thread_context_reaches_model_without_replacing_current_message": "fail",
+ "test_thread_follow_up_keeps_the_thread_conversation": "fail"
+}

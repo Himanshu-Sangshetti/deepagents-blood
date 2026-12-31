@@ -1,0 +1,10 @@
+{
+ "test_configuration_toggle_unloads_and_restores_tools": "fail",
+ "test_disabled_servers_skip_environment_connections_and_authentication": "fail",
+ "test_enabled_requires_a_boolean[0]": "fail",
+ "test_enabled_requires_a_boolean[1]": "fail",
+ "test_enabled_requires_a_boolean[None]": "fail",
+ "test_enabled_requires_a_boolean[false]": "fail",
+ "test_enabled_requires_a_boolean[value4]": "fail",
+ "test_enabled_requires_a_boolean[value5]": "fail"
+}

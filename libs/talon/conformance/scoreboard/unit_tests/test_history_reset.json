@@ -1,0 +1,7 @@
+{
+ "test_failed_reset_finishes_when_rerun": "fail",
+ "test_host_holds_the_lock_while_running": "fail",
+ "test_reset_and_host_exclude_each_other": "fail",
+ "test_reset_keeps_planner_history_unless_target_is_home": "fail",
+ "test_reset_requires_the_exact_target": "fail"
+}

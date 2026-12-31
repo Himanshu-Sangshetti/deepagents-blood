@@ -1,0 +1,4 @@
+{
+ "test_channels_factory_selects_configured_channels": "fail",
+ "test_simultaneous_channels_coexist_without_interference": "fail"
+}

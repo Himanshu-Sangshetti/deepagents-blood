@@ -1,0 +1,8 @@
+/// `deepagents_talon.cron.errors` over RPC.
+namespace deepagents_talon.cron
+
+pub fn errors_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_talon.cron.errors:$name"),
+    }
+}

@@ -1,0 +1,12 @@
+{
+ "test_cancelled_embedding_retry_reuses_inference[False]": "fail",
+ "test_cancelled_embedding_retry_reuses_inference[True]": "fail",
+ "test_document_deadline_depends_on_adapter[local]": "fail",
+ "test_document_deadline_depends_on_adapter[openai-compatible]": "fail",
+ "test_embeddings_default_to_environment_cache": "fail",
+ "test_failed_embedding_can_retry": "fail",
+ "test_local_embeddings_reload_after_idle_eviction": "fail",
+ "test_local_inference_shares_one_dedicated_worker": "fail",
+ "test_local_models_share_cache[first]": "fail",
+ "test_local_models_share_cache[second]": "fail"
+}

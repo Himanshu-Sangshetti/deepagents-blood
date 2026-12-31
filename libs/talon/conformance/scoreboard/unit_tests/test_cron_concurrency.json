@@ -1,0 +1,19 @@
+{
+ "test_claim_is_exclusive_and_repeat_count_survives[False]": "fail",
+ "test_claim_is_exclusive_and_repeat_count_survives[True]": "fail",
+ "test_mutations_preserve_concurrent_creation[claim-False]": "fail",
+ "test_mutations_preserve_concurrent_creation[claim-True]": "fail",
+ "test_mutations_preserve_concurrent_creation[create-False]": "fail",
+ "test_mutations_preserve_concurrent_creation[create-True]": "fail",
+ "test_mutations_preserve_concurrent_creation[discard-False]": "fail",
+ "test_mutations_preserve_concurrent_creation[discard-True]": "fail",
+ "test_mutations_preserve_concurrent_creation[edit-False]": "fail",
+ "test_mutations_preserve_concurrent_creation[edit-True]": "fail",
+ "test_mutations_preserve_concurrent_creation[prune-False]": "fail",
+ "test_mutations_preserve_concurrent_creation[prune-True]": "fail",
+ "test_mutations_preserve_concurrent_creation[remove-False]": "fail",
+ "test_mutations_preserve_concurrent_creation[remove-True]": "fail",
+ "test_mutations_preserve_concurrent_creation[result-False]": "fail",
+ "test_mutations_preserve_concurrent_creation[result-True]": "fail",
+ "test_reader_observes_completed_write": "fail"
+}

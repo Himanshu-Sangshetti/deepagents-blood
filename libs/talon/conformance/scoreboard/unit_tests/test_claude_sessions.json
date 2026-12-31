@@ -1,0 +1,21 @@
+{
+ "test_a_later_reply_keeps_an_acknowledged_result_requeueable": "fail",
+ "test_a_session_answers_one_conversation_at_a_time": "fail",
+ "test_discovery_accepts_only_private_sockets_we_own": "fail",
+ "test_external_results_are_verbatim_and_hidden_from_subagent_listing": "fail",
+ "test_idle_notice_is_one_shot_and_bound_to_its_session": "fail",
+ "test_only_undelivered_statuses_are_reported": "fail",
+ "test_outbound_envelope_defuses_nested_tags": "fail",
+ "test_reply_after_the_turn_ends_starts_a_delivery_turn": "fail",
+ "test_reply_and_idle_notice_reach_the_sending_conversation": "fail",
+ "test_reply_cannot_close_its_untrusted_fence": "fail",
+ "test_send_honors_approval_policy[False]": "fail",
+ "test_send_honors_approval_policy[None]": "fail",
+ "test_send_honors_approval_policy[True]": "fail",
+ "test_sends_to_one_session_are_rate_limited": "fail",
+ "test_session_tools_are_off_by_default": "fail",
+ "test_stopping_a_conversation_drops_its_late_replies": "fail",
+ "test_subagent_listing_leaves_external_results_for_delivery": "fail",
+ "test_tools_refuse_outside_the_operators_own_turn": "fail",
+ "test_unsolicited_and_unrecognized_frames_are_dropped": "fail"
+}

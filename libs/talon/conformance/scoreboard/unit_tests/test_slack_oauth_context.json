@@ -1,0 +1,14 @@
+{
+ "test_gateway_excludes_callbacks_before_truncation[<@UBOT> http://localhost:3000/callback?code=TEST_SECRET&state=TEST_STATE]": "fail",
+ "test_gateway_excludes_callbacks_before_truncation[<http://localhost:3000/callback?code=TEST_SECRET&amp;state=TEST_STATE|finish login>]": "fail",
+ "test_gateway_excludes_callbacks_before_truncation[Here is the callback (http://localhost:3000/callback?code=TEST_SECRET&state=TEST_STATE). Thanks!]": "fail",
+ "test_gateway_excludes_callbacks_before_truncation[callback10]": "fail",
+ "test_gateway_excludes_callbacks_before_truncation[callback8]": "fail",
+ "test_gateway_excludes_callbacks_before_truncation[callback9]": "fail",
+ "test_gateway_excludes_callbacks_before_truncation[http://127.0.0.1:6359/callback?code=TEST_SECRET&state=TEST_STATE]": "fail",
+ "test_gateway_excludes_callbacks_before_truncation[http://[::1]:6359/callback?code=TEST_SECRET&state=TEST_STATE]": "fail",
+ "test_gateway_excludes_callbacks_before_truncation[http://localhost/callback?code=TEST_SECRET&state=TEST_STATE]": "fail",
+ "test_gateway_excludes_callbacks_before_truncation[http://localhost:3000/callback?code=TEST_SECRET&state=TEST_STATE]": "fail",
+ "test_gateway_excludes_callbacks_before_truncation[http://localhost:3000/callback?error=TEST_SECRET&state=TEST_STATE]": "fail",
+ "test_host_excludes_retrieved_callbacks_without_pending_login": "fail"
+}

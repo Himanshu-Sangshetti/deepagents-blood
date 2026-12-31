@@ -1,0 +1,14 @@
+{
+ "test_help_message_lists_every_visible_command": "fail",
+ "test_help_message_omits_hidden_commands": "fail",
+ "test_registered_commands_reply_without_invoking_agent[effort]": "fail",
+ "test_registered_commands_reply_without_invoking_agent[help]": "fail",
+ "test_registered_commands_reply_without_invoking_agent[mcp-reload]": "fail",
+ "test_registered_commands_reply_without_invoking_agent[model]": "fail",
+ "test_registered_commands_reply_without_invoking_agent[new]": "fail",
+ "test_registered_commands_reply_without_invoking_agent[pair]": "fail",
+ "test_registered_commands_reply_without_invoking_agent[planner]": "fail",
+ "test_registered_commands_reply_without_invoking_agent[privacy]": "fail",
+ "test_registered_commands_reply_without_invoking_agent[status]": "fail",
+ "test_registered_commands_reply_without_invoking_agent[stop]": "fail"
+}

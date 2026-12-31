@@ -1,0 +1,10 @@
+{
+ "test_command_does_not_interrupt_active_work_and_follows_new_thread": "fail",
+ "test_command_handles_unavailable_and_failed_diagnostics[False]": "fail",
+ "test_command_handles_unavailable_and_failed_diagnostics[True]": "fail",
+ "test_fresh_report_reads_configured_sources_without_writing_state": "fail",
+ "test_report_counts_model_visible_mcp_schemas": "fail",
+ "test_report_reflects_reloaded_tools": "fail",
+ "test_report_uses_current_thread_checkpoint_and_current_memory": "fail",
+ "test_usage_counts_effective_conversation_after_compaction": "fail"
+}

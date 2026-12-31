@@ -1,0 +1,11 @@
+{
+ "test_a_stalled_job_does_not_silence_the_others": "fail",
+ "test_scheduler_logs_structured_lifecycle_events": "fail",
+ "test_scheduler_records_delivery_error": "fail",
+ "test_scheduler_records_error_after_claiming_job": "fail",
+ "test_scheduler_runs_due_job_and_delivers_result": "fail",
+ "test_scheduler_suppresses_silent_result": "fail",
+ "test_scheduler_suppresses_trailing_silent_result": "fail",
+ "test_stop_still_cancels_a_guarded_ticker": "fail",
+ "test_ticker_survives_a_failing_tick": "fail"
+}

@@ -1,0 +1,10 @@
+{
+ "test_documents_reach_the_agent_as_paths_not_urls": "fail",
+ "test_downloads_disabled_leaves_message_without_urls": "fail",
+ "test_every_attachment_is_downloaded_with_media_first": "fail",
+ "test_failed_download_keeps_the_others": "fail",
+ "test_oversized_attachment_is_skipped_and_the_rest_kept": "fail",
+ "test_unadmitted_attachments_are_not_dispatched": "fail",
+ "test_unknown_mime_type_keeps_documents_separate_from_images": "fail",
+ "test_voice_path_is_the_voice_note_not_a_leading_document": "fail"
+}

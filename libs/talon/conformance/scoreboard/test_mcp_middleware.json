@@ -1,0 +1,6 @@
+{
+ "test_middleware_ignores_unmarked_tools": "fail",
+ "test_middleware_normalizes_and_binds_tool_call_id": "fail",
+ "test_non_protocol_error_propagates": "fail",
+ "test_protocol_error_reaches_model_without_error_data": "fail"
+}

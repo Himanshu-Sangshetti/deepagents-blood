@@ -1,0 +1,4 @@
+{
+ "test_senderless_channel_post_cannot_create_approval[allowlist]": "fail",
+ "test_senderless_channel_post_cannot_create_approval[open]": "fail"
+}

@@ -1,0 +1,14 @@
+{
+ "test_ambient_tracing_requires_explicit_mock_opt_in[LANGCHAIN]": "fail",
+ "test_ambient_tracing_requires_explicit_mock_opt_in[LANGSMITH]": "fail",
+ "test_middleware_omits_hook_inputs_from_trace[BackgroundSubagents]": "fail",
+ "test_middleware_omits_hook_inputs_from_trace[ModelSelectionMiddleware]": "fail",
+ "test_middleware_omits_hook_inputs_from_trace[ProgressMessages]": "fail",
+ "test_middleware_omits_hook_inputs_from_trace[SelectedModelSummarization]": "fail",
+ "test_middleware_omits_hook_inputs_from_trace[SubagentControlMiddleware]": "fail",
+ "test_middleware_omits_hook_inputs_from_trace[TalonMCPMiddleware]": "fail",
+ "test_middleware_omits_hook_inputs_from_trace[TalonMemoryMiddleware]": "fail",
+ "test_middleware_omits_hook_inputs_from_trace[TaskTools]": "fail",
+ "test_middleware_omits_hook_inputs_from_trace[ToolResultPaging]": "fail",
+ "test_middleware_omits_hook_inputs_from_trace[_TalonSkillsMiddleware]": "fail"
+}

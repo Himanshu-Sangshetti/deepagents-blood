@@ -1,0 +1,10 @@
+{
+ "test_help_preserves_active_work": "fail",
+ "test_help_preserves_pending_reply[False]": "fail",
+ "test_help_preserves_pending_reply[True]": "fail",
+ "test_help_replies_without_invoking_agent[ /HELP ]": "fail",
+ "test_help_replies_without_invoking_agent[/help@TestBot]": "fail",
+ "test_help_replies_without_invoking_agent[/help]": "fail",
+ "test_stalled_help_allows_conversation_progress[False]": "fail",
+ "test_stalled_help_allows_conversation_progress[True]": "fail"
+}

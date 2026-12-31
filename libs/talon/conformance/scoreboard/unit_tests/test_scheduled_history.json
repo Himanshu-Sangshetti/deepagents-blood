@@ -1,0 +1,14 @@
+{
+ "test_scheduled_history_preserves_whatsapp_archive_address": "fail",
+ "test_scheduled_history_uses_parent_and_delivers_by_choice[discord-thread-1-100-channel]": "fail",
+ "test_scheduled_history_uses_parent_and_delivers_by_choice[discord-thread-1-100-thread]": "fail",
+ "test_scheduled_history_uses_parent_and_delivers_by_choice[slack-C1:1700000000.000100-C1-channel]": "fail",
+ "test_scheduled_job_does_not_block_sibling_thread": "fail",
+ "test_scheduled_job_receives_origin_history_scope[None-False]": "fail",
+ "test_scheduled_job_receives_origin_history_scope[test-True]": "fail",
+ "test_scheduled_result_posts_to_the_thread_parent_by_choice[channel0-channel-C1]": "fail",
+ "test_scheduled_result_posts_to_the_thread_parent_by_choice[channel1-thread-C1:1.2]": "fail",
+ "test_scheduled_result_posts_to_the_thread_parent_by_choice[channel2-channel-C1:1.2]": "fail",
+ "test_scheduled_runs_start_with_fresh_checkpointed_history": "fail",
+ "test_scheduled_turn_reads_origin_chat_without_archiving_or_deleting": "fail"
+}

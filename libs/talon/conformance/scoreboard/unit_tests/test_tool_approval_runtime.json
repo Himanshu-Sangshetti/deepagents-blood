@@ -1,0 +1,23 @@
+{
+ "test_background_delivery_ignores_injected_approval_handler": "fail",
+ "test_concurrent_invocation_keeps_graph_policy_and_read_closure[False]": "fail",
+ "test_concurrent_invocation_keeps_graph_policy_and_read_closure[True]": "fail",
+ "test_detached_operator_cannot_edit_policy[False]": "fail",
+ "test_detached_operator_cannot_edit_policy[True]": "fail",
+ "test_disabled_prompt_does_not_grant_operator_authority[metadata0]": "fail",
+ "test_disabled_prompt_does_not_grant_operator_authority[metadata1]": "fail",
+ "test_disabled_prompt_does_not_grant_operator_authority[metadata2]": "fail",
+ "test_disabled_prompt_does_not_grant_operator_authority[metadata3]": "fail",
+ "test_failed_reload_blocks_graph_and_preserves_previous_snapshot[construction]": "fail",
+ "test_failed_reload_blocks_graph_and_preserves_previous_snapshot[invalid]": "fail",
+ "test_mcp_unsafe_update_uses_active_policy[None]": "fail",
+ "test_mcp_unsafe_update_uses_active_policy[policy1]": "fail",
+ "test_mcp_unsafe_update_uses_active_policy[policy2]": "fail",
+ "test_mcp_unsafe_update_uses_active_policy[policy3]": "fail",
+ "test_multiple_tool_calls_wait_for_one_approval[approve]": "fail",
+ "test_multiple_tool_calls_wait_for_one_approval[reject]": "fail",
+ "test_self_disable_uses_pre_edit_policy[approve]": "fail",
+ "test_self_disable_uses_pre_edit_policy[reject]": "fail",
+ "test_send_message_requires_approval_before_delivery[approve]": "fail",
+ "test_send_message_requires_approval_before_delivery[reject]": "fail"
+}

@@ -1,0 +1,23 @@
+{
+ "test_breakout_keeps_parent_active_and_routes_child[UGUEST]": "fail",
+ "test_breakout_keeps_parent_active_and_routes_child[UOPERATOR]": "fail",
+ "test_creation_failure_never_starts_child[discord]": "fail",
+ "test_creation_failure_never_starts_child[slack]": "fail",
+ "test_discord_breakout_routes_independent_child[guest]": "fail",
+ "test_discord_breakout_routes_independent_child[operator]": "fail",
+ "test_discord_gateway_creates_thread_without_mentions[False]": "fail",
+ "test_discord_gateway_creates_thread_without_mentions[True]": "fail",
+ "test_discord_gateway_rejects_unsupported_sources[dm]": "fail",
+ "test_discord_gateway_rejects_unsupported_sources[news]": "fail",
+ "test_discord_gateway_rejects_unsupported_sources[private]": "fail",
+ "test_invalid_input_does_not_create_thread[ -task]": "fail",
+ "test_invalid_input_does_not_create_thread[title-]": "fail",
+ "test_invalid_input_does_not_create_thread[title-instructions3]": "fail",
+ "test_invalid_input_does_not_create_thread[title2-task]": "fail",
+ "test_main_tool_inventory_matches_configured_capabilities[adapters0-False]": "fail",
+ "test_main_tool_inventory_matches_configured_capabilities[adapters1-False]": "fail",
+ "test_main_tool_inventory_matches_configured_capabilities[adapters2-True]": "fail",
+ "test_main_tool_inventory_matches_configured_capabilities[adapters3-True]": "fail",
+ "test_subagent_and_unbound_run_cannot_break_out": "fail",
+ "test_unsupported_channel_and_stale_turn": "fail"
+}

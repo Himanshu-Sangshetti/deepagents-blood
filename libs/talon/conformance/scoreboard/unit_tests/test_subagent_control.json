@@ -1,0 +1,9 @@
+{
+ "test_control_retention_never_evicts_queued_messages": "fail",
+ "test_control_tools_enforce_ownership_and_opaque_limitations": "fail",
+ "test_local_worker_receives_current_time_on_each_dispatch": "fail",
+ "test_local_worker_receives_followup_after_running_tool": "fail",
+ "test_message_size_limits[   ]": "fail",
+ "test_message_size_limits[message1]": "fail",
+ "test_runtime_marks_local_agents_messageable": "fail"
+}

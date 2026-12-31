@@ -1,0 +1,17 @@
+{
+ "test_deletion_hides_foreign_sessions_and_is_idempotent": "fail",
+ "test_invalid_batch_does_not_delete_anything[ids0]": "fail",
+ "test_invalid_batch_does_not_delete_anything[ids1]": "fail",
+ "test_invalid_batch_does_not_delete_anything[ids2]": "fail",
+ "test_invalid_batch_does_not_delete_anything[ids3]": "fail",
+ "test_partial_deletion_can_be_retried": "fail",
+ "test_running_sibling_cannot_be_deleted[False]": "fail",
+ "test_running_sibling_cannot_be_deleted[True]": "fail",
+ "test_runtime_deletes_only_requested_conversations[AsyncSqliteSaver-one]": "fail",
+ "test_runtime_deletes_only_requested_conversations[AsyncSqliteSaver-session_ids1]": "fail",
+ "test_runtime_deletes_only_requested_conversations[AsyncSqliteSaver-session_ids2]": "fail",
+ "test_runtime_deletes_only_requested_conversations[InMemorySaver-one]": "fail",
+ "test_runtime_deletes_only_requested_conversations[InMemorySaver-session_ids1]": "fail",
+ "test_runtime_deletes_only_requested_conversations[InMemorySaver-session_ids2]": "fail",
+ "test_tool_without_host_scope_cannot_delete": "fail"
+}

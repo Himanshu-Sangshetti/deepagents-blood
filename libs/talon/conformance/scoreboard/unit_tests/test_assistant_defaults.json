@@ -1,0 +1,6 @@
+{
+ "test_default_integration_guidance_reaches_model": "fail",
+ "test_install_defaults_preserves_customizations[False]": "fail",
+ "test_install_defaults_preserves_customizations[True]": "fail",
+ "test_interrupted_install_does_not_publish_partial_home": "fail"
+}

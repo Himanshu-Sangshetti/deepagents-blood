@@ -1,0 +1,18 @@
+{
+ "test_backend_keeps_approvals_out_of_host_routes": "fail",
+ "test_backend_keeps_media_blobs_on_the_host": "fail",
+ "test_cancelled_startup_deletes_sandbox": "fail",
+ "test_langsmith_snapshot_defaults_to_assistant_name[talon_env0-process_env0-talon-bot]": "fail",
+ "test_langsmith_snapshot_defaults_to_assistant_name[talon_env1-process_env1-mine]": "fail",
+ "test_langsmith_snapshot_defaults_to_assistant_name[talon_env2-process_env2-None]": "fail",
+ "test_langsmith_snapshot_defaults_to_assistant_name[talon_env3-process_env3-None]": "fail",
+ "test_langsmith_snapshot_defaults_to_assistant_name[talon_env4-process_env4-None]": "fail",
+ "test_langsmith_snapshot_defaults_to_assistant_name[talon_env5-process_env5-None]": "fail",
+ "test_open_sandbox_cleans_up_on_exit": "fail",
+ "test_open_sandbox_fails_closed": "fail",
+ "test_open_sandbox_yields_none_when_unset": "fail",
+ "test_sandbox_mode_keeps_outside_memory_paths_off_the_host": "fail",
+ "test_sandbox_settings_from_env": "fail",
+ "test_sandbox_unset_by_default": "fail",
+ "test_system_prompt_notes_sandbox": "fail"
+}

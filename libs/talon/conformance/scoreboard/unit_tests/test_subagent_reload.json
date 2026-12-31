@@ -1,0 +1,7 @@
+{
+ "test_compile_failure_retains_previous_configuration": "fail",
+ "test_invalid_utf8_subagent_file_raises_value_error": "fail",
+ "test_reload_add_edit_delete_and_failure_preserve_sqlite_history": "fail",
+ "test_reload_keeps_active_turn_on_original_graph": "fail",
+ "test_remote_loader_runs_only_at_startup_and_explicit_reload": "fail"
+}

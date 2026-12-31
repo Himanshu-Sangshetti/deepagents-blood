@@ -1,0 +1,7 @@
+{
+ "test_hook_only_then_mixed_round": "fail",
+ "test_resume_stops_at_recursion_limit[approval]": "fail",
+ "test_resume_stops_at_recursion_limit[hook]": "fail",
+ "test_worker_returns_paused_state_without_resumable_approval[False]": "fail",
+ "test_worker_returns_paused_state_without_resumable_approval[True]": "fail"
+}

@@ -1,0 +1,4 @@
+{
+ "test_new_skill_reaches_an_existing_conversation": "fail",
+ "test_restart_reloads_skills_for_a_checkpointed_conversation": "fail"
+}

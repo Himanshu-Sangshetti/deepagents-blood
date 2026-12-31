@@ -1,0 +1,13 @@
+{
+ "test_build_voice_transcriber_preserves_openai_model_override": "fail",
+ "test_build_voice_transcriber_supports_legacy_speech_env": "fail",
+ "test_build_voice_transcriber_uses_default_local_model": "fail",
+ "test_build_voice_transcriber_uses_explicit_local_model": "fail",
+ "test_local_pipeline_uses_talon_home_cache": "fail",
+ "test_transcribe_voice_message_ignores_plain_document": "fail",
+ "test_transcribe_voice_message_transcribes_audio_document[-audio]": "fail",
+ "test_transcribe_voice_message_transcribes_audio_document[-voice]": "fail",
+ "test_transcribe_voice_message_transcribes_audio_document[caption-audio]": "fail",
+ "test_transcribe_voice_message_transcribes_audio_document[caption-voice]": "fail",
+ "test_transcribe_voice_message_transcribes_video": "fail"
+}

@@ -1,0 +1,7 @@
+{
+ "test_archive_search_survives_reopening_without_checkpoints": "fail",
+ "test_search_matches_complete_revisions_with_bounded_display[content0-pineapple]": "fail",
+ "test_search_matches_complete_revisions_with_bounded_display[content1-query1]": "fail",
+ "test_search_matches_complete_revisions_with_bounded_display[content2-pin\\xe9apple]": "fail",
+ "test_search_matches_complete_revisions_with_bounded_display[content3-orchard pineapple]": "fail"
+}
