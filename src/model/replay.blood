@@ -1,0 +1,78 @@
+/// A model that answers from a recording, for tests and benchmarks.
+///
+/// A cassette is JSON lines. Each line is one turn: `{"message": {...}}` in any form `Message.coerce` reads, or
+/// `{"error": {"kind": "...", "message": "..."}}`, either with a `"lane"` for a subagent's turns. A lane's turns are
+/// served in the order they stand, so agents running at once each get their own.
+namespace deepagents.model
+
+pub struct Turn {
+    pub lane: str = ""
+    pub message: std.json.Value = .Null
+    pub error: std.json.Value = .Null
+    used: bool = false
+}
+
+pub struct Cassette { pub turns: Vec<Turn> }
+
+/// Reads a cassette, naming the first line that is not a turn.
+pub fn Cassette.parse(text: str) -> Cassette fails { deepagents.py.Raise } {
+    let turns: Vec<Turn> = []
+    let number = 0u64
+    for line in std.text.split(text, "\n") {
+        number += 1
+        if std.text.trim(line).is_empty() { continue }
+        let v = match try std.json.Value.parse(line) {
+            .Ok(v) => v,
+            .Err(_) => fail deepagents.py.Raise.value_error("cassette line $number is not JSON"),
+        }
+        let message = deepagents.py.field(v, "message")
+        let error = deepagents.py.field(v, "error")
+        if message.is_null() && error.is_null() {
+            fail deepagents.py.Raise.value_error("cassette line $number has neither a message nor an error")
+        }
+        turns.push(Turn { lane: deepagents.py.str_or(v, "lane", ""), message: move message, error: move error })
+    }
+    Cassette { turns: move turns }
+}
+
+fn next_turn(cassette: std.sync.Shared<std.sync.Mutex<Cassette>>, lane: str) -> Option<Turn> {
+    std.sync.Shared.with_mutex(cassette) { mut c =>
+        let found: Option<Turn> = .None
+        for i in 0..c.turns.len() {
+            if !c.turns[i].used && c.turns[i].lane == lane {
+                c.turns[i].used = true
+                found = .Some(c.turns[i].clone())
+                break
+            }
+        }
+        found
+    }
+}
+
+fn replayed(cassette: std.sync.Shared<std.sync.Mutex<Cassette>>, request: deepagents.langchain.ChatRequest,
+    on_chunk: std.json.Value -> bool) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+    let .Some(turn) = next_turn(cassette, request.lane) else {
+        fail deepagents.py.Raise.of("ReplayExhaustedError", "the cassette has no turn left for lane ${deepagents.py.repr(request.lane)}")
+    }
+    if !turn.error.is_null() {
+        fail deepagents.py.Raise.of(deepagents.py.str_or(turn.error, "kind", "APIError"), deepagents.py.str_or(turn.error, "message", ""))
+    }
+    let message = deepagents.langchain.Message.coerce(turn.message)?
+    if request.stream {
+        let calls: Vec<std.json.Value> = []
+        for i in 0..message.tool_calls.len() {
+            let c = message.tool_calls[i].clone()
+            calls.push(call_chunk(i.to_i64(), deepagents.py.opt_text(c.id), deepagents.py.text(c.name), deepagents.py.text(deepagents.py.dumps(c.args))))
+        }
+        let _ = on_chunk(chunk(message.content.clone(), move calls, obj([]), .Null))
+    }
+    message
+}
+
+/// Serves `cassette`: `std.sync.Shared.new_mutex(Cassette.parse(text)?)`.
+pub layer deepagents.langchain.ChatModel.Replay(move cassette: std.sync.Shared<std.sync.Mutex<Cassette>>): deepagents.langchain.ChatModel {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+        -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        replayed(cassette, request, on_chunk)?
+    }
+}
