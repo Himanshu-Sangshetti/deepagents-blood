@@ -81,7 +81,7 @@ E2E_LIVE_MAX_CALLS=300 E2E_LIVE_MAX_TOKENS=2000000 \
 conformance/scripted/run.py --compare live --live --allow-spend --repeat 3
 ```
 
-It has only been run against the local fake server. It costs money, so it needs the owner's approval.
+It has only been run against the local fake server. It costs money, so it needs an explicit go-ahead.
 
 - It refuses to start without `--allow-spend` and both caps. The caps cover the whole command. A request that could
   pass a cap is never sent; when a provider reports usage that passes a cap, the run stops at once and the report says

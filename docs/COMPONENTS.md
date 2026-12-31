@@ -309,7 +309,7 @@ Gaps:
   read takes more memory and time than upstream's.
 - A long message's media in the input formats of OpenAI's Responses API, Google or Bedrock comes back as LangChain's
   `non_standard` block, where upstream converts it.
-- `ls` shows the entries above the error when a sandbox or store left out names that are not UTF-8. See `DECISIONS.md`.
+- `ls` shows the entries above the error when a sandbox or store left out names that are not UTF-8.
 
 ### `middleware/rubric.py`
 
