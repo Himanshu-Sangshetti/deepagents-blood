@@ -95,6 +95,7 @@ STEPS = [
     Step("blood-test", ["blood", "test"], needs=(), weight=2, compiles=True),
     check("check_threads"),
     check("check_streaming"),
+    check("check_stream"),
     Step("check_mcp", ["python3", "conformance/check_mcp.py"], ("build", "probes", "setup"),
          env={"DEEPAGENTS_MCP_PROBE": probe("mcp")}),
     check("check_async_subagents", ("build", "probes", "setup"), env={"DEEPAGENTS_ASYNC_PROBE": probe("async")}),
