@@ -17,8 +17,15 @@ fn nudge_value(n: deepagents.middleware.Nudge) -> std.json.Value {
     out.finish()
 }
 
+/// `{key: value}`. A "leave it alone" crosses as a named null, so that no answer at all is not taken for one.
+fn named(key: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    out.push(key, value)
+    out.finish()
+}
+
 fn maybe_nudge(n: Option<deepagents.middleware.Nudge>) -> std.json.Value {
-    match n { .Some(x) => nudge_value(x), .None => .Null }
+    named("nudge", match n { .Some(x) => nudge_value(x), .None => .Null })
 }
 
 fn valid_tools(p: deepagents.py.Params) -> Option<Vec<str>> {
@@ -34,9 +41,9 @@ pub fn nemotron_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails 
         "transition_source" => deepagents.py.text(deepagents.middleware.NEMOTRON_TRANSITION_NUDGE_SOURCE),
         "retry_delays" => deepagents.py.list([std.json.Value.from_f64(4.0), std.json.Value.from_f64(12.0)]),
         "tool_retry" => tool_retry(),
-        "fix_args" => deepagents.middleware.nemotron_fix_args(p.text("name"), p.raw("args")) ?? std.json.Value.Null,
+        "fix_args" => named("args", deepagents.middleware.nemotron_fix_args(p.text("name"), p.raw("args")) ?? std.json.Value.Null),
         "empty_content" => deepagents.py.flag(deepagents.middleware.nemotron_empty_content(p.raw("content"))),
-        "read_notice" => deepagents.py.opt_text(deepagents.middleware.nemotron_read_notice(p.text("name"), p.text("content"), p.raw("args"))?),
+        "read_notice" => named("notice", deepagents.py.opt_text(deepagents.middleware.nemotron_read_notice(p.text("name"), p.text("content"), p.raw("args"))?)),
         "numbered_row" => deepagents.py.flag(deepagents.middleware.nemotron_numbered_row(p.text("row"))?),
         "compat" => {
             // What ChatNVIDIA's payload lacks of a message's standard fields.
@@ -76,7 +83,7 @@ pub fn nemotron_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails 
                 tool_results: p.int("tool_results", 48),
                 repeated_calls: p.int("repeated_calls", 3),
             }
-            match deepagents.middleware.nemotron_budget(history(p)?, limits)? {
+            named("stop", match deepagents.middleware.nemotron_budget(history(p)?, limits)? {
                 .Some(stop) => {
                     let out = std.json.object()
                     out.push("content", deepagents.py.text(stop.content))
@@ -84,7 +91,7 @@ pub fn nemotron_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails 
                     out.finish()
                 },
                 .None => .Null,
-            }
+            })
         },
         "domain_preference" => deepagents.py.opt_text(deepagents.middleware.nemotron_domain_preference(history(p)?, p.texts("tools"))?),
         "filesystem_preference" => deepagents.py.opt_text(deepagents.middleware.nemotron_filesystem_preference(history(p)?, p.texts("tools"))?),
@@ -98,7 +105,7 @@ pub fn nemotron_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails 
             }
             let out: Vec<std.json.Value> = []
             for n in deepagents.middleware.nemotron_policy_nudges(history(p)?, given)? { out.push(nudge_value(n)) }
-            deepagents.py.list(move out)
+            named("nudges", deepagents.py.list(move out))
         },
         "followup" => maybe_nudge(deepagents.middleware.nemotron_followup_nudge(history(p)?, p.flag("fired"))?),
         "entity_before" => maybe_nudge(deepagents.middleware.nemotron_entity_before(history(p)?, p.flag("fired"))?),

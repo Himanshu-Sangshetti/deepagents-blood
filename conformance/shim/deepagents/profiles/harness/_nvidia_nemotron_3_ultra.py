@@ -94,7 +94,7 @@ class NemotronToolCallShim(AgentMiddleware):
     @staticmethod
     def _fix_args(request):
         call = request.tool_call
-        fixed = _rpc("fix_args", name=call.get("name"), args=call.get("args") or {})
+        fixed = _rpc("fix_args", name=call.get("name"), args=call.get("args") or {})["args"]
         return request if fixed is None else request.override(tool_call={**call, "args": fixed})
 
     @staticmethod
@@ -124,7 +124,7 @@ class ReadFileContinuationNoticeMiddleware(AgentMiddleware):
         call = request.tool_call
         args = call.get("args", {}) or {}
         asked = {key: value for key in ("offset", "limit") if isinstance(value := args.get(key), str | int | float)}
-        notice = _rpc("read_notice", name=call.get("name"), content=str(result.text), args=asked)
+        notice = _rpc("read_notice", name=call.get("name"), content=str(result.text), args=asked)["notice"]
         return result if notice is None else result.model_copy(update={"content": str(result.text) + notice})
 
     def wrap_tool_call(self, request, handler):
@@ -271,7 +271,7 @@ class NemotronProgressBudgetMiddleware(AgentMiddleware):
         self._limits = {key: value for key, value in given.items() if value is not None}
 
     def _stopped(self, request):
-        stop = _rpc("budget", messages=_history(_request_messages(request)), **self._limits)
+        stop = _rpc("budget", messages=_history(_request_messages(request)), **self._limits)["stop"]
         if stop is None:
             return None
         return AIMessage(
@@ -333,7 +333,7 @@ class NemotronPolicyNudgeMiddleware(AgentMiddleware):
             actions=list(state.get("nemotron_action_nudged") or []),
             tool_chain=bool(state.get("nemotron_tool_chain_nudged")),
             domain_tool=bool(state.get("nemotron_domain_tool_nudged")),
-        )
+        )["nudges"]
         if not nudges:
             return None
         updates = {key: value for nudge in nudges for key, value in nudge["updates"].items()}
@@ -356,7 +356,7 @@ class FollowupDisciplineMiddleware(AgentMiddleware):
 
     def _nudge(self, state):
         fired = bool(state.get("nemotron_followup_guard_fired"))
-        return _update(_rpc("followup", messages=_history(state.get("messages") or []), fired=fired))
+        return _update(_rpc("followup", messages=_history(state.get("messages") or []), fired=fired)["nudge"])
 
     @hook_config(can_jump_to=["model"])
     def after_agent(self, state, runtime):
@@ -377,7 +377,7 @@ class EntityResolutionGuardMiddleware(AgentMiddleware):
     state_schema = EntityResolutionGuardState
 
     def _ask(self, method, state, flag):
-        return _update(_rpc(method, messages=_history(state.get("messages") or []), fired=bool(state.get(flag))))
+        return _update(_rpc(method, messages=_history(state.get("messages") or []), fired=bool(state.get(flag)))["nudge"])
 
     def before_model(self, state, runtime):
         return self._ask("entity_before", state, "nemotron_entity_pre_nudged")
@@ -404,7 +404,7 @@ class FinalAnswerGuardMiddleware(AgentMiddleware):
 
     def _nudge(self, state):
         fired = bool(state.get("nemotron_final_guard_fired"))
-        return _update(_rpc("final", messages=_history(state.get("messages") or []), fired=fired))
+        return _update(_rpc("final", messages=_history(state.get("messages") or []), fired=fired)["nudge"])
 
     @hook_config(can_jump_to=["model"])
     def after_agent(self, state, runtime):
