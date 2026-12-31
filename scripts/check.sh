@@ -20,6 +20,7 @@ conformance/setup.sh
 .venv/bin/python conformance/check_profiles.py
 .venv/bin/python conformance/check_store.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runtime.py
+.venv/bin/python conformance/check_filesystem.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runtime.py conformance/test_agent_semantics.py
 .venv/bin/python conformance/fuzz_glob.py
 python3 conformance/run.py
