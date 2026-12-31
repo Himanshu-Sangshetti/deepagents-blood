@@ -102,7 +102,7 @@ fn main_stack(task: deepagents.langchain.MiddlewareSpec, memory: Option<Vec<str>
         built(deepagents.middleware.filesystem(deepagents.middleware.FsConfig.in_state())),
         built(task),
         built(deepagents.middleware.parent_notifier()),
-        missing("SummarizationMiddleware"),
+        built(deepagents.middleware.summarization_spec()),
         built(deepagents.middleware.patch_tool_calls()),
     ]
     let names: Vec<str> = []
@@ -127,7 +127,7 @@ fn subagent_stack(custom: Vec<deepagents.langchain.MiddlewareSpec>, memory: Opti
     }
     let stack: Vec<Slot> = [
         built(deepagents.middleware.filesystem(deepagents.middleware.FsConfig.in_state())),
-        missing("SummarizationMiddleware"),
+        built(deepagents.middleware.summarization_spec()),
         built(deepagents.middleware.patch_tool_calls()),
     ]
     let core: Vec<str> = []
@@ -177,6 +177,8 @@ pub fn private_keys(channels: Vec<deepagents.langchain.Channel>) -> Vec<str> {
 pub struct SubAgentOptions {
     pub name: str
     pub model: Option<std.json.Value> = .None
+    /// What the client says about `model`, when it is known.
+    pub model_facts: std.json.Value = .Null
     pub tools: Option<Vec<deepagents.langchain.ToolSpec>> = .None
     pub system_prompt: Option<deepagents.langchain.Message> = .None
     pub middleware: Vec<deepagents.langchain.MiddlewareSpec> = []
@@ -210,6 +212,7 @@ pub fn create_sub_agent(options: SubAgentOptions) -> deepagents.langchain.Agent 
     deepagents.langchain.create_agent(deepagents.langchain.Agent {
         name: .Some(options.name.clone()),
         model: move model,
+        model_facts: options.model_facts.clone(),
         system: options.system_prompt.clone(),
         tools: move tools,
         middleware: move middleware,
@@ -282,9 +285,11 @@ fn build_subagent(s: SubAgent, options: Options, task: deepagents.langchain.Tool
     if forked {
         system = ""
     }
+    let facts: std.json.Value = if s.model.is_none() { options.model_facts.clone() } else { .Null }
     let agent = create_sub_agent(SubAgentOptions {
         name: s.name.clone(),
         model: .Some(s.model.clone() ?? options.model.clone()),
+        model_facts: move facts,
         tools: .Some(s.tools.clone() ?? options.tools.clone()),
         system_prompt: text_prompt(system),
         middleware: move custom,

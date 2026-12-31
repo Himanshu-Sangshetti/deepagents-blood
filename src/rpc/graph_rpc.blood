@@ -105,6 +105,7 @@ fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sy
     let files = deepagents.middleware.FsConfig.in_state()
     let state = provide {
         deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host, deepagents.langchain.Pace.Host, deepagents.langchain.Middleware.None,
+        deepagents.langchain.Middleware.Summarization,
         deepagents.backends.BackendProtocol.Bare, deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged,
         deepagents.middleware.PermissionPaths.Plain, deepagents.middleware.FsRunner.Native(false),
         deepagents.langchain.Tools.Filesystem(files.clone()), deepagents.langchain.Middleware.Filesystem(files.clone()),

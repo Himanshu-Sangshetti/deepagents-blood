@@ -20,7 +20,7 @@ from langgraph.types import Command
 from deepagents._blood import NotPortedError
 from deepagents.backends.state import StateBackend
 from deepagents.graph import DeepAgentState, create_deep_agent
-from deepagents.middleware.subagents import SubAgentMiddleware
+from deepagents.middleware.subagents import SubAgentMiddleware, create_sub_agent
 
 
 @dataclass
@@ -78,8 +78,9 @@ def agent_with_replacements(model):
 
 
 def test_missing_defaults_block_invocation():
-    with pytest.raises(NotPortedError, match="SummarizationMiddleware"):
-        create_deep_agent(model=Model()).invoke({"messages": ["hello"]})
+    spec = {"name": "s", "description": "d", "system_prompt": "p", "model": Model(), "tools": [], "interrupt_on": {"t": True}}
+    with pytest.raises(NotPortedError, match="HumanInTheLoopMiddleware"):
+        create_sub_agent(spec).invoke({"messages": ["hello"]})
 
 
 def test_recursion_error():

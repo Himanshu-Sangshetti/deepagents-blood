@@ -38,15 +38,15 @@ fn names(agent: deepagents.langchain.Agent) -> str {
 
 test "the deep agent's stack: the ported core, then the caller's middleware" {
     let plain = create_deep_agent(Options {})?
-    assert plain.missing_middleware == .Some("SummarizationMiddleware")
+    assert plain.missing_middleware == .None
     let tail = "AnthropicPromptCachingMiddleware BedrockPromptCachingMiddleware FireworksPromptCachingMiddleware OpenAIPromptCachingMiddleware UnsupportedContentMiddleware ModelRefusalMiddleware"
-    assert names(plain) == "FilesystemMiddleware SubAgentMiddleware _ParentNotifierMiddleware PatchToolCallsMiddleware $tail"
+    assert names(plain) == "FilesystemMiddleware SubAgentMiddleware _ParentNotifierMiddleware SummarizationMiddleware PatchToolCallsMiddleware $tail"
     assert plain.recursion_limit == 9_999
     let mine = deepagents.langchain.MiddlewareSpec { name: "Mine", hooks: [.BeforeModel] }
     let own_patch = deepagents.langchain.MiddlewareSpec { name: "PatchToolCallsMiddleware", hooks: [.BeforeAgent], tag: .Str("ref") }
     let custom = create_deep_agent(Options { middleware: [mine.clone(), own_patch] })?
-    assert names(custom) == "FilesystemMiddleware SubAgentMiddleware _ParentNotifierMiddleware PatchToolCallsMiddleware Mine $tail"
-    assert custom.middleware[3].tag.as_str() == .Some("ref")
+    assert names(custom) == "FilesystemMiddleware SubAgentMiddleware _ParentNotifierMiddleware SummarizationMiddleware PatchToolCallsMiddleware Mine $tail"
+    assert custom.middleware[4].tag.as_str() == .Some("ref")
     let excluded = create_deep_agent(Options { middleware: [mine.clone()], excluded_tools: ["write_file"] })?
     let list = names(excluded)
     assert list.ends_with("_ToolExclusionMiddleware")
@@ -55,4 +55,10 @@ test "the deep agent's stack: the ported core, then the caller's middleware" {
 test "an empty system prompt is dropped, but not an empty system message" {
     assert text_prompt("").is_none() && text_prompt("x").is_some()
     assert create_deep_agent(Options { system_prompt: .Some(deepagents.langchain.Message.system("")) })?.system.is_some()
+}
+
+test "a subagent on the parent's model knows what the parent knows of it" {
+    let facts = std.json.Value.parse("{\"profile\":{\"max_input_tokens\":1000}}") ?? .Null
+    let (_, subagents) = create_deep_agent_with(Options { model_facts: facts.clone() }, [])?
+    assert subagents.list[0].agent.model_facts.encode() == facts.encode()
 }
