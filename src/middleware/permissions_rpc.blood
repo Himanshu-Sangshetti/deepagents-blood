@@ -28,7 +28,7 @@ fn mode_param(p: deepagents.py.Params) -> Mode fails { deepagents.py.Raise } {
 }
 
 /// The checks of a new rule, in upstream's order.
-fn check_rule(p: deepagents.py.Params) fails { deepagents.py.Raise } {
+pub fn check_rule(p: deepagents.py.Params) fails { deepagents.py.Raise } {
     mode_param(p)?
     if p.opt_text("operations").is_some() {
         fail deepagents.py.Raise.type_error("Permission operations must be a list, not a string; use ['read'] or ['write']")

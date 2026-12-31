@@ -60,7 +60,7 @@ fn check_rules(c: FsConfig) fails { deepagents.py.Raise } {
     let prefixes: Vec<str> = []
     for r in c.traits.routes { prefixes.push(r.prefix.clone()) }
     if !scoped_to_routes(c.rules, prefixes) {
-        fail deepagents.py.Raise.of("NotImplementedError", "FilesystemMiddleware does not yet support permissions with backends that provide command execution (SandboxBackendProtocol). Tool-level permissions for the execute tool are not implemented. Either remove permissions or use a backend without execution support.")
+        fail deepagents.py.Raise.of("NotImplementedError", PERMISSIONS_NEED_NO_SHELL)
     }
 }
 

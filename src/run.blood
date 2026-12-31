@@ -1,4 +1,5 @@
-/// `deepagents run`: one deep agent on this machine's files, set by environment variables, with nothing but Blood.
+/// `deepagents run`: one deep agent, on this machine's files unless its configuration says otherwise, set by environment
+/// variables and with nothing but Blood.
 namespace deepagents.run
 
 pub struct Settings {
@@ -27,6 +28,8 @@ pub struct Settings {
     pub given: Vec<deepagents.langchain.ToolSpec> = []
     /// The tool definitions to send instead of the agent's own.
     pub tools: Option<std.json.Value> = .None
+    /// Where the files are and which paths the tools may touch.
+    pub config: Config = Config {}
 }
 
 /// The facts the agent reads from a `ChatOpenAI`.
@@ -75,10 +78,7 @@ struct Deep {
     files: deepagents.middleware.FsConfig
 }
 
-fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents.py.Raise } {
-    let files = deepagents.middleware.FsConfig { traits: deepagents.middleware.BackendTraits {
-        disk_root: .Some(disk.root.clone()), executes: s.execute, local_shell: s.execute,
-    } }
+fn build(s: Settings, files: deepagents.middleware.FsConfig) -> Deep fails { deepagents.py.Raise } {
     let middleware: Vec<deepagents.langchain.MiddlewareSpec> = if s.todos { [deepagents.middleware.todo_list()] } else { [] }
     let options = deepagents.graph.Options {
         model: deepagents.py.text(s.model),
@@ -87,13 +87,13 @@ fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents
         middleware,
         channels: [deepagents.langchain.Channel { key: "messages", kind: .MessagesDelta }],
         files: files.clone(),
-        interrupt_on: s.interrupt_on.clone(),
+        interrupt_on: deepagents.middleware.with_permission_questions(files.rules, s.interrupt_on),
         skills: if s.skills.len() > 0 { .Some(s.skills.clone()) } else { .None },
         memory: if s.memory.len() > 0 { .Some(s.memory.clone()) } else { .None },
     }
     let (profiled, general) = deepagents.graph.with_builtin(move options, deepagents.profiles.builtin_for("openai", s.model)?)?
     let (agent, subagents) = deepagents.graph.create_deep_agent_with(move profiled, [general])?
-    Deep { agent, subagents, files }
+    Deep { agent, subagents, files: files.clone() }
 }
 
 /// What the caller does next.
@@ -116,57 +116,82 @@ pub enum Reply {
 pub fn converse(s: Settings, next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
     needs { Stops, deepagents.langchain.ChatModel, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
+    let mounted = s.config.mounted(s.root, s.execute)?
+    let asks = deepagents.middleware.with_permission_questions(mounted.files.rules, s.interrupt_on).len() > 0
     let threads: Option<deepagents.langchain.SqliteThreads> = match s.checkpoints {
         .Some(path) => .Some(deepagents.langchain.SqliteThreads.open(path)?),
         .None => .None,
     }
     let done: Result<(), deepagents.py.Raise> = .Ok(())
     if threads is .Some(t) {
-        done = provide { deepagents.langchain.Checkpoints.Sqlite(t.db) } { try on_disk(s, threads, next, said) }
-    } else if s.interrupt_on.len() > 0 {
+        done = provide { deepagents.langchain.Checkpoints.Sqlite(t.db) } { try with_shell(s, mounted, threads, next, said) }
+    } else if asks {
         let kept = std.sync.Shared.new_mutex(deepagents.langchain.MemoryThreads {})
-        done = provide { deepagents.langchain.Checkpoints.Memory(kept) } { try on_disk(s, threads, next, said) }
+        done = provide { deepagents.langchain.Checkpoints.Memory(kept) } { try with_shell(s, mounted, threads, next, said) }
         std.sync.Shared.release_mutex(move kept)
     } else {
-        done = provide { deepagents.langchain.Checkpoints.None } { try on_disk(s, threads, next, said) }
+        done = provide { deepagents.langchain.Checkpoints.None } { try with_shell(s, mounted, threads, next, said) }
     }
     if move threads is .Some(t) { t.close() }
     done?
 }
 
-fn on_disk(s: Settings, threads: Option<deepagents.langchain.SqliteThreads>, next: () -> Result<Option<Step>, deepagents.py.Raise>,
-    said: Reply -> Result<(), deepagents.py.Raise>)
-    needs { Stops, deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+fn with_shell(s: Settings, mounted: Mounted, threads: Option<deepagents.langchain.SqliteThreads>,
+    next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
+    needs { deepagents.langchain.Checkpoints, deepagents.langchain.Stream, Stops, deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
-    let disk = deepagents.backends.Disk.at(s.root, std.sys.which("rg", .BinaryOnly))?
-    let deep = build(s, disk)?
+    let deep = build(s, mounted.files)?
     if !s.execute {
-        provide { deepagents.backends.SandboxBackendProtocol.Bare } { take_turns(s, disk, deep, threads, next, said)? }
+        provide { deepagents.backends.SandboxBackendProtocol.Bare } { with_backend(s, mounted, deep, threads, next, said)? }
         return
     }
+    let .Disk(disk) = mounted.mounts.default else { fail deepagents.py.Raise.value_error("EXECUTE=1 needs a disk backend, by default in a composite one") }
     let shell = deepagents.backends.LocalShell.new(disk.clone(), deepagents.backends.ShellOptions { inherit_env: true })?
-    provide { deepagents.backends.ShellCancel.Scope, deepagents.backends.ShellCancel.Stopped, deepagents.backends.LocalShellBackend(shell), deepagents.backends.SandboxBackendProtocol.Counted } { take_turns(s, disk, deep, threads, next, said)? }
+    provide { deepagents.backends.ShellCancel.Scope, deepagents.backends.ShellCancel.Stopped, deepagents.backends.LocalShellBackend(shell), deepagents.backends.SandboxBackendProtocol.Counted } { with_backend(s, mounted, deep, threads, next, said)? }
 }
 
-fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, threads: Option<deepagents.langchain.SqliteThreads>,
+/// Runs the turns with the configured `BackendProtocol`. Outside a tool call or a hook there is no state to read.
+fn with_backend(s: Settings, mounted: Mounted, deep: Deep, threads: Option<deepagents.langchain.SqliteThreads>,
     next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
-    needs { deepagents.backends.SandboxBackendProtocol, deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { deepagents.backends.SandboxBackendProtocol, deepagents.langchain.Checkpoints, deepagents.langchain.Stream, Stops, deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
+    if s.config.composite {
+        provide { deepagents.backends.StateFiles.Detached, deepagents.backends.BackendProtocol.Bare,
+            deepagents.backends.BackendProtocol.Composite(mounted.mounts.clone()) } { take_turns(s, mounted, deep, threads, next, said)? }
+        return
+    }
+    match mounted.mounts.default {
+        .Disk(disk) => provide { deepagents.backends.DiskBackend(disk.clone()) } { take_turns(s, mounted, deep, threads, next, said)? },
+        .State => provide { deepagents.backends.StateFiles.Detached, deepagents.backends.StateBackend } {
+            take_turns(s, mounted, deep, threads, next, said)?
+        },
+        .Outer => fail deepagents.py.Raise.value_error("this backend is not configured"),
+    }
+}
+
+fn take_turns(s: Settings, mounted: Mounted, deep: Deep, threads: Option<deepagents.langchain.SqliteThreads>,
+    next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
+    needs { deepagents.backends.BackendProtocol, deepagents.backends.SandboxBackendProtocol, deepagents.langchain.ChatModel,
+        deepagents.langchain.Checkpoints, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
+    fails { deepagents.py.Raise } {
+    let asks = deepagents.middleware.with_permission_questions(deep.files.rules, s.interrupt_on).len() > 0
     provide {
         deepagents.middleware.VideoFrames.None,
         deepagents.langchain.ChatModel.OwnTools(s.tools, s.todos, s.stream),
-        deepagents.backends.DiskBackend(disk.clone()), deepagents.middleware.PermissionPaths.Disk(disk.clone()),
+        deepagents.middleware.PermissionPaths.Mounted(mounted.mounts.clone()),
         deepagents.backends.SandboxLog.Logged, deepagents.middleware.FsRunner.Native(false),
         deepagents.langchain.Tools.Todos, deepagents.langchain.Tools.Filesystem(deep.files.clone()),
-        deepagents.langchain.ReviewRules.None,
+        deepagents.langchain.Tools.OverState(mounted.mounts.clone(), deep.files.clone()),
+        deepagents.langchain.ReviewRules.None, deepagents.langchain.ReviewRules.Permissions(deep.files.rules.clone()),
         deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.Todos,
         deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Skills(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),
+        deepagents.langchain.Middleware.OverState(mounted.mounts.clone(), deep.files.clone(), deep.agent.middleware.clone()),
         deepagents.langchain.Middleware.HumanInTheLoop(deep.agent.clone()),
         deepagents.langchain.Tools.Task(deep.subagents.clone()),
     } {
         let state = deepagents.langchain.State.new(deep.agent.channels)
         let run = deepagents.langchain.Run {}
-        if s.checkpoints.is_some() || s.interrupt_on.len() > 0 { run.thread = .Some(deepagents.langchain.Thread { id: s.thread_id.clone() }) }
+        if s.checkpoints.is_some() || asks { run.thread = .Some(deepagents.langchain.Thread { id: s.thread_id.clone() }) }
         while true {
             let asked = match next() { .Ok(p) => p.clone(), .Err(e) => fail e.clone() }
             let .Some(step) = asked else { return }

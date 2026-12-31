@@ -194,6 +194,8 @@ fn hidden(rules: Vec<Rule>, op: str, path: str, resolve: bool, scope: Option<Vec
     outside
 }
 
+pub const PERMISSIONS_NEED_NO_SHELL: str = "FilesystemMiddleware does not yet support permissions with backends that provide command execution (SandboxBackendProtocol). Tool-level permissions for the execute tool are not implemented. Either remove permissions or use a backend without execution support."
+
 /// Whether every rule stays below a route of a composite backend, whose default backend may then be unrestricted.
 fn scoped_to_routes(rules: Vec<Rule>, prefixes: Vec<str>) -> bool {
     if prefixes.is_empty() { return false }

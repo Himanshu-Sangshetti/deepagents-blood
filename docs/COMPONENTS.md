@@ -214,12 +214,11 @@ Gaps in the small middleware:
 
 ### `backends/composite.py`
 
-Gaps in `BackendProtocol.Composite`, which no program wires yet:
+`deepagents run` wires `BackendProtocol.Composite` from `CONFIG_FILE` (`src/run_config.blood`,
+`src/middleware/configured.blood`); `conformance/check_backends.py` compares whole runs with upstream. Gaps:
 
-- A route or the default is disk, state or `Mount.Outer`, the one backend provided around it. There is no mount that
-  makes its own store or a second sandbox, and no nested composite.
-- It gives the filesystem middleware no `BackendTraits` and no link resolution for permission rules; the program that
-  wires it has to describe the routes.
+- A route or the default is disk, state or `Mount.Outer`, the one backend provided around it.
+  There is no store mount, no second sandbox and no nested composite, and `CONFIG_FILE` has no `artifacts_root`.
 - A negative `max_count` slices from the end over a backend in the client, as upstream does. Blood's own disk, state and
   store backends take it as zero.
 

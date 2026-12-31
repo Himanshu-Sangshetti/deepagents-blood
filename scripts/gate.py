@@ -117,6 +117,7 @@ STEPS = [
     check("check_rpc"),
     check("check_store"),
     check("check_hosted"),
+    check("check_backends"),
     pytest("test_summarization", "test_summarization"),
     pytest("test_runtime", "test_runtime"),
     check("check_sandbox"),

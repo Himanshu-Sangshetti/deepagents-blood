@@ -1,0 +1,156 @@
+/// Layers for a program whose backend and permission rules come from a file: where paths lead, which calls wait for a
+/// person, and the middleware of a composite backend that keeps some of its files in the agent's state.
+namespace deepagents.middleware
+
+/// Links under any route that is on this machine's disk. A backend that is not composite is one with no routes.
+pub layer PermissionPaths.Mounted(move mounts: deepagents.backends.CompositeMounts): PermissionPaths needs { std.sys.Fs } {
+    fn resolve(path: str) -> str fails { deepagents.py.Raise } {
+        for (prefix, mount) in mounts.routes_longest_first() {
+            let .Some(rest) = routed_path(prefix, path) else { continue }
+            let .Disk(disk) = mount else { return path.clone() }
+            let bare = deepagents.py.rstrip(prefix, '/')
+            return deepagents.backends.validate_path("$bare${disk.real_path(rest)?}", .None)?
+        }
+        let .Disk(disk) = mounts.default else { return path.clone() }
+        deepagents.backends.validate_path(disk.real_path(path)?, .None)?
+    }
+}
+
+fn deepagents.backends.CompositeMounts.routes_longest_first(m: deepagents.backends.CompositeMounts) -> Vec<(str, deepagents.backends.Mount)> {
+    let out = m.routes.clone()
+    out.sort_by(|a, b| deepagents.py.char_len(b.0).cmp(deepagents.py.char_len(a.0)))
+    out
+}
+
+/// `interrupt_on` with the entries that the rules of mode `interrupt` add, as `create_deep_agent(permissions=...)` makes
+/// them. The caller's entry for a tool wins. `ReviewRules.Permissions` answers for them.
+pub fn with_permission_questions(rules: Vec<Rule>, interrupt_on: std.json.Value) -> std.json.Value {
+    let gated = gated_tools(rules)
+    if gated.is_empty() { return interrupt_on.clone() }
+    let out = std.json.object()
+    for tool in gated {
+        if !deepagents.py.field(interrupt_on, tool.name).is_null() { continue }
+        let when = std.json.object()
+        when.push("fs", deepagents.py.text(tool.name))
+        let entry = std.json.object()
+        entry.push("allowed_decisions", deepagents.py.texts(APPROVAL_DECISIONS))
+        entry.push("when", when.finish())
+        out.push(tool.name, entry.finish())
+    }
+    if interrupt_on is .Object { keys, values } {
+        for i in 0..keys.len() { out.push(keys[i], values[i].clone()) }
+    }
+    out.finish()
+}
+
+/// Whether a call that a permission rule may hold back does wait for a person.
+pub layer deepagents.langchain.ReviewRules.Permissions(move rules: Vec<Rule>): deepagents.langchain.ReviewRules
+    needs { deepagents.langchain.ReviewRules, PermissionPaths } {
+    fn when(rule: std.json.Value, call: deepagents.langchain.ToolCall, state: deepagents.langchain.State) -> bool fails { deepagents.py.Raise } {
+        let name = deepagents.py.str_or(rule, "fs", "")
+        for tool in gated_tools(rules) {
+            if tool.name != name { continue }
+            let path = deepagents.py.field(call.args, tool.path_arg)
+            if tool.reach == .Exact { return exact_interrupts(rules, tool.operation, path)? }
+            let pattern: std.json.Value = match tool.pattern_arg { .Some(arg) => deepagents.py.field(call.args, arg), .None => .Null }
+            return bulk_interrupts(rules, tool.operation, path, pattern)
+        }
+        deepagents.langchain.ReviewRules.when(rule, call, state)?
+    }
+    ..
+}
+
+/// The filesystem tools of an agent some of whose files are in its state: each call sees them through the whole backend.
+pub layer deepagents.langchain.Tools.OverState(move mounts: deepagents.backends.CompositeMounts, move files: FsConfig): deepagents.langchain.Tools
+    needs { deepagents.langchain.Tools, deepagents.backends.BackendProtocol, deepagents.backends.SandboxBackendProtocol,
+        deepagents.backends.SandboxLog, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, VideoFrames } {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State) -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        if !files.traits.splits_state() || !is_filesystem_tool(request) { return deepagents.langchain.Tools.call(request, state)? }
+        let step = step_of(state)
+        defer std.sync.Shared.release_mutex(move step)
+        let call = request.call
+        let reply = provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.BackendProtocol.Composite(mounts.clone()),
+            PermissionPaths.Mounted(mounts.clone()), FsRunner.Native(false) } {
+            run_fs_tool(files, call.name, call.args, call.id)?
+        }
+        with_files(reply, sent_files(step))
+    }
+}
+
+/// The deep agent's middleware that reads or writes files, over the whole backend: the hooks of each run with the
+/// state's files as they are, and what they write goes back to the state.
+pub layer deepagents.langchain.Middleware.OverState(move mounts: deepagents.backends.CompositeMounts, move files: FsConfig,
+    move specs: Vec<deepagents.langchain.MiddlewareSpec>): deepagents.langchain.Middleware
+    needs { deepagents.langchain.Middleware, deepagents.backends.BackendProtocol, deepagents.langchain.ChatModel,
+        std.Log, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    fn before_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        if !files.traits.uses_state() || !reads_files(name) { return deepagents.langchain.Middleware.before_agent(name, state)? }
+        let step = step_of(state)
+        defer std.sync.Shared.release_mutex(move step)
+        let update = provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.BackendProtocol.Composite(mounts.clone()),
+            PermissionPaths.Mounted(mounts.clone()) } {
+            provide { deepagents.langchain.Middleware.DeepConfigured(specs.clone()), deepagents.langchain.Middleware.Skills(specs.clone()) } {
+                deepagents.langchain.Middleware.before_agent(name, state)?
+            }
+        }
+        with_written(update, sent_files(step))
+    }
+    fn before_model(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
+        if !files.traits.uses_state() || name != SKILLS { return deepagents.langchain.Middleware.before_model(name, state)? }
+        let step = step_of(state)
+        defer std.sync.Shared.release_mutex(move step)
+        let update = provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.BackendProtocol.Composite(mounts.clone()),
+            PermissionPaths.Mounted(mounts.clone()) } {
+            provide { deepagents.langchain.Middleware.Skills(specs.clone()) } { deepagents.langchain.Middleware.before_model(name, state)? }
+        }
+        with_written(update, sent_files(step))
+    }
+    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+        -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+        if !files.traits.uses_state() || !reads_files(name) { return deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)? }
+        let step = step_of(state)
+        defer std.sync.Shared.release_mutex(move step)
+        let response = provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.BackendProtocol.Composite(mounts.clone()),
+            PermissionPaths.Mounted(mounts.clone()) } {
+            provide { deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.DeepConfigured(specs.clone()),
+                deepagents.langchain.Middleware.Skills(specs.clone()), deepagents.langchain.Middleware.Filesystem(files.clone()) } {
+                deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)?
+            }
+        }
+        if sent_files(step) is .Some(write) {
+            response.commands.push(deepagents.langchain.Command { update: deepagents.langchain.Update { values: [write] } })
+        }
+        response
+    }
+    fn wrap_tool_call(name: str, request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State,
+        next: deepagents.langchain.ToolRequest -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise>)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        if !files.traits.splits_state() || name != FILESYSTEM { return deepagents.langchain.Middleware.wrap_tool_call(name, request, state, next)? }
+        let step = step_of(state)
+        defer std.sync.Shared.release_mutex(move step)
+        let reply = provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.BackendProtocol.Composite(mounts.clone()),
+            PermissionPaths.Mounted(mounts.clone()) } {
+            provide { deepagents.langchain.Middleware.Filesystem(files.clone()) } {
+                deepagents.langchain.Middleware.wrap_tool_call(name, request, state, next)?
+            }
+        }
+        with_files(reply, sent_files(step))
+    }
+    ..
+}
+
+/// Some files are in the state and some are not, which only the whole backend can tell apart. With all of them in the
+/// state, the filesystem tools' own layers do it.
+fn BackendTraits.splits_state(t: BackendTraits) -> bool { t.uses_state() && !t.in_state }
+
+fn reads_files(name: str) -> bool {
+    name == SUMMARIZATION || name == MEMORY_MIDDLEWARE || name == SKILLS || name == FILESYSTEM
+}
+
+fn with_written(update: Option<deepagents.langchain.Update>, files: Option<(str, std.json.Value)>) -> Option<deepagents.langchain.Update> {
+    let .Some(write) = files else { return update.clone() }
+    let out = match update { .Some(u) => u.clone(), .None => deepagents.langchain.Update {} }
+    out.values.push(write.clone())
+    .Some(out)
+}

@@ -1,0 +1,179 @@
+/// The file that chooses where `deepagents run` keeps files and which paths its tools may touch:
+///
+///     {"backend": {"type": "composite",
+///                  "default": {"type": "state"},
+///                  "routes": {"/notes/": {"type": "disk", "root": "/srv/notes"}}},
+///      "permissions": [{"operations": ["write"], "paths": ["/notes/**"], "mode": "interrupt"}]}
+///
+/// A backend is `disk` (with an optional `root`, else the run's), `state` or `composite`. A permission is upstream's
+/// `FilesystemPermission`. A key this file does not know is refused, so that a rule that is spelt wrong protects nothing
+/// without saying so.
+namespace deepagents.run
+
+pub enum Place {
+    /// The run's own root without one.
+    Disk { root: Option<str> }
+    State
+}
+
+pub struct Config {
+    pub default: Place = .Disk { root: .None }
+    pub composite: bool = false
+    /// Prefix and backend, in the order the file has them.
+    pub routes: Vec<(str, Place)> = []
+    /// The list of rules, each with its mode written out.
+    pub permissions: std.json.Value = .Null
+}
+
+fn bad(why: str) -> deepagents.py.Raise { deepagents.py.Raise.value_error("CONFIG_FILE: $why") }
+
+/// The object at `where`, which may only have the keys in `known`.
+fn only(v: std.json.Value, where: str, known: Vec<str>) fails { deepagents.py.Raise } {
+    let .Object { keys, .. } = v else { fail bad("$where must be an object") }
+    for i in 0..keys.len() {
+        if !known.contains(keys[i]) { fail bad("$where has no setting ${deepagents.py.repr(keys[i])}") }
+    }
+}
+
+fn text_at(v: std.json.Value, where: str) -> str fails { deepagents.py.Raise } {
+    let .Some(s) = v.as_str() else { fail bad("$where must be a text") }
+    if s.is_empty() { fail bad("$where must not be empty") }
+    s.clone()
+}
+
+fn place(v: std.json.Value, where: str) -> Place fails { deepagents.py.Raise } {
+    let .Object { .. } = v else { fail bad("$where must be an object") }
+    let kind = text_at(deepagents.py.field(v, "type"), "$where.type")?
+    match kind {
+        "disk" => {
+            only(v, where, ["type", "root"])?
+            let root = deepagents.py.field(v, "root")
+            .Disk { root: if root.is_null() { .None } else { .Some(text_at(root, "$where.root")?) } }
+        },
+        "state" => {
+            only(v, where, ["type"])?
+            .State
+        },
+        "composite" => fail bad("$where cannot be composite: only `backend` itself can"),
+        _ => fail bad("$where.type must be disk, state or composite, not ${deepagents.py.repr(kind)}"),
+    }
+}
+
+/// Refuses an object that names a key twice: all but one of the two would be dropped, a permission rule with it.
+fn no_repeats(v: std.json.Value) fails { deepagents.py.Raise } {
+    match v {
+        .Object { keys, values } => {
+            let seen: std.Set<str> = std.Set.new()
+            for i in 0..keys.len() {
+                if seen.contains(keys[i]) { fail bad("${deepagents.py.repr(keys[i])} is given twice in one object") }
+                seen.insert(keys[i].clone())
+                no_repeats(values[i])?
+            }
+        },
+        .List(_) => for i in 0..v.len() { if v.at_view(i) is .Some(item) { no_repeats(item.to_owned())? } },
+        _ => (),
+    }
+}
+
+/// Upstream's rules for a `FilesystemPermission`, with its error texts.
+fn permissions(v: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    if !v.is_array() { fail bad("permissions must be a list") }
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() {
+        let .Some(rule) = v.at_view(i) else { break }
+        let where = "permissions[$i]"
+        let given = rule.to_owned()
+        only(given, where, ["operations", "paths", "mode"])?
+        // A `null` that was written is upstream's to refuse, so only a key that is not there gets a default.
+        if given.get_view("operations").is_none() || given.get_view("paths").is_none() { fail bad("$where needs `operations` and `paths`") }
+        let full = std.json.object()
+        full.push("operations", deepagents.py.field(given, "operations"))
+        full.push("paths", deepagents.py.field(given, "paths"))
+        full.push("mode", if given.get_view("mode").is_some() { deepagents.py.field(given, "mode") } else { .Str("allow") })
+        let checked = full.finish()
+        deepagents.middleware.check_rule(deepagents.py.Params.of(checked))?
+        out.push(checked)
+    }
+    deepagents.py.list(move out)
+}
+
+pub fn Config.from_value(v: std.json.Value) -> Config fails { deepagents.py.Raise } {
+    no_repeats(v)?
+    only(v, "the file", ["backend", "permissions"])?
+    let c = Config {}
+    let rules = deepagents.py.field(v, "permissions")
+    if !rules.is_null() { c.permissions = permissions(rules)? }
+    let backend = deepagents.py.field(v, "backend")
+    if backend.is_null() { return c }
+    if deepagents.py.str_or(backend, "type", "") != "composite" {
+        c.default = place(backend, "backend")?
+        return c
+    }
+    only(backend, "backend", ["type", "default", "routes"])?
+    c.composite = true
+    c.default = place(deepagents.py.field(backend, "default"), "backend.default")?
+    let routes = deepagents.py.field(backend, "routes")
+    let .Object { keys, values } = routes else { fail bad("backend.routes must be an object") }
+    for i in 0..keys.len() {
+        let prefix = keys[i].clone()
+        if !prefix.starts_with("/") { fail bad("the route ${deepagents.py.repr(prefix)} must start with '/'") }
+        let to = place(values[i], "backend.routes[${deepagents.py.repr(prefix)}]")?
+        c.routes.push((prefix, to))
+    }
+    c
+}
+
+/// A backend as it runs: its mounts, and what the filesystem middleware knows of it.
+struct Mounted {
+    mounts: deepagents.backends.CompositeMounts
+    files: deepagents.middleware.FsConfig
+}
+
+fn mount_of(p: Place, root: str, rg: Option<str>) -> (deepagents.backends.Mount, deepagents.middleware.BackendTraits)
+    needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    match p {
+        .Disk { root: own } => {
+            let disk = deepagents.backends.Disk.at(own ?? root.clone(), rg.clone())?
+            let traits = deepagents.middleware.BackendTraits { disk_root: .Some(disk.root.clone()) }
+            (.Disk(disk), traits)
+        },
+        .State => (.State, deepagents.middleware.BackendTraits { in_state: true }),
+    }
+}
+
+/// `Mounted` for this configuration. Only a disk by default has a shell.
+fn Config.mounted(c: Config, root: str, execute: bool) -> Mounted
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { deepagents.py.Raise } {
+    let rg = std.sys.which("rg", .BinaryOnly)
+    let (default, traits) = mount_of(c.default, root, rg)?
+    if execute {
+        if !(c.default is .Disk { .. }) { fail deepagents.py.Raise.value_error("EXECUTE=1 needs a disk backend, by default in a composite one") }
+        traits.executes = true
+        traits.local_shell = true
+    }
+    let routes: Vec<(str, deepagents.backends.Mount)> = []
+    let described: Vec<deepagents.middleware.BackendRoute> = []
+    let prefixes: Vec<str> = []
+    for r in c.routes {
+        let (mount, own) = mount_of(r.1, root, rg)?
+        routes.push((r.0.clone(), mount))
+        described.push(deepagents.middleware.BackendRoute { prefix: r.0.clone(), backend: own })
+        prefixes.push(r.0.clone())
+    }
+    described.sort_by(|a, b| deepagents.py.char_len(b.prefix).cmp(deepagents.py.char_len(a.prefix)))
+    let files = deepagents.middleware.FsConfig { traits: if c.composite {
+        deepagents.middleware.BackendTraits { default: .Some(Box.new(traits)), routes: described }
+    } else {
+        traits
+    } }
+    if !c.permissions.is_null() {
+        let p = std.json.object()
+        p.push("rules", c.permissions.clone())
+        files.rules = deepagents.middleware.rules_param(deepagents.py.Params.of(p.finish()))?
+        if !files.rules.is_empty() { files.rules_value = c.permissions.clone() }
+    }
+    if execute && !files.rules.is_empty() && (prefixes.is_empty() || !deepagents.middleware.scoped_to_routes(files.rules, prefixes)) {
+        fail deepagents.py.Raise.of("NotImplementedError", deepagents.middleware.PERMISSIONS_NEED_NO_SHELL)
+    }
+    Mounted { mounts: deepagents.backends.CompositeMounts { default, routes }, files }
+}
