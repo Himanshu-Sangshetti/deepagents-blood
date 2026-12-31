@@ -3,7 +3,8 @@
 namespace deepagents.langchain
 
 /// A model call or a node that somebody else's graph runs inside one of this run's tasks.
-struct Followed { ns: str, metadata: std.json.Value }
+/// `told` once the reader has its metadata, which is the same for every piece of a reply.
+struct Followed { ns: str, metadata: std.json.Value, told: bool = false }
 
 pub struct Hub {
     /// What the reader of this run asked for.
@@ -79,7 +80,13 @@ pub fn Hub.show(mut h: Hub, piece: StreamedMessage) -> Option<Delivery> {
     let o = std.json.object()
     o.push("message", piece.message)
     o.push("id", deepagents.py.opt_text(piece.id))
-    o.push("metadata", piece.metadata)
+    match piece.run {
+        .Some(run) => {
+            o.push("run", deepagents.py.text(run))
+            if !piece.metadata.is_null() { o.push("metadata", piece.metadata) }
+        },
+        .None => o.push("metadata", piece.metadata),
+    }
     .Some(Delivery { ns: ns_parts(piece.ns), mode: .Messages, data: o.finish(), own: true, outer: false })
 }
 
@@ -121,8 +128,14 @@ pub fn Hub.follow(mut h: Hub, run: str, node: Option<str>, metadata: std.json.Va
 
 pub fn Hub.unfollow(mut h: Hub, run: str) { let _ = h.followed.remove(run) }
 
-/// A message of a call that is followed.
+/// A message of a call that is followed. Only the first of a call has the metadata; the others name the call.
 pub fn Hub.heard(mut h: Hub, run: str, id: str, message: std.json.Value, once: bool) -> Option<Delivery> {
     let .Some(from) = h.followed.get_cloned(run) else { return .None }
-    h.show(StreamedMessage { ns: from.ns.clone(), id: .Some(id.clone()), message: message.clone(), metadata: from.metadata.clone(), once })
+    let metadata: std.json.Value = if from.told { .Null } else { from.metadata.clone() }
+    let shown = h.show(StreamedMessage { ns: from.ns.clone(), id: .Some(id.clone()), message: message.clone(), metadata: move metadata, once, run: .Some(run.clone()) })
+    if shown.is_some() && !from.told {
+        from.told = true
+        h.followed.insert(run.clone(), move from)
+    }
+    shown
 }

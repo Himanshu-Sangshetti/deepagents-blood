@@ -40,6 +40,8 @@ pub struct StreamedMessage {
     pub metadata: std.json.Value
     /// Only if no message with its id was shown or known before.
     pub once: bool = false
+    /// The call it is a piece of, when the reader keeps the metadata by it.
+    pub run: Option<str> = .None
 }
 
 /// How a node or a tool call ended, and whether what it wrote came as `Command`s.

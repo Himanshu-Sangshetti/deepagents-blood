@@ -221,6 +221,8 @@ def _read(process: subprocess.Popen[bytes]) -> dict[str, Any]:
         reply = json.loads(line)
     except ValueError as error:
         raise ProtocolError("Invalid RPC JSON") from error
+    if isinstance(reply, dict) and len(reply) == 1 and isinstance(reply.get("stream"), dict):
+        return reply
     match reply:
         case {"result": _, **rest} if not rest.keys() - {"lane"}:
             return reply
@@ -474,7 +476,10 @@ class _AsyncConnection:
         self.broken: BaseException | None = None
         self.answering = 0
         self.died = False
-        # As in `_Connection`, with a task instead of the thread.
+        self.turn = threading.Lock()
+        self.told: list[bytes] = []
+        self.loop = asyncio.get_running_loop()
+        # As in `_Connection`.
         self.inbox: asyncio.Queue[dict[str, Any] | BaseException] | None = None
         self.awaited = 1
         if host.listener is not None:
@@ -487,20 +492,38 @@ class _AsyncConnection:
 
     def tell(self, lane: _AsyncLane | _AsyncConnection, event: dict[str, Any]) -> None:
         """From any thread, and in order with what is sent before and after."""
-        with contextlib.suppress(RuntimeError):  # The run is over.
-            self.writer.submit(_send, self.process, lane.encode({"event": event}))
-
-    async def read_on(self) -> None:
-        while self.awaited:
-            try:
-                reply = await self.next_frame()
-            except asyncio.CancelledError:
-                raise
-            except BaseException as error:  # noqa: BLE001  # Raised again where lane 0 waits.
-                self.inbox.put_nowait(error)
+        frame = lane.encode({"event": event})
+        with self.turn:
+            self.told.append(frame)
+            if len(self.told) > 1:
                 return
-            self.awaited -= "callback" not in reply
-            self.inbox.put_nowait(reply)
+        with contextlib.suppress(RuntimeError):  # The run is over.
+            self.writer.submit(self.send_told)
+
+    def send_told(self) -> None:
+        """Write all that was told since the last time at once."""
+        with self.turn:
+            frames, self.told = self.told, []
+        with contextlib.suppress(ProtocolError):  # The reading side finds out as well.
+            _send(self.process, b"".join(frames))
+
+    def read_on(self) -> None:
+        """`_Connection.read_on`, which leaves to the event loop all but the events themselves."""
+        with contextlib.suppress(RuntimeError):  # The loop is closed.
+            while self.awaited:
+                try:
+                    reply = self.taken(_read(self.process))
+                except BaseException as error:  # noqa: BLE001  # Raised again where lane 0 waits.
+                    self.loop.call_soon_threadsafe(self.inbox.put_nowait, self.broken or error)
+                    return
+                if reply is None:
+                    continue
+                self.awaited -= "callback" not in reply and "cancel" not in reply and not reply.get("lane", 0)
+                self.loop.call_soon_threadsafe(self.pass_on, reply)
+
+    def pass_on(self, reply: dict[str, Any]) -> None:
+        if (own := self.sorted(reply)) is not None:
+            self.inbox.put_nowait(own)
 
     async def receive(self) -> dict[str, Any]:
         if self.inbox is None:
@@ -518,22 +541,32 @@ class _AsyncConnection:
                 if self.broken is not None:
                     raise self.broken from None
                 raise
-            if "keep" in reply:
-                self.host.messages += reply["keep"]
-                continue
-            if "stream" in reply:
-                self.host.listener(reply["stream"])
-                continue
-            if "cancel" in reply:
-                if reply["cancel"] in self.lanes:
-                    self.lanes[reply["cancel"]].cancel()
-                continue
-            number = reply.get("lane", 0)
-            if number == 0:
-                return reply
-            if number not in self.lanes:
-                self.lanes[number] = _AsyncLane(self, number)
-            self.lanes[number].inbox.put_nowait(reply)
+            if (taken := self.taken(reply)) is not None and (own := self.sorted(taken)) is not None:
+                return own
+
+    def taken(self, reply: dict[str, Any]) -> dict[str, Any] | None:
+        """A frame that is for a lane. The others are dealt with here, off the event loop when a thread reads."""
+        if "stream" in reply:
+            self.host.listener(reply["stream"])
+        elif "keep" in reply:
+            self.host.messages += reply["keep"]
+        else:
+            return reply
+        return None
+
+    def sorted(self, reply: dict[str, Any]) -> dict[str, Any] | None:
+        """A frame for lane 0. The other lanes get theirs here."""
+        if "cancel" in reply:
+            if reply["cancel"] in self.lanes:
+                self.lanes[reply["cancel"]].cancel()
+            return None
+        number = reply.get("lane", 0)
+        if number == 0:
+            return reply
+        if number not in self.lanes:
+            self.lanes[number] = _AsyncLane(self, number)
+        self.lanes[number].inbox.put_nowait(reply)
+        return None
 
     async def converse(self, frame: bytes, lane: _AsyncLane | _AsyncConnection) -> dict[str, Any]:
         await lane.send(frame)
@@ -646,7 +679,8 @@ async def acall(method: str, *, host: Host | None = None, **params: Any) -> Any:
         connection = _AsyncConnection(process, host)
         caller = asyncio.current_task()
         watcher = asyncio.ensure_future(connection.watch(caller))
-        pump = None if connection.inbox is None else asyncio.ensure_future(connection.read_on())
+        if connection.inbox is not None:
+            threading.Thread(target=contextvars.copy_context().run, args=(connection.read_on,), daemon=True).start()
         try:
             reply = await connection.converse(frame, connection)
         except BaseException as error:
@@ -656,7 +690,5 @@ async def acall(method: str, *, host: Host | None = None, **params: Any) -> Any:
             raise
         finally:
             watcher.cancel()
-            if pump is not None:
-                pump.cancel()
             await connection.close()
     return _answered(reply, host)

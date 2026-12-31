@@ -391,6 +391,8 @@ class Wire:
         """A conversation as Blood sent it. Kept messages come from `copies`, so the caller must be done with those."""
         if not isinstance(raw, dict):
             return [self.load(m) for m in raw or []]
+        if isinstance(copies, _stream._Shared):  # noqa: SLF001
+            return [m for part in raw["__kept__"] for m in ([self.load(part)] if isinstance(part, dict) else copies.read(*part))]
         copies = copies or _Copies()
         out: list[BaseMessage] = []
         used: set[int] = set()

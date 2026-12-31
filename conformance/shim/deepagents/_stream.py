@@ -6,6 +6,7 @@ Blood makes every event and decides who sees it. See src/rpc/events.blood.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextvars
 import itertools
 import queue
@@ -121,6 +122,19 @@ def _tupled(value: Any) -> Any:
     return tuple(_tupled(v) for v in value) if isinstance(value, list) else value
 
 
+class _Shared:
+    """The conversation as events show it. The reader gets the same objects each time, as LangGraph's does."""
+
+    def __init__(self, wire: Any) -> None:
+        self.wire = wire
+        self.messages: list[BaseMessage] = []
+
+    def read(self, first: int, count: int) -> list[BaseMessage]:
+        end = first + count
+        self.messages += [self.wire.load(raw) for raw in self.wire.host.messages[len(self.messages) : end]]
+        return self.messages[first:end]
+
+
 class Events:
     """Decodes a run's events and puts each where Blood says it goes."""
 
@@ -131,6 +145,8 @@ class Events:
         self.outer = outer
         self.output_key = output_key
         self.told = Told()
+        self.metadata: dict[str, dict[str, Any]] = {}
+        self.shared = _Shared(wire)
         self.put: Callable[[Any], None] = lambda _event: None
 
     def __call__(self, frame: dict[str, Any]) -> None:
@@ -150,20 +166,25 @@ class Events:
         return getattr(self, mode)(data)
 
     def messages(self, data: dict[str, Any]) -> tuple[BaseMessage, dict[str, Any]]:
-        metadata = self.wire.decode(data["metadata"])
-        for key in ("langgraph_triggers", "langgraph_path"):
-            if key in metadata:
-                metadata[key] = _tupled(metadata[key])
+        if "metadata" in data:
+            metadata = self.wire.decode(data["metadata"])
+            for key in ("langgraph_triggers", "langgraph_path"):
+                if key in metadata:
+                    metadata[key] = _tupled(metadata[key])
+            if "run" in data:
+                self.metadata[data["run"]] = metadata
+        else:
+            metadata = self.metadata[data["run"]]
         return self.told.take(data["message"], lambda raw: self.wire.load({**raw, "id": data["id"]})), metadata
 
     def _shown(self, data: Any) -> Any:
         """Channels by name, or the one `output_keys` names, bare."""
         if isinstance(data, dict) and "__interrupt__" in data:
             rest = {k: v for k, v in data.items() if k != "__interrupt__"}
-            return {**self.wire.state(rest), "__interrupt__": self.wire.interrupts(data["__interrupt__"])}
+            return {**self.wire.state(rest, self.shared), "__interrupt__": self.wire.interrupts(data["__interrupt__"])}
         if self.output_key is not None:
-            return self.wire.state({self.output_key: data})[self.output_key]
-        return self.wire.state(data)
+            return self.wire.state({self.output_key: data}, self.shared)[self.output_key]
+        return self.wire.state(data, self.shared)
 
     values = _shown
 
@@ -192,7 +213,7 @@ class Events:
         if "result" in data:
             return {**data, "error": self.wire.decode(data["error"]), "result": self._result(data["result"]), "interrupts": self._asked(data["interrupts"])}
         given = data["input"]
-        out = {**data, "input": self.wire.state(given) if isinstance(given, dict) else self.wire.decode(given), "triggers": tuple(data["triggers"])}
+        out = {**data, "input": self.wire.state(given, self.shared) if isinstance(given, dict) else self.wire.decode(given), "triggers": tuple(data["triggers"])}
         if "metadata" in data:
             out["metadata"] = self.wire.decode(data["metadata"])
         return out
@@ -215,7 +236,7 @@ class Events:
         return {
             "config": config(data["id"]),
             "parent_config": config(data["parent"]),
-            "values": self.wire.state(data["values"]),
+            "values": self.wire.state(data["values"], self.shared),
             "metadata": self.loaded.get(data["id"], data["metadata"]),
             "next": data["next"],
             "tasks": [task(t) for t in data["tasks"]],
@@ -291,6 +312,7 @@ class AsyncReader:
     def __init__(self, *, live: bool) -> None:
         self.live = live
         self.held: list[Any] = []
+        self.arriving: collections.deque[Any] = collections.deque()
         self.events: asyncio.Queue[Any] = asyncio.Queue()
         self.loop = asyncio.get_running_loop()
         self.thread = threading.get_ident()
@@ -299,11 +321,20 @@ class AsyncReader:
         if not self.live:
             self.held.append(event)
         elif threading.get_ident() == self.thread:
+            self.arrive()
             self.events.put_nowait(event)
         else:
-            self.loop.call_soon_threadsafe(self.events.put_nowait, event)
+            self.arriving.append(event)
+            if len(self.arriving) == 1:
+                self.loop.call_soon_threadsafe(self.arrive)
+
+    def arrive(self) -> None:
+        """Take in what other threads put, all at once."""
+        while self.arriving:
+            self.events.put_nowait(self.arriving.popleft())
 
     def hand_over(self, last: Any) -> None:
+        self.arrive()
         for event in (*self.held, last):
             self.events.put_nowait(event)
         self.held.clear()
