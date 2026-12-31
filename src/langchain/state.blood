@@ -170,6 +170,19 @@ pub fn State.with_messages(s: State, messages: std.json.Value) -> std.json.Value
 /// was already chosen by.
 pub fn State.kept(s: State) -> std.json.Value {
     let o = std.json.object()
+    s.push_declared(mut o)
+    for entry in s.carried { o.push(entry.0, entry.1) }
+    o.finish()
+}
+
+/// `kept` as this agent reads it: without the channels it has not declared, as `get_state` shows it.
+pub fn State.declared(s: State) -> std.json.Value {
+    let o = std.json.object()
+    s.push_declared(mut o)
+    o.finish()
+}
+
+fn State.push_declared(s: State, mut o: std.json.ObjectBuilder) {
     for c in s.channels {
         if c.kind == .Untracked || c.key == "jump_to" { continue }
         if c.key == "messages" && c.holds_messages() {
@@ -178,8 +191,6 @@ pub fn State.kept(s: State) -> std.json.Value {
             o.push(c.key, v)
         }
     }
-    for entry in s.carried { o.push(entry.0, entry.1) }
-    o.finish()
 }
 
 /// The state a checkpoint kept, for an agent with these channels.
@@ -196,6 +207,8 @@ pub fn State.restored(channels: Vec<Channel>, kept: std.json.Value) -> State fai
     }
     if kept is .Object { keys, values } {
         for i in 0..keys.len() {
+            // The input a turn has not taken in yet is that checkpoint's alone, and no channel of an agent's.
+            if keys[i] == "__start__" { continue }
             if !s.channels.any({ c => c.key == keys[i] }) { s.carried.push((keys[i].clone(), values[i].clone())) }
         }
     }

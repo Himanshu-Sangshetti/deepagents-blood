@@ -413,6 +413,39 @@ def test_what_a_checkpoint_keeps(go):
     assert "lost" not in values
 
 
+def test_an_input_checkpoint_taken_up_again_leaves_no_input_behind(go):
+    saver = InMemorySaver()
+    graph = agent(AIMessage("one"), AIMessage("two"), AIMessage("again"), AIMessage("three"), checkpointer=saver)
+    for prompt in ("first", "second"):
+        go(graph, "invoke", {"messages": [HumanMessage(prompt)]}, T1)
+    taken = next(snapshot for snapshot in graph.get_state_history(T1) if snapshot.metadata["source"] == "input")
+    go(graph, "invoke", None, taken.config)
+    assert "__start__" not in saver.get_tuple(T1).checkpoint["channel_values"]
+    go(graph, "invoke", {"messages": [HumanMessage("third")]}, T1)
+    assert "__start__" not in saver.get_tuple(T1).checkpoint["channel_values"]
+    assert [set(snapshot.values) - {"messages"} for snapshot in graph.get_state_history(T1)] == [set()] * len(list(graph.get_state_history(T1)))
+
+
+def test_an_agent_without_a_channel_does_not_show_it_and_does_not_lose_it(go):
+    class WithThing(AgentState):
+        thing: NotRequired[str]
+
+    class Declares(AgentMiddleware):
+        state_schema = WithThing
+
+        def before_agent(self, state, runtime):
+            return None if state.get("thing") else {"thing": "kept"}
+
+    saver = InMemorySaver()
+    declares = agent(AIMessage("one"), middleware=[Declares()], checkpointer=saver)
+    go(declares, "invoke", HELLO, T1)
+    lacks = agent(AIMessage("two"), checkpointer=saver)
+    assert set(lacks.get_state(T1).values) == {"messages"}
+    go(lacks, "invoke", {"messages": [HumanMessage("more")]}, T1)
+    assert set(lacks.get_state(T1).values) == {"messages"}
+    assert declares.get_state(T1).values["thing"] == "kept"
+
+
 def test_update_state(go):
     graph = agent()
     with pytest.raises(InvalidUpdateError):

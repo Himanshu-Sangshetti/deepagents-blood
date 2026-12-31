@@ -52,7 +52,7 @@ fn snapshot(agent: Agent, thread: Thread, saved: Saved, live: bool) -> Snapshot 
         }
     }
     if done.len() > 0 { state.apply(move done)? }
-    Snapshot { checkpoint: saved.checkpoint.clone(), values: state.kept(), tasks: move tasks, live }
+    Snapshot { checkpoint: saved.checkpoint.clone(), values: state.declared(), tasks: move tasks, live }
 }
 
 /// The newest checkpoint of `thread`, or the one it names; `.None` for a thread that never ran.
