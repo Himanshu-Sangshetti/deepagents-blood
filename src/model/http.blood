@@ -197,10 +197,13 @@ fn model_request(endpoint: Endpoint, provider: Provider, path: str, headers: Vec
     req
 }
 
+/// Both SDKs follow redirects, httpx's 20 at most. A redirect from https to plain http is refused, which httpx follows.
+fn redirects() -> http.RedirectConfig { http.RedirectConfig { max_redirects: 20 } }
+
 /// The whole reply body of a successful call.
 fn send(endpoint: Endpoint, provider: Provider, request: http.ClientRequest) -> str
     needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
-    let response = match try http.Client.execute(request) {
+    let response = match try http.execute_with_redirects(request, redirects()) {
         .Ok(r) => r,
         .Err(e) => fail client_error(endpoint, provider, e, true),
     }
@@ -213,6 +216,13 @@ fn send(endpoint: Endpoint, provider: Provider, request: http.ClientRequest) -> 
 ///
 /// Only a failure before the reply starts may be retried, as in the SDKs.
 fn stream_events(endpoint: Endpoint, provider: Provider, request: http.ClientRequest, on_event: SseEvent -> bool)
+    needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
+    provide { http.Client.Redirects(redirects()) } {
+        read_events(endpoint, provider, request, on_event)?
+    }
+}
+
+fn read_events(endpoint: Endpoint, provider: Provider, request: http.ClientRequest, on_event: SseEvent -> bool)
     needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
     let opened = match try http.Client.open(request) {
         .Ok(r) => r,

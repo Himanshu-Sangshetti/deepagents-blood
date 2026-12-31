@@ -672,7 +672,7 @@ def hostile(server: Server, probe: Probe) -> None:
                                    max_response_bytes=1000), "ValueError")
         expect("short body", kind(ask, {"body": b"{}", "length": 100}), f"{prefix}ConnectionError")
         expect("not http", kind(ask, {"raw": b"SSH-2.0\r\n"}), f"{prefix}ConnectionError")
-        expect("redirect", kind(ask, {"status": 302, "headers": {"location": "http://127.0.0.1:1/"}}), "APIStatusError")
+        expect("redirect to a closed port", kind(ask, {"status": 302, "headers": {"location": "http://127.0.0.1:1/"}}), f"{prefix}ConnectionError")
         for label, body in {"deep": "[" * 5000, "wrong shapes": '{"choices": 1, "content": 1, "usage": []}',
                             "null": "null", "list": "[]", "nothing": "", "bytes": b"\xff\xfe{",
                             "odd fields": '{"choices": [{"message": {"tool_calls": [1, {"function": 2}]}}], "content": [1, "a", {}]}',
