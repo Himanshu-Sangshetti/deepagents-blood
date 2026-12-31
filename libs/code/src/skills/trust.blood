@@ -46,12 +46,14 @@ fn normalized(p: str, place: Place) -> str needs { std.sys.Fs } {
     deepagents.py.realpath(absolute)
 }
 
-/// `~/.deepagents/.state/skill_trust.json`, or under the profile `DEEPAGENTS_HOME` names.
-pub fn default_store_path(place: Place) -> str {
-    let root = match place.profile {
-        .Some(p) => if p == "" { "${place.home}/.deepagents" } else { expanded(p, place) },
-        .None => "${place.home}/.deepagents",
+/// `~/.deepagents/.state/skill_trust.json`, or under the profile `DEEPAGENTS_HOME` names. A relative profile is
+/// refused, as upstream refuses it at launch: the working directory must not be able to supply the store.
+pub fn default_store_path(place: Place) -> str fails { deepagents.py.Raise } {
+    let configured = place.profile.clone() ?? ""
+    if configured != "" && !configured.starts_with("/") && !configured.starts_with("~/") {
+        fail deepagents.py.Raise.value_error("Invalid DEEPAGENTS_HOME ${deepagents.py.repr(configured)}: use an absolute path or a path beginning with '~/'.")
     }
+    let root = if configured == "" { "${place.home}/.deepagents" } else { expanded(configured, place) }
     path_text("$root/.state/skill_trust.json")
 }
 
@@ -132,6 +134,14 @@ fn load_store(path: str, strict: bool, mut logs: Vec<Log>) -> Vec<(str, std.json
         fail deepagents.py.unicode_decode_error(bytes.view_of(), bad)
     }
     let text = std.text.from_utf8_lossy(bytes.view_of())
+    // A directory name that is not UTF-8 is stored as a lone surrogate, which would be read, and written back, as
+    // another name. Nothing in such a store is trusted and nothing overwrites it.
+    if deepagents.py.escapes_lone_surrogate(text) {
+        let why = "Skill trust store $path holds a name that is not valid Unicode"
+        if strict { fail deepagents.py.Raise.value_error("$why; refusing to read it") }
+        warn(mut logs, "$why; treating as empty")
+        return empty
+    }
     let data = match deepagents.py.json_loads(text) {
         .Ok(v) => v.clone(),
         .Err(fault) => {
@@ -304,8 +314,13 @@ pub fn list_trusted_skill_dir_entries(store_path: str, strict: bool, mut logs: V
         paths.push(path.clone())
     }
     paths.sort()
+    let at: Map<str, str> = Map.new()
+    for pair in dirs {
+        let (path, entry) = pair
+        at.insert(path.clone(), deepagents.py.str_or(entry, "trusted_at", ""))
+    }
     let out: Vec<(str, str)> = []
-    for path in paths { out.push((path.clone(), deepagents.py.str_or(member(dirs, path) ?? .Null, "trusted_at", ""))) }
+    for path in paths { out.push((path.clone(), at.lookup(path) ?? "")) }
     move out
 }
 

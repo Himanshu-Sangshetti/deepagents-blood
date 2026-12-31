@@ -5,10 +5,10 @@ fn place_of(p: deepagents.py.Params) -> Place {
     Place { cwd: p.text("cwd"), home: p.text("home"), profile: p.opt_text("profile") }
 }
 
-fn store_of(p: deepagents.py.Params, place: Place) -> str {
+fn store_of(p: deepagents.py.Params, place: Place) -> str fails { deepagents.py.Raise } {
     if p.opt_text("store_path") is .Some(s) { return path_text(s) }
     if p.opt_text("state_dir") is .Some(d) { return path_text("$d/skill_trust.json") }
-    default_store_path(place)
+    default_store_path(place)?
 }
 
 fn logged(move value: std.json.Value, logs: Vec<Log>) -> std.json.Value {
@@ -23,8 +23,10 @@ fn logged(move value: std.json.Value, logs: Vec<Log>) -> std.json.Value {
 pub fn trust_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
     needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { deepagents.py.Raise } {
     let place = place_of(p)
-    let store = store_of(p, place)
     let target = p.text("target")
+    if target.contains("\u{0}") { fail deepagents.py.Raise.value_error("embedded null byte") }
+    // The payload check reads no store, so a bad profile does not stop it.
+    let store = if name == "parse_skill_trust_request" { "" } else { store_of(p, place)? }
     let logs: Vec<Log> = []
     let value = match name {
         "is_skill_dir_trusted" => deepagents.py.flag(is_skill_dir_trusted(target, store, place, mut logs)?),

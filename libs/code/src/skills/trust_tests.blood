@@ -65,3 +65,24 @@ test "the store is written for its owner alone" {
         std.sys.Fs.remove_tree(dir)?
     }
 }
+
+test "a store naming a directory that is not UTF-8 is neither trusted nor rewritten" {
+    provide { std.sys.Host } {
+        let dir = scratch("surrogate")?
+        let store = "$dir/skill_trust.json"
+        let text = "{\"version\": 1, \"dirs\": {\"$dir/sk\\udcff\": {}}}"
+        std.sys.Fs.write(store, std.bytes.of_str(text))?
+        let logs: Vec<Log> = []
+        assert load_trusted_skill_dirs(store, mut logs)?.len() == 0
+        assert !trust_skill_dir(dir, store, place(dir), mut logs)
+        assert std.sys.Fs.read_text(store)? == text
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "a relative profile never supplies the store" {
+    assert (try default_store_path(Place { cwd: "/w", home: "/h", profile: .Some("rel") })) is .Err(_)
+    assert (try default_store_path(Place { cwd: "/w", home: "/h", profile: .Some("~user") })) is .Err(_)
+    assert default_store_path(Place { cwd: "/w", home: "/h", profile: .Some("~/p") })? == "/h/p/.state/skill_trust.json"
+    assert default_store_path(Place { cwd: "/w", home: "/h" })? == "/h/.deepagents/.state/skill_trust.json"
+}
