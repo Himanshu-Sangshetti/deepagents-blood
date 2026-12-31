@@ -58,6 +58,9 @@ test "html comments are stripped, but comment syntax in code is literal" {
     assert strip_html_comments("Use `` `<!--` `` literally.") == "Use `` `<!--` `` literally."
     assert strip_html_comments("```html\n<!-- generated -->\n<div></div>\n```") == "```html\n<!-- generated -->\n<div></div>\n```"
     assert strip_html_comments("~~~\n<!-- header -->\n~~~") == "~~~\n<!-- header -->\n~~~"
+    assert strip_html_comments("~~~ ~~~\n<!-- keep -->") == "~~~ ~~~\n<!-- keep -->"
+    assert strip_html_comments("   ~~~ ~~~\n<!-- keep -->") == "   ~~~ ~~~\n<!-- keep -->"
+    assert strip_html_comments("~~~x~~~\ncode\n~~~\n<!-- hide -->") == "~~~x~~~\ncode\n~~~\n"
     assert strip_html_comments("- step\n    ```bash\n    grep -v '<!--' notes.md\n    ```") == "- step\n    ```bash\n    grep -v '<!--' notes.md\n    ```"
     assert strip_html_comments("```\n<!-- unclosed fence\nstill code -->") == "```\n<!-- unclosed fence\nstill code -->"
     assert strip_html_comments("```py``` is the syntax\n<!-- note -->\nmore\n") == "```py``` is the syntax\n\nmore\n"
@@ -90,6 +93,21 @@ test "a template formats like str.format for its one slot" {
     assert mem_result(try format_agent_memory([], [], "{}")) == "IndexError: Replacement index 0 out of range for positional args tuple"
     assert mem_result(try format_agent_memory([], [], "}")) == "ValueError: Single '}' encountered in format string"
     assert mem_result(try format_agent_memory([], [], "{")) == "ValueError: Single '{' encountered in format string"
+    let body: Vec<(str, str)> = [("/a", "Ab")]
+    assert format_agent_memory(["/a"], body, "{agent_memory:.2}")? == "/a"
+    assert format_agent_memory(["/a"], body, "{agent_memory:>10}")? == "    /a\n\nAb"
+    assert format_agent_memory(["/a"], body, "{agent_memory:*^10}")? == "**/a\n\nAb**"
+    assert format_agent_memory(["/a"], body, "{agent_memory[0]}")? == "/"
+    assert format_agent_memory(["/a"], body, "{agent_memory!r}")? == "'/a\\n\\nAb'"
+    assert format_agent_memory(["/a"], body, "{agent_memory.__class__}")? == "<class 'str'>"
+    assert format_agent_memory(["/a"], [("/a", "é")], "{agent_memory!a}")? == "'/a\\n\\n\\xe9'"
+    assert mem_result(try format_agent_memory(["/a"], body, "{agent_memory[-1]}")) == "TypeError: string indices must be integers, not 'str'"
+    assert mem_result(try format_agent_memory(["/a"], body, "{agent_memory.foo}")) == "AttributeError: 'str' object has no attribute 'foo'"
+    assert mem_result(try format_agent_memory(["/a"], body, "{[")) == "ValueError: expected '}' before end of string"
+    assert mem_result(try format_agent_memory(["/a"], body, "{:}")) == "IndexError: Replacement index 0 out of range for positional args tuple"
+    assert mem_result(try format_agent_memory(["/a"], body, "{agent_memory:{}}")) == "IndexError: Replacement index 0 out of range for positional args tuple"
+    assert mem_result(try format_agent_memory(["/a"], body, "{agent_memory:d}")) == "ValueError: Unknown format code 'd' for object of type 'str'"
+    assert mem_result(try format_agent_memory(["/a"], body, "{agent_memory:+5}")) == "ValueError: Sign not allowed in string format specifier"
 }
 
 test "the constructor validates the prompt in Blood with upstream's messages" {
@@ -119,7 +137,7 @@ test "loading memory skips missing files, decodes UTF-8, and refuses other respo
     }
     let denied = mem_config(["/a"], false, .None)?
     let bad: Vec<deepagents.backends.FileDownloadResponse> = [mem_download("/a", .None, .Some("permission_denied"))]
-    let got = provide { MemoryTestBackend(bad) } { try load_memory(denied) }
+    let got = provide { MemoryTestBackend(bad.clone()) } { try load_memory(denied) }
     assert mem_contents(got) == "ValueError: Failed to download /a: permission_denied"
     let none: Vec<deepagents.backends.FileDownloadResponse> = []
     let short = provide { MemoryTestBackend(none) } { try load_memory(denied) }
@@ -129,6 +147,9 @@ test "loading memory skips missing files, decodes UTF-8, and refuses other respo
         try load_memory(denied)
     }
     assert mem_contents(long) == "ValueError: zip() argument 2 is longer than argument 1"
+    let two_sources = mem_config(["/a", "/b"], false, .None)?
+    let got_early = provide { MemoryTestBackend(bad) } { try load_memory(two_sources) }
+    assert mem_contents(got_early) == "ValueError: Failed to download /a: permission_denied"
     let raw_bytes: Vec<u8> = [255u8, 254u8]
     let invalid: Vec<deepagents.backends.FileDownloadResponse> = [mem_download("/a", .Some(raw_bytes), .None)]
     let got_bad = provide { MemoryTestBackend(invalid) } { try load_memory(denied) }

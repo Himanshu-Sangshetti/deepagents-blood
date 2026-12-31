@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import base64
 import builtins
 import contextlib
 import contextvars
@@ -199,6 +200,15 @@ def _value(reply: dict[str, Any], host: Host) -> Any:
         from deepagents import _agent as agent_module  # noqa: PLC0415  # Avoids importing model classes until a refusal is raised.
 
         exc = cls(error["message"], raw_message=agent_module.Wire(host).load(cause["raw_message"]))
+    elif error["type"] == "UnicodeDecodeError" and isinstance(cause, dict) and cause.get("unicode_decode_error") is not None:
+        details = cause["unicode_decode_error"]
+        exc = UnicodeDecodeError(
+            details["encoding"],
+            base64.b64decode(details["object"]),
+            details["start"],
+            details["end"],
+            details["reason"],
+        )
     else:
         exc = cls(error["message"])
     if "from" in cause:

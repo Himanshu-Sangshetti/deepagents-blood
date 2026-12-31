@@ -20,6 +20,7 @@ conformance/setup.sh
 .venv/bin/python conformance/check_containment.py
 .venv/bin/python conformance/check_profiles.py
 .venv/bin/python conformance/check_small_middleware.py
+.venv/bin/python conformance/check_memory.py
 .venv/bin/python conformance/check_store.py
 .venv/bin/python conformance/check_composite.py
 PYTHONPATH=conformance/shim .venv/bin/python -m pytest -q conformance/test_runtime.py

@@ -188,7 +188,7 @@ fn read_text(path: str) -> str needs { std.sys.Fs } fails { deepagents.py.Raise 
 
 fn decode(bytes: Vec<u8>) -> str fails { deepagents.py.Raise } {
     if deepagents.py.utf8_error(bytes.view_of()) is .Some(bad) {
-        fail deepagents.py.Raise.of("UnicodeDecodeError", bad.message())
+        fail deepagents.py.unicode_decode_error(bytes.view_of(), bad)
     }
     std.text.from_utf8_lossy(bytes.view_of())
 }

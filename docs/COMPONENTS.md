@@ -103,9 +103,13 @@ Gaps:
 ### `middleware/memory.py`
 
 Memory is all in Blood. The HTML comment stripper is a scanner, not a regex, and `memory_tests.blood` compares it with
-upstream's cases for inline spans, fenced blocks, list-nested fences, unclosed fences and unclosed comments. Blood also
-tests the comment-only and whitespace-only sources, malformed templates, zip-length and download errors, invalid UTF-8,
-and the Anthropic block tag with and without a prompt.
+upstream's cases for inline spans, fenced blocks, list-nested fences, unclosed fences and unclosed comments.
+`conformance/check_memory.py`, run by `scripts/check.sh`, compares the shim with upstream on 1019 comment cases,
+sync and async loading (including invalid UTF-8 exceptions, missing files and download errors) and 51 template cases.
+The formatter handles `!s`, `!r`, `!a`, alignment, fill, width, precision, integer indexing, `__class__`, nested spec
+fields and Python's common parse errors; other attribute access and the rest of Python's format mini-language stay a
+gap. Blood also tests the comment-only and whitespace-only sources, malformed templates, zip-length and download
+errors, invalid UTF-8, and the Anthropic block tag with and without a prompt.
 
 The 4 failing upstream tests are `test_create_deep_agent_with_memory_and_filesystem_backend`,
 `test_create_deep_agent_with_memory_missing_files`, `test_create_deep_agent_wires_cache_control_for_anthropic_memory`

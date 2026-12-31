@@ -210,6 +210,19 @@ pub fn BadUtf8.message(e: BadUtf8) -> str {
     "'utf-8' codec can't decode bytes in position ${e.start}-${e.end - 1}: ${e.reason}"
 }
 
+/// The `UnicodeDecodeError` of `bytes`, with what Python needs to build the exception itself.
+pub fn unicode_decode_error(bytes: [u8], bad: BadUtf8) -> Raise {
+    let cause = std.json.object()
+    let details = std.json.object()
+    details.push("encoding", .Str("utf-8"))
+    details.push("object", text(std.enc.base64_str(bytes, .Standard)))
+    details.push("start", uint(bad.start))
+    details.push("end", uint(bad.end))
+    details.push("reason", text(bad.reason))
+    cause.push("unicode_decode_error", details.finish())
+    Raise { kind: "UnicodeDecodeError", message: bad.message(), cause: cause.finish() }
+}
+
 /// The first decoding error in `b`, with the same extent and reason CPython gives it.
 pub fn utf8_error(b: [u8]) -> Option<BadUtf8> {
     let i: u64 = 0
