@@ -245,3 +245,54 @@ test "private state stays with the parent, the caller's channels reach a subagen
         }
     }
 }
+
+/// Every subagent's model fails with the script's error; the parent delegates once and then repeats what it was told.
+layer deepagents.langchain.ChatModel.Raising(error: deepagents.py.Raise): deepagents.langchain.ChatModel {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+        -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        if !request.lane.is_empty() { fail error.clone() }
+        let last = request.messages[request.messages.len() - 1]
+        if last.kind == .Tool { return deepagents.langchain.Message { kind: .Ai, content: last.content.clone() } }
+        deepagents.langchain.Message { kind: .Ai, content: .Str(""), tool_calls: [task_call("one", "plain")] }
+    }
+}
+
+fn after_failure(error: deepagents.py.Raise) -> Result<str, deepagents.py.Raise>
+    needs { std.sys.Random, std.sys.Clock, std.tasks.Tasks, std.Log } {
+    let options = deepagents.graph.Options { middleware: stand_ins() }
+    let (agent, subagents) = match try deepagents.graph.create_deep_agent_with(move options, [declared("plain", "")]) {
+        .Ok(made) => made,
+        .Err(e) => return .Err(e.clone()),
+    }
+    let input = deepagents.langchain.Update.messages([deepagents.langchain.Message { kind: .Human, content: .Str("go") }])
+    let files = FsConfig.in_state()
+    provide {
+        deepagents.backends.BackendProtocol.Bare, deepagents.backends.SandboxBackendProtocol.Bare,
+        deepagents.backends.SandboxLog.Logged, PermissionPaths.Plain, FsRunner.Native(false),
+    } {
+    provide {
+        deepagents.langchain.ChatModel.Raising(error), deepagents.langchain.Tools.NoTools, deepagents.langchain.Middleware.None,
+        deepagents.langchain.Middleware.Filesystem(files.clone()), deepagents.langchain.Middleware.Deep, deepagents.langchain.Pace.Free,
+    } {
+        provide { deepagents.langchain.Tools.Task(subagents) } {
+            match try deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run {}) {
+                .Ok(state) => .Ok(ai_text(state.messages[state.messages.len() - 1].content)),
+                .Err(e) => .Err(e.clone()),
+            }
+        }
+    }
+    }
+}
+
+test "a refusal inside a subagent is the task's result, and any other error ends the run" {
+    let said = "The subagent stopped because a model refused the request."
+    let advice = "Retrying the same request is unlikely to succeed; rephrase it or continue without it."
+    let raw = r#"{"raw_message": {"type": "ai", "content": [{"type": "refusal", "refusal": "no", "extras": {"category": "cyber"}}]}}"#
+    let .Ok(cause) = try std.json.Value.parse(raw) else { assert false; return }
+    let refused = deepagents.py.Raise { kind: "ModelRefusalError", message: "refused", cause }
+    provide { std.sys.Random.Live, std.sys.Clock.Live, std.tasks.Tasks.Deterministic, std.Log.Null } {
+        assert after_failure(refused) is .Ok(text) && text == "$said Category: cyber. Explanation: \"no\" $advice"
+        assert after_failure(deepagents.py.Raise.of("ModelRefusalError", "refused")) is .Ok(text) && text == "$said Explanation: \"refused\" $advice"
+        assert after_failure(deepagents.py.Raise.of("ValueError", "broken")) is .Err(e) && e.message == "broken"
+    }
+}

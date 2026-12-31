@@ -89,7 +89,7 @@ priv fn start_state(sub: Subagent, state: deepagents.langchain.State, descriptio
 
 /// What a finished subagent writes to the parent.
 priv fn finished(sub: Subagent, input: std.json.Value, result: std.json.Value, messages: Vec<deepagents.langchain.Message>,
-    private_keys: Vec<str>, call: deepagents.langchain.ToolCall) -> deepagents.langchain.ToolReply {
+    private_keys: Vec<str>, call: deepagents.langchain.ToolCall) -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
     let keys: Vec<str> = []
     let unchanged: Vec<str> = []
     if result is .Object { keys: names, values } {
@@ -107,12 +107,7 @@ priv fn finished(sub: Subagent, input: std.json.Value, result: std.json.Value, m
     let structured = deepagents.py.field(result, "structured_response")
     let n = messages.len()
     let refusal: std.json.Value = .Null
-    if n > 0 {
-        for i in 0..messages[n - 1].content.len() {
-            let .Some(block) = messages[n - 1].content.at_view(i) else { continue }
-            if deepagents.py.str_or(block, "type", "") == "refusal" && refusal.is_null() { refusal = block.to_owned() }
-        }
-    }
+    if n > 0 && messages[n - 1].kind == .Ai && refusal_from_message(messages[n - 1])? is .Some(block) { refusal = block }
     let json: Option<str> = if structured.is_null() { .None } else { .Some(deepagents.py.dumps(structured)) }
     update.messages = [deepagents.langchain.Message {
         kind: .Tool,
@@ -120,6 +115,17 @@ priv fn finished(sub: Subagent, input: std.json.Value, result: std.json.Value, m
         tool_call_id: call.id.clone(),
     }]
     .Command(deepagents.langchain.Command { update: move update })
+}
+
+/// `_refusal_notice_for`: the task's result when a model refused. Any other error goes on.
+priv fn refused_task(e: deepagents.py.Raise) -> str fails { deepagents.py.Raise } {
+    if !e.is_a("ModelRefusalError") { fail e.clone() }
+    let raw = deepagents.py.field(e.cause, "raw_message")
+    if !raw.is_null() && refusal_from_message(deepagents.langchain.Message.coerce(raw)?)? is .Some(block) { return refusal_notice(block) }
+    let own = std.json.object()
+    own.push("type", .Str("refusal"))
+    own.push("refusal", deepagents.py.text(e.message))
+    refusal_notice(own.finish())
 }
 
 priv fn task_said(content: str, call: deepagents.langchain.ToolCall) -> deepagents.langchain.ToolReply {
@@ -179,8 +185,8 @@ pub layer deepagents.langchain.Tools.Task(subagents: Subagents): deepagents.lang
             try deepagents.langchain.invoke(sub.agent, move input, run)
         }
         match done {
-            .Ok(end) => finished(sub, given, end.output(), end.messages, subagents.private_keys, call),
-            .Err(e) => fail e.clone(),
+            .Ok(end) => finished(sub, given, end.output(), end.messages, subagents.private_keys, call)?,
+            .Err(e) => task_said(refused_task(e)?, call),
         }
     }
 }
