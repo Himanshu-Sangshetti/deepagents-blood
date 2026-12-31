@@ -104,8 +104,8 @@ CASES |= {
 class Odd:
     """A reply no OpenAI server should give: `message` as it is, or streamed as `deltas`."""
 
-    def __init__(self, message: object, *deltas: dict) -> None:
-        self.message, self.deltas = message, list(deltas)
+    def __init__(self, message: object, *deltas: dict, choices: object = None) -> None:
+        self.message, self.deltas, self.choices = message, list(deltas), choices
 
 
 def odd_calls(tool_calls: object) -> Odd:
@@ -118,6 +118,11 @@ def text_blocks(*texts: str) -> list:
     return [{"type": "text", "text": text} for text in texts]
 
 
+
+def no_id(name: str, arguments: object) -> dict:
+    return {"content": None, "tool_calls": [call(name, arguments, None)]}
+
+
 DELEGATE = calls(call("task", {"description": "look", "subagent_type": "general-purpose"}))
 CASES |= {
     "a refusal in a subagent": ({}, [DELEGATE, {"content": None, "refusal": "no"}]),
@@ -126,6 +131,21 @@ CASES |= {
     "a bad message in a subagent": ({}, [DELEGATE, Odd({"role": "assistant", "content": 5}, {"content": 5})]),
     "bad arguments in a subagent": ({}, [DELEGATE, odd_calls([{"id": "c", "type": "function", "function": {"name": "ls", "arguments": 7}}])]),
     "a bad call in a subagent": ({}, [DELEGATE, odd_calls([None])]),
+    "a call without an id": ({}, [no_id("write_file", {"file_path": "/n.txt", "content": "x"})]),
+    "a call without an id over turns": ({"THREAD": "1"}, [{"content": "one"}, no_id("ls", {"path": "/"})]),
+    "a call with an empty id": ({}, [{"content": None, "tool_calls": [call("ls", {"path": "/"}, "")]}]),
+    "one of two calls without an id": ({}, [{"content": None, "tool_calls": [call("write_file", {"file_path": "/m.txt", "content": "x"}), call("ls", {"path": "/"}, None)]}]),
+    "bad arguments without an id": ({}, [no_id("ls", {"path": 5})]),
+    "broken arguments without an id": ({"THREAD": "1"}, [no_id("ls", "{")]),
+    "a missing tool without an id": ({}, [no_id("fly", {})]),
+    "a task without an id": ({}, [no_id("task", {"description": "look", "subagent_type": "general-purpose"})]),
+    "a task for nobody without an id": ({}, [no_id("task", {"description": "look", "subagent_type": "nobody"})]),
+    "a call without an id in a subagent": ({}, [DELEGATE, no_id("ls", {"path": "/"})]),
+    "todos without an id": ({"TODOS": "1"}, [no_id("write_todos", {"todos": [TODO]})]),
+    "two todo lists without ids": ({"TODOS": "1"}, [{"content": None, "tool_calls": [call("write_todos", {"todos": []}, None)] * 2}]),
+    "a command without an id": ({"EXECUTE": "1"}, [no_id("execute", {"command": "echo hi > ran.txt"})]),
+    "choices that are a number": ({}, [Odd(None, choices=5)]),
+    "choices that are an object": ({}, [Odd(None, choices={"a": 1})]),
     "text in blocks": ({}, [{"content": text_blocks("hello", " world")}]),
     "text in blocks over turns": ({"THREAD": "1"}, [{"content": text_blocks("hello", " world")}]),
     "text in blocks over chunks": ({}, [Odd({"role": "assistant", "content": text_blocks("hello", " world")}, {"role": "assistant", "content": text_blocks("hello")}, {"content": text_blocks(" world")})]),
@@ -162,8 +182,8 @@ def serve(replies: list) -> server.Model:
             return reply
         if isinstance(reply, Odd):
             if request.get("stream"):
-                return 200, {"deltas": reply.deltas}
-            return 200, {"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [{"index": 0, "message": reply.message, "finish_reason": "stop"}]}
+                return 200, {"deltas": reply.deltas, "choices": reply.choices}
+            return 200, {"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [{"index": 0, "message": reply.message, "finish_reason": "stop"}] if reply.choices is None else reply.choices}
         choice = {"index": 0, "message": {"role": "assistant", **reply}, "finish_reason": "stop"}
         usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
         return 200, {"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [choice], "usage": usage}

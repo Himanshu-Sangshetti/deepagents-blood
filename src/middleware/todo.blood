@@ -64,7 +64,7 @@ fn checked_todos(args: std.json.Value) -> std.json.Value fails { deepagents.py.R
 }
 
 /// The refusals when the last answer calls `write_todos` more than once: each call replaces the whole list.
-fn refused_todos(messages: Vec<deepagents.langchain.Message>) -> Option<deepagents.langchain.Update> {
+fn refused_todos(messages: Vec<deepagents.langchain.Message>) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
     let i = messages.len()
     while i > 0 && messages[i - 1].kind != .Ai { i -= 1 }
     if i == 0 { return .None }
@@ -75,7 +75,9 @@ fn refused_todos(messages: Vec<deepagents.langchain.Message>) -> Option<deepagen
             kind: .Tool, content: .Str(PARALLEL_TODOS), tool_call_id: call.id.clone(), failed: true,
         })
     }
-    if refusals.len() > 1 { .Some(deepagents.langchain.Update.messages(move refusals)) } else { .None }
+    if refusals.len() < 2 { return .None }
+    for m in refusals { deepagents.langchain.check_answered(m)? }
+    .Some(deepagents.langchain.Update.messages(move refusals))
 }
 
 /// Answers `write_todos`, and passes every other call on.
@@ -106,7 +108,7 @@ pub layer deepagents.langchain.Middleware.Todos: deepagents.langchain.Middleware
     }
     fn after_model(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
         if name != TODO_LIST { return deepagents.langchain.Middleware.after_model(name, state)? }
-        refused_todos(state.messages)
+        refused_todos(state.messages)?
     }
     ..
 }

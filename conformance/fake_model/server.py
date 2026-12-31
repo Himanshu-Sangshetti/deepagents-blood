@@ -193,6 +193,8 @@ class Handler(BaseHTTPRequestHandler):
         status, completion = self.server.respond(request)
         if "deltas" in completion:
             chunks = [{"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in completion["deltas"]]
+            if completion.get("choices") is not None:
+                chunks = [{"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "m", "choices": completion["choices"]}]
             text = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
             self.reply(text.encode(), "text/event-stream")
         elif status == 200 and request.get("stream"):

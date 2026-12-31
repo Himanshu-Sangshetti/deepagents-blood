@@ -171,6 +171,8 @@ pub layer deepagents.langchain.Tools.Task(subagents: Subagents): deepagents.lang
         let names: Vec<str> = []
         for s in subagents.list { names.push(s.spec.name.clone()) }
         if task_refusal(state.get(FORKED_CONTEXT_KEY).is_some(), names, wanted, call.id.clone())? is .Some(answer) {
+            // LangChain only wraps a tool's text in a message when the call has an id.
+            if call.id.is_none() { return .Unexpected { type_name: "<class 'str'>" } }
             return task_said(answer, call)
         }
         let at: u64 = 0

@@ -34,8 +34,36 @@ fn injected(params: Vec<HiddenParam>, request: ToolRequest, state: State, has_st
     r
 }
 
+/// pydantic's refusal of a `ToolMessage` for a call the model gave no id. The tool has run by then.
+pub fn check_answered(m: Message) fails { deepagents.py.Raise } {
+    if m.kind != .Tool || m.tool_call_id.is_some() { return }
+    let cause = std.json.object()
+    cause.push("is", deepagents.py.texts(["ValueError"]))
+    cause.push("fields", .Str("tool_call_id: Input should be a valid string"))
+    fail deepagents.py.Raise {
+        kind: "ValidationError",
+        message: "1 validation error for ToolMessage\ntool_call_id\n  Input should be a valid string [type=string_type, input_value=None, input_type=NoneType]\n    For further information visit https://errors.pydantic.dev/2.12/v/string_type",
+        cause: cause.finish(),
+    }
+}
+
+fn check_reply(reply: ToolReply) fails { deepagents.py.Raise } {
+    match reply {
+        .Message { message } => check_answered(message)?,
+        .Command { command } => for m in command.update.messages { check_answered(m)? },
+        .Many { replies } => for r in replies { check_reply(r)? },
+        .Unexpected { .. } => (),
+    }
+}
+
 /// Run the tool itself. This is the innermost handler of `wrap_tool_call`.
 fn execute(agent: Agent, request: ToolRequest, state: State) -> ToolReply needs { Tools } fails { deepagents.py.Raise } {
+    let reply = executed(agent, request, state)?
+    check_reply(reply)?
+    reply
+}
+
+fn executed(agent: Agent, request: ToolRequest, state: State) -> ToolReply needs { Tools } fails { deepagents.py.Raise } {
     let call = request.call
     let .Some(tool) = request.tool else {
         let names: Vec<str> = []
@@ -47,7 +75,10 @@ fn execute(agent: Agent, request: ToolRequest, state: State) -> ToolReply needs 
     let params = tool.params.clone()
     for t in agent.node_tools { if t.name == call.name { params = t.params.clone() } }
     match try Tools.call(injected(params, request, state, agent.has_store)?, state) {
-        .Ok(reply) => checked(reply, call)?,
+        .Ok(reply) => {
+            check_reply(reply)?
+            checked(reply, call)?
+        },
         .Err(e) => {
             if e.kind != "ValidationError" { fail e.clone() }
             .Message(Message.tool_error(invalid_arguments(call, deepagents.py.str_or(e.cause, "fields", e.message)), call.name, call.id))
