@@ -86,12 +86,12 @@ Gaps:
 | `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), and refuses async subagents, subagent `skills` and `permissions`, `skills`, `permissions`, `backend`, `interrupt_on`, `response_format`, `checkpointer` and model names. No `stream`, `get_state` or graph introspection |
 | `_models.py` | 212 | to do | |
 | `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer. `deepagents run` still uses the simpler tools of `src/agent/tools.blood`. No videos; gaps below |
-| `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | partial | `src/middleware/message_eviction.blood`, `blob_offload.blood`; `_overflow_clip.py` waits for summarization |
+| `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | ported | `src/middleware/message_eviction.blood`, `overflow_clip.blood`, `blob_offload.blood` |
 | `middleware/unsupported_content.py` | 215 | partial | `src/middleware/unsupported_content.blood` and `block_translators.blood`: LangChain's v0, OpenAI, Anthropic, Google GenAI and Bedrock input translators, profile and tool-message gates, OpenAI Responses inline-document MIME allowlist and placeholder text; `conformance/check_small_middleware.py` compares the normalized blocks and OpenAI request payload with upstream. Remaining end-to-end tests wait for profile wiring and subagents |
 | `middleware/_video.py` | 404 | to do | |
 | `middleware/subagents.py` | 1191 | partial | specs, the `task` tool, isolated, forked and compiled subagents, parallel calls and the state that crosses are in `src/middleware/subagents.blood`; `Tools.Task` in `task_tool.blood` runs them with no host, and no program wires it yet. Gaps below |
 | `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `_parent_notifier.py` is in the stack and passes through; it only reports on the async path of an Agent Server run |
-| `middleware/summarization.py` | 2715 | to do | |
+| `middleware/summarization.py` | 2715 | ported | in the stack. Not translated: the OpenAI Responses and Anthropic MCP server-tool blocks, citations. A subagent with a model of its own is not told its limits. "deepagents run" does not use it yet |
 | `middleware/skills.py`, `_skill_tools.py` | 1790 | to do | |
 | `middleware/memory.py` | 434 | ported | `src/middleware/memory.blood`, `memory_rpc.blood`: prompt, validation, HTML-comment stripping that keeps Markdown code, loading from a backend or state files, Anthropic cache breakpoint on the memory block, and the `create_deep_agent` memory slot (including forked subagent stacks). `memory_tests.blood` covers edge cases; the four `create_deep_agent` tests wait for `backend` and `checkpointer`, and invoking the main stack waits for summarization |
 | `middleware/rubric.py` | 1439 | to do | |
@@ -110,8 +110,6 @@ Gaps in the small middleware:
 - The shim's `create_deep_agent` does not yet resolve harness profiles, so profile `excluded_tools` reaches Blood only through its `Options` and the `TestToolExclusionMiddleware` tests that call the middleware directly pass. `TestToolExclusionWiring` and `middleware/test_tool_exclusion.py` wait for model-name/profile resolution.
 
 ### `backends/composite.py`
-
-The 3 tests of `test_artifacts_root.py` that fail need `create_summarization_middleware`.
 
 Gaps in `BackendProtocol.Composite`, which no program wires yet:
 
@@ -158,14 +156,10 @@ turn off `MemoryConfig.in_state`.
 
 Gaps in subagents:
 
-- A declarative subagent needs `UnsupportedContentMiddleware`, and in `create_deep_agent` also the summarization,
-  prompt caching and refusal middleware, so `invoke` refuses it until those are ported. The same blocks
-  the `create_deep_agent` cases of `test_subagents.py`, `test_graph.py` and `test_end_to_end.py`, most of which also
-  pass a `checkpointer`.
 - Not ported: `response_format` on a declarative spec, `interrupt_on`, async subagents, and a profile's `task` and
   general-purpose overrides.
 - A summarization event keeps the reasoning blocks of the messages after its cutoff; upstream drops the ones bound to
-  the earlier conversation. It comes with summarization.
+  the earlier conversation. Summarization ports that as `drop_bound_reasoning`; the fork does not call it yet.
 - A declarative subagent does not get the parent's `store`.
 - The shim still does what needs the Python objects: it invokes or streams a caller's runnable inside a LangSmith
   tracing context, compares state values for unchanged keys, serializes a structured response, reads a message's
