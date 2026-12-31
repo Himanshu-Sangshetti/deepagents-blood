@@ -2992,7 +2992,7 @@
    "TestMultimodalProfileScrubRuntimeModelSwitch::test_switch_to_text_only_model_scrubs_image": "fail",
    "TestMultimodalProfileScrubRuntimeModelSwitch::test_switch_to_text_only_model_scrubs_image_async": "fail",
    "TestMultimodalProfileScrubRuntimeModelSwitch::test_switch_to_text_only_model_scrubs_read_file_tool_result": "fail",
-   "TestMultimodalProfileScrubStandalone::test_create_agent_with_filesystem_middleware": "fail",
+   "TestMultimodalProfileScrubStandalone::test_create_agent_with_filesystem_middleware": "pass",
    "TestMultimodalProfileScrubSubagents::test_subagents_get_the_filter": "fail",
    "TestRubricMiddlewareEndToEnd::test_custom_grader_system_prompt_is_honored": "fail",
    "TestRubricMiddlewareEndToEnd::test_keyboard_interrupt_in_grader_propagates": "fail",
