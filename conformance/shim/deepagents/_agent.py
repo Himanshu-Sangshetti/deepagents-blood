@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import itertools
 import json
 import math
 import sys
 import types
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import is_dataclass, replace
 from typing import Annotated, Any
 
@@ -28,26 +29,41 @@ from langchain_core.tools import tool as as_tool
 from langchain_core.tools.base import get_all_basemodel_annotations
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph._internal._config import ensure_config
-from langgraph._internal._constants import CONFIG_KEY_READ, CONFIG_KEY_SEND
+from langgraph._internal._constants import (
+    CONFIG_KEY_CHECKPOINT_ID,
+    CONFIG_KEY_CHECKPOINT_NS,
+    CONFIG_KEY_CHECKPOINTER,
+    CONFIG_KEY_READ,
+    CONFIG_KEY_RESUME_MAP,
+    CONFIG_KEY_RESUMING,
+    CONFIG_KEY_RUNTIME,
+    CONFIG_KEY_SCRATCHPAD,
+    CONFIG_KEY_SEND,
+    CONFIG_KEY_TASK_ID,
+    CONFIG_KEY_THREAD_ID,
+    RESUME,
+)
 from langgraph._internal._fields import get_cached_annotated_keys, get_update_as_tuples
 from langgraph._internal._runnable import ANY_TYPE, KWARGS_CONFIG_KEYS, VALID_KINDS
+from langgraph._internal._scratchpad import PregelScratchpad
 from langgraph._internal._typing import MISSING
 from langgraph.channels.any_value import AnyValue
 from langgraph.channels.binop import BinaryOperatorAggregate
 from langgraph.channels.delta import DeltaChannel
 from langgraph.channels.ephemeral_value import EphemeralValue
 from langgraph.channels.untracked_value import UntrackedValue
-from langgraph.errors import EmptyInputError, GraphRecursionError, InvalidUpdateError
+from langgraph.errors import EmptyInputError, GraphInterrupt, GraphRecursionError, InvalidUpdateError
 from langgraph.graph.message import _messages_delta_reducer, add_messages
 from langgraph.graph.state import _get_channel
 from langgraph.runtime import Runtime
-from langgraph.types import Command, Overwrite
+from langgraph.types import Command, Interrupt, Overwrite, PregelTask, StateSnapshot
 from pydantic import BaseModel, ValidationError
 
 from deepagents import _blood
 
 _blood.raises(EmptyInputError)
 _blood.raises(ModelRefusalError)
+_blood.raises(GraphInterrupt)
 _blood.raises(GraphRecursionError)
 _blood.raises(InvalidUpdateError)
 
@@ -106,7 +122,8 @@ class _StateAccess:
 
     def send(self, writes: list[tuple[str, Any]]) -> None:
         for channel, update in writes:
-            self.sent.setdefault(channel, {}).update(update)
+            if channel != RESUME:
+                self.sent.setdefault(channel, {}).update(update)
 
     @contextlib.contextmanager
     def within(self, config: dict[str, Any]) -> Any:
@@ -188,6 +205,12 @@ class Wire:
         if isinstance(value, list):
             return [self.decode(v) for v in value]
         return value
+
+    def interrupts(self, raw: list[dict[str, Any]]) -> tuple[Interrupt, ...]:
+        return tuple(Interrupt(value=self.decode(i["value"]), id=i["id"]) for i in raw)
+
+    def interrupt_values(self, interrupts: Any) -> list[dict[str, Any]]:
+        return [{"value": self.encode(i.value), "id": i.id} for i in interrupts]
 
     def messages(self, raw: list[dict[str, Any]] | None) -> list[BaseMessage]:
         return [self.load(m) for m in raw or []]
@@ -490,6 +513,166 @@ class Session:
             context = schema(**context)
         self.context = context
         self.is_async = is_async
+        self.configurable = self.config.get("configurable") or {}
+        own = agent.checkpointer
+        self.saver = self.configurable.get(CONFIG_KEY_CHECKPOINTER) if own is None or own is True else own or None
+        self.pads: dict[str, PregelScratchpad] = {}
+        self.loaded: Any = None
+
+    def thread(self) -> dict[str, Any]:
+        """What the config says of the thread, and of the task this run is part of."""
+        nested = CONFIG_KEY_TASK_ID in self.configurable
+        thread_id = self.configurable.get(CONFIG_KEY_THREAD_ID)
+        return {
+            "checkpointer": self.saver is not None,
+            "sqlite": getattr(self.saver, "blood_sqlite", None),
+            "configurable": bool(self.configurable),
+            "thread_id": None if thread_id is None else str(thread_id),
+            "checkpoint_id": self.configurable.get(CONFIG_KEY_CHECKPOINT_ID),
+            "nested": nested,
+            "ns": self.configurable.get(CONFIG_KEY_CHECKPOINT_NS),
+            "nth": self.configurable[CONFIG_KEY_SCRATCHPAD].subgraph_counter() if nested and self.saver is not None else 0,
+            "resuming": bool(self.configurable.get(CONFIG_KEY_RESUMING)),
+            "answers": self.wire.encode(self.configurable.get(CONFIG_KEY_RESUME_MAP)),
+        }
+
+    def scratchpad(self, task: dict[str, Any]) -> PregelScratchpad:
+        """What `interrupt()` and a graph inside the task count with. One per task, whichever of its callbacks asks."""
+        if task["id"] not in self.pads:
+            loose = [self.wire.decode(v) for v in task["loose"]]
+            self.pads[task["id"]] = PregelScratchpad(
+                step=task["step"],
+                stop=task["step"] + 1,
+                call_counter=itertools.count().__next__,
+                interrupt_counter=itertools.count().__next__,
+                get_null_resume=lambda consume=False: None if not loose else loose.pop() if consume else loose[0],
+                resume=[self.wire.decode(v) for v in task["resume"]],
+                subgraph_counter=itertools.count().__next__,
+            )
+        return self.pads[task["id"]]
+
+    def task_config(self, task: dict[str, Any]) -> dict[str, Any]:
+        """The config LangGraph gives a task."""
+        keys = {
+            CONFIG_KEY_TASK_ID: task["id"],
+            CONFIG_KEY_CHECKPOINT_NS: task["ns"],
+            CONFIG_KEY_CHECKPOINT_ID: None,
+            CONFIG_KEY_SCRATCHPAD: self.scratchpad(task),
+            CONFIG_KEY_SEND: lambda _writes: None,
+            CONFIG_KEY_RUNTIME: self.runtime(),
+            CONFIG_KEY_RESUMING: task["resuming"],
+        }
+        if task["answers"]:
+            keys[CONFIG_KEY_RESUME_MAP] = self.wire.decode(task["answers"])
+        if self.saver is not None:
+            keys[CONFIG_KEY_CHECKPOINTER] = self.saver
+        return {**self.config, "configurable": {**self.configurable, **keys}}
+
+    def in_task(self, operation: Callable[..., Any]) -> Callable[..., Any]:
+        """Run a callback under its task's config, and tell Blood what was answered before a question."""
+
+        def asked(error: GraphInterrupt, task: dict[str, Any]) -> None:
+            resume = self.scratchpad(task).resume
+            error.blood_cause = {"interrupts": self.wire.interrupt_values(error.args[0]), "resume": [self.wire.encode(v) for v in resume]}
+
+        async def awaited(pending: Any, task: dict[str, Any]) -> Any:
+            token = var_child_runnable_config.set(self.task_config(task))
+            try:
+                return await pending
+            except GraphInterrupt as error:
+                asked(error, task)
+                raise
+            finally:
+                var_child_runnable_config.reset(token)
+
+        def run(params: dict[str, Any], next_: Callable[..., Any]) -> Any:
+            task = params["task"]
+            token = var_child_runnable_config.set(self.task_config(task))
+            try:
+                result = operation(params, next_)
+            except GraphInterrupt as error:
+                asked(error, task)
+                raise
+            finally:
+                var_child_runnable_config.reset(token)
+            return awaited(result, task) if inspect.isawaitable(result) else result
+
+        return run
+
+    def run_config(self) -> dict[str, Any]:
+        return var_child_runnable_config.get() or self.config
+
+    # The checkpointer
+
+    def saver_config(self, ns: str, checkpoint_id: str | None) -> dict[str, Any]:
+        configurable = {**self.configurable, CONFIG_KEY_CHECKPOINT_NS: ns}
+        configurable.pop(CONFIG_KEY_CHECKPOINT_ID, None)
+        if checkpoint_id is not None:
+            configurable[CONFIG_KEY_CHECKPOINT_ID] = checkpoint_id
+        return {"configurable": configurable, "metadata": self.config["metadata"]}
+
+    def checkpoint_load(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+        config = self.saver_config(params["ns"], params["checkpoint_id"])
+        if self.is_async:
+            return self._then(self.saver.aget_tuple(config), self.saved_value)
+        return self.saved_value(self.saver.get_tuple(config))
+
+    def saved_value(self, saved: Any) -> dict[str, Any] | None:
+        self.loaded = saved
+        if saved is None:
+            return None
+        checkpoint = saved.checkpoint
+        return {
+            "checkpoint": {
+                "id": checkpoint["id"],
+                "ts": checkpoint["ts"],
+                "channel_values": {k: self.wire.write(k, v) for k, v in checkpoint["channel_values"].items()},
+                "versions_seen": checkpoint["versions_seen"],
+            },
+            "parent": saved.parent_config["configurable"][CONFIG_KEY_CHECKPOINT_ID] if saved.parent_config else None,
+            "metadata": {key: saved.metadata.get(key) for key in ("source", "step")},
+            "writes": [{"task": task, "channel": c, "value": self.saved_write(c, v)} for task, c, v in saved.pending_writes or []],
+        }
+
+    def saved_write(self, channel: str, value: Any) -> Any:
+        return self.wire.interrupt_values(value) if channel == "__interrupt__" else self.wire.write(channel, value)
+
+    def checkpoint_save(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+        config = self.saver_config(params["ns"], params["parent"])
+        checkpoint = params["checkpoint"]
+        checkpoint["channel_values"] = self.wire.state(checkpoint["channel_values"])
+        put = self.saver.aput if self.is_async else self.saver.put
+        done = put(config, checkpoint, params["metadata"], checkpoint["channel_versions"])
+        return self._then(done, lambda _config: None) if self.is_async else None
+
+    def checkpoint_record(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+        config = self.saver_config(params["ns"], params["checkpoint_id"])
+        writes = [(c, self.wire.interrupts(v) if c == "__interrupt__" else self.wire.state({c: v})[c]) for c, v in params["writes"]]
+        if self.is_async:
+            return self.saver.aput_writes(config, writes, params["task"])
+        return self.saver.put_writes(config, writes, params["task"])
+
+    # `interrupt_on`
+
+    def review(self, params: dict[str, Any]) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+        call = {**self.wire.decode(params["call"]), "type": "tool_call"}
+        return self.wire.decode(params["rule"]), call, self.wire.state(params["state"])
+
+    def review_when(self, params: dict[str, Any], _next: Callable[..., Any]) -> bool:
+        when, call, state = self.review(params)
+        runtime = ToolRuntime(
+            state=state,
+            context=self.context,
+            config=self.run_config(),
+            stream_writer=lambda _chunk: None,
+            tool_call_id=call.get("id"),
+            store=self.agent.store,
+        )
+        return bool(when(ToolCallRequest(tool_call=call, tool=None, state=state, runtime=runtime)))
+
+    def review_describe(self, params: dict[str, Any], _next: Callable[..., Any]) -> str:
+        describe, call, state = self.review(params)
+        return describe(call, state, self.runtime())
 
     def runtime(self) -> Runtime:
         return Runtime(context=self.context, store=self.agent.store)
@@ -498,7 +681,7 @@ class Session:
         return ToolRuntime(
             state=state,
             context=self.context,
-            config=self.config,
+            config=self.run_config(),
             stream_writer=lambda _chunk: None,
             tool_call_id=call_id,
             store=self.agent.store,
@@ -546,7 +729,7 @@ class Session:
         if self.is_async:
             return self._guard(tool, call_args, access)
         try:
-            with access.within(self.config) as config:
+            with access.within(self.run_config()) as config:
                 value = tool.invoke(call_args, config)
         except ValidationError as error:
             return self.invalid(error)
@@ -554,7 +737,7 @@ class Session:
 
     async def _guard(self, tool: Any, call_args: dict[str, Any], access: _StateAccess) -> Any:
         try:
-            with access.within(self.config) as config:
+            with access.within(self.run_config()) as config:
                 value = await tool.ainvoke(call_args, config)
         except ValidationError as error:
             return self.invalid(error)
@@ -627,7 +810,7 @@ class Session:
         """What LangGraph passes a node besides the state, by the names and annotations it looks for."""
         runtime = self.runtime()
         values = {
-            "config": self.config,
+            "config": self.run_config(),
             "runtime": runtime,
             "store": runtime.store,
             "writer": runtime.stream_writer,
@@ -701,7 +884,7 @@ class Session:
                 return self.model_response(await next_(passed(req)))
 
             async def wrapped() -> dict[str, Any]:
-                with access.within(self.config):
+                with access.within(self.run_config()):
                     response = await middleware.awrap_model_call(request, ahandler)
                 return answered(response)
 
@@ -710,7 +893,7 @@ class Session:
         def handler(req: ModelRequest) -> ModelResponse:
             return self.model_response(next_(passed(req)))
 
-        with access.within(self.config):
+        with access.within(self.run_config()):
             response = middleware.wrap_model_call(request, handler)
         return answered(response)
 
@@ -777,43 +960,108 @@ class Session:
     def operations(self) -> dict[str, Callable[..., Any]]:
         ops: dict[str, Callable[..., Any]] = {
             "model.invoke": self.model_invoke,
-            "tool.invoke": self.tool_invoke,
-            "middleware.wrap_model_call": self.wrap_model_call,
-            "middleware.wrap_tool_call": self.wrap_tool_call,
+            "tool.invoke": self.in_task(self.tool_invoke),
+            "middleware.wrap_model_call": self.in_task(self.wrap_model_call),
+            "middleware.wrap_tool_call": self.in_task(self.wrap_tool_call),
             "state.reduce": self.reduce,
+            "review.when": self.in_task(self.review_when),
+            "review.describe": self.in_task(self.review_describe),
+            "checkpoint.load": self.checkpoint_load,
+            "checkpoint.save": self.checkpoint_save,
+            "checkpoint.record": self.checkpoint_record,
         }
         for hook in JUMPING_HOOKS:
-            ops[f"middleware.{hook}"] = self.hook(hook)
+            ops[f"middleware.{hook}"] = self.in_task(self.hook(hook))
         return ops
 
     def params(self, graph_input: Any) -> dict[str, Any]:
         limits = {key: self.config.get(key) for key in ("recursion_limit", "max_concurrency")}
-        return {"agent": self.agent.agent, "input": self.wire.update(graph_input), "config": limits, "is_async": self.is_async}
+        command = isinstance(graph_input, Command)
+        return {
+            "agent": self.agent.agent,
+            "input": None if command else self.wire.update(graph_input),
+            "command": self.command(graph_input) if command else None,
+            "config": limits,
+            "is_async": self.is_async,
+            "thread": self.thread(),
+        }
+
+    def result(self, answer: dict[str, Any]) -> dict[str, Any]:
+        values = self.wire.state(answer["values"])
+        return {**values, "__interrupt__": list(self.wire.interrupts(answer["interrupts"]))} if answer["interrupts"] else values
+
+    def config_of(self, checkpoint_id: str | None) -> dict[str, Any] | None:
+        if checkpoint_id is None:
+            return None
+        keys = {CONFIG_KEY_THREAD_ID: self.configurable[CONFIG_KEY_THREAD_ID], CONFIG_KEY_CHECKPOINT_NS: "", CONFIG_KEY_CHECKPOINT_ID: checkpoint_id}
+        return {"configurable": keys}
+
+    def snapshot(self, answer: dict[str, Any] | None, config: dict[str, Any]) -> StateSnapshot:
+        if answer is None:
+            return StateSnapshot({}, (), config, None, None, None, (), ())
+        tasks = tuple(
+            PregelTask(
+                id=t["id"],
+                name=t["name"],
+                path=tuple(t["path"]),
+                interrupts=self.wire.interrupts(t["interrupts"]),
+                result=self.wire.state(t["result"]) if "result" in t else None,
+            )
+            for t in answer["tasks"]
+        )
+        return StateSnapshot(
+            values=self.wire.state(answer["values"]),
+            next=tuple(answer["next"]),
+            config=self.config_of(answer["id"]),
+            metadata=self.loaded.metadata if self.loaded else answer["metadata"],
+            created_at=answer["created_at"],
+            parent_config=self.config_of(answer["parent"]),
+            tasks=tasks,
+            interrupts=self.wire.interrupts(answer["interrupts"]),
+        )
 
 
 class Agent:
     """What `create_deep_agent` returns: the agent Blood assembled, and the objects it names."""
 
-    def __init__(self, wire: Wire, agent: dict[str, Any], store: Any, context_schema: type | None) -> None:
+    def __init__(self, wire: Wire, agent: dict[str, Any], store: Any, context_schema: type | None, checkpointer: Any = None) -> None:
         self.wire = wire
         self.agent = agent
         self.store = store
         self.context_schema = context_schema
+        self.checkpointer = checkpointer
+
+    @contextlib.contextmanager
+    def _session(self, config: dict[str, Any] | None, context: Any = None, *, is_async: bool) -> Iterator[Session]:
+        session = Session(self, config, context, is_async=is_async)
+        session.wire.host.operations = session.operations()
+        try:
+            yield session
+        finally:
+            session.wire.host.operations.clear()
 
     def invoke(self, graph_input: Any, config: dict[str, Any] | None = None, *, context: Any = None, **_kwargs: Any) -> dict[str, Any]:
-        session = Session(self, config, context, is_async=False)
-        host = session.wire.host
-        host.operations = session.operations()
-        try:
-            return session.wire.state(_blood.call("graph.invoke", host=host, **session.params(graph_input)))
-        finally:
-            host.operations.clear()
+        with self._session(config, context, is_async=False) as run:
+            return run.result(_blood.call("graph.invoke", host=run.wire.host, **run.params(graph_input)))
 
     async def ainvoke(self, graph_input: Any, config: dict[str, Any] | None = None, *, context: Any = None, **_kwargs: Any) -> dict[str, Any]:
-        session = Session(self, config, context, is_async=True)
-        host = session.wire.host
-        host.operations = session.operations()
-        try:
-            return session.wire.state(await _blood.acall("graph.invoke", host=host, **session.params(graph_input)))
-        finally:
-            host.operations.clear()
+        with self._session(config, context, is_async=True) as run:
+            return run.result(await _blood.acall("graph.invoke", host=run.wire.host, **run.params(graph_input)))
+
+    def get_state(self, config: dict[str, Any]) -> StateSnapshot:
+        with self._session(config, is_async=False) as run:
+            return run.snapshot(_blood.call("graph.get_state", host=run.wire.host, agent=self.agent, thread=run.thread()), config)
+
+    async def aget_state(self, config: dict[str, Any]) -> StateSnapshot:
+        with self._session(config, is_async=True) as run:
+            return run.snapshot(await _blood.acall("graph.get_state", host=run.wire.host, agent=self.agent, thread=run.thread()), config)
+
+    def update_state(self, config: dict[str, Any], values: Any, as_node: str | None = None) -> dict[str, Any] | None:
+        with self._session(config, is_async=False) as run:
+            params = {"agent": self.agent, "thread": run.thread(), "values": run.wire.update(values or {}), "as_node": as_node}
+            return run.config_of(_blood.call("graph.update_state", host=run.wire.host, **params))
+
+    async def aupdate_state(self, config: dict[str, Any], values: Any, as_node: str | None = None) -> dict[str, Any] | None:
+        with self._session(config, is_async=True) as run:
+            params = {"agent": self.agent, "thread": run.thread(), "values": run.wire.update(values or {}), "as_node": as_node}
+            return run.config_of(await _blood.acall("graph.update_state", host=run.wire.host, **params))

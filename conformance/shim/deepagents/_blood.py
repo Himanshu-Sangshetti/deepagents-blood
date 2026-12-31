@@ -164,7 +164,7 @@ class Host:
 
     def failure(self, error: Exception) -> dict[str, Any]:
         """`is` names the classes `error` derives from, so Blood can tell what an `except` would catch."""
-        cause = {**self.keep(error), "is": [base.__name__ for base in type(error).__mro__]}
+        cause = {**self.keep(error), "is": [base.__name__ for base in type(error).__mro__], **getattr(error, "blood_cause", {})}
         status = getattr(error, "status_code", None)
         if isinstance(status, int):
             cause["status_code"] = status
@@ -230,6 +230,10 @@ def _value(reply: dict[str, Any], host: Host) -> Any:
         )
     else:
         exc = cls(error["message"])
+    if isinstance(cause, dict) and "interrupts" in cause:
+        from deepagents import _agent as agent_module  # noqa: PLC0415  # As above.
+
+        exc = cls(agent_module.Wire(host).interrupts(cause["interrupts"]))
     if "from" in cause:
         raise exc from host.kept(cause["from"])
     raise exc

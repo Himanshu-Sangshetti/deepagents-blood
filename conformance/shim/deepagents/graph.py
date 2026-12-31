@@ -154,6 +154,7 @@ def _subagent_specs(
     tools: Any,
     system_prompt: Any,
     middleware: Sequence[Any],
+    interrupt_on: Any,
     subagents: Sequence[Any] | None,
     backend: Any,
     skills: list[str] | None,
@@ -193,6 +194,7 @@ def _subagent_specs(
             "model": sub_model,
             "tools": _apply_tool_description_overrides(own_tools, sub_profile.tool_description_overrides) or [],
             "system_prompt": _apply_profile_prompt(sub_profile, spec.get("system_prompt", "")),
+            "interrupt_on": spec.get("interrupt_on", interrupt_on),
             _DEEP_STACK_KEY: _stack(sub_profile, main_excluded, memory=list(memory) if entry["forked"] and memory is not None else None),
         }
         if entry["forked"]:
@@ -225,6 +227,7 @@ def _subagent_specs(
                     "model": model,
                     "tools": _apply_tool_description_overrides(tools, profile.tool_description_overrides) or [],
                     "middleware": _on_backend([m for m in middleware if m.name in names], model, backend, skills, profile),
+                    "interrupt_on": interrupt_on,
                     _DEEP_STACK_KEY: stack,
                     _SKILLS_KEY: None if backend is not None else skills,
                 },
@@ -257,9 +260,7 @@ def create_deep_agent(
     unported = {
         "memory with a backend": memory is not None and backend is not None and not isinstance(backend, StateBackend),
         "permissions": permissions is not None,
-        "interrupt_on": interrupt_on is not None,
         "response_format": response_format is not None,
-        "checkpointer": checkpointer is not None,
     }
     for option, given in unported.items():
         if given:
@@ -283,7 +284,7 @@ def create_deep_agent(
     )
     if prompt["changed"] or system_prompt == "":
         system_prompt = None if prompt["message"] is None else wire.load(prompt["message"])
-    specs = _subagent_specs(model, profile, tools, system_prompt, middleware, subagents, backend, skills, memory)
+    specs = _subagent_specs(model, profile, tools, system_prompt, middleware, interrupt_on, subagents, backend, skills, memory)
     middleware = _on_backend(middleware, model, backend, skills, profile)
     main = _harness(wire, profile, profile.materialize_extra_middleware())
     general_purpose = any(s.get(_DEEP_STACK_KEY, {}) and s[_DEEP_STACK_KEY]["general"] for s in specs)
@@ -298,7 +299,12 @@ def create_deep_agent(
     schemas = [{"name": None, "channels": wire.channels(state_schema)}] if state_schema is not None else []
     schemas += [{"name": m.name, "channels": wire.channels(m.state_schema)} for m in middleware]
     private = frozenset(
-        _blood.call("graph.private_state_keys", schemas=schemas, memory=None if memory is None else list(memory))
+        _blood.call(
+            "graph.private_state_keys",
+            schemas=schemas,
+            memory=None if memory is None else list(memory),
+            interrupt_on=wire.encode(interrupt_on),
+        )
     )
     for m in middleware:
         if isinstance(m, SubAgentMiddleware):
@@ -320,5 +326,6 @@ def create_deep_agent(
         middleware_classes=[_middleware_class(m) for m in middleware],
         no_subagents=not specs,
         general_purpose=general_purpose,
+        interrupt_on=wire.encode(interrupt_on),
     )
-    return _agent.Agent(wire, agent, store, context_schema)
+    return _agent.Agent(wire, agent, store, context_schema, checkpointer)

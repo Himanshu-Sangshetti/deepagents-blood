@@ -170,7 +170,7 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
         system_prompt=wire.dump(prompt) if isinstance(prompt := spec.get("system_prompt"), SystemMessage) else prompt,
         middleware=[wire.middleware(m) for m in spec.get("middleware", [])],
         channels=wire.channels(state_schema if state_schema is not None else AgentState),
-        interrupt_on=bool(spec.get("interrupt_on")),
+        interrupt_on=wire.encode(spec.get("interrupt_on")),
         response_format=response_format is not None or spec.get("response_format") is not None,
         deep=bool(stack),
         skills=spec.get(_SKILLS_KEY),

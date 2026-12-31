@@ -77,10 +77,15 @@ def agent_with_replacements(model):
     )
 
 
-def test_missing_defaults_block_invocation():
-    spec = {"name": "s", "description": "d", "system_prompt": "p", "model": Model(), "tools": [], "interrupt_on": {"t": True}}
-    with pytest.raises(NotPortedError, match="HumanInTheLoopMiddleware"):
-        create_sub_agent(spec).invoke({"messages": ["hello"]})
+def test_a_subagent_spec_waits_for_approval():
+    spec = {
+        "name": "s", "description": "d", "system_prompt": "p", "model": Model(), "tools": [identify],
+        "interrupt_on": {"identify": True}, "state_schema": State,
+    }
+    asked = create_sub_agent(spec).invoke({"messages": ["hello"]})
+    [question] = asked["__interrupt__"][0].value["action_requests"]
+    assert question["name"] == "identify"
+    assert not any(isinstance(m, ToolMessage) for m in asked["messages"])
 
 
 def test_recursion_error():
