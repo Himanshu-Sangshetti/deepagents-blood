@@ -566,6 +566,9 @@ def check_windows() -> None:
     listed = text.split("pub fn anthropic_structured_output")[1].split("_ => false")[0]
     unlisted = {name for name, p in anthropic_profiles._PROFILES.items() if p.get("structured_output") and not any(x.search(name.lower()) for x in patterns)}
     assert set(re.findall(r"\"([^\"]+)\"", listed)) == unlisted, sorted(unlisted)
+    for name in (name for name, p in _profiles._PROFILES.items() if p.get("text_outputs") and p["max_input_tokens"] and not name.startswith("text-embedding")):
+        refused = {key for key, value in _profiles._PROFILES[name].items() if value is False and key.endswith(("_inputs", "_tool_message"))}
+        assert refused == ({"video_inputs"} if name.startswith("gpt-6.3-astra") else {"audio_inputs", "video_inputs"}), (name, refused)
 
 
 DESK = (REPO / "conformance/scripted/mcp_server.py").read_text()

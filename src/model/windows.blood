@@ -46,3 +46,10 @@ pub fn anthropic_window(model: str) -> Option<i64> {
         _ => .None,
     }
 }
+
+/// The inputs `ChatOpenAI(model=...).profile` says the model does not take, or none for a model without a profile.
+pub fn openai_refused_inputs(model: str) -> Vec<str> {
+    if openai_window(model).is_none() { return [] }
+    if model == "gpt-6.3-astra" || model == "gpt-6.3-astra-healthcare" { return ["video_inputs"] }
+    ["audio_inputs", "video_inputs"]
+}

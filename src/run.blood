@@ -62,6 +62,7 @@ fn openai_facts(url: str, model: str, window: Option<i64>) -> std.json.Value {
         let profile = std.json.object()
         if known is .Some(n) { profile.push("max_input_tokens", deepagents.py.int(n)) }
         if structured { profile.push("structured_output", .Bool(true)) }
+        for key in deepagents.model.openai_refused_inputs(model) { profile.push(key, .Bool(false)) }
         o.push("profile", profile.finish())
     }
     o.finish()
