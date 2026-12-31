@@ -12,17 +12,20 @@ field() { python3 -c "import json; print(json.load(open('conformance/upstream.js
 commit=$(field commit)
 sdk=.upstream/repo/libs/deepagents
 
-# What upstream's examples need beyond the SDK's own dependencies, for the checks that run them beside the ports.
-examples() {
-    pins=conformance/examples-requirements.txt
-    if cmp -s "$pins" .upstream/example-deps.txt; then return; fi
-    rm -rf .upstream/example-deps
-    uv pip install -q --python .venv/bin/python --target .upstream/example-deps --no-deps -r "$pins"
-    cp "$pins" .upstream/example-deps.txt
+# What some checks need beyond the SDK's own dependencies, each set in a folder of its own: upstream's examples, and the
+# checkpointers an application brings, with a PostgreSQL server for one of them.
+extras() {
+    for name in example swap; do
+        case $name in example) pins=conformance/examples-requirements.txt ;; *) pins=conformance/$name-requirements.txt ;; esac
+        if cmp -s "$pins" ".upstream/$name-deps.txt"; then continue; fi
+        rm -rf ".upstream/$name-deps"
+        uv pip install -q --python .venv/bin/python --target ".upstream/$name-deps" --no-deps -r "$pins"
+        cp "$pins" ".upstream/$name-deps.txt"
+    done
 }
 
 if [ "$(cat .upstream/ready 2>/dev/null)" = "$commit" ]; then
-    examples
+    extras
     exit 0
 fi
 rm -rf .upstream .venv
@@ -38,4 +41,4 @@ uv venv -q --python "$(field python)" .venv
 (cd "$sdk" && uv export -q --frozen --all-extras --group test --no-emit-project --no-emit-local --no-hashes) >.upstream/requirements.txt
 uv pip install -q --python .venv/bin/python -r .upstream/requirements.txt
 echo "$commit" >.upstream/ready
-examples
+extras
