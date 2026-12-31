@@ -17,5 +17,8 @@
  "middleware/test_subagent_middleware_init.py::TestSubagentMiddlewareInit::test_compiled_subagent_does_not_mutate_original_runnable": "`with_config` leaves the original alone in Python whatever Blood answers.",
  "middleware/test_subagent_middleware_init.py::TestSubagentMiddlewareInit::test_middleware_delegates_to_create_sub_agent": "It patches the shim's `create_sub_agent` and checks only what Python passes to it.",
  "middleware/test_subagent_middleware_init.py::TestSubagentMiddlewareInit::test_multiple_subagents_with_interrupt_on": "It only builds the agent in LangChain; `interrupt_on` is not ported and nothing runs.",
- "test_middleware.py::TestAddMiddleware::test_subagent_middleware": "LangChain's `create_agent` builds the agent; the test only finds the `task` tool Python declares."
+ "test_middleware.py::TestAddMiddleware::test_subagent_middleware": "LangChain's `create_agent` builds the agent; the test only finds the `task` tool Python declares.",
+ "test_artifacts_root.py::TestCompositeBackendArtifactsRoot::test_default_artifacts_root": "It reads back the `artifacts_root` the shim stored from its own argument; Blood only orders no routes.",
+ "test_artifacts_root.py::TestCompositeBackendArtifactsRoot::test_custom_artifacts_root": "It reads back the `artifacts_root` the shim stored from its own argument; Blood only orders no routes.",
+ "test_end_to_end.py::TestArtifactsRoot::test_create_deep_agent_composite_backend_default_artifacts_root": "It reads back the `artifacts_root` the shim stored from its own argument; Blood only orders no routes."
 }

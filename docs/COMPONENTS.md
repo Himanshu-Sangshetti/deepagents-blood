@@ -34,7 +34,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | `backends/filesystem.py` | 1752 | ported | `src/backends/disk*.blood`; 33 tests out of reach, listed below |
 | `backends/state.py` | 380 | ported | `src/backends/state*.blood`; the `StateFiles` service stands in for LangGraph's state, which the agent runtime will provide. |
 | `backends/store.py` | 744 | ported | `src/backends/store*.blood`; the `Store` service has one layer, which calls the host's LangGraph `BaseStore`, so there is no Blood-native store yet. `test_store_backend_namespace_is_required` passes on Python's own argument check. `conformance/check_store.py` covers malformed items, odd namespaces and names that are not UTF-8 |
-| `backends/composite.py` | 1024 | to do | |
+| `backends/composite.py` | 1024 | ported | `src/backends/composite*.blood`: routing and merging over the dicts of results, called back to the client's backends over RPC, and `BackendProtocol.Composite` for Blood's own; `conformance/check_composite.py` compares random sessions with upstream. Gaps below |
 | `backends/local_shell.py`, `_posix_process.py` | 820 | partial | `src/backends/local_shell*.blood`, `posix_process.blood`; 76 of 96 tests pass. Native commands run in their own session with bounded capture, and a guard process kills them if the Blood worker dies. The 20 other tests replace Python internals, see below. Gaps: see "Shell gaps". |
 | `backends/sandbox.py` | 2182 | ported | `src/backends/sandbox*.blood`: the remote scripts are upstream's text, the parsers and the capture wrapper are Blood, and a sandbox supplies `SandboxBackendProtocol` and `SandboxTransfers`; differences and unreached tests are listed below |
 | `backends/langsmith.py` | 352 | to do | hosted; becomes a local equivalent |
@@ -71,13 +71,26 @@ Gaps in the small middleware:
 - Tool disclosure schema conversion uses the host's provider converters in the shim; Blood decides placement, binding, rejected root combinators and inline block shape. Skills never drive disclosure yet because `SkillsMiddleware` is unported.
 - The shim's `create_deep_agent` does not yet resolve harness profiles, so profile `excluded_tools` reaches Blood only through its `Options` and the `TestToolExclusionMiddleware` tests that call the middleware directly pass. `TestToolExclusionWiring` and `middleware/test_tool_exclusion.py` wait for model-name/profile resolution.
 
+### `backends/composite.py`
+
+The 3 tests of `test_artifacts_root.py` that fail need `create_summarization_middleware`.
+
+Gaps in `BackendProtocol.Composite`, which no program wires yet:
+
+- A route or the default is disk, state or `Mount.Outer`, the one backend provided around it. There is no mount that
+  makes its own store or a second sandbox, and no nested composite.
+- It gives the filesystem middleware no `BackendTraits` and no link resolution for permission rules; the program that
+  wires it has to describe the routes.
+- A negative `max_count` slices from the end over a backend in the client, as upstream does. Blood's own disk, state and
+  store backends take it as zero.
+
 ### `middleware/filesystem.py`
 
 `conformance/check_filesystem.py` makes the same random calls to upstream and to Blood, on a disk, and compares tool
 definitions, results, refused arguments, model requests and stored messages. It finds no difference.
 
 The tests that still fail stop at something else. In `test_middleware.py`, 6 call `StoreBackend._search_store_paginated`,
-a private Python helper that Blood's store does not have, 4 need `CompositeBackend` and 1 `subagents.py`. Most of
+a private Python helper that Blood's store does not have. Most of
 `test_end_to_end.py` waits for the rest of the default middleware and options of `create_deep_agent`.
 
 Gaps:
@@ -107,8 +120,8 @@ Gaps in subagents:
 
 Gaps in the permission rules:
 
-- The 25 tests of `test_permissions.py` that fail need `CompositeBackend`, subagents or
-  `create_deep_agent(permissions=...)`. None fails on the rules themselves.
+- The 14 tests of `test_permissions.py` that fail need `create_deep_agent(permissions=...)` or `backend=...`. None fails
+  on the rules themselves.
 - Nothing upstream runs here covers resolving links behind a composite backend, or the check for whether a delete target
   has descendants. `permissions_tests.blood` does.
 - Where wcmatch writes a regular expression that Python's `re` refuses, as for `[a-[:alpha:][:alpha:]]`, Blood fails with
