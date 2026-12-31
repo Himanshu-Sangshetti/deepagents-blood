@@ -293,6 +293,16 @@ pub fn Disk.edit(d: Disk, key: str, old: str, new: str, replace_all: bool) -> Re
     }
 }
 
+/// Fails with the first directory under `path` that cannot be listed. `remove_tree` deletes one when it is empty, and
+/// `shutil.rmtree` refuses it. Asking first leaves everything in place, where Python has by then deleted some of it.
+fn listable(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(path)
+    match listed {
+        .Ok(children) => for c in children { if c.kind == .Dir { listable("$path/${c.name}")? } },
+        .Err(e) => fail e.with_path(path),
+    }
+}
+
 /// Removes a file, a whole directory, or a link without touching what it points to.
 pub fn Disk.delete(d: Disk, key: str) -> Result<(), str> needs { std.sys.Fs } fails { deepagents.py.Raise } {
     let path = match try d.locate(key) {
@@ -302,13 +312,20 @@ pub fn Disk.delete(d: Disk, key: str) -> Result<(), str> needs { std.sys.Fs } fa
     let done: Result<bool, std.sys.IoError> = try {
         // Python's `exists` and `is_symlink` answer `False` for a path with a NUL in it.
         let there = !deepagents.py.has_nul(path) && std.sys.Fs.exists(path)?
-        if there { std.sys.Fs.remove_tree(path)? }
+        if there {
+            if std.sys.Fs.lstat(path)?.kind == .Dir { listable(path)? }
+            std.sys.Fs.remove_tree(path)?
+        }
         there
     }
     match done {
         .Ok(true) => .Ok(()),
         .Ok(false) => .Err("Error: '$key' not found"),
-        .Err(e) => .Err("Error deleting '$key': ${deepagents.py.Raise.from_io(e).message}"),
+        // `rmtree` works inside open directories, so it names an entry without its folder.
+        .Err(e) => {
+            let named = if e.path == path { e.path.clone() } else { deepagents.py.path_name(e.path) }
+            .Err("Error deleting '$key': ${deepagents.py.Raise.from_io(std.sys.IoError { path: named, ..e }).message}")
+        },
     }
 }
 
