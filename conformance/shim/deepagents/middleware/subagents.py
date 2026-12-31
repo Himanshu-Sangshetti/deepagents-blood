@@ -141,6 +141,10 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
     """Create a runnable agent from a raw `SubAgent` spec, on Blood's runtime."""
     import deepagents._agent as _agent
 
+    if "tools" in spec and isinstance(spec.get("model"), str):
+        from deepagents._models import resolve_model
+
+        spec = {**spec, "model": resolve_model(spec["model"])}
     wire = _agent.Wire(_blood.Host())
     stack = spec.get(_DEEP_STACK_KEY)
     profiled = {}

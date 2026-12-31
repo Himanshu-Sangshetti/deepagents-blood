@@ -220,10 +220,10 @@ def _subagent_specs(
                 0,
                 {
                     **general,
-                    "description": changes["description"] or general["description"],
+                    "description": general["description"] if changes["description"] is None else changes["description"],
                     "system_prompt": changes["system_prompt"],
                     "model": model,
-                    "tools": list(tools or []),
+                    "tools": _apply_tool_description_overrides(tools, profile.tool_description_overrides) or [],
                     "middleware": _on_backend([m for m in middleware if m.name in names], model, backend, skills, profile),
                     _DEEP_STACK_KEY: stack,
                     _SKILLS_KEY: None if backend is not None else skills,
@@ -275,7 +275,7 @@ def create_deep_agent(
         model = resolve_model(model) if isinstance(model, str) else model
     profile = _harness_profile_for_model(model, model_spec)
     wire = _agent.Wire(_blood.Host())
-    tools = _apply_tool_description_overrides(tools, profile.tool_description_overrides)
+    own_tools = _apply_tool_description_overrides(tools, profile.tool_description_overrides)
     prompt = _blood.call(
         "graph.main_prompt",
         profile=_pack(profile, {}),
@@ -308,7 +308,7 @@ def create_deep_agent(
         host=wire.host,
         model=wire.host.keep(model),
         model_facts=wire.model_facts(model),
-        tools=[wire.tool(t) for t in tools or []],
+        tools=[wire.tool(t) for t in own_tools or []],
         system_prompt=wire.dump(system_prompt) if isinstance(system_prompt, SystemMessage) else system_prompt,
         middleware=[wire.middleware(m) for m in middleware],
         channels=wire.channels(state_keys),

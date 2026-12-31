@@ -29,8 +29,9 @@ from langgraph.errors import EmptyInputError, GraphRecursionError, InvalidUpdate
 from langgraph.graph.message import _messages_delta_reducer, add_messages
 from langgraph.types import Command, Overwrite
 
-from deepagents import HarnessProfile, register_harness_profile
+from deepagents import GeneralPurposeSubagentProfile, HarnessProfile, register_harness_profile
 from deepagents.graph import DeepAgentState, create_deep_agent
+from deepagents.middleware.subagents import create_sub_agent
 
 REPLACED = (
     "FilesystemMiddleware", "SubAgentMiddleware", "SummarizationMiddleware",
@@ -683,6 +684,7 @@ SUFFIX = {"system_prompt_suffix": "SUF é"}
         ("suffix-none", SUFFIX, None, "SUF é"),
         ("base", {"base_system_prompt": "BASE"}, "Héllo", "Héllo\n\nBASE"),
         ("base-empty", {"base_system_prompt": ""}, "", None),
+        ("both-empty", {"base_system_prompt": "PROFILE BASE", **SUFFIX}, "", "\n\nPROFILE BASE\n\nSUF é"),
         ("message", SUFFIX, SystemMessage("Héllo"), [{"type": "text", "text": "Héllo"}, {"type": "text", "text": "\n\nSUF é"}]),
         ("message-empty", SUFFIX, SystemMessage(""), [{"type": "text", "text": "\n\nSUF é"}]),
     ],
@@ -705,3 +707,58 @@ def test_a_fork_is_sent_its_parents_system_message_with_memory(given):
     parent, fork, _ = model.systems
     assert "REMEMBERED" in str(parent)
     assert fork == parent
+
+
+# What a harness profile and model resolution do to subagents
+
+
+class Binding(Model):
+    provider: str
+    bound: list
+
+    def _get_ls_params(self, stop=None, **kwargs):
+        return {"ls_provider": self.provider}
+
+    def bind_tools(self, tools, **kwargs):
+        described = [(t["function"]["name"], t["function"]["description"]) if isinstance(t, dict) else (t.name, t.description) for t in tools]
+        self.bound.append(dict(described))
+        return self
+
+
+@tool
+def my_tool() -> str:
+    """ORIG"""
+    return "ran"
+
+
+def test_a_subagent_inherits_the_callers_tools_not_the_parents_rewording():
+    register_harness_profile("parentwords", HarnessProfile(tool_description_overrides={"my_tool": "PARENT"}))
+    register_harness_profile("childwords", HarnessProfile(tool_description_overrides={"other": "CHILD"}))
+    task = calls("task", {"description": "go", "subagent_type": "worker"})
+    parent = Binding(provider="parentwords", messages=iter([task, AIMessage("done")]), bound=[])
+    child = Binding(provider="childwords", messages=iter([AIMessage("found")]), bound=[])
+    worker = {"name": "worker", "description": "Works.", "system_prompt": "Work.", "model": child}
+    create_deep_agent(model=parent, tools=[my_tool], subagents=[worker]).invoke(HELLO)
+    assert parent.bound[0]["my_tool"] == "PARENT"
+    assert child.bound[0]["my_tool"] == "ORIG"
+
+
+def test_an_empty_general_purpose_description_is_kept():
+    described = GeneralPurposeSubagentProfile(description="")
+    register_harness_profile("nowords", HarnessProfile(general_purpose_subagent=described))
+    model = Binding(provider="nowords", messages=iter([AIMessage("done")]), bound=[])
+    create_deep_agent(model=model).invoke(HELLO)
+    assert "general-purpose: \n" in model.bound[0]["task"] + "\n"
+
+
+def test_a_subagent_built_directly_resolves_its_model_name(monkeypatch):
+    asked = []
+
+    def init(spec, **kwargs):
+        asked.append((spec, kwargs))
+        return Model(messages=iter([AIMessage("done")]))
+
+    monkeypatch.setattr("deepagents._models.init_chat_model", init)
+    built = create_sub_agent({"name": "w", "description": "d", "model": "openai:gpt-5", "tools": []})
+    assert asked == [("openai:gpt-5", {"use_responses_api": True})]
+    assert built.invoke(HELLO)["messages"][-1].content == "done"
