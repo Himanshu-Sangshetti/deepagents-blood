@@ -62,7 +62,7 @@ pub layer deepagents.langchain.ReviewRules.Permissions(move rules: Vec<Rule>): d
 
 /// The filesystem tools of an agent some of whose files are in its state: each call sees them through the whole backend.
 pub layer deepagents.langchain.Tools.OverState(move mounts: deepagents.backends.CompositeMounts, move files: FsConfig): deepagents.langchain.Tools
-    needs { deepagents.langchain.Tools, deepagents.backends.BackendProtocol, deepagents.backends.SandboxBackendProtocol,
+    needs { deepagents.langchain.Tools, deepagents.backends.BackendProtocol, deepagents.backends.NativeItems, deepagents.backends.SandboxBackendProtocol,
         deepagents.backends.SandboxLog, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.tasks.Tasks, VideoFrames } {
     fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State) -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
         if !files.traits.splits_state() || !is_filesystem_tool(request) { return deepagents.langchain.Tools.call(request, state)? }
@@ -81,7 +81,7 @@ pub layer deepagents.langchain.Tools.OverState(move mounts: deepagents.backends.
 /// state's files as they are, and what they write goes back to the state.
 pub layer deepagents.langchain.Middleware.OverState(move mounts: deepagents.backends.CompositeMounts, move files: FsConfig,
     move specs: Vec<deepagents.langchain.MiddlewareSpec>): deepagents.langchain.Middleware
-    needs { deepagents.langchain.Middleware, deepagents.backends.BackendProtocol, deepagents.langchain.ChatModel,
+    needs { deepagents.langchain.Middleware, deepagents.backends.BackendProtocol, deepagents.backends.NativeItems, deepagents.langchain.ChatModel,
         std.Log, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
     fn before_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
         if !files.traits.uses_state() || !reads_files(name) { return deepagents.langchain.Middleware.before_agent(name, state)? }

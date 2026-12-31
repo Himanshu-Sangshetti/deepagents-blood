@@ -130,7 +130,7 @@ Gaps:
 | `backends/protocol.py` | 1080 | ported | `src/backends/protocol*.blood`: result types, read window checks, the `BackendProtocol` and `SandboxBackendProtocol` services with unimplemented defaults, the async grep time limit and cap, support for backends with older signatures, and transfer error codes |
 | `backends/filesystem.py` | 1752 | ported | `src/backends/disk*.blood`; 33 tests out of reach, listed below |
 | `backends/state.py` | 380 | ported | `src/backends/state*.blood`; the `StateFiles` service stands in for LangGraph's state, which the agent runtime will provide. |
-| `backends/store.py` | 744 | ported | `src/backends/store*.blood`; the `Store` service has one layer, which calls the host's LangGraph `BaseStore`, so there is no Blood-native store yet. `test_store_backend_namespace_is_required` passes on Python's own argument check. `conformance/check_store.py` covers malformed items, odd namespaces and names that are not UTF-8 |
+| `backends/store.py` | 744 | ported | `src/backends/store*.blood`; the `Store` service calls the host's LangGraph `BaseStore` over RPC, and `Store.Native` keeps items itself, in memory or in an SQLite file, with `InMemoryStore`'s ordering and namespace checks (`store_native.blood`; no vector search, filters or TTL). `test_store_backend_namespace_is_required` passes on Python's own argument check. `conformance/check_store.py` covers malformed items, odd namespaces and names that are not UTF-8 |
 | `backends/composite.py` | 1024 | ported | `src/backends/composite*.blood`: routing and merging over the dicts of results, called back to the client's backends over RPC, and `BackendProtocol.Composite` for Blood's own; `conformance/check_composite.py` compares random sessions with upstream. Gaps below |
 | `backends/local_shell.py`, `_posix_process.py` | 820 | partial | `src/backends/local_shell*.blood`, `posix_process.blood`; 76 of 96 tests pass. Native commands run in their own session with bounded capture, and a guard process kills them if the Blood worker dies. The 20 other tests replace Python internals, see below. Gaps: see "Shell gaps". |
 | `backends/sandbox.py` | 2182 | ported | `src/backends/sandbox*.blood`: the remote scripts are upstream's text, the parsers and the capture wrapper are Blood, and a sandbox supplies `SandboxBackendProtocol` and `SandboxTransfers`; differences and unreached tests are listed below |
@@ -217,8 +217,8 @@ Gaps in the small middleware:
 `deepagents run` wires `BackendProtocol.Composite` from `CONFIG_FILE` (`src/run_config.blood`,
 `src/middleware/configured.blood`); `conformance/check_backends.py` compares whole runs with upstream. Gaps:
 
-- A route or the default is disk, state or `Mount.Outer`, the one backend provided around it.
-  There is no store mount, no second sandbox and no nested composite, and `CONFIG_FILE` has no `artifacts_root`.
+- A route or the default is disk, state, a `Store.Native` namespace or `Mount.Outer`, the one backend provided around it.
+  There is no second sandbox and no nested composite, and `CONFIG_FILE` has no `artifacts_root`.
 - A negative `max_count` slices from the end over a backend in the client, as upstream does. Blood's own disk, state and
   store backends take it as zero.
 

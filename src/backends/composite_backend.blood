@@ -11,6 +11,8 @@ pub enum Mount {
     Outer,
     Disk(Disk),
     State,
+    /// The provided `NativeItems`, in one namespace.
+    Store { scope: Vec<str> },
 }
 
 pub struct CompositeMounts {
@@ -34,16 +36,17 @@ priv fn CompositeMounts.at(m: CompositeMounts, at: Option<str>) -> Mount {
 
 /// One operation of a mounted backend, in the dict forms the client uses.
 priv fn mounted(mount: Mount, op: str, fields: Vec<(str, std.json.Value)>) -> std.json.Value
-    needs { BackendProtocol, StateFiles, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { deepagents.py.Raise } {
+    needs { BackendProtocol, NativeItems, StateFiles, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { deepagents.py.Raise } {
     let p = deepagents.py.Params.of(dict(fields))
     match mount {
         .Outer => backend_rpc(op, p)?,
         .Disk(disk) => provide { DiskBackend(disk.clone()) } { backend_rpc(op, p)? },
         .State => provide { StateBackend } { backend_rpc(op, p)? },
+        .Store { scope } => provide { Store.Native(scope.clone()), StoreBackend } { backend_rpc(op, p)? },
     }
 }
 
-layer Mounts.Native(move mounts: CompositeMounts): Mounts needs { BackendProtocol, StateFiles, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+layer Mounts.Native(move mounts: CompositeMounts): Mounts needs { BackendProtocol, NativeItems, StateFiles, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     fn ls(at: Option<str>, path: str) -> Child fails { deepagents.py.Raise } {
         Child.of(mounted(mounts.at(at), "ls", [("path", deepagents.py.text(path))])?)
     }
@@ -60,7 +63,7 @@ layer Mounts.Native(move mounts: CompositeMounts): Mounts needs { BackendProtoco
 }
 
 pub layer BackendProtocol.Composite(move mounts: CompositeMounts): BackendProtocol
-    needs { BackendProtocol, StateFiles, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    needs { BackendProtocol, NativeItems, StateFiles, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     fn ls(path: str) -> LsResult fails { deepagents.py.Raise } {
         LsResult.from_value(provide { Mounts.Native(mounts.clone()) } { composite_ls(mounts.prefixes(), path)? }.data)
     }

@@ -72,7 +72,7 @@ test "a composite backend in Blood keeps a route on disk and the rest in state" 
             let step = memory()
             defer std.sync.Shared.release_mutex(move step)
             let mounts = mounts_of([("/disk/", .Disk(disk))])
-            provide { StateFiles.Memory(step.share()), BackendProtocol.Bare, BackendProtocol.Composite(mounts) } {
+            provide { NativeItems.Unset, StateFiles.Memory(step.share()), BackendProtocol.Bare, BackendProtocol.Composite(mounts) } {
                 assert BackendProtocol.write("/disk/a.txt", "needle one")?.path == .Some("/disk/a.txt")
                 assert BackendProtocol.write("/note.txt", "needle two")?.path == .Some("/note.txt")
                 assert std.sys.Fs.read_text("$dir/a.txt")? == "needle one"
@@ -97,7 +97,7 @@ test "deleting on a backend that cannot says so" {
     let step = memory()
     defer std.sync.Shared.release_mutex(move step)
     let mounts = mounts_of([("/outer/", .Outer)])
-    provide { std.sys.Host, StateFiles.Memory(step.share()), BackendProtocol.Bare, BackendProtocol.Composite(mounts) } {
+    provide { std.sys.Host, NativeItems.Unset, StateFiles.Memory(step.share()), BackendProtocol.Bare, BackendProtocol.Composite(mounts) } {
         assert BackendProtocol.delete("/outer/x")?.error == .Some("Error: deletion is not supported for '/outer/x'.")
         assert BackendProtocol.supports_delete()
     }

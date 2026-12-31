@@ -2,10 +2,13 @@
 ///
 ///     {"backend": {"type": "composite",
 ///                  "default": {"type": "state"},
-///                  "routes": {"/notes/": {"type": "disk", "root": "/srv/notes"}}},
-///      "permissions": [{"operations": ["write"], "paths": ["/notes/**"], "mode": "interrupt"}]}
+///                  "routes": {"/memories/": {"type": "store", "namespace": ["memories"]},
+///                             "/notes/": {"type": "disk", "root": "/srv/notes"}}},
+///      "store": {"path": "/srv/store.db"},
+///      "permissions": [{"operations": ["write"], "paths": ["/memories/**"], "mode": "interrupt"}]}
 ///
-/// A backend is `disk` (with an optional `root`, else the run's), `state` or `composite`. A permission is upstream's
+/// A backend is `disk` (with an optional `root`, else the run's), `state`, `store` or `composite`. The store keeps its
+/// items in memory, for this run only, unless `store.path` names an SQLite file. A permission is upstream's
 /// `FilesystemPermission`. A key this file does not know is refused, so that a rule that is spelt wrong protects nothing
 /// without saying so.
 namespace deepagents.run
@@ -14,6 +17,7 @@ pub enum Place {
     /// The run's own root without one.
     Disk { root: Option<str> }
     State
+    Store { scope: Vec<str> }
 }
 
 pub struct Config {
@@ -21,6 +25,7 @@ pub struct Config {
     pub composite: bool = false
     /// Prefix and backend, in the order the file has them.
     pub routes: Vec<(str, Place)> = []
+    pub store_path: Option<str> = .None
     /// The list of rules, each with its mode written out.
     pub permissions: std.json.Value = .Null
 }
@@ -54,8 +59,14 @@ fn place(v: std.json.Value, where: str) -> Place fails { deepagents.py.Raise } {
             only(v, where, ["type"])?
             .State
         },
+        "store" => {
+            only(v, where, ["type", "namespace"])?
+            let parts = deepagents.py.field(v, "namespace")
+            if !parts.is_array() { fail bad("$where.namespace must be a list") }
+            .Store { scope: deepagents.backends.validate_namespace(parts)? }
+        },
         "composite" => fail bad("$where cannot be composite: only `backend` itself can"),
-        _ => fail bad("$where.type must be disk, state or composite, not ${deepagents.py.repr(kind)}"),
+        _ => fail bad("$where.type must be disk, state, store or composite, not ${deepagents.py.repr(kind)}"),
     }
 }
 
@@ -99,10 +110,15 @@ fn permissions(v: std.json.Value) -> std.json.Value fails { deepagents.py.Raise 
 
 pub fn Config.from_value(v: std.json.Value) -> Config fails { deepagents.py.Raise } {
     no_repeats(v)?
-    only(v, "the file", ["backend", "permissions"])?
+    only(v, "the file", ["backend", "store", "permissions"])?
     let c = Config {}
     let rules = deepagents.py.field(v, "permissions")
     if !rules.is_null() { c.permissions = permissions(rules)? }
+    let store = deepagents.py.field(v, "store")
+    if !store.is_null() {
+        only(store, "store", ["path"])?
+        c.store_path = .Some(text_at(deepagents.py.field(store, "path"), "store.path")?)
+    }
     let backend = deepagents.py.field(v, "backend")
     if backend.is_null() { return c }
     if deepagents.py.str_or(backend, "type", "") != "composite" {
@@ -138,6 +154,7 @@ fn mount_of(p: Place, root: str, rg: Option<str>) -> (deepagents.backends.Mount,
             (.Disk(disk), traits)
         },
         .State => (.State, deepagents.middleware.BackendTraits { in_state: true }),
+        .Store { scope } => (.Store { scope: scope.clone() }, deepagents.middleware.BackendTraits {}),
     }
 }
 

@@ -1,0 +1,349 @@
+/// LangGraph's `InMemoryStore`, and the same kept in an SQLite file, as the `Store` of a `StoreBackend`. The items are a
+/// service that the program provides once; each `StoreBackend` over it has a namespace of its own.
+///
+///     let items = std.sync.Shared.new_mutex(MemoryItems {})
+///     provide { NativeItems.Memory(items) } { provide { Store.Native(["files"]), StoreBackend } { BackendProtocol.ls("/")? } }
+///
+/// A search takes in every namespace below the one asked for. Namespaces come in the order they were first read or
+/// written, their items in the order they were first written: an item written again keeps its place.
+namespace deepagents.backends
+
+struct Shelf { scope: Vec<str>, keys: Vec<str>, values: Vec<std.json.Value> }
+
+pub struct MemoryItems { shelves: Vec<Shelf> = [] }
+
+/// The items of every namespace.
+pub shareable service NativeItems {
+    fn get(scope: Vec<str>, key: str) -> Option<std.json.Value> fails { deepagents.py.Raise };
+    fn put(scope: Vec<str>, key: str, value: std.json.Value) fails { deepagents.py.Raise };
+    fn delete(scope: Vec<str>, keys: Vec<str>) fails { deepagents.py.Raise };
+    /// The items of `prefix` and of every namespace below it.
+    fn search(prefix: Vec<str>, offset: u64, limit: u64) -> Vec<StoreItem> fails { deepagents.py.Raise };
+}
+
+const NO_STORE: str = "This program was given no store."
+
+pub layer NativeItems.Unset: NativeItems {
+    fn get(scope: Vec<str>, key: str) -> Option<std.json.Value> fails { deepagents.py.Raise } { fail deepagents.py.Raise.of("RuntimeError", NO_STORE) }
+    fn put(scope: Vec<str>, key: str, value: std.json.Value) fails { deepagents.py.Raise } { fail deepagents.py.Raise.of("RuntimeError", NO_STORE) }
+    fn delete(scope: Vec<str>, keys: Vec<str>) fails { deepagents.py.Raise } { fail deepagents.py.Raise.of("RuntimeError", NO_STORE) }
+    fn search(prefix: Vec<str>, offset: u64, limit: u64) -> Vec<StoreItem> fails { deepagents.py.Raise } { fail deepagents.py.Raise.of("RuntimeError", NO_STORE) }
+}
+
+pub layer NativeItems.Memory(move items: std.sync.Shared<std.sync.Mutex<MemoryItems>>): NativeItems {
+    fn get(scope: Vec<str>, key: str) -> Option<std.json.Value> {
+        std.sync.Shared.with_mutex(items) { mut m => m.get(scope, key) }
+    }
+    fn put(scope: Vec<str>, key: str, value: std.json.Value) {
+        std.sync.Shared.with_mutex(items) { mut m => m.put(scope, key, value) }
+    }
+    fn delete(scope: Vec<str>, keys: Vec<str>) {
+        std.sync.Shared.with_mutex(items) { mut m => m.delete(scope, keys) }
+    }
+    fn search(prefix: Vec<str>, offset: u64, limit: u64) -> Vec<StoreItem> {
+        std.sync.Shared.with_mutex(items) { mut m => m.search(prefix, offset, limit) }
+    }
+}
+
+pub layer NativeItems.Sqlite(db: std.sync.Shared<std.sync.Mutex<bsqlite.Database>>): NativeItems needs { std.sys.Fs } {
+    fn get(scope: Vec<str>, key: str) -> Option<std.json.Value> fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(db) { mut d => sqlite_get(mut d, scope, key)? }
+    }
+    fn put(scope: Vec<str>, key: str, value: std.json.Value) fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(db) { mut d => sqlite_put(mut d, scope, key, value)? }
+    }
+    fn delete(scope: Vec<str>, keys: Vec<str>) fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(db) { mut d => sqlite_delete(mut d, scope, keys)? }
+    }
+    fn search(prefix: Vec<str>, offset: u64, limit: u64) -> Vec<StoreItem> fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(db) { mut d => sqlite_search(mut d, prefix, offset, limit)? }
+    }
+}
+
+/// Not the checkpoints' table names: a program may keep both in one file.
+const NAMESPACES_TABLE: str = "CREATE TABLE store_namespaces (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)"
+const ITEMS_TABLE: str = "CREATE TABLE store_items (id INTEGER PRIMARY KEY, namespace INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, UNIQUE (namespace, key))"
+
+fn store_db_error(e: bsqlite.Error) -> deepagents.py.Raise {
+    deepagents.py.Raise.of("OperationalError", "store database: ${bsqlite.error_text(e)}")
+}
+
+fn open_store(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw_trusted(path)?
+    let made: Result<(), bsqlite.Error> = try make_store_tables(mut db)
+    if made is .Err(e) {
+        db.close()
+        fail e
+    }
+    db.set_busy_timeout(std.time.millis(5_000))
+    db
+}
+
+fn make_store_tables(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("PRAGMA journal_mode=WAL")?
+    for table in [NAMESPACES_TABLE, ITEMS_TABLE] {
+        let _ = db.exec(std.text.replace(table, "CREATE TABLE", "CREATE TABLE IF NOT EXISTS"))?
+    }
+}
+
+/// Refuses a file in which another program's table, or a view, has one of the store's names.
+fn check_tables(mut db: bsqlite.Database, path: str) needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    for (name, made) in [("store_namespaces", NAMESPACES_TABLE), ("store_items", ITEMS_TABLE)] {
+        let found = select(mut db, "SELECT type, sql FROM sqlite_master WHERE lower(name) = ?1", [blob(name)], 2)?
+        if found.len() != 1 || found[0][0] != "table" || found[0][1] != made {
+            fail deepagents.py.Raise.of("OperationalError", "store database: $path has a $name that is not the store's")
+        }
+    }
+}
+
+/// Opens the file, or makes it for this user alone. The folder must be there. A connection that another process's
+/// switch to WAL overtook can stay busy for good, so each try opens the file anew, as the checkpoints do.
+pub fn open_items(path: str) -> bsqlite.Database needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
+    match try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600) {
+        .Ok(fd) => std.sys.Fs.close_quiet(move fd),
+        .Err(e) => fail deepagents.py.Raise.of("OSError", "store database: $e"),
+    }
+    let until = std.sys.Clock.now() + 5_000_000_000
+    while true {
+        match try open_store(path) {
+            .Ok(db) => {
+                let checked: Result<(), deepagents.py.Raise> = try check_tables(mut db, path)
+                if checked is .Err(e) {
+                    db.close()
+                    fail e.clone()
+                }
+                return db
+            },
+            .Err(e) => {
+                if !(e is .Busy) || std.sys.Clock.now() >= until { fail store_db_error(e) }
+                std.sys.Clock.sleep(std.time.millis(10))
+            },
+        }
+    }
+    fail deepagents.py.Raise.of("OperationalError", "store database: it stayed busy")
+}
+
+pub fn close_items(move db: std.sync.Shared<std.sync.Mutex<bsqlite.Database>>) needs { std.sys.Fs } {
+    std.sync.Shared.release_mutex_with(move db, |move db| db.close())
+}
+
+fn blob(text: str) -> bsqlite.OwnedVal { .Text(std.bytes.of_str(text).clone()) }
+
+fn change(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>) needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    match try db.exec_params(sql, params) {
+        .Ok(_) => (),
+        .Err(e) => fail store_db_error(e),
+    }
+}
+
+/// The first `width` columns of each row, which hold text.
+fn select(mut db: bsqlite.Database, sql: str, params: Vec<bsqlite.OwnedVal>, width: u64) -> Vec<Vec<str>>
+    needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let found = match try db.query_params(sql, params) {
+        .Ok(r) => r,
+        .Err(e) => fail store_db_error(e),
+    }
+    let out: Vec<Vec<str>> = []
+    for i in 0..found.len() {
+        let row: Vec<str> = []
+        for k in 0..width {
+            let .Some(.Text(bytes)) = found.cell(i, k) else { fail deepagents.py.Raise.of("OperationalError", "store database: a row holds no text") }
+            match try bytes.to_str() {
+                .Ok(s) => row.push(s),
+                .Err(_) => fail deepagents.py.Raise.of("OperationalError", "store database: a row is not UTF-8"),
+            }
+        }
+        out.push(move row)
+    }
+    out
+}
+
+fn stored_value(text: str) -> std.json.Value fails { deepagents.py.Raise } {
+    match try std.json.Value.parse(text) {
+        .Ok(v) => v,
+        .Err(e) => fail deepagents.py.Raise.of("OperationalError", "store database: a value is not JSON: $e"),
+    }
+}
+
+fn namespace_name(scope: Vec<str>) -> str { deepagents.py.texts(scope).encode() }
+
+fn covers(prefix: Vec<str>, scope: Vec<str>) -> bool {
+    if prefix.len() > scope.len() { return false }
+    for i in 0..prefix.len() { if prefix[i] != scope[i] { return false } }
+    true
+}
+
+/// Where the shelf of `scope` is, adding an empty one when it has none: reading a namespace makes it, too.
+fn MemoryItems.shelf(mut m: MemoryItems, scope: Vec<str>) -> u64 {
+    for i in 0..m.shelves.len() { if m.shelves[i].scope.len() == scope.len() && covers(scope, m.shelves[i].scope) { return i } }
+    m.shelves.push(Shelf { scope: scope.clone(), keys: [], values: [] })
+    m.shelves.len() - 1
+}
+
+fn shelf_row(mut db: bsqlite.Database, scope: Vec<str>) -> str needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let name = namespace_name(scope)
+    let found = select(mut db, "SELECT CAST(id AS TEXT) FROM store_namespaces WHERE name = ?1", [blob(name)], 1)?
+    if found.len() > 0 { return found[0][0].clone() }
+    change(mut db, "INSERT OR IGNORE INTO store_namespaces (name) VALUES (?1)", [blob(name)])?
+    let made = select(mut db, "SELECT CAST(id AS TEXT) FROM store_namespaces WHERE name = ?1", [blob(name)], 1)?
+    if made.len() == 0 { fail deepagents.py.Raise.of("OperationalError", "store database: a namespace was not kept") }
+    made[0][0].clone()
+}
+
+fn MemoryItems.get(mut m: MemoryItems, scope: Vec<str>, key: str) -> Option<std.json.Value> {
+    let at = m.shelf(scope)
+    for i in 0..m.shelves[at].keys.len() {
+        if m.shelves[at].keys[i] == key { return .Some(m.shelves[at].values[i].clone()) }
+    }
+    .None
+}
+
+fn MemoryItems.put(mut m: MemoryItems, scope: Vec<str>, key: str, value: std.json.Value) {
+    let at = m.shelf(scope)
+    for i in 0..m.shelves[at].keys.len() {
+        if m.shelves[at].keys[i] == key {
+            m.shelves[at].values[i] = value.clone()
+            return
+        }
+    }
+    m.shelves[at].keys.push(key.clone())
+    m.shelves[at].values.push(value.clone())
+}
+
+fn MemoryItems.delete(mut m: MemoryItems, scope: Vec<str>, keys: Vec<str>) {
+    let at = m.shelf(scope)
+    let gone: std.Set<str> = std.Set.new()
+    for k in keys { gone.insert(k.clone()) }
+    let kept_keys: Vec<str> = []
+    let kept_values: Vec<std.json.Value> = []
+    for i in 0..m.shelves[at].keys.len() {
+        if gone.contains(m.shelves[at].keys[i]) { continue }
+        kept_keys.push(m.shelves[at].keys[i].clone())
+        kept_values.push(m.shelves[at].values[i].clone())
+    }
+    m.shelves[at].keys = kept_keys
+    m.shelves[at].values = kept_values
+}
+
+fn MemoryItems.search(mut m: MemoryItems, prefix: Vec<str>, offset: u64, limit: u64) -> Vec<StoreItem> {
+    let page: Vec<StoreItem> = []
+    let skip = offset
+    for at in 0..m.shelves.len() {
+        if !covers(prefix, m.shelves[at].scope) { continue }
+        let n = m.shelves[at].keys.len()
+        if skip >= n {
+            skip -= n
+            continue
+        }
+        for i in skip..n {
+            if page.len() >= limit { break }
+            page.push(StoreItem { key: m.shelves[at].keys[i].clone(), value: m.shelves[at].values[i].clone() })
+        }
+        skip = 0
+    }
+    page
+}
+
+fn sqlite_get(mut d: bsqlite.Database, scope: Vec<str>, key: str) -> Option<std.json.Value> needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let shelf = shelf_row(mut d, scope)?
+    let found = select(mut d, "SELECT value FROM store_items WHERE namespace = CAST(?1 AS INTEGER) AND key = ?2", [blob(shelf), blob(key)], 1)?
+    if found.len() == 0 { return .None }
+    .Some(stored_value(found[0][0])?)
+}
+
+fn sqlite_put(mut d: bsqlite.Database, scope: Vec<str>, key: str, value: std.json.Value) needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let shelf = shelf_row(mut d, scope)?
+    change(mut d, "INSERT INTO store_items (namespace, key, value) VALUES (CAST(?1 AS INTEGER), ?2, ?3) ON CONFLICT (namespace, key) DO UPDATE SET value = excluded.value",
+        [blob(shelf), blob(key), blob(value.encode())])?
+}
+
+/// All of the keys or none: a directory is never left half deleted.
+fn sqlite_delete(mut d: bsqlite.Database, scope: Vec<str>, keys: Vec<str>) needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let shelf = shelf_row(mut d, scope)?
+    try {
+        d.transaction_immediate(|mut t| delete_rows(mut t, shelf, keys)?)?
+    } catch {
+        deepagents.py.Raise { kind, message, cause } => fail deepagents.py.Raise { kind: kind, message: message, cause: cause },
+        e => fail store_db_error(e),
+    }
+}
+
+fn delete_rows(mut d: bsqlite.Database, shelf: str, keys: Vec<str>) needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    for key in keys { change(mut d, "DELETE FROM store_items WHERE namespace = CAST(?1 AS INTEGER) AND key = ?2", [blob(shelf), blob(key)])? }
+}
+
+fn sqlite_search(mut d: bsqlite.Database, prefix: Vec<str>, offset: u64, limit: u64) -> Vec<StoreItem> needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let page: Vec<StoreItem> = []
+    let skip = offset
+    for row in select(mut d, "SELECT CAST(id AS TEXT), name FROM store_namespaces ORDER BY id", [], 2)? {
+        if page.len() >= limit { break }
+        let name = stored_value(row[1])?
+        let parts: Vec<str> = []
+        for i in 0..name.len() { if name.at_view(i) is .Some(part) { parts.push((part.as_str() ?? "").clone()) } }
+        if !covers(prefix, parts) { continue }
+        if skip > 0 {
+            let held = select(mut d, "SELECT CAST(count(*) AS TEXT) FROM store_items WHERE namespace = CAST(?1 AS INTEGER)", [blob(row[0])], 1)?
+            let counted: Option<u64> = try std.text.parse_u64(held[0][0])
+            let n = counted ?? 0
+            if skip >= n {
+                skip -= n
+                continue
+            }
+        }
+        let found = select(mut d, "SELECT key, value FROM store_items WHERE namespace = CAST(?1 AS INTEGER) ORDER BY id LIMIT CAST(?2 AS INTEGER) OFFSET CAST(?3 AS INTEGER)",
+            [blob(row[0]), blob("${limit - page.len()}"), blob("$skip")], 2)?
+        for item in found { page.push(StoreItem { key: item[0].clone(), value: stored_value(item[1])? }) }
+        skip = 0
+    }
+    page
+}
+
+/// A namespace as Python prints the tuple.
+fn shown_namespace(scope: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for part in scope { parts.push(deepagents.py.repr(part)) }
+    if parts.len() == 1 { return "(${parts[0]},)" }
+    "(${std.text.join(parts, ", ")})"
+}
+
+fn invalid_namespace(why: str) -> deepagents.py.Raise { deepagents.py.Raise.of("InvalidNamespaceError", why) }
+
+/// The labels `BaseStore` refuses, which a `StoreBackend` lets through. `get`, `put` and `search` check them; the
+/// backend deletes by `batch`, which does not.
+fn check_labels(scope: Vec<str>) fails { deepagents.py.Raise } {
+    for label in scope {
+        let found = "Invalid namespace label '$label' found in ${shown_namespace(scope)}."
+        if label.contains(".") { fail invalid_namespace("$found Namespace labels cannot contain periods ('.').") }
+        if label.contains("\0") { fail invalid_namespace("$found Namespace labels cannot contain NUL bytes ('\\x00').") }
+        if label.is_empty() { fail invalid_namespace("Namespace labels cannot be empty strings. Got $label in ${shown_namespace(scope)}") }
+    }
+}
+
+/// What `BaseStore.put` refuses.
+fn check_put_namespace(scope: Vec<str>) fails { deepagents.py.Raise } {
+    if scope.is_empty() { fail invalid_namespace("Namespace cannot be empty.") }
+    check_labels(scope)?
+    if scope[0] == "langgraph" {
+        fail invalid_namespace("Root label for namespace cannot be \"langgraph\". Got: ${shown_namespace(scope)}")
+    }
+}
+
+pub layer Store.Native(move scope: Vec<str>): Store needs { NativeItems } {
+    fn get(key: str) -> Option<std.json.Value> fails { deepagents.py.Raise } {
+        check_labels(scope)?
+        NativeItems.get(scope, key)?
+    }
+    fn put(key: str, value: std.json.Value) fails { deepagents.py.Raise } {
+        check_put_namespace(scope)?
+        NativeItems.put(scope, key, value)?
+    }
+    fn search(offset: u64, limit: u64) -> Vec<StoreItem> fails { deepagents.py.Raise } {
+        check_labels(scope)?
+        NativeItems.search(scope, offset, limit)?
+    }
+    fn delete_batch(keys: Vec<std.json.Value>) fails { deepagents.py.Raise } {
+        let names: Vec<str> = []
+        for k in keys { names.push((k.as_str() ?? "").clone()) }
+        NativeItems.delete(scope, names)?
+    }
+}

@@ -58,17 +58,20 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 
 A run that fails prints the error on stderr and exits 1.
 
-`CONFIG_FILE` sets `backend=` and `permissions=` of `create_deep_agent`:
+`CONFIG_FILE` sets `backend=`, `store=` and `permissions=` of `create_deep_agent`:
 
 ```json
 {"backend": {"type": "composite",
              "default": {"type": "state"},
-             "routes": {"/notes/": {"type": "disk", "root": "/srv/notes"}}},
- "permissions": [{"operations": ["write"], "paths": ["/notes/**"], "mode": "interrupt"}]}
+             "routes": {"/memories/": {"type": "store", "namespace": ["memories"]},
+                        "/notes/": {"type": "disk", "root": "/srv/notes"}}},
+ "store": {"path": "/srv/store.db"},
+ "permissions": [{"operations": ["write"], "paths": ["/memories/**"], "mode": "interrupt"}]}
 ```
 
-A backend is `disk` (the default; its `root` is `ROOT` unless given), `state` or `composite`. Permissions are upstream's
-`FilesystemPermission` rules; mode `interrupt` needs `THREAD=1`. `EXECUTE=1` needs a disk backend by default. A file with an unknown key, or with a key given twice, is refused.
+A backend is `disk` (the default; its `root` is `ROOT` unless given), `state`, `store` or `composite`. A store keeps its
+items for the run only, or in the SQLite file `store.path`. Permissions are upstream's `FilesystemPermission` rules;
+mode `interrupt` needs `THREAD=1`. `EXECUTE=1` needs a disk backend by default. A file with an unknown key, or with a key given twice, is refused.
 
 `scripts/check.sh` runs every check that CI runs. None of them calls a real model.
 

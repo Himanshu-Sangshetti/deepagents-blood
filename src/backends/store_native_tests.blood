@@ -1,0 +1,157 @@
+namespace deepagents.backends
+
+fn keys_of(found: Vec<StoreItem>) -> str {
+    let names: Vec<str> = []
+    for item in found { names.push(item.key.clone()) }
+    std.text.join(names, ",")
+}
+
+fn number(n: i64) -> std.json.Value { deepagents.py.int(n) }
+
+/// What LangGraph's `InMemoryStore` does, whichever way the items are kept.
+fn check_items() needs { NativeItems } fails { deepagents.py.Raise } {
+    // Reading a namespace makes it, so it comes first in a search from above.
+    assert NativeItems.get(["a", "read"], "none")?.is_none()
+    NativeItems.put(["a"], "one", number(1))?
+    NativeItems.put(["a"], "two", number(2))?
+    NativeItems.put(["a", "read"], "deep", number(3))?
+    NativeItems.put(["ab"], "other", number(4))?
+    assert keys_of(NativeItems.search(["a"], 0, 100)?) == "deep,one,two"
+    // An item written again keeps its place; one deleted and written again goes to the end.
+    NativeItems.put(["a"], "one", number(10))?
+    assert keys_of(NativeItems.search(["a"], 0, 100)?) == "deep,one,two"
+    assert NativeItems.get(["a"], "one")? == .Some(number(10))
+    NativeItems.delete(["a"], ["one", "never"])?
+    assert NativeItems.get(["a"], "one")?.is_none()
+    NativeItems.put(["a"], "one", number(11))?
+    assert keys_of(NativeItems.search(["a"], 0, 100)?) == "deep,two,one"
+    // Pages run across namespaces.
+    assert keys_of(NativeItems.search(["a"], 0, 2)?) == "deep,two"
+    assert keys_of(NativeItems.search(["a"], 1, 1)?) == "two"
+    assert keys_of(NativeItems.search(["a"], 2, 5)?) == "one"
+    assert keys_of(NativeItems.search(["a"], 3, 5)?) == ""
+    assert keys_of(NativeItems.search(["missing"], 0, 5)?) == ""
+    // Keys are any text.
+    NativeItems.put(["odd"], "/'; DROP TABLE items; -- é\0x", number(5))?
+    assert NativeItems.get(["odd"], "/'; DROP TABLE items; -- é\0x")? == .Some(number(5))
+}
+
+test "native items in memory follow InMemoryStore" {
+    let items = std.sync.Shared.new_mutex(MemoryItems {})
+    defer std.sync.Shared.release_mutex(move items)
+    provide { NativeItems.Memory(items.share()) } { check_items()? }
+}
+
+/// Runs the checks on a new file, then answers what a later process finds there.
+fn checked_on_file(path: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
+    let db = std.sync.Shared.new_mutex(open_items(path)?)
+    let done: Result<(), deepagents.py.Raise> = .Ok(())
+    provide { NativeItems.Sqlite(db) } { done = try check_items() }
+    close_items(move db)
+    done?
+    let again = std.sync.Shared.new_mutex(open_items(path)?)
+    let found: Result<Vec<StoreItem>, deepagents.py.Raise> = .Ok([])
+    provide { NativeItems.Sqlite(again) } { found = try NativeItems.search(["a"], 0, 100) }
+    close_items(move again)
+    keys_of(found?)
+}
+
+test "native items in a file follow InMemoryStore and outlive their process" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("native-store", |dir| {
+            assert checked_on_file("$dir/store.db")? == "deep,two,one"
+        })?
+    }
+}
+
+fn opening(path: str) -> str needs { std.sys.Clock, std.sys.Fs } {
+    match try open_items(path) {
+        .Ok(db) => {
+            db.close()
+            "opened"
+        },
+        .Err(e) => e.kind.clone(),
+    }
+}
+
+test "a file that is not a store is refused" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("native-store", |dir| {
+            std.sys.Fs.write("$dir/junk.db", std.bytes.of_str("this is not a database, and it is long enough to be read as a header by sqlite"))?
+            assert opening("$dir/junk.db") == "OperationalError"
+            assert opening("$dir/no/such/store.db") == "OSError"
+        })?
+    }
+}
+
+test "the namespaces BaseStore refuses" {
+    let items = std.sync.Shared.new_mutex(MemoryItems {})
+    defer std.sync.Shared.release_mutex(move items)
+    provide { NativeItems.Memory(items.share()) } {
+        provide { Store.Native(["a.b", "c"]) } {
+            let why = "Invalid namespace label 'a.b' found in ('a.b', 'c'). Namespace labels cannot contain periods ('.')."
+            assert (try Store.get("/k")) is .Err(e) && e.kind == "InvalidNamespaceError" && e.message == why
+            assert (try Store.search(0, 1)) is .Err(e) && e.message == why
+            assert (try Store.put("/k", number(1))) is .Err(e) && e.message == why
+            Store.delete_batch([deepagents.py.text("/k")])?
+        }
+        // Only a write refuses the root `langgraph`.
+        provide { Store.Native(["langgraph", "x"]) } {
+            assert Store.get("/k")?.is_none()
+            assert (try Store.put("/k", number(1))) is .Err(e) && e.message == "Root label for namespace cannot be \"langgraph\". Got: ('langgraph', 'x')"
+        }
+    }
+}
+
+test "another program's table is not taken for the store's, and the checkpoints' file is shared" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("native-store", |dir| {
+            let threads = deepagents.langchain.SqliteThreads.open("$dir/both.db")?
+            deepagents.langchain.SqliteThreads.close(move threads)
+            assert opening("$dir/both.db") == "opened"
+            make_table("$dir/theirs.db", "CREATE TABLE store_items (thread_id TEXT)")?
+            assert opening("$dir/theirs.db") == "OperationalError"
+        })?
+    }
+}
+
+test "a delete that fails part way deletes nothing" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("native-store", |dir| {
+            assert after_failed_delete("$dir/store.db")? == "1,2,3"
+        })?
+    }
+}
+
+fn make_table(path: str, sql: str) needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let made: Result<(), bsqlite.Error> = try {
+        let db = bsqlite.Database.open_rw_trusted(path)?
+        let done: Result<(), bsqlite.Error> = try { let _ = db.exec(sql)? }
+        db.close()
+        if done is .Err(e) { fail e }
+    }
+    assert made is .Ok(_)
+}
+
+/// The keys left after a delete of three, of which the file refuses to drop the second.
+fn after_failed_delete(path: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
+    let db = std.sync.Shared.new_mutex(open_items(path)?)
+    let done: Result<(), deepagents.py.Raise> = .Ok(())
+    provide { NativeItems.Sqlite(db) } {
+        done = try { for key in ["1", "2", "3"] { NativeItems.put(["a"], key, number(1))? } }
+    }
+    std.sync.Shared.with_mutex(db) { mut d =>
+        let made: Result<(), bsqlite.Error> = try {
+            let _ = d.exec("CREATE TRIGGER keep BEFORE DELETE ON store_items WHEN old.key = '2' BEGIN SELECT RAISE(ABORT, 'kept'); END")?
+        }
+        assert made is .Ok(_)
+    }
+    let found: Result<Vec<StoreItem>, deepagents.py.Raise> = .Ok([])
+    provide { NativeItems.Sqlite(db) } {
+        assert (try NativeItems.delete(["a"], ["1", "2", "3"])) is .Err(e) && e.kind == "OperationalError"
+        found = try NativeItems.search(["a"], 0, 100)
+    }
+    close_items(move db)
+    done?
+    keys_of(found?)
+}
