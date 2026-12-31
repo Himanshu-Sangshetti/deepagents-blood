@@ -1059,6 +1059,14 @@ def paused(agents: agent_server.Server) -> dict:
     return remote("check_async_task", **ON_TASK)
 
 
+def answered_with(content: object):
+    def reply(agents: agent_server.Server) -> dict:
+        agents.finish("thread-1", content)
+        return remote("check_async_task", **ON_TASK)
+
+    return reply
+
+
 ASYNC_CASES: dict[str, tuple[dict, list]] = {
     "start and check": ({}, [START, remote("check_async_task", **ON_TASK), finished, remote("list_async_tasks")]),
     "update and cancel": ({}, [START, remote("update_async_task", **ON_TASK, message="and more"), remote("cancel_async_task", **ON_TASK), remote("list_async_tasks", status_filter="cancelled")]),
@@ -1069,6 +1077,7 @@ ASYNC_CASES: dict[str, tuple[dict, list]] = {
     "wrong arguments": ({}, [remote("start_async_task"), remote("update_async_task", task_id=1, message=None), remote("list_async_tasks", status_filter="x"), remote("check_async_task", task_id=[])]),
     "tasks over turns": ({"THREAD": "1"}, [START, {"content": "started"}, finished, {"content": "done"}, remote("list_async_tasks")]),
     "a subagent has no task tools": ({}, [DELEGATE, START, {"content": "seen"}]),
+    "an answer that is not text": ({}, [START, answered_with(5), {"content": "found it"}]),
     "tasks under a profile": (NEMOTRON, [START, finished, {"content": "found it"}]),
 }
 
@@ -1100,8 +1109,75 @@ def check_async_cases(names: list[str]) -> int:
     return bad
 
 
+def python_processes(root: Path, url: str, env: dict) -> list[str | None]:
+    """Upstream's side of a saved thread that several processes take up: a new agent for each, over one saver."""
+    saver, specs, answers = InMemorySaver(), json.loads(Path(env["ASYNC_SUBAGENTS_FILE"]).read_text()), []
+    for offered, prompt in json.loads(env["STEPS"]):
+        agent = create_deep_agent(model=chat_model(env, url), backend=FilesystemBackend(root_dir=root, virtual_mode=True),
+                                  subagents=specs if offered else None, checkpointer=saver)
+        state = agent.invoke({"messages": [{"role": "user", "content": prompt}]}, {"configurable": {"thread_id": env["THREAD_ID"]}})
+        answers.append(state["messages"][-1].text)
+    return answers
+
+
+def blood_processes(root: Path, url: str, env: dict) -> list[str | None]:
+    answers = []
+    with tempfile.TemporaryDirectory() as kept:
+        for offered, prompt in json.loads(env["STEPS"]):
+            settings = {**os.environ, **env, "ROOT": str(root), "URL": f"{url}/chat/completions", "THREAD": "1", "CHECKPOINTS": f"{kept}/threads.db"}
+            if not offered:
+                del settings["ASYNC_SUBAGENTS_FILE"]
+            done = subprocess.run([str(REPO / "deepagents"), "run"], env=settings, input=json.dumps({"say": prompt}) + "\n",
+                                  capture_output=True, text=True, timeout=60)
+            assert done.returncode == 0, done
+            answers.append(json.loads(done.stdout)["answer"])
+    return answers
+
+
+"""Saved threads with tasks: whether each process is given the specs, its prompt, and the replies."""
+ASYNC_THREAD_CASES: dict[str, tuple[list, list]] = {
+    "tasks outlive a process without the specs": (
+        [(True, "go"), (False, "b"), (True, "list")],
+        [START, {"content": "started"}, {"content": "b"}, remote("list_async_tasks"), {"content": "done"}]),
+    "the server is told the saved thread": (
+        [(True, "go"), (True, "more")],
+        [START, {"content": "started"}, remote("update_async_task", **ON_TASK, message="and more"), {"content": "done"}]),
+}
+
+
+def check_async_thread_cases(names: list[str]) -> int:
+    agents = agent_server.Server()
+    bad = 0
+    for name in names:
+        steps, replies = ASYNC_THREAD_CASES[name]
+        seen = []
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as config:
+            json.dump([{**spec, "url": agents.url} for spec in REMOTE], config)
+            config.flush()
+            env = {"ASYNC_SUBAGENTS_FILE": config.name, "THREAD_ID": "conv-7", "STEPS": json.dumps(steps)}
+            for side in (python_processes, blood_processes):
+                agents.reset()
+                result = observe(side, env, replies, agents)
+                result["server"] = [(method, path, body) for method, path, body, _ in agents.log]
+                seen.append(json.loads(MESSAGE_ID.sub("ID", json.dumps(result, default=repr))))
+        want, got = seen
+        where = report.divergence(want["requests"], got["requests"])
+        for key in ("answer", "server"):
+            if want[key] != got[key]:
+                where = where or f"{key}: Python {want[key]!r}, Blood {got[key]!r}"
+        told = json.dumps(got["server"])
+        if '"parent_thread_id": "conv-7"' not in told:
+            where = where or "the server was not told the thread"
+        if where:
+            bad += 1
+            print(f"FAIL {name} (async subagents, saved thread): {where}")
+    agents.http.shutdown()
+    print(f"run with saved async tasks: {len(names) - bad} of {len(names)} conversations are the same")
+    return bad
+
+
 def unrooted(body: object) -> object:
-    """Upstream names the caller's thread in a task's metadata. The program has no thread a server could call back."""
+    """Upstream names the caller's thread in a task's metadata. These cases save no thread, so the program names none."""
     if isinstance(body, dict):
         kept = {key: unrooted(value) for key, value in body.items() if key not in ("parent_thread_id", "parent_assistant_id", "deepagents_parent")}
         return {key: value for key, value in kept.items() if (key, value) != ("config", {"configurable": {}})}
@@ -1117,12 +1193,13 @@ def main() -> int:
         *(("mcp", name) for name in MCP_CASES),
         *(("thread", name) for name in THREAD_CASES),
         *(("async", name) for name in ASYNC_CASES),
+        *(("saved", name) for name in ASYNC_THREAD_CASES),
         *(("case", (name, stream)) for name in CASES for stream in ({}, {"STREAM": "1"})),
     ]
-    mine = {kind: [unit for of, unit in units[index - 1::shards] if of == kind] for kind in ("check", "mcp", "thread", "async", "case")}
+    mine = {kind: [unit for of, unit in units[index - 1::shards] if of == kind] for kind in ("check", "mcp", "thread", "async", "saved", "case")}
     for check in mine["check"]:
         check()
-    bad = check_mcp_cases(mine["mcp"]) + check_thread_cases(mine["thread"]) + check_async_cases(mine["async"])
+    bad = check_mcp_cases(mine["mcp"]) + check_thread_cases(mine["thread"]) + check_async_cases(mine["async"]) + check_async_thread_cases(mine["saved"])
     different = bad
     for name, stream in mine["case"]:
         env, replies = CASES[name]
