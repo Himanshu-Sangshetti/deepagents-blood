@@ -126,6 +126,9 @@ pub fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails
     }
 }
 
+/// The longest name a file can have on the usual Linux file systems, in bytes.
+const NAME_MAX: u64 = 255
+
 struct Walked { path: str, complete: bool }
 
 /// `posixpath._joinrealpath` without `strict`: a link cycle leaves the rest of the path as written.
@@ -136,6 +139,8 @@ fn join_real(base: str, rest: str, mut seen: std.Map<str, Option<str>>, mut blin
         let name = names[i].clone()
         if name == "" || name == "." { continue }
         if name == ".." {
+            // Dropping a name that could not be examined would guess where it leads.
+            if (try is_symlink(path)) is .Err(_) { blind = true }
             path = normpath(if path.ends_with("/") { "$path.." } else { "$path/.." })
             continue
         }
@@ -143,8 +148,11 @@ fn join_real(base: str, rest: str, mut seen: std.Map<str, Option<str>>, mut blin
         // Without `strict`, a name that cannot be examined counts as an ordinary one.
         let linked: Result<bool, std.sys.IoError> = try is_symlink(next)
         let target: Option<str> = if linked is .Ok(true) { try std.sys.Fs.read_link(next) } else { .None }
-        // A link whose target cannot be read (not UTF-8), or a name too long to examine, may lead anywhere.
-        if linked is .Err(_) || (linked is .Ok(true) && target is .None) { blind = true }
+        // A link whose target cannot be read (not UTF-8), or a name that cannot be examined, may lead anywhere. Too long
+        // is harmless for a name no file can have, and where no link led here: the path then stays too long to open. After
+        // a link it is not, since a short path may reach what the resolved one cannot.
+        if linked is .Err(e) && !(errno_of(e.kind) == std.os.ENAMETOOLONG && (name.len() > NAME_MAX || seen.len() == 0)) { blind = true }
+        if linked is .Ok(true) && target is .None { blind = true }
         let link = match target {
             .Some(t) => t,
             .None => {

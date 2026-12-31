@@ -319,7 +319,8 @@ fn transfer_error(move e: deepagents.py.Raise) -> str fails { deepagents.py.Rais
         "PermissionError" => "permission_denied",
         "IsADirectoryError" => "is_directory",
         "NotADirectoryError" | "FileExistsError" | "ValueError" | "RuntimeError" => "invalid_path",
-        _ => if e.message.starts_with("[Errno ${std.os.ELOOP}]") { "invalid_path" } else { fail e },
+        // Upstream lets the error for a name too long end the call. One bad skill link must not end a run.
+        _ => if e.message.starts_with("[Errno ${std.os.ELOOP}]") || e.message.starts_with("[Errno ${std.os.ENAMETOOLONG}]") { "invalid_path" } else { fail e },
     }
 }
 

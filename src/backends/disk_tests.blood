@@ -286,3 +286,71 @@ test "the built-in search reads a file whose size says less than it holds" {
         })?
     }
 }
+
+test "a name too long for the disk is an error for the model, as upstream answers it" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            std.sys.Fs.symlink(".", "$dir/root/here")?
+            let d = test_disk("$dir/root", .None)
+            let name = std.text.repeat("a", 300)
+            for path in ["/$name", "/here/$name", "/${std.text.repeat("a/", 3000)}f"] {
+                assert d.write(path, "x")? is .Err(why) && why.contains("File name too long")
+                assert d.read(path, 0, 10)?.error is .Some(e) && e.contains("File name too long")
+            }
+        })?
+    }
+}
+
+test "a link reached only past PATH_MAX does not lead out of the root" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            create("$dir/secret", "marker\n", 0o644)?
+            // Twenty directories resolve to more than PATH_MAX, which two relative links walk from a short path.
+            let names: Vec<str> = []
+            for _ in 0..10 { names.push(std.text.repeat("d", 250)) }
+            let half = std.text.join(names, "/")
+            std.sys.Fs.make_dir_all("$dir/root/$half")?
+            std.sys.Fs.symlink(half.clone(), "$dir/root/s1")?
+            std.sys.Fs.make_dir_all("$dir/root/s1/$half")?
+            std.sys.Fs.symlink(half.clone(), "$dir/root/s1/s2")?
+            std.sys.Fs.symlink("$dir/secret", "$dir/root/s1/s2/out")?
+            std.sys.Fs.symlink("s1/s2/out", "$dir/root/leak")?
+            assert std.sys.Fs.read_text("$dir/root/leak")? == "marker\n"
+            let d = test_disk("$dir/root", .None)
+            assert shown(d.grep(find("marker"), .None, 0)?).len() == 0
+            assert shown(d.grep(find("marker"), .Some("/leak"), 0)?).len() == 0
+            let listed: Vec<str> = []
+            for f in d.ls("/")?.entries ?? [] { listed.push(f.path.clone()) }
+            assert !listed.contains("/leak")
+            assert d.glob("leak", .None)?.matches is .Some(found) && found.is_empty()
+            let read: Result<ReadResult, deepagents.py.Raise> = try d.read("/leak", 0, 10)
+            assert read is .Err(e) && e.kind == "ValueError"
+            // Spelled out, without a link on the way, the path is too long for any call to open.
+            for path in ["/$half/$half/out", "/s1/s2/out"] {
+                let done: Result<Result<(), str>, deepagents.py.Raise> = try d.write(path, "changed")
+                assert !(done is .Ok(.Ok(_)))
+                let gone: Result<Result<(), str>, deepagents.py.Raise> = try d.delete(path)
+                assert !(gone is .Ok(.Ok(_)))
+            }
+            assert std.sys.Fs.read_text("$dir/secret")? == "marker\n"
+            std.sys.Fs.remove_tree("$dir/root/s1/s2/${std.text.repeat("d", 250)}")?
+        })?
+    }
+}
+
+test "a transfer through a name too long is an invalid path" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            let name = std.text.repeat("a", 300)
+            std.sys.Fs.symlink(name.clone(), "$dir/root/bad")?
+            let d = test_disk("$dir/root", .None)
+            for path in ["/bad", "/$name"] {
+                assert d.download(path)? is .Err(code) && code == "invalid_path"
+                assert d.upload(path, [120u8])? == .Some("invalid_path")
+            }
+        })?
+    }
+}
