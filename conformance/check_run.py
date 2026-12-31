@@ -241,6 +241,8 @@ def serve(replies: list) -> server.Model:
 
     def respond(request: dict) -> tuple[int, dict]:
         reply = left.pop(0) if left else {"content": "finished"}
+        if callable(reply):
+            reply = reply(request)
         if isinstance(reply, tuple):
             return reply
         if "input" in request:
@@ -474,7 +476,6 @@ THREAD_CASES = {
     "a failed turn, talked past": ({}, [[GO], [{"say": "more"}]], [calls(call("ls", {"path": "/"})), (400, {"error": {"message": "bad"}}), {"content": "one"}]),
     "a failed tool, taken up again": ({}, [[GO], [ON]], [calls(call("read_file", {"file_path": "/out/secret.txt"}))]),
 }
-THREAD_CASES["questions of two subagents"] = (ASK, [[GO, {"resume_each": [{"decisions": [YES]}, {"decisions": [NO]}]}]], [TWO_TASKS, DELETE, DELETE])
 
 
 def steps_of(env: dict) -> list[list[dict]]:
@@ -507,8 +508,8 @@ def blood_thread(root: Path, url: str, env: dict) -> list:
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         said, asked = [], []
         for step in steps:
-            if "resume_each" in step:
-                step = {"resume": {question["id"]: value for question, value in zip(asked, step["resume_each"], strict=True)}}
+            if "resume_by_file" in step:
+                step = {"resume": {question["id"]: {"decisions": [step["resume_by_file"][question["value"]["action_requests"][0]["args"]["file_path"]]]} for question in asked}}
             try:
                 program.stdin.write(json.dumps(step) + "\n")
                 program.stdin.flush()
@@ -546,6 +547,29 @@ def check_thread_cases(names: list[str]) -> int:
             print(f"FAIL {name}: {where}")
     print(f"run with threads: {len(names) - bad} of {len(names)} conversations are the same")
     return bad
+
+
+def check_two_questions() -> None:
+    """Two subagents ask at once. Upstream puts their questions in the order they come in and Blood in the order of the
+    calls, so each is answered by the file it is about, and only the approved file is gone. Each subagent is late once."""
+    sides.ensure_python()
+    files = {"look a": "/a.txt", "look b": "/big.txt"}
+    for late in files:
+        for approved, rejected in (("/a.txt", "/big.txt"), ("/big.txt", "/a.txt")):
+            def subagent(request: dict) -> dict:
+                task = next(m["content"] for m in request["messages"] if m["role"] == "user")
+                if request["messages"][-1]["role"] == "tool":
+                    return {"content": f"done {task}"}
+                if task == late:
+                    time.sleep(0.5)
+                return calls(call("delete", {"file_path": files[task]}))
+
+            steps = [[GO, {"resume_by_file": {approved: YES, rejected: NO}}]]
+            want, got = (observe(side, {**ASK, "STEPS": json.dumps(steps)}, [TWO_TASKS, *[subagent] * 4]) for side in (python_thread, blood_thread))
+            want["answer"][0][0]["questions"].sort(key=lambda question: question["action_requests"][0]["args"]["file_path"])
+            where = report.divergence(want["requests"], got["requests"])
+            assert not where and want["answer"] == got["answer"] and want["files"] == got["files"], (late, approved, where, want["answer"], got["answer"])
+            assert f"root{approved}" not in got["files"] and f"root{rejected}" in got["files"], (late, approved, sorted(got["files"]))
 
 
 def python_with_mcp(root: Path, url: str, env: dict) -> list[str | None]:
@@ -889,7 +913,7 @@ def main() -> int:
     index, shards = map(int, sys.argv[sys.argv.index("--shard") + 1].split("/")) if "--shard" in sys.argv else (1, 1)
     units = [
         *(("check", check) for check in (check_interrupt, check_steps, check_key_and_tls, check_windows, check_mcp_servers, check_mcp_signals,
-                                          check_thread_settings, check_checkpoint_files, check_command_signals, check_ignored_signals, check_late_answer)),
+                                          check_two_questions, check_thread_settings, check_checkpoint_files, check_command_signals, check_ignored_signals, check_late_answer)),
         *(("mcp", name) for name in MCP_CASES),
         *(("thread", name) for name in THREAD_CASES),
         *(("case", (name, stream)) for name in CASES for stream in ({}, {"STREAM": "1"})),

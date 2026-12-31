@@ -6,7 +6,7 @@ argv[1] is a JSON file of settings. Each stdin line is one step; each step answe
     {"decide": {ID: ...}}  approve or reject the pending tool calls, by their file path
     {"continue": true}     carry on from the last checkpoint
     {"resume": VALUE}      answer the questions, whatever they are
-    {"resume_each": [...]} answer each open question by its id
+    {"resume_by_file": {PATH: ...}} answer each open question by its id, with the decision for the file it is about
 """
 
 import asyncio
@@ -36,8 +36,8 @@ async def serve(agent, config: dict, **options: str) -> None:
             request = Command(resume={"decisions": [{"type": kind} for kind in kinds]})
         elif "resume" in step:
             request = Command(resume=step["resume"])
-        elif "resume_each" in step:
-            request = Command(resume={question.id: value for question, value in zip(interrupts, step["resume_each"], strict=True)})
+        elif "resume_by_file" in step:
+            request = Command(resume={question.id: {"decisions": [step["resume_by_file"][question.value["action_requests"][0]["args"]["file_path"]]]} for question in interrupts})
         else:
             request = None
         state = await agent.ainvoke(request, config=config, **options)
