@@ -13,7 +13,7 @@ fn run_hosted(agent: deepagents.langchain.Agent, answers: Vec<str>) -> (Result<s
     let out: Result<std.json.Value, deepagents.py.Raise> = provide {
         Pipe.Script(script, heard), Lanes.Switched(board), Host.Client, deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host,
         deepagents.langchain.Pace.Host,
-        deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Host(hosted),
+        deepagents.langchain.Checkpoints.None, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Host(hosted),
     } {
         scope {
             let reader = fork { sort_frames() }

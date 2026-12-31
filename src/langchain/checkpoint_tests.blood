@@ -1,0 +1,174 @@
+/// Threads with nothing but Blood: both stores behave alike, and what upstream's tests cannot see of them.
+namespace deepagents.langchain
+
+fn on(id: str) -> Thread { Thread { id: id.clone() } }
+
+fn value(json: str) -> std.json.Value { std.json.Value.parse(json) ?? .Null }
+
+fn whole(c: Checkpoint) -> std.json.Value { with_field(c.head(), "values", c.values) }
+
+fn sample(id: str, parent: Option<str>, values: str) -> Checkpoint {
+    Checkpoint { id: id.clone(), parent: parent.clone(), created_at: "now", step: 3, next: .Some("tools"), last: .Some("model"), values: value(values) }
+}
+
+const LONG: str = "a line that is longer than the sixty-four bytes a checkpoint keeps to itself"
+
+/// A store gives back what it was given, newest first.
+fn gives_back() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let odd = "{\"messages\":[{\"type\":\"human\",\"content\":\"$LONG\"},[],\"$LONG\"],\"files\":{\"/a\":\"$LONG\",\"/ü\":\"\"},\"n\":1.0,\"big\":123456789012345678901234567890,\"none\":null,\"long\":\"$LONG\",\"empty\":[],\"no\":{}}"
+    assert Checkpoints.load(on("a"))?.is_none()
+    Checkpoints.save(on("a"), sample("1", .None, "{\"n\":1}"))?
+    Checkpoints.save(on("a"), sample("2", .Some("1"), odd))?
+    Checkpoints.save(Thread { id: "a", ns: "tools:x" }, sample("3", .None, "{}"))?
+    Checkpoints.save(on("b"), sample("4", .None, "{}"))?
+    let .Some(got) = Checkpoints.load(on("a"))? else { assert false; return }
+    assert whole(got.checkpoint).encode() == whole(sample("2", .Some("1"), odd)).encode()
+    let .Some(old) = Checkpoints.load(Thread { id: "a", at: .Some("1") })? else { assert false; return }
+    assert old.checkpoint.values.encode() == "{\"n\":1}"
+    assert Checkpoints.load(Thread { id: "a", at: .Some("4") })?.is_none()
+}
+
+/// The newest record of a task replaces the one before.
+fn newest_record() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    Checkpoints.save(on("r"), sample("1", .None, "{}"))?
+    let asked = TaskRecord { id: "t", interrupts: [Interrupt { id: "q", value: value("{\"x\":[1]}") }], resume: [.Bool(false)] }
+    Checkpoints.record(on("r"), "1", asked)?
+    Checkpoints.record(on("r"), "1", TaskRecord { id: "u", writes: .Some([]) })?
+    let .Some(first) = Checkpoints.load(on("r"))? else { assert false; return }
+    assert first.tasks.len() == 2
+    assert first.tasks[0].to_value().encode() == asked.to_value().encode()
+    assert first.tasks[1].writes.is_some()
+    Checkpoints.record(on("r"), "1", TaskRecord { id: "t", writes: .Some([value_update("n", .Bool(true))]) })?
+    let .Some(second) = Checkpoints.load(on("r"))? else { assert false; return }
+    assert second.tasks.len() == 2
+    assert second.tasks.any({ t => t.id == "t" && t.interrupts.is_empty() && t.writes.is_some() })
+}
+
+test "a long thread stores each message once" {
+    let messages: Vec<str> = []
+    let stored: u64 = 0
+    let seen: Set<str> = Set.new()
+    for i in 0..200 {
+        messages.push("{\"content\":\"$i ${std.text.repeat(LONG, 20)}\"}")
+        let (body, items) = pack(sample("$i", .None, "{\"messages\":[${std.text.join(messages, ",")}]}"))
+        stored += body.len()
+        for item in items { if seen.insert(item.hash.clone()) { stored += item.json.len() } }
+    }
+    assert seen.len() == 200
+    assert stored < 1_200_000
+}
+
+test "ids sort after their parent when the clock does not move" {
+    provide { std.sys.Host } {
+        let last: Option<str> = .None
+        for _ in 0..50 {
+            let (id, _) = new_stamp(last)?
+            if last is .Some(before) { assert before < id }
+            last = .Some(id)
+        }
+        let (after, _) = new_stamp(.Some("ffffffff-0000-7000-8000-000000000000"))?
+        assert after > "ffffffff-0000-7000-8000-000000000000"
+    }
+}
+
+test "a store that is damaged says so" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("threads", |dir| {
+            std.sys.write_text("$dir/text", std.text.repeat("this is no database\n", 400))?
+            match try SqliteThreads.open("$dir/text") {
+                .Ok(s) => { s.close(); assert false },
+                .Err(e) => assert e.kind == "OperationalError",
+            }
+            let s = SqliteThreads.open("$dir/db")?
+            defer SqliteThreads.close(move s)
+            provide { Checkpoints.Sqlite(s.db) } {
+                Checkpoints.save(on("a"), sample("1", .None, "{\"n\":\"$LONG\"}"))?
+                std.sync.Shared.with_mutex(s.db) { mut db => run_sql(mut db, "DELETE FROM items", [])? }
+                match try Checkpoints.load(on("a")) {
+                    .Ok(_) => assert false,
+                    .Err(e) => assert e.message.starts_with("the checkpoint store is damaged: item "),
+                }
+            }
+        })?
+    }
+}
+
+/// `agent` on a script, in `thread`. The outcome in a few words: the last message, or the questions.
+fn turn(thread: str, agent: Agent, move begin: Start, replies: Vec<Message>, mut log: Vec<str>) -> str needs { Checkpoints, std.sys.Random, std.tasks.Tasks } {
+    let reel = std.sync.Shared.new_mutex(Reel { log: [], replies: replies.clone() })
+    let out: Result<Outcome, deepagents.py.Raise> = provide {
+        Tape.On(reel), ChatModel.Script, Tools.Script, Pace.Free, ReviewRules.None, Middleware.None, Middleware.HumanInTheLoop(agent.clone()),
+    } {
+        match try create_agent(agent.clone()) {
+            .Ok(ready) => try start(ready, move begin, Run { thread: .Some(on(thread)) }),
+            .Err(e) => .Err(e.clone()),
+        }
+    }
+    let said = std.sync.Shared.with_mutex(reel) { mut r => std.mem.take(mut r.log) }
+    for line in said { log.push(line.clone()) }
+    std.sync.Shared.release_mutex(move reel)
+    match out {
+        .Ok(o) => if o.interrupts.len() > 0 { "asks ${o.interrupts.len()}" } else { text_of(o.state.messages[o.state.messages.len() - 1]) },
+        .Err(e) => "${e.kind}: ${e.message}",
+    }
+}
+
+fn go() -> Start { .Input(Update.messages([human("go")])) }
+
+/// An approval is asked for in one run and given in another.
+fn approval_across_runs() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let log: Vec<str> = []
+    let gated = agent([human_in_the_loop(value("{\"echo\":true}"))?], ["echo"])
+    assert turn("q", gated, go(), [asks([call("echo", "1", "hi"), call("set", "2", "red")])], mut log) == "asks 1"
+    assert turn("q", gated, .Continue, [], mut log) == "asks 1"
+    assert !log.any({ l => l.starts_with("tool") })
+    assert turn("q", gated, .Answer(value("{\"decisions\":[{\"type\":\"approve\"}]}")), [], mut log) == "done"
+    assert log.any({ l => l == "tool echo(hi)" })
+    assert turn("q", gated, .Continue, [], mut log) == "done"
+}
+
+/// A call that was done before the run failed is not made again.
+fn no_second_call() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let log: Vec<str> = []
+    let a = agent([], ["echo", "boom"])
+    assert turn("c", a, go(), [asks([call("echo", "1", "hi"), call("boom", "2", "")])], mut log) == "KeyError: 'boom'"
+    log.clear()
+    assert turn("c", a, .Continue, [], mut log) == "KeyError: 'boom'"
+    assert log.len() == 1 && log[0] == "tool boom()"
+}
+
+/// An agent that lost the node a thread stopped at is done.
+fn lost_node() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let log: Vec<str> = []
+    let gated = agent([human_in_the_loop(value("{\"echo\":true}"))?], ["echo"])
+    assert turn("l", gated, go(), [asks([call("echo", "1", "hi")])], mut log) == "asks 1"
+    log.clear()
+    assert turn("l", agent([], ["echo"]), .Continue, [], mut log) == ""
+    assert log.is_empty()
+}
+
+fn every_check() needs { Checkpoints, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    gives_back()?
+    newest_record()?
+    approval_across_runs()?
+    no_second_call()?
+    lost_node()?
+}
+
+test "threads in memory" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        let threads = std.sync.Shared.new_mutex(MemoryThreads {})
+        defer std.sync.Shared.release_mutex(move threads)
+        provide { Checkpoints.Memory(threads) } { every_check()? }
+    }
+}
+
+test "threads in an SQLite file" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic } {
+        std.test.with_temp_dir("threads", |dir| {
+            let s = SqliteThreads.open("$dir/deep/threads.sqlite")?
+            defer SqliteThreads.close(move s)
+            provide { Checkpoints.Sqlite(s.db) } { every_check()? }
+        })?
+    }
+}

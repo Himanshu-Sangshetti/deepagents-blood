@@ -145,7 +145,7 @@ test "parallel task calls run on Blood alone, and a fork cannot delegate again" 
             deepagents.langchain.ChatModel.Delegating, deepagents.langchain.Tools.NoTools, deepagents.langchain.Middleware.None,
             deepagents.langchain.Middleware.Filesystem(files.clone()), deepagents.langchain.Middleware.Deep, deepagents.langchain.Pace.Free,
         } {
-            provide { deepagents.langchain.Tools.Task(subagents) } {
+            provide { deepagents.langchain.Checkpoints.None, deepagents.langchain.ReviewRules.None, deepagents.langchain.Tools.Task(subagents) } {
                 match try deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run {}) {
                     .Ok(state) => {
                         let seen: Vec<str> = []
@@ -229,7 +229,7 @@ test "private state stays with the parent, the caller's channels reach a subagen
             deepagents.langchain.ChatModel.Prying, deepagents.langchain.Tools.Peek, deepagents.langchain.Middleware.None,
             deepagents.langchain.Middleware.Filesystem(files.clone()), deepagents.langchain.Middleware.Deep, deepagents.langchain.Pace.Free,
         } {
-            provide { deepagents.langchain.Tools.Task(subagents) } {
+            provide { deepagents.langchain.Checkpoints.None, deepagents.langchain.ReviewRules.None, deepagents.langchain.Tools.Task(subagents) } {
                 match try deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run {}) {
                     .Ok(state) => {
                         let seen: Vec<str> = []
@@ -274,7 +274,7 @@ fn after_failure(error: deepagents.py.Raise) -> Result<str, deepagents.py.Raise>
         deepagents.langchain.ChatModel.Raising(error), deepagents.langchain.Tools.NoTools, deepagents.langchain.Middleware.None,
         deepagents.langchain.Middleware.Filesystem(files.clone()), deepagents.langchain.Middleware.Deep, deepagents.langchain.Pace.Free,
     } {
-        provide { deepagents.langchain.Tools.Task(subagents) } {
+        provide { deepagents.langchain.Checkpoints.None, deepagents.langchain.ReviewRules.None, deepagents.langchain.Tools.Task(subagents) } {
             match try deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run {}) {
                 .Ok(state) => .Ok(ai_text(state.messages[state.messages.len() - 1].content)),
                 .Err(e) => .Err(e.clone()),

@@ -49,7 +49,7 @@ fn run_turn(mode: str, is_async: bool) -> (Result<str, deepagents.py.Raise>, Vec
     let input = deepagents.langchain.Update { messages: [deepagents.langchain.Message { kind: .Human, content: .Str("go"), id: .Some("h1") }] }
     let out: Result<str, deepagents.py.Raise> = provide {
         Pipe.Desk(desk, lines, mode.clone()), Lanes.Switched(board), Host.Client, deepagents.langchain.ChatModel.Host,
-        deepagents.langchain.Tools.Host, deepagents.langchain.Pace.Host, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Host(hosted),
+        deepagents.langchain.Tools.Host, deepagents.langchain.Pace.Host, deepagents.langchain.Checkpoints.None, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Host(hosted),
     } {
         scope {
             let reader = fork { sort_frames() }

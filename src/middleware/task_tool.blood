@@ -150,8 +150,8 @@ layer deepagents.langchain.Tools.Fork: deepagents.langchain.Tools needs { deepag
 
 /// Answers `task` calls by running one of `subagents`, and passes every other call on.
 pub layer deepagents.langchain.Tools.Task(subagents: Subagents): deepagents.langchain.Tools
-    needs { deepagents.langchain.ChatModel, deepagents.langchain.Middleware, deepagents.langchain.Pace, deepagents.langchain.Tools,
-        std.sys.Random, std.tasks.Tasks } {
+    needs { deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Middleware, deepagents.langchain.Pace, deepagents.langchain.ReviewRules,
+        deepagents.langchain.Tools, std.sys.Random, std.tasks.Tasks } {
     fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
         -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
         let call = request.call
@@ -183,7 +183,12 @@ pub layer deepagents.langchain.Tools.Task(subagents: Subagents): deepagents.lang
         let lane = ""
         if call.id is .Some(id) { lane = id.clone() }
         let run = deepagents.langchain.Run { lane: move lane }
-        let done = provide { deepagents.langchain.Tools.Fork } {
+        if request.task is .Some(task) {
+            if task.thread is .Some(own) { run.thread = .Some(deepagents.langchain.Thread { id: own.id.clone(), ns: task.ns.clone() }) }
+            run.resuming = task.resuming
+            run.answers = task.answers.clone()
+        }
+        let done = provide { deepagents.langchain.Tools.Fork, deepagents.langchain.Middleware.HumanInTheLoop(sub.agent.clone()) } {
             try deepagents.langchain.invoke(sub.agent, move input, run)
         }
         match done {

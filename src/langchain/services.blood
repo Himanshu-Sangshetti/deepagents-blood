@@ -80,6 +80,8 @@ pub struct ToolRequest {
     pub tool: Option<ToolSpec>
     /// The parameters to fill in next to `call.args`. Set by the runtime for `Tools.call`; a wrapper sees none.
     pub fill: Vec<HiddenParam> = []
+    /// This call's turn, for `ask` and for a tool that runs an agent. The runtime sets it for every wrapper.
+    pub task: Option<Task> = .None
     /// The state a wrapper replaced the run's with: the inner wrappers and the tool get this one.
     pub state: Option<std.json.Value> = .None
 }

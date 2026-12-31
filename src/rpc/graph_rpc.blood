@@ -69,6 +69,7 @@ fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagen
         general_purpose: p.flag("general_purpose"),
         memory: if p.raw("memory").is_null() { .None } else { .Some(p.texts("memory")) },
         skills: skill_paths(p),
+        interrupt_on: p.raw("interrupt_on"),
     }
     deepagents.graph.create_deep_agent(move options)?.to_value()
 }
@@ -87,7 +88,7 @@ fn create_sub_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagent
         system_prompt: system_prompt(p.raw("system_prompt"))?,
         middleware: middleware_specs(p)?,
         channels: channel_specs(p)?,
-        interrupt_on: p.flag("interrupt_on"),
+        interrupt_on: p.raw("interrupt_on"),
         deep: p.flag("deep"),
         skills: skill_paths(p),
         harness: harness(p.raw("harness"))?,
@@ -109,6 +110,9 @@ fn private_state_keys(p: deepagents.py.Params) -> std.json.Value fails { deepage
         for c in deepagents.middleware.memory_middleware(p.texts("memory")).channels {
             if c.private && !keys.contains(c.key) { keys.push(c.key.clone()) }
         }
+    }
+    if p.raw("interrupt_on").len() > 0 {
+        for k in deepagents.graph.private_keys(deepagents.langchain.human_in_the_loop(p.raw("interrupt_on"))?.channels) { keys.push(k.clone()) }
     }
     for v in p.items("schemas") {
         let .Some(channels) = schemas.get_view(deepagents.py.str_or(v, "name", "")) else { continue }
@@ -157,36 +161,82 @@ fn tool_overrides(p: deepagents.py.Params) -> std.json.Value {
     deepagents.py.list(move out)
 }
 
-fn invoke(p: deepagents.py.Params) -> std.json.Value needs { Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+/// What a caller gave `invoke`: an update, nothing, or a `Command` to go on with.
+fn start_of(p: deepagents.py.Params) -> deepagents.langchain.Start fails { deepagents.py.Raise } {
+    if !p.is_null("command") {
+        let c = deepagents.langchain.Command.from_value(p.raw("command"))?
+        if c.graph.is_some() || !c.goto.is_null() || !c.update.is_empty() {
+            fail deepagents.py.Raise.not_ported("invoke with a Command that has goto, graph or update")
+        }
+        return .Answer(c.resume)
+    }
+    if p.is_null("input") { return .Continue }
+    .Input(deepagents.langchain.Update.from_value(p.raw("input"))?)
+}
+
+fn invoke(p: deepagents.py.Params) -> std.json.Value needs { deepagents.langchain.Checkpoints, Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
     let agent = deepagents.langchain.Agent.from_value(p.raw("agent"))?
     let config = p.raw("config")
     if deepagents.py.opt_i64(config, "recursion_limit") is .Some(n) {
         if n < 1 { fail deepagents.py.Raise.value_error("recursion_limit must be at least 1") }
         agent.recursion_limit = n.to_u64()
     }
-    if p.is_null("input") { fail deepagents.py.Raise.of("EmptyInputError", "Received no input for __start__") }
-    let input = deepagents.langchain.Update.from_value(p.raw("input"))?
+    let start = start_of(p)?
+    let thread = p.raw("thread")
+    let nested = deepagents.py.bool_or(thread, "nested", false)
     let hosted = Hosted.of(agent)
     // LangGraph reads 0 as no limit.
     let limit = deepagents.py.opt_i64(config, "max_concurrency") ?? 0
     let run = deepagents.langchain.Run {
         max_concurrency: if limit > 0 { .Some(limit.to_u64()) } else { .None },
         is_async: p.flag("is_async"),
+        thread: thread_of(p)?,
+        resuming: nested && deepagents.py.bool_or(thread, "resuming", false),
+        answers: deepagents.py.field(thread, "answers"),
     }
     // The middleware `create_deep_agent` adds keeps files in the state. The client's own answers for its backend itself.
     let files = deepagents.middleware.FsConfig.in_state()
-    let state = provide {
+    let outcome = provide {
+        deepagents.langchain.ReviewRules.Host,
         deepagents.langchain.ChatModel.Host, deepagents.langchain.Tools.Host, deepagents.langchain.Pace.Host, deepagents.langchain.Middleware.None,
         deepagents.langchain.Middleware.Summarization,
         deepagents.backends.BackendProtocol.Bare, deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged,
         deepagents.middleware.PermissionPaths.Plain, deepagents.middleware.FsRunner.Native(false),
         deepagents.langchain.Tools.Filesystem(files.clone()), deepagents.langchain.Middleware.Filesystem(files.clone()),
         deepagents.langchain.Middleware.DeepConfigured(agent.middleware.clone()), deepagents.langchain.Middleware.Skills(agent.middleware.clone()),
-        deepagents.langchain.Middleware.Host(hosted),
+        deepagents.langchain.Middleware.HumanInTheLoop(agent.clone()), deepagents.langchain.Middleware.Host(hosted),
     } {
-        deepagents.langchain.invoke(agent, move input, run)?
+        if nested && start is .Input { update } {
+            deepagents.langchain.Outcome { state: deepagents.langchain.invoke(agent, update.clone(), run)? }
+        } else {
+            deepagents.langchain.start(agent, move start, run)?
+        }
     }
-    state.output()
+    let o = std.json.object()
+    o.push("values", outcome.state.output())
+    o.push("interrupts", deepagents.langchain.interrupts_value(outcome.interrupts))
+    o.finish()
+}
+
+fn in_thread(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { deepagents.langchain.Checkpoints, Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    match name {
+        "get_state" => get_state(p)?,
+        "update_state" => update_state(p)?,
+        _ => invoke(p)?,
+    }
+}
+
+/// The methods that reach a thread, which the client's checkpointer keeps, or an SQLite file when the client names one.
+fn threaded(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { Host, Lanes, std.sys.Clock, std.sys.Fs, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    let .Some(path) = deepagents.py.opt_str(p.raw("thread"), "sqlite") else {
+        return provide { deepagents.langchain.Checkpoints.Host } { in_thread(name, p)? }
+    }
+    let threads = deepagents.langchain.SqliteThreads.open(path)?
+    let out = provide { deepagents.langchain.Checkpoints.Sqlite(threads.db), deepagents.langchain.Checkpoints.Portable } { try in_thread(name, p) }
+    threads.close()
+    out?
 }
 
 /// `base_rules` and `custom_rules` have a middleware's permission rules at its place, or null where it takes none.
@@ -220,7 +270,7 @@ pub fn graph_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { H
         "create_deep_agent" => create_deep_agent(p)?,
         "create_sub_agent" => create_sub_agent(p)?,
         "private_state_keys" => private_state_keys(p)?,
-        "invoke" => invoke(p)?,
+        "invoke" | "get_state" | "update_state" => threaded(name, p)?,
         "main_prompt" => main_prompt(p)?,
         "general_purpose" => general_purpose(p),
         "tool_overrides" => tool_overrides(p),

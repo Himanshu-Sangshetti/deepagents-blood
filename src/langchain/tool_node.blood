@@ -164,10 +164,18 @@ fn wrapped(agent: Agent, at: u64, request: ToolRequest, state: State) -> ToolRep
     for i in at..agent.middleware.len() {
         let m = agent.middleware[i]
         if m.has(.WrapToolCall) {
-            return Middleware.wrap_tool_call(m.name, request, state, |r| try wrapped(agent, i + 1, r, state))?
+            return Middleware.wrap_tool_call(m.name, request, state, |r| try wrapped_in(agent, i + 1, r, request.task, state))?
         }
     }
     execute(agent, request, state)?
+}
+
+/// What a wrapper passes on is still the same task's.
+fn wrapped_in(agent: Agent, at: u64, request: ToolRequest, task: Option<Task>, state: State) -> ToolReply
+    needs { Middleware, Tools } fails { deepagents.py.Raise } {
+    let r = request.clone()
+    r.task = task.clone()
+    wrapped(agent, at, r, state)?
 }
 
 /// The commands and messages of a reply, in order, as one node's writes.
@@ -182,10 +190,10 @@ fn collect(reply: ToolReply, call: ToolCall, mut out: Vec<Command>) fails { deep
 }
 
 /// Run one tool call of the last AI message.
-fn run_call(agent: Agent, call: ToolCall, state: State) -> Vec<Command> needs { Middleware, Tools } fails { deepagents.py.Raise } {
+fn run_call(agent: Agent, call: ToolCall, task: Task, state: State) -> Vec<Command> needs { Middleware, Tools } fails { deepagents.py.Raise } {
     let tool: Option<ToolSpec> = .None
     for t in agent.node_tools { if t.name == call.name { tool = .Some(t.clone()) } }
-    let reply = wrapped(agent, 0, ToolRequest { call: call.clone(), tool: move tool }, state)?
+    let reply = wrapped(agent, 0, ToolRequest { call: call.clone(), tool: move tool, task: .Some(task.clone()) }, state)?
     let out: Vec<Command> = []
     collect(reply, call, mut out)?
     out

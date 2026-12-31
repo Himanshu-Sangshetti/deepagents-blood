@@ -58,7 +58,7 @@ fn graded_run(verdicts: Vec<str>, rubric: str, max_iterations: u64) -> Graded ne
     let reel = std.sync.Shared.new_mutex(RubricReel { replies: ["one", "two", "three"], verdicts: verdicts.clone(), payloads: [] })
     let settings = RubricSettings { max_iterations: max_iterations, model_label: "test:grader" }
     let out: Result<deepagents.langchain.State, deepagents.py.Raise> = provide {
-        RubricTape.On(reel), deepagents.langchain.Pace.Free, deepagents.langchain.ChatModel.RubricScript, deepagents.langchain.Tools.Unused, Grader.Script,
+        RubricTape.On(reel), deepagents.langchain.Pace.Free, deepagents.langchain.Checkpoints.None, deepagents.langchain.ChatModel.RubricScript, deepagents.langchain.Tools.Unused, Grader.Script,
         RubricSink.Quiet, deepagents.langchain.Middleware.None, deepagents.middleware.Middleware.Rubric(settings),
     } {
         let agent = deepagents.langchain.Agent {

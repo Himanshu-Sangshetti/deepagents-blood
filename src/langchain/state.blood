@@ -99,11 +99,13 @@ pub fn Update.to_value(u: Update) -> std.json.Value {
     o.finish()
 }
 
-/// The whole state of a run is this value. A checkpoint would save it after each `apply`, and resume from it.
+/// The whole state of a run is this value. A checkpoint keeps it after each `apply`; see `State.kept`.
 pub struct State {
     pub channels: Vec<Channel>
     pub messages: Vec<Message> = []
     pub values: std.OrderedMap<str, std.json.Value> = std.OrderedMap.new()
+    /// The node that runs now, unless that is the tools: there each call has its own, in `ToolRequest.task`.
+    pub task: Option<Task> = .None
 }
 
 fn Channel.holds_messages(c: Channel) -> bool { c.kind == .Messages || c.kind == .MessagesDelta }
@@ -147,6 +149,36 @@ pub fn State.to_value(s: State) -> std.json.Value {
     o.push("messages", messages_value(s.messages))
     s.values.for_each { k, v => o.push(k, v) }
     o.finish()
+}
+
+/// The values a checkpoint keeps: every one that is set, but for untracked channels and `jump_to`, which the next node
+/// was already chosen by.
+pub fn State.kept(s: State) -> std.json.Value {
+    let o = std.json.object()
+    for c in s.channels {
+        if c.kind == .Untracked || c.key == "jump_to" { continue }
+        if c.key == "messages" && c.holds_messages() {
+            o.push(c.key, messages_value(s.messages))
+        } else if s.values.get_view(c.key) is .Some(v) {
+            o.push(c.key, v)
+        }
+    }
+    o.finish()
+}
+
+/// The state a checkpoint kept, for an agent with these channels.
+pub fn State.restored(channels: Vec<Channel>, kept: std.json.Value) -> State fails { deepagents.py.Raise } {
+    let s = State.new(channels)
+    for c in channels {
+        let .Some(v) = kept.get_view(c.key) else { continue }
+        if c.kind == .Untracked { continue }
+        if c.key == "messages" && c.holds_messages() {
+            s.messages = coerce_messages(v)?
+        } else {
+            s.values.insert(c.key.clone(), v.to_owned())
+        }
+    }
+    s
 }
 
 /// The values a caller gets back.

@@ -165,7 +165,7 @@ fn play(move agent: Agent, replies: Vec<Message>) -> Seen needs { std.sys.Random
 fn play_limited(move agent: Agent, replies: Vec<Message>, limit: Option<u64>) -> Seen needs { std.sys.Random, std.tasks.Tasks } {
     let reel = std.sync.Shared.new_mutex(Reel { log: [], replies: replies.clone() })
     let out: Result<State, deepagents.py.Raise> = provide {
-        Tape.On(reel), ChatModel.Script, Tools.Script, Pace.Free, Middleware.None, Middleware.Odd, Middleware.Trace("A"), Middleware.Trace("B"),
+        Tape.On(reel), ChatModel.Script, Checkpoints.None, Tools.Script, Pace.Free, Middleware.None, Middleware.Odd, Middleware.Trace("A"), Middleware.Trace("B"),
     } {
         match try create_agent(move agent) {
             .Ok(ready) => try invoke(ready, Update.messages([human("go")]), Run { lane: "lane7", max_concurrency: limit }),

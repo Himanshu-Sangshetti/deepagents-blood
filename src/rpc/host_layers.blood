@@ -31,6 +31,7 @@ fn tool_params(request: deepagents.langchain.ToolRequest, state: deepagents.lang
     o.push("request", request.to_value())
     o.push("fill", deepagents.langchain.params_value(request.fill))
     o.push("state", request.state ?? state.to_value())
+    o.push("task", task_value(request.task))
     o.finish()
 }
 
@@ -79,6 +80,7 @@ fn hook_params(tag: std.json.Value, state: deepagents.langchain.State) -> std.js
     let o = std.json.object()
     o.push("middleware", tag)
     o.push("state", state.to_value())
+    o.push("task", task_value(state.task))
     o.finish()
 }
 
@@ -151,6 +153,7 @@ pub layer deepagents.langchain.Middleware.Host(hosted: Hosted): deepagents.langc
         o.push("middleware", tag)
         o.push("request", request.to_value())
         o.push("state", request.state ?? state.to_value())
+        o.push("task", task_value(state.task))
         let reply = Host.wrap("middleware.wrap_model_call", o.finish(), |v| model_next(v, request.state, next))?
         deepagents.langchain.ChatResponse.from_value(reply)?
     }
@@ -164,6 +167,7 @@ pub layer deepagents.langchain.Middleware.Host(hosted: Hosted): deepagents.langc
         o.push("middleware", tag)
         o.push("request", request.to_value())
         o.push("state", request.state ?? state.to_value())
+        o.push("task", task_value(request.task))
         let reply = Host.wrap("middleware.wrap_tool_call", o.finish(), |v| tool_next(v, request.state, next))?
         deepagents.langchain.ToolReply.from_value(reply)?
     }

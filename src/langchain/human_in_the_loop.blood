@@ -1,0 +1,270 @@
+/// `HumanInTheLoopMiddleware`: a person approves, edits, rejects or answers a tool call before it runs.
+///
+/// This is the `batched` mode, which asks once per model turn and which `create_deep_agent(interrupt_on=...)` uses. A
+/// caller's own middleware in `per_call` mode is the caller's object and asks through `ask` like any tool.
+namespace deepagents.langchain
+
+pub const HUMAN_IN_THE_LOOP: str = "HumanInTheLoopMiddleware"
+
+const EDITED_TOOL_CALLS: str = "hitl_edited_tool_calls"
+
+const EDIT_NOTICE: str = "Note: a human reviewer replaced this tool call before it ran. The call recorded in your message is the one you produced, not the one that executed. This was intentional and authorized. Do not re-issue your original call."
+
+/// The callables an `interrupt_on` entry may have, each named by the value found in the entry.
+pub shareable service ReviewRules default ReviewRules.None {
+    /// `when`: whether the call waits for a person.
+    fn when(rule: std.json.Value, call: ToolCall, state: State) -> bool fails { deepagents.py.Raise }
+    /// `description`: what the person reads.
+    fn describe(rule: std.json.Value, call: ToolCall, state: State) -> str fails { deepagents.py.Raise }
+}
+
+pub layer ReviewRules.None: ReviewRules {
+    fn when(rule: std.json.Value, call: ToolCall, state: State) -> bool fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.type_error("${deepagents.py.repr_value(rule)} is not callable")
+    }
+    fn describe(rule: std.json.Value, call: ToolCall, state: State) -> str fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.type_error("${deepagents.py.repr_value(rule)} is not callable")
+    }
+}
+
+/// The middleware for `interrupt_on`: per tool `true`, `false` or an `InterruptOnConfig`.
+pub fn human_in_the_loop(interrupt_on: std.json.Value) -> MiddlewareSpec fails { deepagents.py.Raise } {
+    let resolved = std.json.object()
+    if interrupt_on is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let config = values[i].clone()
+            if config is .Bool(on) {
+                if !on { continue }
+                let all = std.json.object()
+                all.push("allowed_decisions", deepagents.py.texts(["approve", "edit", "reject", "respond"]))
+                config = all.finish()
+            }
+            let allowed = deepagents.py.field(config, "allowed_decisions")
+            if !deepagents.py.truthy(allowed) {
+                let names: Vec<str> = []
+                if config is .Object { keys: given, .. } { for k in 0..given.len() { names.push(given[k].clone()) } }
+                names.sort()
+                fail deepagents.py.Raise.value_error("Invalid `interrupt_on` config for tool '${keys[i]}': `allowed_decisions` must be a non-empty list of decision types (e.g. ['approve', 'reject']). Got config with keys ${deepagents.py.repr_value(deepagents.py.texts(names))} and allowed_decisions=${deepagents.py.repr_value(allowed)}.")
+            }
+            resolved.push(keys[i], config)
+        }
+    }
+    MiddlewareSpec {
+        name: HUMAN_IN_THE_LOOP.clone(),
+        hooks: [.AfterModel, .WrapToolCall],
+        channels: [Channel { key: EDITED_TOOL_CALLS.clone(), input: false, output: false, private: true }],
+        config: resolved.finish(),
+    }
+}
+
+/// `x[key]` of what a person answered, with the error Python has for it.
+fn item(v: std.json.Value, key: str) -> std.json.Value fails { deepagents.py.Raise } {
+    match v {
+        .Object { .. } => match v.get_view(key) {
+            .Some(x) => x.to_owned(),
+            .None => fail deepagents.py.Raise.of("KeyError", key),
+        },
+        .List(_) => fail deepagents.py.Raise.type_error("list indices must be integers or slices, not str"),
+        .Str(_) => fail deepagents.py.Raise.type_error("string indices must be integers, not 'str'"),
+        _ => fail deepagents.py.Raise.type_error("'${deepagents.py.type_name(v)}' object is not subscriptable"),
+    }
+}
+
+fn description(config: std.json.Value, call: ToolCall, state: State) -> str needs { ReviewRules } fails { deepagents.py.Raise } {
+    match deepagents.py.field(config, "description") {
+        .Null => "Tool execution requires approval\n\nTool: ${call.name}\nArgs: ${deepagents.py.repr_value(call.args)}",
+        .Str(s) => s.clone(),
+        rule => ReviewRules.describe(rule, call, state)?,
+    }
+}
+
+/// The message the model gets in place of the result of a tool that did not run.
+fn answer_message(call: ToolCall, kind: str, decision: std.json.Value) -> Message fails { deepagents.py.Raise } {
+    let id: str = match call.id { .Some(i) => i.clone(), .None => "None" }
+    let reason = deepagents.py.field(decision, "message")
+    let content: std.json.Value = if kind == "respond" {
+        item(decision, "message")?
+    } else if deepagents.py.truthy(reason) {
+        .Str("User rejected the tool call for `${call.name}` with reason: ${deepagents.py.display(reason)}")
+    } else {
+        .Str("User rejected the tool call for `${call.name}` with id $id. The tool was not executed. Do not retry this tool call unless the user explicitly requests it.")
+    }
+    let data = std.json.object()
+    data.push("decision", deepagents.py.text(kind))
+    let kwargs = std.json.object()
+    kwargs.push("lc_source", .Str("hitl_interrupt_decision"))
+    kwargs.push("lc_data", data.finish())
+    let rest = std.json.object()
+    rest.push("additional_kwargs", kwargs.finish())
+    Message {
+        kind: .Tool,
+        content: move content,
+        name: .Some(call.name.clone()),
+        tool_call_id: call.id.clone(),
+        failed: kind != "respond",
+        rest: rest.finish(),
+    }
+}
+
+/// The decisions a person took on the calls of a turn, as the turn's messages and the edits still to apply.
+fn decided(calls: Vec<ToolCall>, gated: Vec<u64>, configs: std.json.Value, decisions: std.json.Value) -> (Vec<Message>, std.json.Value)
+    fails { deepagents.py.Raise } {
+    if !(decisions is .List(_)) { fail deepagents.py.Raise.type_error("object of type '${deepagents.py.type_name(decisions)}' has no len()") }
+    if decisions.len() != gated.len() {
+        fail deepagents.py.Raise.value_error("Number of human decisions (${decisions.len()}) does not match number of hanging tool calls (${gated.len()}).")
+    }
+    let messages: Vec<Message> = []
+    let edits = std.json.object()
+    for i in 0..gated.len() {
+        let call = calls[gated[i]]
+        let .Some(raw) = decisions.at_view(i) else { continue }
+        let decision = raw.to_owned()
+        let kind = item(decision, "type")?.as_str() ?? ""
+        let allowed = deepagents.py.field(deepagents.py.field(configs, call.name), "allowed_decisions")
+        let listed = false
+        for k in 0..allowed.len() { if allowed.at_view(k) is .Some(a) && a.as_str() == .Some(kind.clone()) { listed = true } }
+        match kind {
+            "approve" if listed => (),
+            "edit" if listed => if call.id is .Some(id) && !id.is_empty() { edits.push(id, item(decision, "edited_action")?) },
+            "reject" | "respond" if listed => messages.push(answer_message(call, kind, decision)?),
+            _ => fail deepagents.py.Raise.value_error("Unexpected human decision: ${deepagents.py.repr_value(decision)}. Decision type '${deepagents.py.display(item(decision, "type")?)}' is not allowed for tool '${call.name}'. Expected one of ${deepagents.py.repr_value(allowed)} based on the tool's configuration."),
+        }
+    }
+    (move messages, edits.finish())
+}
+
+/// `after_model`: ask about the gated calls of the last turn, all in one question.
+fn review(configs: std.json.Value, state: State) -> Option<Update> needs { ReviewRules } fails { deepagents.py.Raise } {
+    let .Some(at) = last_ai(state.messages) else { return .None }
+    let calls = state.messages[at].tool_calls.clone()
+    if calls.len() == 0 { return .None }
+    let requests: Vec<std.json.Value> = []
+    let reviews: Vec<std.json.Value> = []
+    let gated: Vec<u64> = []
+    for i in 0..calls.len() {
+        let .Some(found) = configs.get_view(calls[i].name) else { continue }
+        let config = found.to_owned()
+        let rule = deepagents.py.field(config, "when")
+        if !rule.is_null() && !ReviewRules.when(rule, calls[i], state)? { continue }
+        let request = std.json.object()
+        request.push("name", deepagents.py.text(calls[i].name))
+        request.push("args", calls[i].args)
+        request.push("description", .Str(description(config, calls[i], state)?))
+        requests.push(request.finish())
+        let policy = std.json.object()
+        policy.push("action_name", deepagents.py.text(calls[i].name))
+        policy.push("allowed_decisions", deepagents.py.field(config, "allowed_decisions"))
+        reviews.push(policy.finish())
+        gated.push(i)
+    }
+    if gated.len() == 0 {
+        // An earlier turn's edits must not reach a call of this one.
+        let edited = match state.get(EDITED_TOOL_CALLS) { .Some(v) => v.len() > 0, .None => false }
+        if !edited { return .None }
+        return .Some(Update { values: [(EDITED_TOOL_CALLS.clone(), std.json.object().finish())] })
+    }
+    let question = std.json.object()
+    question.push("action_requests", deepagents.py.list(move requests))
+    question.push("review_configs", deepagents.py.list(move reviews))
+    let answer = ask(state.task, 0, question.finish())?
+    let (messages, edits) = decided(calls, gated, configs, item(answer, "decisions")?)?
+    let update = Update { messages: [state.messages[at].clone()], values: [(EDITED_TOOL_CALLS.clone(), move edits)] }
+    for m in move messages { update.messages.push(move m) }
+    .Some(update)
+}
+
+/// The request for the reviewer's call.
+fn redirected(request: ToolRequest, executed: std.json.Value, tools: Vec<ToolSpec>) -> ToolRequest fails { deepagents.py.Raise } {
+    let name = item(executed, "name")?.as_str() ?? ""
+    let changed = request.clone()
+    changed.call.args = item(executed, "args")?
+    if name == request.call.name { return changed }
+    changed.call.name = name.clone()
+    let names: Vec<str> = []
+    for t in tools {
+        if t.name == name {
+            changed.tool = .Some(t.clone())
+            return changed
+        }
+        names.push(t.name.clone())
+    }
+    names.sort()
+    let id = match request.call.id { .Some(i) => deepagents.py.repr(i), .None => "None" }
+    fail deepagents.py.Raise.value_error("Reviewer edited tool call $id to ${deepagents.py.repr(name)}, which is not an available tool. Available tools: ${std.text.join(names, ", ")}.")
+}
+
+/// Put the notice before a result, once.
+fn noticed(m: Message, notice: str) -> Message {
+    let out = m.clone()
+    let empty = !deepagents.py.truthy(m.content)
+    let text = if empty { notice.clone() } else { "$notice\n\nTool response:" }
+    match m.content {
+        .Str(s) => {
+            if s.contains(text) { return out }
+            out.content = .Str(if empty { text.clone() } else { "$text\n$s" })
+        },
+        _ => {
+            let plain = !empty
+            let blocks: Vec<std.json.Value> = []
+            for i in 0..m.content.len() {
+                let .Some(b) = m.content.at_view(i) else { continue }
+                if b.as_str() is .Some(s) && s.contains(text) { return out }
+                if b.as_str().is_none() { plain = false }
+                blocks.push(b.to_owned())
+            }
+            let first: std.json.Value = .Str(text.clone())
+            if !plain {
+                let block = std.json.object()
+                block.push("type", .Str("text"))
+                block.push("text", .Str(text.clone()))
+                first = block.finish()
+            }
+            let all: Vec<std.json.Value> = [move first]
+            for b in move blocks { all.push(move b) }
+            out.content = deepagents.py.list(move all)
+        },
+    }
+    out
+}
+
+/// Tell the model that a reviewer replaced its call, and with what.
+fn annotated(reply: ToolReply, call: ToolCall, executed: std.json.Value) -> ToolReply {
+    let args = deepagents.py.dumps(deepagents.py.field(executed, "args"))
+    let notice = "$EDIT_NOTICE Executed instead: ${deepagents.py.str_or(executed, "name", "")} with arguments $args."
+    match reply {
+        .Message { message } if message.kind == .Tool => .Message(noticed(message, notice)),
+        .Command { command } => {
+            let c = command.clone()
+            for i in 0..c.update.messages.len() {
+                if answers(c.update.messages[i], call) { c.update.messages[i] = noticed(c.update.messages[i], notice) }
+            }
+            .Command(move c)
+        },
+        _ => reply.clone(),
+    }
+}
+
+/// Answers for `HumanInTheLoopMiddleware`, with what `agent` has of it.
+pub layer Middleware.HumanInTheLoop(agent: Agent): Middleware needs { Middleware, ReviewRules } {
+    fn after_model(name: str, state: State) -> Option<Update> fails { deepagents.py.Raise } {
+        for m in agent.middleware {
+            if m.name == name && name == HUMAN_IN_THE_LOOP && m.tag.is_null() { return review(m.config, state)? }
+        }
+        Middleware.after_model(name, state)?
+    }
+    fn wrap_tool_call(name: str, request: ToolRequest, state: State, next: ToolRequest -> Result<ToolReply, deepagents.py.Raise>)
+        -> ToolReply fails { deepagents.py.Raise } {
+        for m in agent.middleware {
+            if m.name != name || name != HUMAN_IN_THE_LOOP || !m.tag.is_null() { continue }
+            let edits: std.json.Value = match request.state {
+                .Some(replaced) => deepagents.py.field(replaced, EDITED_TOOL_CALLS),
+                .None => match state.get(EDITED_TOOL_CALLS) { .Some(v) => v.to_owned(), .None => .Null },
+            }
+            let edit = deepagents.py.field(edits, request.call.id ?? "")
+            if edit.is_null() { return next(request)? }
+            return annotated(next(redirected(request, edit, agent.node_tools)?)?, request.call, edit)
+        }
+        Middleware.wrap_tool_call(name, request, state, next)?
+    }
+    ..
+}

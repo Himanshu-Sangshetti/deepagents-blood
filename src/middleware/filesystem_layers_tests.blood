@@ -45,7 +45,7 @@ fn play(config: FsConfig, prompt: str, turns: Vec<deepagents.langchain.Message>)
     let state = provide {
         deepagents.langchain.ChatModel.Turns(script.share()), deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged,
         FsRunner.Native(false), deepagents.langchain.Tools.Big, deepagents.langchain.Tools.Filesystem(config.clone()),
-        deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Filesystem(config.clone()),
+        deepagents.langchain.Pace.Free, deepagents.langchain.Checkpoints.None, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Filesystem(config.clone()),
     } {
         deepagents.langchain.invoke(agent, deepagents.langchain.Update.messages([human(prompt)]), deepagents.langchain.Run {})?
     }

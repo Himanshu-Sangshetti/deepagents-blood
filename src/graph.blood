@@ -33,6 +33,8 @@ pub struct Options {
     pub general_purpose: bool = false
     /// Upstream's `backend`, as what the filesystem middleware is told about it.
     pub files: deepagents.middleware.FsConfig = deepagents.middleware.FsConfig.in_state()
+    /// The tools that wait for a person, for `HumanInTheLoopMiddleware`. Subagents get it unless they have their own.
+    pub interrupt_on: std.json.Value = .Null
 }
 
 /// One place in the stack.
@@ -156,8 +158,8 @@ fn push_extras(mut stack: Vec<Slot>, harness: Harness) {
 /// The main agent's stack, before the caller's middleware: the core, then the tail.
 fn main_stack(
     task: Option<deepagents.langchain.MiddlewareSpec>, files: deepagents.middleware.FsConfig, memory: Option<Vec<str>>, skills: Option<Vec<str>>,
-    custom: Vec<deepagents.langchain.MiddlewareSpec>, harness: Harness,
-) -> (Vec<Slot>, Vec<str>) {
+    custom: Vec<deepagents.langchain.MiddlewareSpec>, harness: Harness, interrupt_on: std.json.Value,
+) -> (Vec<Slot>, Vec<str>) fails { deepagents.py.Raise } {
     let stack: Vec<Slot> = [filesystem_slot(files, harness)]
     if task is .Some(t) { stack.push(built(t)) }
     stack.push(built(deepagents.middleware.parent_notifier()))
@@ -169,6 +171,7 @@ fn main_stack(
     skills_slot(mut stack, files, skills, custom)
     push_prompt_caching(mut stack)
     if memory is .Some(sources) { stack.push(built(deepagents.middleware.memory_middleware(sources, files.traits.in_state))) }
+    if interrupt_on.len() > 0 { stack.push(built(deepagents.langchain.human_in_the_loop(interrupt_on)?)) }
     stack.push(built(deepagents.middleware.unsupported_content()))
     stack.push(built(deepagents.middleware.model_refusal()))
     (move stack, move names)
@@ -271,7 +274,7 @@ pub struct SubAgentOptions {
     pub system_prompt: Option<deepagents.langchain.Message> = .None
     pub middleware: Vec<deepagents.langchain.MiddlewareSpec> = []
     pub channels: Vec<deepagents.langchain.Channel> = []
-    pub interrupt_on: bool = false
+    pub interrupt_on: std.json.Value = .Null
     /// Built with the stack `create_deep_agent` gives its subagents.
     pub deep: bool = false
     pub files: deepagents.middleware.FsConfig = deepagents.middleware.FsConfig.in_state()
@@ -306,7 +309,7 @@ pub fn create_sub_agent(options: SubAgentOptions) -> deepagents.langchain.Agent 
     } else {
         for m in options.middleware { slots.push(built(m)) }
     }
-    if options.interrupt_on { slots.push(missing("HumanInTheLoopMiddleware")) }
+    if options.interrupt_on.len() > 0 { slots.push(built(deepagents.langchain.human_in_the_loop(options.interrupt_on)?)) }
     let content = false
     for s in slots { if s.name() == "UnsupportedContentMiddleware" { content = true } }
     if !content { slots.push(built(deepagents.middleware.unsupported_content())) }
@@ -342,6 +345,8 @@ pub struct SubAgent {
     pub agent: Option<deepagents.langchain.Agent> = .None
     /// Its own skill sources; a fork has the parent's.
     pub skills: Option<Vec<str>> = .None
+    /// The agent's own without one; an empty one turns approval off.
+    pub interrupt_on: Option<std.json.Value> = .None
 }
 
 fn SubAgent.spec(s: SubAgent) -> deepagents.middleware.SubagentSpec {
@@ -414,6 +419,7 @@ fn build_subagent(s: SubAgent, options: Options, task: deepagents.langchain.Tool
         system_prompt: text_prompt(system),
         middleware: move custom,
         channels: options.channels.clone(),
+        interrupt_on: s.interrupt_on.clone() ?? options.interrupt_on.clone(),
         deep: true,
         files: options.files.clone(),
         has_store: options.has_store,
@@ -466,7 +472,7 @@ pub fn create_deep_agent_with(move options: Options, subagents: Vec<SubAgent>)
         }, mut matched)?
     }
     let slot: Option<deepagents.langchain.MiddlewareSpec> = if options.no_subagents { .None } else { .Some(task) }
-    let (stack, core) = main_stack(slot, options.files, options.memory, options.skills, options.middleware, options.harness)
+    let (stack, core) = main_stack(slot, options.files, options.memory, options.skills, options.middleware, options.harness, options.interrupt_on)?
     let kept = without_excluded(move stack, options.harness.excluded, mut matched)?
     // The caller's `task` middleware takes the slot the client built it for.
     let custom: Vec<deepagents.langchain.MiddlewareSpec> = []
