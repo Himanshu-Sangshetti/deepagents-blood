@@ -22,6 +22,10 @@ fn Provider.prefix(p: Provider) -> str {
     match p { .OpenAI => "OpenAI", .Anthropic => "Anthropic" }
 }
 
+fn scrubbed(endpoint: Endpoint, e: deepagents.py.Raise) -> deepagents.py.Raise {
+    deepagents.py.Raise { kind: e.kind.clone(), message: scrub(endpoint, e.message), cause: e.cause.clone() }
+}
+
 fn scrub(endpoint: Endpoint, text: str) -> str {
     if endpoint.api_key.len() < 4 { return text.clone() }
     std.text.replace(text, endpoint.api_key, "***")

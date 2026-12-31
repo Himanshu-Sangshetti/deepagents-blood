@@ -314,8 +314,10 @@ fn openai_reply(config: OpenAIConfig, text: str) -> deepagents.langchain.Message
         .Err(f) => fail bad_json(text, f),
     }
     if !(response is .Object { .. }) {
+        let preview = scrub(config.endpoint, deepagents.py.repr_value(response))
+        if deepagents.py.char_len(preview) > 200 { preview = "${deepagents.py.char_prefix(preview, 200)}..." }
         fail deepagents.py.Raise.value_error(
-            "Unexpected response type from OpenAI-compatible endpoint. Expected a dict or openai.BaseModel, got ${deepagents.py.type_name(response)}: ${deepagents.py.repr_value(response)}")
+            "Unexpected response type from OpenAI-compatible endpoint. Expected a dict or openai.BaseModel, got ${deepagents.py.type_name(response)}: $preview")
     }
     let error = deepagents.py.field(response, "error")
     if deepagents.py.truthy(error) { fail deepagents.py.Raise.value_error(deepagents.py.display(error)) }
@@ -501,7 +503,14 @@ fn openai_invoke(config: OpenAIConfig, request: deepagents.langchain.ChatRequest
     let body = openai_payload(config, request)?.encode()
     let http_request = model_request(endpoint, .OpenAI, "/chat/completions",
         [("Authorization", "Bearer ${endpoint.api_key}")], body)?
-    if !request.stream { return openai_reply(config, send(endpoint, .OpenAI, http_request)?)? }
+    if !request.stream {
+        let text = send(endpoint, .OpenAI, http_request)?
+        let outcome = try openai_reply(config, text)
+        return match outcome {
+            .Ok(message) => message.clone(),
+            .Err(e) => fail scrubbed(endpoint, e),
+        }
+    }
     let reply = OpenAIStream {}
     stream_events(endpoint, .OpenAI, http_request, |event| {
         if event.data.starts_with("[DONE]") { return false }
