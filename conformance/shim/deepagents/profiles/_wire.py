@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Set
-from dataclasses import fields, is_dataclass
+from dataclasses import fields
 
 
 def _text(value):
@@ -14,11 +14,12 @@ def _host(value, refs):
     refs[id(value)] = value
     about = {"__host__": id(value), "type": type(value).__name__, "repr": repr(value), "class": isinstance(value, type),
              "name": _text(getattr(value, "__name__", None)), "alias": _text(getattr(value, "serialized_name", None))}
+    subagent = next((c for c in type(value).__mro__ if c.__name__ == "GeneralPurposeSubagentProfile"), None)
     match value:
         case type():
             pass
-        case _ if is_dataclass(value) and type(value).__name__ == "GeneralPurposeSubagentProfile":
-            about["fields"] = {f.name: _wire(getattr(value, f.name), refs) for f in fields(value)}
+        case _ if subagent:
+            about["fields"] = {f.name: _wire(getattr(value, f.name), refs) for f in fields(subagent)}
         case Mapping():
             about["pairs"] = [[_wire(k, refs), _wire(v, refs)] for k, v in value.items()]
         case Collection():

@@ -184,7 +184,7 @@ def _subagent_specs(
             out.append(spec)
             continue
         raw_model = model if entry["inherit_model"] else spec["model"]
-        sub_model = resolve_model(raw_model)
+        sub_model = resolve_model(raw_model) if isinstance(raw_model, str) else raw_model
         sub_profile = _harness_profile_for_model(sub_model, raw_model if isinstance(raw_model, str) else None)
         own_tools = tools if entry["inherit_tools"] else spec["tools"]
         filled = {
