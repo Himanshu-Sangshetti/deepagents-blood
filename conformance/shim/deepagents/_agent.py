@@ -1439,17 +1439,29 @@ class Session:
         def passed(req: Any) -> dict[str, Any]:
             return self.tool_request_value(req) | self.replaced_state(req, state, before)
 
+        access = _StateAccess(lambda: state)
+
+        def answered(result: Any) -> dict[str, Any]:
+            return self.reply(self._with_sent(result, access))
+
         if self.is_async:
 
             async def ahandler(req: Any) -> Any:
                 return self.tool_result(await next_(passed(req)))
 
-            return self._then(middleware.awrap_tool_call(request, ahandler), self.reply)
+            async def wrapped() -> dict[str, Any]:
+                with access.within(self.run_config()):
+                    result = await middleware.awrap_tool_call(request, ahandler)
+                return answered(result)
+
+            return wrapped()
 
         def handler(req: Any) -> Any:
             return self.tool_result(next_(passed(req)))
 
-        return self.reply(middleware.wrap_tool_call(request, handler))
+        with access.within(self.run_config()):
+            result = middleware.wrap_tool_call(request, handler)
+        return answered(result)
 
     def tool_result(self, raw: dict[str, Any]) -> Any:
         if "message" in raw:

@@ -352,8 +352,6 @@ Gaps in the permission rules:
 - Over the default state backend the rules of `create_deep_agent(permissions=...)` go to Blood's own middleware, per
   stack and per invoke, and the shim's `nodes` shows a `FilesystemMiddleware` declaring them for upstream's tests.
   `conformance/check_permissions.py`, run by `scripts/check.sh`, compares such runs with upstream.
-- A caller's own `FilesystemMiddleware()` over `StateBackend`, with or without rules, fails when it stores a large tool
-  result: its hook runs outside what `StateBackend` needs under the shim. Upstream stores it.
 - Nothing upstream runs here covers resolving links behind a composite backend, or the check for whether a delete target
   has descendants. `permissions_tests.blood` does.
 - Where wcmatch writes a regular expression that Python's `re` refuses, as for `[a-[:alpha:][:alpha:]]`, Blood fails with

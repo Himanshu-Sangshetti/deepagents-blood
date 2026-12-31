@@ -31,7 +31,9 @@ from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command, Overwrite
 
 from deepagents import GeneralPurposeSubagentProfile, HarnessProfile, register_harness_profile
+from deepagents.backends.state import StateBackend
 from deepagents.graph import DeepAgentState, create_deep_agent
+from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.subagents import create_sub_agent
 
 REPLACED = (
@@ -821,3 +823,18 @@ def test_a_fork_drops_the_reasoning_bound_to_what_was_summarized(asynchronous):
     kinds = {m.id: [b["type"] for b in m.content] for m in worker.seen[0] if m.id in ("a1", "a3")}
     assert worker.seen[0][0].content == "summary"
     assert kinds == {"a1": ["text"], "a3": ["thinking", "text"]}
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_callers_filesystem_middleware_over_state_evicts(use_async):
+    @tool
+    def big() -> str:
+        """Say a lot."""
+        return "x" * 200_000
+
+    replaced = [type(name, (AgentMiddleware,), {})() for name in REPLACED if name != "FilesystemMiddleware"]
+    model = Model(messages=iter([calls("big", {}), AIMessage("done")]))
+    graph = create_deep_agent(model=model, tools=[big], middleware=[*replaced, FilesystemMiddleware(backend=StateBackend())])
+    result = asyncio.run(graph.ainvoke(HELLO)) if use_async else graph.invoke(HELLO)
+    assert tool_texts(result)[0].startswith("Tool result too large")
+    assert list(result["files"]) == ["/large_tool_results/0"]
