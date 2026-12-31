@@ -122,7 +122,7 @@ pub struct LocalShell {
 }
 
 pub layer LocalShellBackend(move backend: LocalShell): SandboxBackendProtocol
-    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.Log, ShellCancel }
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Fs, std.Log, ShellCancel }
 {
     fn id() -> str fails { deepagents.py.Raise } { backend.id.clone() }
 
@@ -175,7 +175,7 @@ const COMMAND_CANCELLED: str = "_CommandCancelled"
 /// `setsid` does, survives. The group is also killed if this process dies first. Fails with `ValueError` when the
 /// timeout is not positive and `CancelledError` when cancelled; every other problem comes back in the response.
 pub fn LocalShell.execute(b: LocalShell, command: str, timeout: Option<Seconds> = .None) -> ExecuteResponse
-    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.Log, ShellCancel }
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Fs, std.Log, ShellCancel }
     fails { deepagents.py.Raise }
 {
     let cancelled = deepagents.py.Raise.of("CancelledError", "")
@@ -188,7 +188,7 @@ pub fn LocalShell.execute(b: LocalShell, command: str, timeout: Option<Seconds> 
 
 /// `execute` as upstream's `_execute`, which starts the command before it first asks whether it is cancelled.
 fn LocalShell.run(b: LocalShell, command: str, timeout: Option<Seconds>) -> ExecuteResponse
-    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.Log, ShellCancel }
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Fs, std.Log, ShellCancel }
     fails { deepagents.py.Raise }
 {
     if command == "" { return failure("Error: Command must be a non-empty string.") }
@@ -238,9 +238,15 @@ fn LocalShell.environment(b: LocalShell, command: str) -> Vec<str> fails { deepa
     entries
 }
 
-fn LocalShell.start(b: LocalShell, command: str) -> std.sys.IoChild needs { std.sys.Process } fails { deepagents.py.Raise } {
+fn LocalShell.start(b: LocalShell, command: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Fs } fails { deepagents.py.Raise } {
     deepagents.py.check_encoding(b.encoding)?
     let env = b.environment(command)?
+    // macOS's spawn reports only the shell when the directory is not there; Python names the directory.
+    let root: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(b.disk.root))
+    match root {
+        .Ok(s) => if s.kind != .Dir { fail deepagents.py.Raise.of("NotADirectoryError", "[Errno 20] Not a directory: ${deepagents.py.repr(b.disk.root)}") },
+        .Err(e) => fail deepagents.py.Raise.from_io(e.with_path(b.disk.root)),
+    }
     let shell = std.sys.command("/bin/sh")
     std.sys.arg(mut shell, "-c")
     std.sys.arg(mut shell, command)
@@ -320,7 +326,7 @@ fn LocalShell.decode(b: LocalShell, c: Capture) -> str {
 }
 
 fn LocalShell.collect(b: LocalShell, move reader: PosixProcessReader, seconds: Seconds, custom: bool) -> ExecuteResponse
-    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.Log, ShellCancel }
+    needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Fs, std.Log, ShellCancel }
     fails { deepagents.py.Raise }
 {
     match watch(mut reader, seconds) {

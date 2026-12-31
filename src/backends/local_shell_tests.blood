@@ -24,19 +24,34 @@ fn shell_at(root: str, options: ShellOptions) -> LocalShell needs { std.sys.Env,
 fn inheriting() -> ShellOptions { ShellOptions { inherit_env: true } }
 
 fn run(command: str) -> ExecuteResponse
-    needs { std.sys.Env, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.Log, ShellCancel }
+    needs { std.sys.Env, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Fs, std.Log, ShellCancel }
     fails { deepagents.py.Raise }
 {
     shell_at("/tmp", inheriting())?.execute(command)?
 }
 
 /// Descriptors this process holds, by listing them.
-fn open_fds() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.list("/proc/self/fd")?.len() }
+fn open_fds() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = if std.sys.Fs.exists("/proc/self/fd")? { "/proc/self/fd" } else { "/dev/fd" }
+    std.sys.Fs.list(dir)?.len()
+}
 
 /// Children of this process that have exited but were never reaped.
 fn zombies() -> u64 needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let me = std.sys.Process.pid()
     let found: u64 = 0
+    if !std.sys.Fs.exists("/proc")? {
+        let ps = std.sys.command("/bin/ps")
+        std.sys.arg(mut ps, "-A")
+        std.sys.arg(mut ps, "-o")
+        std.sys.arg(mut ps, "stat=,ppid=")
+        let done = std.sys.spawn_io(ps, std.sys.SpawnOptions.piped())?.close()?
+        for line in std.text.split(done.stdout, "\n") {
+            let parts = std.text.split(std.text.trim(line), " ")
+            if parts.len() == 2 && parts[0].starts_with("Z") && parts[1] == "$me" { found += 1 }
+        }
+        return found
+    }
     for entry in std.sys.Fs.list("/proc")? {
         let stat: Option<str> = try std.sys.Fs.read_text("/proc/${entry.name}/stat")
         let .Some(text) = stat else { continue }
@@ -154,7 +169,7 @@ test "a blank stderr tail past the budget is stripped like the rest" {
 
 test "whitespace past ASCII does not use up the stderr budget" {
     provide { std.sys.Host, std.sys.ProcSys, std.Log.Null, ShellCancel.Scope } {
-        let ideographic = "head -c 3000 /dev/zero | sed 's/\\x00\\x00\\x00/\\xe3\\x80\\x80/g'"
+        let ideographic = "perl -e 'print \"\\xe3\\x80\\x80\" x 1000'"
         let small = shell_at("/tmp", ShellOptions { max_output_bytes: 20, inherit_env: true })?
         assert small.execute("{ $ideographic; printf y; } >&2")?.output == "[stderr] y"
         let tail = small.execute("{ printf x; $ideographic; } >&2")?
@@ -266,12 +281,12 @@ test "a descendant in its own session that holds the pipes does not hang cleanup
         std.test.with_temp_dir("shell", |dir| {
             let b = shell_at(dir, ShellOptions { timeout: .Some(Seconds.of(1)), inherit_env: true })?
             let started = std.sys.Clock.now()
-            let r = b.execute("setsid sh -c 'echo $$$$ > $dir/pid; exec sleep 30' & sleep 30")?
+            let r = b.execute("perl -MPOSIX -e 'setsid(); exec @ARGV' sh -c 'echo $$$$ > $dir/pid; exec sleep 30' & sleep 30")?
             assert r.exit_code == .Some(124)
             assert std.sys.Clock.now() - started < 4_000_000_000
             // It left the group, so it lives on, as upstream documents.
             let pid = std.text.trim(std.sys.Fs.read_text("$dir/pid")?)
-            assert std.sys.Fs.exists("/proc/$pid")?
+            assert run("kill -0 $pid")?.exit_code == .Some(0)
             let _ = run("kill -9 $pid")?
         })?
     }

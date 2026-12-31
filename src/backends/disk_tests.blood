@@ -278,6 +278,8 @@ test "the built-in search reads a file whose size says less than it holds" {
     provide { std.sys.Host } {
         std.test.with_temp_dir("disk", |dir| {
             std.sys.Fs.make_dir_all("$dir/root")?
+            // Only Linux has files like this.
+            if !std.sys.Fs.exists("/proc/version")? { return }
             std.sys.Fs.symlink("/proc/version", "$dir/root/version")?
             let d = test_disk("$dir/root", .None)
             d.virtual = false
@@ -309,7 +311,8 @@ test "a link reached only past PATH_MAX does not lead out of the root" {
             create("$dir/secret", "marker\n", 0o644)?
             // Twenty directories resolve to more than PATH_MAX, which two relative links walk from a short path.
             let names: Vec<str> = []
-            for _ in 0..10 { names.push(std.text.repeat("d", 250)) }
+            let per_half: u64 = if std.sys.Fs.exists("/proc/version")? { 10 } else { 3 }
+            for _ in 0..per_half { names.push(std.text.repeat("d", 250)) }
             let half = std.text.join(names, "/")
             std.sys.Fs.make_dir_all("$dir/root/$half")?
             std.sys.Fs.symlink(half.clone(), "$dir/root/s1")?

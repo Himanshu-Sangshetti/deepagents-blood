@@ -90,7 +90,7 @@ test "a bad environment is found when the command starts" {
         assert executed("true", "null", "100", "{\"type\": \"list\"}")?
             == "Error executing command (AttributeError): 'list' object has no attribute 'items'"
         assert executed("echo $$A", "null", "100", "[[\"\", \"x\"], [\"A\", \"1\"]]")? == "1\n"
-        assert executed(": ${"x".repeat(140_000)}", "null", "100", "[]")?
+        assert executed(": ${"x".repeat(2_000_000)}", "null", "100", "[]")?
             == "Error executing command (OSError): [Errno 7] Argument list too long: '/bin/sh'"
     }
 }
