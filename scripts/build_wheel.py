@@ -3,8 +3,8 @@
 
     build_wheel.py [--binary PATH] [--out DIR]
 
-Linux only. The wheel is named for the binary's architecture and the newest glibc symbol version it asks for;
-scripts/build_wheels.sh builds the binary where that is old. Needs only the standard library.
+The wheel is named for the binary's architecture and the oldest system it runs on: the newest glibc symbol version on
+Linux, the deployment target on macOS. scripts/build_wheels.sh builds the Linux binary where glibc is old. Needs only the standard library.
 """
 
 from __future__ import annotations
@@ -55,12 +55,27 @@ def version() -> str:
 
 
 def platform_tag(binary: bytes) -> str:
+    if binary[:4] == b"\xcf\xfa\xed\xfe":
+        return macos_tag(binary)
     elf_machines = {62: "x86_64", 183: "aarch64"}
     machine = elf_machines.get(int.from_bytes(binary[18:20], "little")) if binary[:4] == b"\x7fELF" else None
     if machine is None:
-        sys.exit("build_wheel: the binary is not an x86_64 or aarch64 ELF file")
+        sys.exit("build_wheel: the binary is not an x86_64 or aarch64 ELF or Mach-O file")
     glibc = max(int(minor) for minor in re.findall(rb"GLIBC_2\.(\d+)", binary))
     return f"manylinux_2_{glibc}_{machine}"
+
+
+def macos_tag(binary: bytes) -> str:
+    mach_machines = {0x01000007: "x86_64", 0x0100000C: "arm64"}
+    machine = mach_machines.get(int.from_bytes(binary[4:8], "little"))
+    at = 32
+    for _ in range(int.from_bytes(binary[16:20], "little")):
+        command, size = (int.from_bytes(binary[at + i : at + i + 4], "little") for i in (0, 4))
+        if command == 0x32 and machine is not None:  # LC_BUILD_VERSION
+            major = int.from_bytes(binary[at + 14 : at + 16], "little")
+            return f"macosx_{major}_0_{machine}"
+        at += size
+    sys.exit("build_wheel: the Mach-O binary has no known architecture and deployment target")
 
 
 def metadata() -> str:
