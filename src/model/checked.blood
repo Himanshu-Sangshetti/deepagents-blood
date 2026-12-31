@@ -46,11 +46,27 @@ fn Misfits.content(mut m: Misfits, v: std.json.Value) {
     }
 }
 
+/// Text pydantic takes for an integer: with space around it, a sign, `_` between digits and `.0` at the end.
+fn integer(text: str) -> Option<i64> {
+    let s = deepagents.py.strip_space(text)
+    let dot = std.text.split(s, ".")
+    if dot.len() > 2 || (dot.len() == 2 && (dot[1].is_empty() || !std.text.replace(dot[1], "0", "").is_empty())) { return .None }
+    let digits = dot[0]
+    if digits.starts_with("_") || digits.ends_with("_") || digits.contains("__") || digits.contains("-_") || digits.contains("+_") { return .None }
+    try std.text.parse_i64(std.text.replace(digits, "_", ""))
+}
+
+test "text pydantic takes for an integer" {
+    let good: Vec<(str, i64)> = [(" 2 ", 2), ("+2", 2), ("1_0", 10), ("1.0", 1), ("\u{a0}2", 2), ("-0", 0), ("01", 1), ("-1.0", -1), ("2\n", 2)]
+    for (text, want) in good { assert integer(text) == .Some(want) }
+    for text in ["1.50", " ", "", "1e2", "1.", ".0", "1.0.0", "_1", "+_1", "1__0", "+-1", "x"] { assert integer(text) == .None }
+}
+
 /// The `index` of a streamed call, which pydantic reads from text and whole floats too.
 fn Misfits.index(mut m: Misfits, at: str, v: std.json.Value) -> Option<i64> {
     if v.is_null() { return .None }
     if v is .Bool(b) { return .Some(if b { 1 } else { 0 }) }
-    let read: Option<i64> = if v is .Str(s) { try std.text.parse_i64(s) } else { v.as_i64() }
+    let read: Option<i64> = if v is .Str(s) { integer(s) } else { v.as_i64() }
     if read is .Some(n) { return .Some(n) }
     if v.as_f64() is .Some(f) {
         if f == f.trunc() && f.abs() < 9.0e15 { return .Some(f.to_i64()) }
