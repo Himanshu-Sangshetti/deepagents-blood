@@ -442,7 +442,7 @@ fn begin(agent: Agent, mut state: State, input: Update, run: Run, mut place: Pla
     node
 }
 
-fn keep_values(values: std.json.Value, last: Option<str>, next: Option<str>, source: str, run: Run, mut place: Place)
+fn keep_values(move values: std.json.Value, last: Option<str>, next: Option<str>, source: str, run: Run, mut place: Place)
     needs { Checkpoints } fails { deepagents.py.Raise } {
     place.step += 1
     let .Some(thread) = run.thread else { return }
@@ -455,12 +455,11 @@ fn keep_values(values: std.json.Value, last: Option<str>, next: Option<str>, sou
     version.push(".$id")
     if values is .Object { keys, values: kept } {
         for i in 0..keys.len() {
-            let same = place.versions.contains(keys[i]) && place.values.get_view(keys[i]) is .Some(old) && old.to_owned() == kept[i]
+            let same = place.versions.contains(keys[i]) && place.values.get_view(keys[i]) is .Some(old) && old == kept[i]
             if !same { place.versions.insert(keys[i].clone(), version.clone()) }
         }
     }
-    place.values = values.clone()
-    Checkpoints.save(thread, Checkpoint {
+    let checkpoint = Checkpoint {
         id: move id,
         parent: move parent,
         created_at: move created_at,
@@ -468,9 +467,11 @@ fn keep_values(values: std.json.Value, last: Option<str>, next: Option<str>, sou
         source: source.clone(),
         next: next.clone(),
         last: last.clone(),
-        values: values.clone(),
+        values: move values,
         versions: place.versions.clone(),
-    })?
+    }
+    Checkpoints.save(thread, checkpoint)?
+    place.values = std.mem.replace(mut checkpoint.values, .Null)
 }
 
 /// Where a run goes on from `saved`.

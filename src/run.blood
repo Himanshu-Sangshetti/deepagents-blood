@@ -45,6 +45,7 @@ fn openai_facts(url: str, model: str, window: Option<i64>) -> std.json.Value {
 layer deepagents.langchain.ChatModel.OwnTools(tools: Option<std.json.Value>, todos: bool, stream: bool): deepagents.langchain.ChatModel
     needs { deepagents.langchain.ChatModel } {
     fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        if tools.is_none() && request.stream == stream { return deepagents.langchain.ChatModel.invoke(request, on_chunk)? }
         let r = request.clone()
         r.stream = stream
         // A summary of its own is asked for without tools.

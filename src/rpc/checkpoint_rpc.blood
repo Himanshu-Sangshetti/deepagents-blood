@@ -14,13 +14,13 @@ fn thread_value(t: deepagents.langchain.Thread) -> std.json.Value {
     o.finish()
 }
 
-fn langgraph_checkpoint(c: deepagents.langchain.Checkpoint) -> std.json.Value {
+fn langgraph_checkpoint(c: deepagents.langchain.Checkpoint) -> std.json.Value needs { Kept } fails { deepagents.py.Raise } {
     let version = deepagents.py.text(c.id)
     let values = std.json.object()
     let versions = std.json.object()
     if c.values is .Object { keys, values: kept } {
         for i in 0..keys.len() {
-            values.push(keys[i], kept[i])
+            values.push(keys[i], if keys[i] == "messages" { Kept.refer_values(kept[i])? } else { kept[i].clone() })
             versions.push(keys[i], deepagents.py.opt_text(c.versions.get_cloned(keys[i])))
         }
     }
@@ -124,7 +124,7 @@ fn records_of(v: std.json.Value) -> Vec<deepagents.langchain.TaskRecord> fails {
     out
 }
 
-pub layer deepagents.langchain.Checkpoints.Host: deepagents.langchain.Checkpoints needs { Host, std.sys.Clock, std.sys.Random } {
+pub layer deepagents.langchain.Checkpoints.Host: deepagents.langchain.Checkpoints needs { Host, Kept, std.sys.Clock, std.sys.Random } {
     fn load(thread: deepagents.langchain.Thread) -> Option<deepagents.langchain.Saved> fails { deepagents.py.Raise } {
         let v = Host.call("checkpoint.load", thread_value(thread))?
         if v.is_null() { return .None }
@@ -148,7 +148,7 @@ pub layer deepagents.langchain.Checkpoints.Host: deepagents.langchain.Checkpoint
         let o = std.json.object()
         o.push("ns", deepagents.py.text(thread.ns))
         o.push("parent", deepagents.py.opt_text(checkpoint.parent))
-        o.push("checkpoint", langgraph_checkpoint(checkpoint))
+        o.push("checkpoint", langgraph_checkpoint(checkpoint)?)
         o.push("metadata", metadata_value(checkpoint))
         let _ = Host.call("checkpoint.save", o.finish())?
     }

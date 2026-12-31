@@ -865,10 +865,10 @@ class Session:
             return value if isinstance(value, str) else repr(value)
         return self.wire.interrupt_values(value) if channel == "__interrupt__" else self.wire.write(channel, value)
 
-    def checkpoint_save(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+    def checkpoint_save(self, params: dict[str, Any], _next: Callable[..., Any], copies: _Copies) -> Any:
         config = self.saver_config(params["ns"], params["parent"])
         checkpoint = params["checkpoint"]
-        checkpoint["channel_values"] = self.wire.state(checkpoint["channel_values"])
+        checkpoint["channel_values"] = self.wire.state(checkpoint["channel_values"], copies)
         put = self.saver.aput if self.is_async else self.saver.put
         done = put(config, checkpoint, params["metadata"], checkpoint["channel_versions"])
         return self._then(done, lambda _config: None) if self.is_async else None
@@ -1217,7 +1217,7 @@ class Session:
             "review.describe": self.in_task(self.review_describe),
             "checkpoint.load": self.checkpoint_load,
             "checkpoint.list": self.checkpoint_list,
-            "checkpoint.save": self.checkpoint_save,
+            "checkpoint.save": self.lent(self.checkpoint_save, 1),
             "checkpoint.record": self.checkpoint_record,
             "video.extract": self.video_extract,
         }

@@ -14,11 +14,14 @@ namespace deepagents.rpc
 /// makes a new form with every call must not fill the memory.
 const FORMS: u64 = 4
 
-struct Table { messages: Vec<deepagents.langchain.Message>, by_id: Map<str, Vec<u64>> }
+/// `values` has the messages as they were sent, and the first `announced` of them were.
+struct Table { messages: Vec<deepagents.langchain.Message>, values: Vec<std.json.Value>, announced: u64, by_id: Map<str, Vec<u64>> }
 
 pub shareable service Kept {
     /// The conversation as the client gets it.
     fn refer(messages: Vec<deepagents.langchain.Message>) -> std.json.Value fails { deepagents.py.Raise }
+    /// `refer` for a list of messages in the form they are sent in, as a checkpoint has them.
+    fn refer_values(messages: std.json.Value) -> std.json.Value fails { deepagents.py.Raise }
     /// The conversation a client's answer stands for.
     fn recall(v: std.json.Value) -> Vec<deepagents.langchain.Message> fails { deepagents.py.Raise }
 }
@@ -26,11 +29,12 @@ pub shareable service Kept {
 /// Every message in full, for a client that keeps nothing.
 layer Kept.Whole: Kept {
     fn refer(messages: Vec<deepagents.langchain.Message>) -> std.json.Value { deepagents.langchain.messages_value(messages) }
+    fn refer_values(messages: std.json.Value) -> std.json.Value { messages.clone() }
     fn recall(v: std.json.Value) -> Vec<deepagents.langchain.Message> fails { deepagents.py.Raise } { deepagents.langchain.coerce_messages(v)? }
 }
 
 fn open_table() -> std.sync.Shared<std.sync.Mutex<Table>> {
-    std.sync.Shared.new_mutex(Table { messages: [], by_id: Map.new() })
+    std.sync.Shared.new_mutex(Table { messages: [], values: [], announced: 0, by_id: Map.new() })
 }
 
 /// The number of a message, if it is kept as it is now. `next` is where the one after the last found would be.
@@ -39,6 +43,15 @@ fn Table.find(t: Table, m: deepagents.langchain.Message, next: u64) -> Option<u6
     let .Some(id) = m.id else { return .None }
     let .Some(forms) = t.by_id.get_view(id) else { return .None }
     for n in forms { if t.messages[n] == m { return .Some(n) } }
+    .None
+}
+
+/// `find` for a message in the form it is sent in.
+fn Table.find_value(t: Table, v: std.json.Value, next: u64) -> Option<u64> {
+    if next < t.values.len() && t.values[next] == v { return .Some(next) }
+    let .Some(id) = v.get_view("id") else { return .None }
+    let .Some(forms) = t.by_id.get_view(id.as_str() ?? "") else { return .None }
+    for n in forms { if t.values[n] == v { return .Some(n) } }
     .None
 }
 
@@ -51,40 +64,84 @@ fn Table.keep(mut t: Table, m: deepagents.langchain.Message) -> Option<u64> {
     forms.push(n)
     t.by_id.insert(id.clone(), move forms)
     t.messages.push(m.clone())
+    t.values.push(m.to_value())
     .Some(n)
 }
 
-fn run_value(first: u64, count: u64) -> std.json.Value {
-    deepagents.py.list([deepagents.py.uint(first), deepagents.py.uint(count)])
+fn Table.number(mut t: Table, m: deepagents.langchain.Message, next: u64) -> Option<u64> {
+    let found = t.find(m, next)
+    if found.is_some() { found } else { t.keep(m) }
+}
+
+fn Table.number_of(mut t: Table, v: std.json.Value, next: u64) -> Option<u64> fails { deepagents.py.Raise } {
+    let found = t.find_value(v, next)
+    if found.is_some() { found } else { t.keep(deepagents.langchain.Message.coerce(v)?) }
+}
+
+/// A conversation being written: `[first, count]` for kept messages that follow each other, and the others whole.
+struct Runs { parts: Vec<std.json.Value> = [], first: u64 = 0, count: u64 = 0 }
+
+fn Runs.next(r: Runs) -> u64 { r.first + r.count }
+
+fn Runs.close(mut r: Runs) {
+    if r.count > 0 { r.parts.push(deepagents.py.list([deepagents.py.uint(r.first), deepagents.py.uint(r.count)])) }
+    r.count = 0
+}
+
+fn Runs.add(mut r: Runs, n: u64) {
+    if r.count == 0 || n != r.next() {
+        r.close()
+        r.first = n
+    }
+    r.count += 1
+}
+
+fn Runs.add_whole(mut r: Runs, move message: std.json.Value) {
+    r.close()
+    r.parts.push(move message)
+}
+
+fn Runs.finish(mut r: Runs) -> std.json.Value {
+    r.close()
+    deepagents.py.object("__kept__", deepagents.py.list(std.mem.take(mut r.parts)))
+}
+
+/// Sends what was kept since the last time.
+fn announce(mut t: Table) needs { Lanes } fails { deepagents.py.Raise } {
+    if t.announced == t.values.len() { return }
+    let fresh: Vec<std.json.Value> = []
+    for i in t.announced..t.values.len() { fresh.push(t.values[i].clone()) }
+    t.announced = t.values.len()
+    Lanes.announce(deepagents.py.object("keep", deepagents.py.list(move fresh)))?
 }
 
 /// The announcement goes out while the table is locked, so no other lane can refer to a message before it.
 layer Kept.Once(table: std.sync.Shared<std.sync.Mutex<Table>>): Kept needs { Lanes } {
     fn refer(messages: Vec<deepagents.langchain.Message>) -> std.json.Value fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(table) { mut t =>
-            let fresh: Vec<std.json.Value> = []
-            let parts: Vec<std.json.Value> = []
-            let (first, count) = (0u64, 0u64)
+            let runs = Runs {}
             for m in messages {
-                let at = t.find(m, first + count)
-                if at.is_none() {
-                    at = t.keep(m)
-                    if at.is_some() { fresh.push(m.to_value()) }
-                }
-                if at is .Some(n) && count > 0 && n == first + count {
-                    count += 1
-                    continue
-                }
-                if count > 0 { parts.push(run_value(first, count)) }
-                count = 0
-                match at {
-                    .Some(n) => { first = n; count = 1 },
-                    .None => parts.push(m.to_value()),
+                match t.number(m, runs.next()) {
+                    .Some(n) => runs.add(n),
+                    .None => runs.add_whole(m.to_value()),
                 }
             }
-            if count > 0 { parts.push(run_value(first, count)) }
-            if fresh.len() > 0 { Lanes.announce(deepagents.py.object("keep", deepagents.py.list(move fresh)))? }
-            deepagents.py.object("__kept__", deepagents.py.list(move parts))
+            announce(mut t)?
+            runs.finish()
+        }
+    }
+    fn refer_values(messages: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        let .List(items) = messages else { return messages.clone() }
+        std.sync.Shared.with_mutex(table) { mut t =>
+            let runs = Runs {}
+            for i in 0..items.len() {
+                match t.number_of(items[i], runs.next())? {
+                    .Some(n) if t.values[n] == items[i] => runs.add(n),
+                    _ => runs.add_whole(items[i].clone()),
+                }
+            }
+            announce(mut t)?
+            runs.finish()
         }
     }
     fn recall(v: std.json.Value) -> Vec<deepagents.langchain.Message> fails { deepagents.py.Raise } {

@@ -27,6 +27,8 @@ fn refer_all(conversations: Vec<Vec<deepagents.langchain.Message>>) -> Vec<str> 
     for c in conversations {
         let v = Kept.refer(c)?
         if deepagents.langchain.messages_value(Kept.recall(v)?) != deepagents.langchain.messages_value(c) { fail broken("another conversation came back") }
+        // A checkpoint's form of the same messages gets the same answer.
+        if Kept.refer_values(deepagents.langchain.messages_value(c))? != v { fail broken("a checkpoint crosses in another way") }
         out.push(deepagents.py.field(v, "__kept__").encode())
     }
     out
