@@ -2,7 +2,7 @@
 /// Each upstream module of code to its `*_rpc` function. A module answers in its own file.
 namespace deepagents_code
 
-pub fn rpc_table(module: str, name: str, p: deepagents.py.Params) -> std.json.Value needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+pub fn rpc_table(module: str, name: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.rpc.Events, deepagents.rpc.Host, deepagents.rpc.Lanes, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log } fails { deepagents.py.Raise } {
     match module {
         "deepagents_code" => init_rpc(name, p)?,
         "deepagents_code._app_focus_styles" => _app_focus_styles_rpc(name, p)?,
@@ -357,9 +357,14 @@ pub fn rpc_table(module: str, name: str, p: deepagents.py.Params) -> std.json.Va
     }
 }
 
-/// What `deepagents_code_rpc` serves.
-pub layer bridge.Dispatch.DeepagentsCode: bridge.Dispatch needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } {
-    fn call(module: str, name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
-        rpc_table(module, name, p)?
+/// The methods of code that `libs_rpc` serves: `module:name`, such as `deepagents_code.utils:f`. Others go on.
+pub layer deepagents.rpc.Extra.DeepagentsCode: deepagents.rpc.Extra needs { deepagents.rpc.Extra, deepagents.rpc.Events, deepagents.rpc.Host, deepagents.rpc.Lanes, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log } {
+    fn call(method: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        let split: Result<std.text.Pair, std.NotFound> = try std.text.split_once(method, ":")
+        let .Ok(pair) = split else { return deepagents.rpc.Extra.call(method, params)? }
+        let head: Result<std.text.Pair, std.NotFound> = try std.text.split_once(pair.before, ".")
+        let root = match head { .Ok(h) => h.before, .Err(_) => pair.before.clone() }
+        if !(root == "deepagents_code") { return deepagents.rpc.Extra.call(method, params)? }
+        rpc_table(pair.before, pair.after, deepagents.py.Params.of(params))?
     }
 }

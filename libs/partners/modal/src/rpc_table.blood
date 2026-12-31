@@ -2,7 +2,7 @@
 /// Each upstream module of partners/modal to its `*_rpc` function. A module answers in its own file.
 namespace langchain_modal
 
-pub fn rpc_table(module: str, name: str, p: deepagents.py.Params) -> std.json.Value needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } fails { deepagents.py.Raise } {
+pub fn rpc_table(module: str, name: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.rpc.Events, deepagents.rpc.Host, deepagents.rpc.Lanes, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log } fails { deepagents.py.Raise } {
     match module {
         "langchain_modal" => init_rpc(name, p)?,
         "langchain_modal._version" => _version_rpc(name, p)?,
@@ -11,9 +11,14 @@ pub fn rpc_table(module: str, name: str, p: deepagents.py.Params) -> std.json.Va
     }
 }
 
-/// What `langchain_modal_rpc` serves.
-pub layer bridge.Dispatch.LangchainModal: bridge.Dispatch needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } {
-    fn call(module: str, name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
-        rpc_table(module, name, p)?
+/// The methods of partners/modal that `libs_rpc` serves: `module:name`, such as `langchain_modal.utils:f`. Others go on.
+pub layer deepagents.rpc.Extra.LangchainModal: deepagents.rpc.Extra needs { deepagents.rpc.Extra, deepagents.rpc.Events, deepagents.rpc.Host, deepagents.rpc.Lanes, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log } {
+    fn call(method: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        let split: Result<std.text.Pair, std.NotFound> = try std.text.split_once(method, ":")
+        let .Ok(pair) = split else { return deepagents.rpc.Extra.call(method, params)? }
+        let head: Result<std.text.Pair, std.NotFound> = try std.text.split_once(pair.before, ".")
+        let root = match head { .Ok(h) => h.before, .Err(_) => pair.before.clone() }
+        if !(root == "langchain_modal") { return deepagents.rpc.Extra.call(method, params)? }
+        rpc_table(pair.before, pair.after, deepagents.py.Params.of(params))?
     }
 }

@@ -1,0 +1,46 @@
+// Written by conformance/packages.py stubs from the packages under libs/. Do not edit.
+/// `libs_rpc rpc` serves the modules of every package under libs/, and the SDK's, to the conformance shims, with the
+/// SDK's protocol: callbacks into the client, lanes and events.
+namespace libs_rpc
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    if (std.sys.Env.arg(0) ?? "") != "rpc" {
+        std.sys.Stdio.eprintln("usage: libs_rpc rpc")
+        return 2
+    }
+    let link = deepagents.rpc.Link.open()
+    let served: Result<(), deepagents.py.Raise> = provide { std.sys.ProcSys, std.Log.Null, std.tasks.PoolTasks } {
+        provide {
+            deepagents.rpc.Pipe.Stdio(link.input, link.turn), deepagents.rpc.Lanes.Switched(link.board),
+            deepagents.rpc.Events.Told(link.events), deepagents.rpc.Host.Client, deepagents.rpc.Extra.None,
+        } {
+            provide { deepagents.rpc.Extra.DeepagentsAcp } {
+                provide { deepagents.rpc.Extra.DeepagentsCode } {
+                    provide { deepagents.rpc.Extra.DeepagentsEvals } {
+                        provide { deepagents.rpc.Extra.LangchainDaytona } {
+                            provide { deepagents.rpc.Extra.LangchainModal } {
+                                provide { deepagents.rpc.Extra.LangchainQuickjs } {
+                                    provide { deepagents.rpc.Extra.LangchainRunloop } {
+                                        provide { deepagents.rpc.Extra.LangchainVercelSandbox } {
+                                            provide { deepagents.rpc.Extra.DeepagentsTalon } {
+                                                try deepagents.rpc.serve_extra()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    link.close()
+    match served {
+        .Ok(_) => 0,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("libs_rpc: ${e.message}")
+            1
+        },
+    }
+}

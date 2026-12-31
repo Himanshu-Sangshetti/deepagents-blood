@@ -1,0 +1,25 @@
+// Written by conformance/packages.py stubs from the packages under libs/. Do not edit.
+Package {
+    name: "libs_rpc"
+    version: "0.1.0"
+    src: "src"
+    entry: "libs_rpc.main"
+    // What the SDK's shell needs from C, which its RPC server can reach.
+    ffi: Ffi { symbols: ["kill"] }
+    deps: [
+        Dep { name: "deepagents", source: .Path { path: "../.." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio], allow_ffi: true }
+        Dep { name: "deepagents_acp", source: .Path { path: "../../libs/acp" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "deepagents_code", source: .Path { path: "../../libs/code" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "deepagents_evals", source: .Path { path: "../../libs/evals" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "langchain_daytona", source: .Path { path: "../../libs/partners/daytona" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "langchain_modal", source: .Path { path: "../../libs/partners/modal" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "langchain_quickjs", source: .Path { path: "../../libs/partners/quickjs" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "langchain_runloop", source: .Path { path: "../../libs/partners/runloop" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "langchain_vercel_sandbox", source: .Path { path: "../../libs/partners/vercel" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "deepagents_talon", source: .Path { path: "../../libs/talon" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+}

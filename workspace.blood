@@ -1,6 +1,6 @@
 // The library, its examples, and upstream's other packages under libs/. The toolchain pin and the grants are the workspace's.
 Workspace {
-    members: [".", "examples/text-to-sql-agent", "conformance/rpc_extra", "conformance/bridge", "libs/**"]
+    members: [".", "examples/text-to-sql-agent", "conformance/rpc_extra", "conformance/libs_rpc", "libs/**"]
     toolchain: "0.0.28"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }

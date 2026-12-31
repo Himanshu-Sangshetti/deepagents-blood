@@ -81,15 +81,16 @@ def probe(name: str) -> str:
 
 def packages() -> list[Step]:
     """Steps for each package under libs/, found by its conformance/package.json, so adding one edits nothing here."""
-    steps = [Step("packages-lint", ["python3", "conformance/packages.py", "lint"], needs=("setup",))]
+    tool = ["python3", "conformance/packages.py"]
+    # One binary serves every package, so they share one compile.
+    steps = [Step("packages-lint", [*tool, "lint"], needs=("setup",)), Step("packages-build", [*tool, "build"], needs=(), compiles=True)]
     for config in sorted((REPO / "libs").glob("**/conformance/package.json")):
         key = config.parent.parent.relative_to(REPO / "libs").as_posix()
         slug = key.replace("/", "-")
-        tool = ["python3", "conformance/packages.py"]
         steps += [
             Step(f"pkg-{slug}-setup", [*tool, "setup", key], needs=("setup",)),
-            Step(f"pkg-{slug}-build", [*tool, "build", key], needs=(), compiles=True),
-            Step(f"pkg-{slug}", [*tool, "run", key], needs=("build", f"pkg-{slug}-setup", f"pkg-{slug}-build"), show=True),
+            Step(f"pkg-{slug}", [*tool, "run", key], needs=("build", "packages-build", f"pkg-{slug}-setup"), weight=2,
+                 show=True, env={"CONFORMANCE_JOBS": "2"}),
         ]
     return steps
 

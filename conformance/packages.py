@@ -5,7 +5,7 @@ A package is any folder under libs/ with a conformance/package.json. Nothing els
 
     packages.py list                       the packages, one per line
     packages.py setup [PKG...]             its upstream suite, apart from the package, and its locked test deps
-    packages.py build [PKG...]             blood build of its RPC binary, into build/packages/
+    packages.py build                      blood build of the one RPC binary of every package, build/packages/libs_rpc
     packages.py run PKG                    the gate: fail if a test the scoreboard has as pass no longer passes
     packages.py run PKG --record           same, then write new passes (never lowers one)
     packages.py run PKG FILE...            some test files or ids, relative to the package's tests/; with tracebacks
@@ -13,6 +13,7 @@ A package is any folder under libs/ with a conformance/package.json. Nothing els
     packages.py summary [PKG...]           passes per test file, and the total
     packages.py stubs PKG [--check]        write the RPC stub of every upstream module that has none, and the table
     packages.py lint                       shim imports, stub tables and scoreboards of every package
+    packages.py new PKG                    the files a package starts with, for any that are missing
 
 PKG is the folder under libs/, such as code, acp or partners/daytona. See libs/README.md.
 """
@@ -39,14 +40,18 @@ UPSTREAM = REPO / ".upstream/repo"
 SUITES = REPO / ".upstream/suite"
 VENVS = REPO / ".upstream/venvs"
 BINARIES = REPO / "build/packages"
+#: One binary serves every package, and the SDK: one compile in the gate instead of one per package.
+SERVER = HERE / "libs_rpc"
+BINARY = BINARIES / "libs_rpc"
 OUT = HERE / "out/packages"
 PIN = json.loads((HERE / "upstream.json").read_text())
 SDK = "libs/deepagents"
 
 #: What a module's RPC function may touch. The table needs all of it so a lane never has to edit the table.
-NEEDS = ("std.sys.Clock", "std.sys.Env", "std.sys.Fs", "std.sys.Net", "std.sys.Process",
-         "std.sys.Random", "std.Log", "std.tasks.Tasks")
+NEEDS = ("deepagents.rpc.Events", "deepagents.rpc.Host", "deepagents.rpc.Lanes", "std.sys.Clock",
+         "std.sys.Fs", "std.sys.Net", "std.sys.Process", "std.sys.ProcSys", "std.sys.Random", "std.Log")
 GENERATED = "// Written by conformance/packages.py stubs from upstream's module list. Do not edit."
+GENERATED_TEXT = "// Written by conformance/packages.py stubs from the packages under libs/. Do not edit."
 #: Imports that do the work a shim must leave to Blood. A package's package.json can add to it.
 from lint_shim import FORBIDDEN, imports  # noqa: E402
 
@@ -95,14 +100,6 @@ class Package:
     def name(self) -> str:
         """The Blood package, named after the distribution: deepagents-acp is deepagents_acp."""
         return self.config["blood"]
-
-    @property
-    def rpc_entry(self) -> str:
-        return f"{self.name}_rpc.main"
-
-    @property
-    def binary(self) -> Path:
-        return BINARIES / self.name
 
     @property
     def imports(self) -> list[str]:
@@ -166,7 +163,7 @@ def binaries_env(pkg: Package) -> dict[str, str]:
     env = {}
     for each in [pkg, *(by_upstream[s] for s in local_sources(pkg.upstream) if s in by_upstream)]:
         for name in each.imports:
-            env[f"BLOOD_BINARY_{name.upper()}"] = str(each.binary)
+            env[f"BLOOD_BINARY_{name.upper()}"] = str(BINARY)
     return env
 
 
@@ -198,9 +195,9 @@ def setup(pkg: Package) -> None:
     ready.write_text(fingerprint(pkg))
 
 
-def build(pkg: Package) -> None:
+def build() -> None:
     BINARIES.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["blood", "build", pkg.rpc_entry, "-o", str(pkg.binary)], cwd=pkg.conformance / "rpc", check=True)
+    subprocess.run(["blood", "build", "libs_rpc.main", "-o", str(BINARY)], cwd=SERVER, check=True)
 
 
 # ---- running
@@ -412,10 +409,15 @@ def table(pkg: Package) -> str:
         "    }",
         "}",
         "",
-        f"/// What `{pkg.name}_rpc` serves.",
-        f"pub layer bridge.Dispatch.{layer_name(pkg)}: bridge.Dispatch needs {{ {needs} }} {{",
-        "    fn call(module: str, name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {",
-        "        rpc_table(module, name, p)?",
+        f"/// The methods of {pkg.key} that `libs_rpc` serves: `module:name`, such as `{pkg.imports[0]}.utils:f`. Others go on.",
+        f"pub layer deepagents.rpc.Extra.{layer_name(pkg)}: deepagents.rpc.Extra needs {{ deepagents.rpc.Extra, {needs} }} {{",
+        "    fn call(method: str, params: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {",
+        "        let split: Result<std.text.Pair, std.NotFound> = try std.text.split_once(method, \":\")",
+        "        let .Ok(pair) = split else { return deepagents.rpc.Extra.call(method, params)? }",
+        "        let head: Result<std.text.Pair, std.NotFound> = try std.text.split_once(pair.before, \".\")",
+        "        let root = match head { .Ok(h) => h.before, .Err(_) => pair.before.clone() }",
+        f"        if !({' || '.join(f'root == \"{name}\"' for name in pkg.imports)}) {{ return deepagents.rpc.Extra.call(method, params)? }}",
+        "        rpc_table(pair.before, pair.after, deepagents.py.Params.of(params))?",
         "    }",
         "}",
         "",
@@ -438,7 +440,7 @@ def stub(module: Module) -> str:
 
 def stubs(pkg: Package, check: bool) -> int:
     """Write what is missing; with --check, only say so. A stub that exists is the lane's, and never rewritten."""
-    problems = []
+    problems = server(check)
     for module in modules(pkg):
         if not module.file.exists():
             problems.append(f"missing {module.file.relative_to(REPO)}")
@@ -523,12 +525,170 @@ def lint() -> int:
     print("\n".join(problems) or f"packages-lint: ok ({len(discover())} packages)")
     return int(bool(problems))
 
+# ---- a new package
+
+CAPS = "[.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]"
+
+
+def up(folder: Path) -> str:
+    return "/".join([".."] * len(folder.relative_to(REPO).parts))
+
+
+def manifest(pkg: Package) -> str:
+    """The library: on the SDK, and on the packages upstream's pyproject takes from this repository."""
+    by_upstream = {p.upstream.resolve(): p for p in discover()}
+    rows = [f'        Dep {{ name: "deepagents", source: .Path {{ path: "{up(pkg.folder)}" }}, caps: {CAPS} }}']
+    sources = tomllib.loads((pkg.upstream / "pyproject.toml").read_text()).get("tool", {}).get("uv", {}).get("sources", {})
+    for source in sources.values():
+        for entry in source if isinstance(source, list) else [source]:
+            path = (pkg.upstream / entry["path"]).resolve() if isinstance(entry, dict) and "path" in entry else None
+            if path in by_upstream:
+                other = by_upstream[path]
+                rows.append(f'        Dep {{ name: "{other.name}", source: .Path {{ path: "{os.path.relpath(other.folder, pkg.folder)}" }}, caps: {CAPS} }}')
+    return "\n".join(["Package {", f'    name: "{pkg.name}"', '    version: "0.1.0"', '    src: "src"', f"    caps: {CAPS}",
+                      "    deps: [", *rows, "    ]", "}", ""])
+
+
+def server_manifest() -> str:
+    """The one binary: a package of its own, as one that others depend on cannot have a `main`."""
+    rows = "".join(f'        Dep {{ name: "{pkg.name}", source: .Path {{ path: "{os.path.relpath(pkg.folder, SERVER)}" }}, caps: {CAPS} }}\n'
+                   for pkg in discover())
+    return f"""{GENERATED_TEXT}
+Package {{
+    name: "libs_rpc"
+    version: "0.1.0"
+    src: "src"
+    entry: "libs_rpc.main"
+    // What the SDK's shell needs from C, which its RPC server can reach.
+    ffi: Ffi {{ symbols: ["kill"] }}
+    deps: [
+        Dep {{ name: "deepagents", source: .Path {{ path: "../.." }}, caps: {CAPS}, allow_ffi: true }}
+{rows}        Dep {{ name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }}
+        Dep {{ name: "tls", source: .Blood, caps: [.Fs] }}
+        Dep {{ name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }}
+        Dep {{ name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }}
+    ]
+}}
+"""
+
+
+def server_main() -> str:
+    """Each package's layer wraps the one before; a method none of them has reaches `Extra.None`."""
+    layers, close = "", ""
+    for depth, pkg in enumerate(discover()):
+        layers += f"{'    ' * (depth + 3)}provide {{ deepagents.rpc.Extra.{layer_name(pkg)} }} {{\n"
+        close = f"{'    ' * (depth + 3)}}}\n" + close
+    inner = "    " * (len(discover()) + 3)
+    return f"""{GENERATED_TEXT}
+/// `libs_rpc rpc` serves the modules of every package under libs/, and the SDK's, to the conformance shims, with the
+/// SDK's protocol: callbacks into the client, lanes and events.
+namespace libs_rpc
+
+pub fn main() -> u8 needs {{ std.sys.Host }} {{
+    if (std.sys.Env.arg(0) ?? "") != "rpc" {{
+        std.sys.Stdio.eprintln("usage: libs_rpc rpc")
+        return 2
+    }}
+    let link = deepagents.rpc.Link.open()
+    let served: Result<(), deepagents.py.Raise> = provide {{ std.sys.ProcSys, std.Log.Null, std.tasks.PoolTasks }} {{
+        provide {{
+            deepagents.rpc.Pipe.Stdio(link.input, link.turn), deepagents.rpc.Lanes.Switched(link.board),
+            deepagents.rpc.Events.Told(link.events), deepagents.rpc.Host.Client, deepagents.rpc.Extra.None,
+        }} {{
+{layers}{inner}try deepagents.rpc.serve_extra()
+{close}        }}
+    }}
+    link.close()
+    match served {{
+        .Ok(_) => 0,
+        .Err(e) => {{
+            std.sys.Stdio.eprintln("libs_rpc: ${{e.message}}")
+            1
+        }},
+    }}
+}}
+"""
+
+
+def server(check: bool) -> list[str]:
+    """conformance/libs_rpc, from the packages there are. It changes only when a package is added."""
+    stale = []
+    for path, text in {SERVER / "package.blood": server_manifest(), SERVER / "src/main.blood": server_main()}.items():
+        if not path.exists() or path.read_text() != text:
+            stale.append(f"out of date: {path.relative_to(REPO)}")
+            if not check:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+    return stale
+
+
+def shim_init(pkg: Package, name: str) -> str:
+    return f'''"""`{name}` as upstream's tests see it, answered by libs/{pkg.key} in Blood. A test harness, not a product."""
+
+import libshim
+
+from {name} import _blood  # noqa: F401  # Loaded first, so the scoreboard can count its answers.
+
+__getattr__ = libshim.package(__name__)
+'''
+
+
+def shim_client(pkg: Package) -> str:
+    return f'''"""The one road from this shim to Blood: the SDK shim's client, for {pkg.name}'s binary."""
+
+import libshim
+
+libshim.client(__name__)
+'''
+
+
+def components(pkg: Package) -> str:
+    return f"""# {pkg.key}: components
+
+Upstream's `libs/{pkg.key}` ({", ".join(f"`{name}`" for name in pkg.imports)}) and where it stands in Blood. Tests:
+`conformance/packages.py summary {pkg.key}`. How a lane plugs in: [`libs/README.md`]({os.path.relpath(LIBS / "README.md", pkg.folder)}).
+
+- **ported**: behaviour is complete and its upstream tests pass, apart from tests listed as out of reach
+- **partial**: some of it works; the note says what
+- **to do**: nothing yet
+
+| upstream module | Blood | status | notes |
+|---|---|---|---|
+
+## Tests out of reach
+
+Tests that only patch Python internals, each with the Blood test that covers the same behaviour.
+
+| upstream test | Blood test |
+|---|---|
+
+## Follow-ups
+"""
+
+
+def new(pkg: Package) -> int:
+    """Write what a package starts with, keeping every file that exists. package.json comes first, by hand."""
+    files = {
+        pkg.folder / "package.blood": manifest(pkg),
+        pkg.folder / "COMPONENTS.md": components(pkg),
+        **{pkg.shim / name / "__init__.py": shim_init(pkg, name) for name in pkg.imports},
+        **{pkg.shim / name / "_blood.py": shim_client(pkg) for name in pkg.imports},
+    }
+    for path, text in files.items():
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            print(f"wrote {path.relative_to(REPO)}")
+    return stubs(pkg, check=False)
+
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list")
-    for name in ("setup", "build", "summary"):
+    commands.add_parser("build")
+    for name in ("setup", "summary"):
         commands.add_parser(name).add_argument("packages", nargs="*")
     runner = commands.add_parser("run")
     runner.add_argument("package")
@@ -539,6 +699,7 @@ def main() -> int:
     stubber.add_argument("package")
     stubber.add_argument("--check", action="store_true")
     commands.add_parser("lint")
+    commands.add_parser("new").add_argument("package")
     args = parser.parse_args()
 
     chosen = lambda: [package(key) for key in args.packages] or discover()  # noqa: E731
@@ -549,8 +710,7 @@ def main() -> int:
             for pkg in chosen():
                 setup(pkg)
         case "build":
-            for pkg in chosen():
-                build(pkg)
+            build()
         case "summary":
             for pkg in chosen():
                 summary(pkg)
@@ -562,6 +722,8 @@ def main() -> int:
             return stubs(package(args.package), args.check)
         case "lint":
             return lint()
+        case "new":
+            return new(package(args.package))
     return 0
 
 
