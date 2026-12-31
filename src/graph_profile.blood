@@ -102,6 +102,11 @@ fn verify_coverage(excluded: Exclusion, matched: Matched) fails { deepagents.py.
     fail deepagents.py.Raise.value_error("HarnessProfile.excluded_middleware entries matched no middleware across any assembled stack: ${std.text.join(labels, ", ")}. Typo or stale profile — every exclusion must correspond to a middleware actually present at runtime. (Tip: use class-form exclusion when the class is available to catch typos at import time.)")
 }
 
+/// A caller's text prompt with the profile's, joined as one string. An empty one still takes the blank line.
+pub fn compose_text_prompt(text: str, base: str) -> Option<deepagents.langchain.Message> {
+    text_prompt(if base.is_empty() { text.clone() } else { "$text\n\n$base" })
+}
+
 /// `create_deep_agent`'s system prompt: the caller's, then the profile's base prompt and suffix after a blank line.
 pub fn compose_prompt(system: Option<deepagents.langchain.Message>, base: str) -> Option<deepagents.langchain.Message> {
     let .Some(given) = system else { return text_prompt(base) }

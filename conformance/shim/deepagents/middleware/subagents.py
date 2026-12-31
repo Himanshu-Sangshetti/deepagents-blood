@@ -151,6 +151,7 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
             "harness": _harness(wire, stack["profile"], stack["extra"]),
             "main": stack["main"],
             "general": stack["general"],
+            "memory": stack["memory"],
             "middleware_classes": [_middleware_class(m) for m in spec.get("middleware", [])],
         }
     agent = _blood.call(

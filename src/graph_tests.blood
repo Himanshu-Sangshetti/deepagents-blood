@@ -70,3 +70,9 @@ test "a subagent with a model of its own knows what was said of that model" {
     let (_, subagents) = create_deep_agent_with(Options { model_facts: parent }, [move spec])?
     assert subagents.list[1].agent.model_facts.encode() == own.encode()
 }
+
+test "a text prompt takes the profile's after a blank line, even when it is empty" {
+    assert compose_text_prompt("a", "B") is .Some(m) && m.content.as_str() == .Some("a\n\nB")
+    assert compose_text_prompt("", "B") is .Some(e) && e.content.as_str() == .Some("\n\nB")
+    assert compose_text_prompt("", "") is .None
+}

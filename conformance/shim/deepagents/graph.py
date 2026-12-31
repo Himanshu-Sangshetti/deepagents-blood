@@ -81,9 +81,9 @@ def _harness(wire, profile, extra):
     }
 
 
-def _stack(profile, main, *, general=False):
+def _stack(profile, main, *, general=False, memory=None):
     """What `create_sub_agent` needs to build a deep agent's subagent."""
-    return {"profile": profile, "main": main, "general": general, "extra": profile.materialize_extra_middleware()}
+    return {"profile": profile, "main": main, "general": general, "memory": memory, "extra": profile.materialize_extra_middleware()}
 
 
 class DeepAgentState(AgentState):
@@ -157,6 +157,7 @@ def _subagent_specs(
     subagents: Sequence[Any] | None,
     backend: Any,
     skills: list[str] | None,
+    memory: list[str] | None,
 ) -> list[dict[str, Any]]:
     """The specs `SubAgentMiddleware` gets, each filled in as Blood's plan says."""
     main_excluded = _excluded(profile)
@@ -192,7 +193,7 @@ def _subagent_specs(
             "model": sub_model,
             "tools": _apply_tool_description_overrides(own_tools, sub_profile.tool_description_overrides) or [],
             "system_prompt": _apply_profile_prompt(sub_profile, spec.get("system_prompt", "")),
-            _DEEP_STACK_KEY: _stack(sub_profile, main_excluded),
+            _DEEP_STACK_KEY: _stack(sub_profile, main_excluded, memory=list(memory) if entry["forked"] and memory is not None else None),
         }
         if entry["forked"]:
             own = list(spec.get("middleware", []))
@@ -282,7 +283,7 @@ def create_deep_agent(
     )
     if prompt["changed"] or system_prompt == "":
         system_prompt = None if prompt["message"] is None else wire.load(prompt["message"])
-    specs = _subagent_specs(model, profile, tools, system_prompt, middleware, subagents, backend, skills)
+    specs = _subagent_specs(model, profile, tools, system_prompt, middleware, subagents, backend, skills, memory)
     middleware = _on_backend(middleware, model, backend, skills, profile)
     main = _harness(wire, profile, profile.materialize_extra_middleware())
     general_purpose = any(s.get(_DEEP_STACK_KEY, {}) and s[_DEEP_STACK_KEY]["general"] for s in specs)

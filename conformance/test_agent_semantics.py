@@ -29,6 +29,7 @@ from langgraph.errors import EmptyInputError, GraphRecursionError, InvalidUpdate
 from langgraph.graph.message import _messages_delta_reducer, add_messages
 from langgraph.types import Command, Overwrite
 
+from deepagents import HarnessProfile, register_harness_profile
 from deepagents.graph import DeepAgentState, create_deep_agent
 
 REPLACED = (
@@ -654,3 +655,53 @@ def test_the_model_is_bound_even_with_nothing_to_bind():
     model = Counted(messages=iter([AIMessage("done")]))
     create_deep_agent(model=model, middleware=[*replaced, NoTools()]).invoke(HELLO)
     assert bound == [{}]
+
+
+# What reaches the model as the system message
+
+
+class Recording(Model):
+    provider: str
+    systems: list
+
+    def _get_ls_params(self, stop=None, **kwargs):
+        return {"ls_provider": self.provider}
+
+    def _generate(self, messages, *args, **kwargs):
+        self.systems.append(next((m.content for m in messages if isinstance(m, SystemMessage)), None))
+        return super()._generate(messages, *args, **kwargs)
+
+
+SUFFIX = {"system_prompt_suffix": "SUF é"}
+
+
+@pytest.mark.parametrize(
+    ("name", "overlay", "given", "sent"),
+    [
+        ("suffix", SUFFIX, "Héllo", "Héllo\n\nSUF é"),
+        ("suffix-empty", SUFFIX, "", "\n\nSUF é"),
+        ("suffix-none", SUFFIX, None, "SUF é"),
+        ("base", {"base_system_prompt": "BASE"}, "Héllo", "Héllo\n\nBASE"),
+        ("base-empty", {"base_system_prompt": ""}, "", None),
+        ("message", SUFFIX, SystemMessage("Héllo"), [{"type": "text", "text": "Héllo"}, {"type": "text", "text": "\n\nSUF é"}]),
+        ("message-empty", SUFFIX, SystemMessage(""), [{"type": "text", "text": "\n\nSUF é"}]),
+    ],
+)
+def test_a_profile_overlays_the_system_prompt(name, overlay, given, sent):
+    register_harness_profile(f"overlay-{name}", HarnessProfile(**overlay))
+    model = Recording(provider=f"overlay-{name}", messages=iter([AIMessage("done")]), systems=[])
+    create_deep_agent(model=model, system_prompt=given).invoke(HELLO)
+    assert model.systems == [sent]
+
+
+@pytest.mark.parametrize("given", ["Héllo", ""])
+def test_a_fork_is_sent_its_parents_system_message_with_memory(given):
+    register_harness_profile("forkoverlay", HarnessProfile(system_prompt_suffix="SUF"))
+    task = calls("task", {"description": "go", "subagent_type": "twin"})
+    model = Recording(provider="forkoverlay", messages=iter([task, AIMessage("found"), AIMessage("done")]), systems=[])
+    twin = {"name": "twin", "description": "A copy.", "mode": "fork"}
+    built = create_deep_agent(model=model, system_prompt=given, subagents=[twin], memory=["/AGENTS.md"])
+    built.invoke({**HELLO, "files": {"/AGENTS.md": {"content": "REMEMBERED", "encoding": "utf-8"}}})
+    parent, fork, _ = model.systems
+    assert "REMEMBERED" in str(parent)
+    assert fork == parent

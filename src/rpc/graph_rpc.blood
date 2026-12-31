@@ -94,6 +94,7 @@ fn create_sub_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagent
         main_excluded: exclusion(p.raw("main")),
         middleware_classes: p.texts("middleware_classes"),
         general: p.flag("general"),
+        memory: if p.is_null("memory") { .None } else { .Some(p.texts("memory")) },
     })?.to_value()
 }
 
@@ -124,7 +125,10 @@ fn private_state_keys(p: deepagents.py.Params) -> std.json.Value fails { deepage
 fn main_prompt(p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     let base = deepagents.profiles.apply_prompt(p.raw("profile"), "")
     let out = std.json.object()
-    let composed = deepagents.graph.compose_prompt(system_prompt(p.raw("system_prompt"))?, base)
+    let composed = match p.raw("system_prompt") {
+        .Str(text) => deepagents.graph.compose_text_prompt(text, base),
+        given => deepagents.graph.compose_prompt(system_prompt(given)?, base),
+    }
     out.push("message", match composed { .Some(m) => m.to_value(), .None => .Null })
     out.push("changed", deepagents.py.flag(!base.is_empty()))
     out.finish()
