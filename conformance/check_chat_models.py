@@ -700,7 +700,7 @@ def hostile(server: Server, probe: Probe) -> None:
         usage = {"prompt_tokens": most, "completion_tokens": most, "total_tokens": 1, "input_tokens": most,
                  "output_tokens": most, "cache_read_input_tokens": most, "cache_creation_input_tokens": most,
                  "prompt_tokens_details": {"cached_tokens": -most}, "completion_tokens_details": {"reasoning_tokens": -most}}
-        expect("huge token counts", kind(ask, {"body": {"choices": [{"message": {}}], "content": [], "usage": usage,
+        expect("huge token counts", kind(ask, {"body": {"choices": [{"message": {"role": "assistant"}}], "content": [], "usage": usage,
                                                         "service_tier": "flex"}}), "message")
         stream_usage = sse([{"choices": [], "usage": usage}], done=True) if name == "openai" else sse(
             [anthropic_events([])[0], {"type": "message_delta", "delta": {}, "usage": usage}])

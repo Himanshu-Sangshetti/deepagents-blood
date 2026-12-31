@@ -162,7 +162,7 @@ test "token counts too large to add stop at the largest number" {
     let config = OpenAIConfig { endpoint: Endpoint { base_url: "http://x", api_key: "k" }, model: "m" }
     let huge = "9223372036854775807"
     let openai = openai_reply(config,
-        "{\"choices\": [{\"message\": {}}], \"service_tier\": \"flex\", \"usage\": {\"prompt_tokens\": $huge, \"completion_tokens\": $huge, \"prompt_tokens_details\": {\"cached_tokens\": -$huge}, \"completion_tokens_details\": {\"reasoning_tokens\": -$huge}}}")?
+        "{\"choices\": [{\"message\": {\"role\": \"assistant\"}}], \"service_tier\": \"flex\", \"usage\": {\"prompt_tokens\": $huge, \"completion_tokens\": $huge, \"prompt_tokens_details\": {\"cached_tokens\": -$huge}, \"completion_tokens_details\": {\"reasoning_tokens\": -$huge}}}")?
     let usage = deepagents.py.field(openai.rest, "usage_metadata")
     assert deepagents.py.i64_or(usage, "total_tokens", 0) == std.i64.MAX
     assert deepagents.py.i64_or(deepagents.py.field(usage, "input_token_details"), "flex", 0) == std.i64.MAX

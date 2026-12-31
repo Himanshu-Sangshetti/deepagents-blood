@@ -381,6 +381,15 @@ fn normalized_finish(reason: str, called: bool, refused: bool) -> str {
 /// `_convert_dict_to_message` for the assistant message of a reply.
 fn openai_reply_message(raw: std.json.Value) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
     if !(raw is .Object { .. }) { fail no_attribute(raw, "get") }
+    let role = deepagents.py.field(raw, "role")
+    if !(role is .Str(_)) {
+        // A message of no known role is a `ChatMessage`, whose role must be text.
+        let misfits = Misfits { class: "ChatMessage" }
+        misfits.content(deepagents.py.field(raw, "content"))
+        let _ = message_id(mut misfits, deepagents.py.field(raw, "id"))
+        misfits.add("role", "Input should be a valid string", "string_type", role)
+        misfits.check()?
+    }
     let content = deepagents.py.field(raw, "content")
     if !deepagents.py.truthy(content) { content = .Str("") }
     let misfits = Misfits { class: "AIMessage" }
@@ -460,8 +469,9 @@ fn openai_reply(config: OpenAIConfig, text: str) -> deepagents.langchain.Message
     if deepagents.py.truthy(error) { fail deepagents.py.Raise.value_error(deepagents.py.display(error)) }
     let choices = deepagents.py.field(response, "choices")
     if choices.is_null() {
-        let keys: Vec<str> = []
-        if response is .Object { keys: names, .. } { for i in 0..names.len() { keys.push(names[i].clone()) } }
+        // The SDK's `ChatCompletion` lists its own fields first, whether the server sent them or not.
+        let keys: Vec<str> = ["id", "choices", "created", "model", "object", "metadata", "moderation", "service_tier", "system_fingerprint", "usage"]
+        if response is .Object { keys: names, .. } { for i in 0..names.len() { if !keys.contains(names[i]) { keys.push(names[i].clone()) } } }
         fail deepagents.py.Raise.type_error(
             "Received response with null value for 'choices'. This can happen when using OpenAI-compatible APIs (e.g., vLLM) that return a response in an unexpected format. Full response keys: ${deepagents.py.repr_list(keys)}")
     }
@@ -481,6 +491,8 @@ fn openai_reply(config: OpenAIConfig, text: str) -> deepagents.langchain.Message
     if deepagents.py.truthy(audio) { extra.push("audio", audio) }
     extra.push("refusal", refusal)
     let usage = deepagents.py.field(response, "usage")
+    // LangChain skips the counts of a falsy usage, then adds up those of all replies.
+    if !usage.is_null() && !(usage is .Object { .. }) { fail no_attribute(usage, if deepagents.py.truthy(usage) { "get" } else { "items" }) }
     let tier = str_of(response, "service_tier")
     let reason = str_of(choice, "finish_reason")
     let metadata = std.json.object()

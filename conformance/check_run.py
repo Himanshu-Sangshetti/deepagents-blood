@@ -135,6 +135,11 @@ def odd_calls(tool_calls: object) -> Odd:
     return Odd(message, {**message, "tool_calls": items})
 
 
+def with_usage(usage: object) -> tuple[int, dict]:
+    choice = {"index": 0, "message": {"role": "assistant", "content": "one"}, "finish_reason": "stop"}
+    return 200, {"id": "x", "object": "chat.completion", "created": 0, "model": "m", "choices": [choice], "usage": usage}
+
+
 def text_blocks(*texts: str) -> list:
     return [{"type": "text", "text": text} for text in texts]
 
@@ -179,6 +184,10 @@ CASES |= {
     "content that is a number": ({}, [Odd({"role": "assistant", "content": 5}, {"role": "assistant", "content": 5})]),
     "content that is false": ({}, [Odd({"role": "assistant", "content": False}, {"role": "assistant", "content": False})]),
     "content that is an object": ({}, [Odd({"role": "assistant", "content": {"a": 1}}, {"role": "assistant", "content": {"a": 1}})]),
+    "usage that is a number": ({}, [with_usage(5)]),
+    "usage that is zero": ({}, [with_usage(0)]),
+    "a message without a role": ({}, [Odd({"content": "one"}, {"content": "one"})]),
+    "a message whose role is a number": ({}, [Odd({"role": 5, "content": None, "id": 3}, {"role": "assistant", "content": "one"})]),
     "calls that are an object": ({}, [odd_calls({"a": 1})]),
     "calls that are text": ({}, [odd_calls("x")]),
     "a call without a function": ({}, [odd_calls([{"id": "c", "type": "function"}])]),
