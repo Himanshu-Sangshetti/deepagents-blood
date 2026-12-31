@@ -8,6 +8,7 @@ results go back as JSON.
 from __future__ import annotations
 
 import contextlib
+import copy
 import inspect
 import itertools
 import json
@@ -25,7 +26,7 @@ from langchain_core.exceptions import ModelRefusalError
 from langchain.tools import InjectedState, InjectedStore, ToolRuntime
 from langchain_core.messages import AIMessage, BaseMessage, BaseMessageChunk, message_chunk_to_message, messages_from_dict
 from langchain_core.tools import BaseTool, InjectedToolArg, StructuredTool
-from langchain_core.runnables.config import var_child_runnable_config
+from langchain_core.runnables.config import merge_configs, var_child_runnable_config
 from langchain_core.tools import tool as as_tool
 from langchain_core.tools.base import get_all_basemodel_annotations
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -552,11 +553,16 @@ class Session:
             )
         return self.pads[task["id"]]
 
+    def _nested_ns(self, ns: str) -> str:
+        """A task's namespace under that of the task this run is part of, as LangGraph names it."""
+        outer = self.configurable.get(CONFIG_KEY_CHECKPOINT_NS) if CONFIG_KEY_TASK_ID in self.configurable else None
+        return f"{outer}|{ns}" if outer and not ns.startswith(f"{outer}|") else ns
+
     def task_config(self, task: dict[str, Any]) -> dict[str, Any]:
         """The config LangGraph gives a task."""
         keys = {
             CONFIG_KEY_TASK_ID: task["id"],
-            CONFIG_KEY_CHECKPOINT_NS: task["ns"],
+            CONFIG_KEY_CHECKPOINT_NS: self._nested_ns(task["ns"]),
             CONFIG_KEY_CHECKPOINT_ID: None,
             CONFIG_KEY_SCRATCHPAD: self.scratchpad(task),
             CONFIG_KEY_SEND: lambda _writes: None,
@@ -1060,6 +1066,13 @@ class Agent:
         self.store = store
         self.context_schema = context_schema
         self.checkpointer = checkpointer
+        self.bound: dict[str, Any] = {}
+
+    def with_config(self, config: dict[str, Any]) -> Agent:
+        """This agent with `config` under each call's own, as a `RunnableBinding` has it."""
+        agent = copy.copy(self)
+        agent.bound = merge_configs(self.bound, config)
+        return agent
 
     @property
     def nodes(self) -> dict[str, Any]:
@@ -1078,7 +1091,7 @@ class Agent:
 
     @contextlib.contextmanager
     def _session(self, config: dict[str, Any] | None, context: Any = None, *, is_async: bool) -> Iterator[Session]:
-        session = Session(self, config, context, is_async=is_async)
+        session = Session(self, merge_configs(self.bound, config) if self.bound else config, context, is_async=is_async)
         session.wire.host.operations = session.operations()
         try:
             yield session
