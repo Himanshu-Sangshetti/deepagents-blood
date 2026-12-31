@@ -1,0 +1,8 @@
+/// `deepagents_code.tui.widgets.notification_settings` over RPC.
+namespace deepagents_code.tui.widgets
+
+pub fn notification_settings_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_code.tui.widgets.notification_settings:$name"),
+    }
+}

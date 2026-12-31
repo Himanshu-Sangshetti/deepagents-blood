@@ -1,0 +1,8 @@
+/// `deepagents_code.tui.widgets._inline_prompt` over RPC.
+namespace deepagents_code.tui.widgets
+
+pub fn _inline_prompt_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_code.tui.widgets._inline_prompt:$name"),
+    }
+}
