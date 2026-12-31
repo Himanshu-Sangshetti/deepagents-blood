@@ -59,8 +59,13 @@ pub fn stops() -> Vec<std.sys.Signal> needs { std.sys.ProcSys } {
 }
 
 fn ignored(s: std.sys.Signal) -> bool needs { std.sys.ProcSys } {
-    let old = std.os.LinuxSigaction { handler: 0, mask: [0; 16], flags: 0, pad: 0, restorer: 0 }
-    let asked: Result<i32, std.os.Errno> = try std.sys.ProcSys.linux_sigaction(s.number(), .None, mut old)
+    if std.os.linux() {
+        let old = std.os.LinuxSigaction { handler: 0, mask: [0; 16], flags: 0, pad: 0, restorer: 0 }
+        let asked: Result<i32, std.os.Errno> = try std.sys.ProcSys.linux_sigaction(s.number(), .None, mut old)
+        return asked is .Ok(_) && old.handler == std.os.SIG_IGN
+    }
+    let old = std.os.DarwinSigaction { handler: 0, mask: 0, flags: 0 }
+    let asked: Result<i32, std.os.Errno> = try std.sys.ProcSys.darwin_sigaction(s.number(), .None, mut old)
     asked is .Ok(_) && old.handler == std.os.SIG_IGN
 }
 
