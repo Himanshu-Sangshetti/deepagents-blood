@@ -82,6 +82,9 @@ fn only_removes_all(messages: Vec<Message>) -> bool { messages.len() == 1 && mes
 /// A command must answer the call, unless it goes to another graph or clears the conversation.
 fn checked_command(command: Command, call: ToolCall, must_answer: bool) -> Command fails { deepagents.py.Raise } {
     let c = command.clone()
+    if c.pairs is .Some(update) {
+        fail deepagents.py.Raise.value_error("Tools can provide a list of messages in Command.update only when using list of messages as ToolNode input, got: $update for tool '${call.name}'")
+    }
     if only_removes_all(c.update.messages) { return c }
     let answered = false
     for i in 0..c.update.messages.len() {

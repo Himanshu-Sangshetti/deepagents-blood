@@ -376,13 +376,16 @@ class Session:
 
     def command(self, command: Command) -> dict[str, Any]:
         update = command.update
+        pairs = None
         if isinstance(update, (list, tuple)):
+            pairs = repr(update)
             update = dict(update)
         return {
             "update": self.wire.update(update),
             "goto": self.wire.encode(command.goto) if command.goto else None,
             "resume": self.wire.encode(command.resume),
             "graph": command.graph,
+            "pairs": pairs,
             "tag": self.wire.host.keep(command),
         }
 

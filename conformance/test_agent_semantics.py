@@ -620,3 +620,19 @@ def test_the_runtime_lists_the_tools():
 
     result = agent(calls("names", {}), middleware=[Watch()], tools=[names, write]).invoke(HELLO)
     assert tool_texts(result) == ["names,write"]
+
+
+def test_a_tool_may_not_update_with_a_list_of_pairs():
+    @tool
+    def pairs(call_id: Annotated[str, InjectedToolCallId]) -> Command:
+        """Write pairs."""
+        return Command(update=[("key", 5), ("messages", [ToolMessage("ok", tool_call_id=call_id)])])
+
+    made = agent(calls("pairs", {}), tools=[pairs], state_schema=state(key=NotRequired[int]))
+    with pytest.raises(ValueError, match=r"^Tools can provide a list of messages in Command.update only .*for tool 'pairs'"):
+        made.invoke(HELLO)
+
+
+def test_a_hook_may_update_with_a_list_of_pairs():
+    watch = hook(lambda self, state: Command(update=[("key", 5)]))
+    assert agent(middleware=[watch], state_schema=state(key=NotRequired[int])).invoke(HELLO)["key"] == 5

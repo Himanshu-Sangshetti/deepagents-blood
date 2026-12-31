@@ -57,6 +57,8 @@ pub struct Command {
     pub goto: std.json.Value = .Null
     pub resume: std.json.Value = .Null
     pub graph: Option<str> = .None
+    /// `repr` of an update given as a list of pairs, which a tool may not return.
+    pub pairs: Option<str> = .None
     pub tag: std.json.Value = .Null
 }
 

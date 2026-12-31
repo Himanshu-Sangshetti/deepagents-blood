@@ -300,6 +300,7 @@ pub fn Command.to_value(c: Command) -> std.json.Value {
     o.push("goto", c.goto)
     o.push("resume", c.resume)
     o.push("graph", deepagents.py.opt_text(c.graph))
+    o.push("pairs", deepagents.py.opt_text(c.pairs))
     o.push("tag", c.tag)
     o.finish()
 }
@@ -311,6 +312,7 @@ pub fn Command.from_value(v: std.json.Value) -> Command fails { deepagents.py.Ra
         goto: deepagents.py.field(v, "goto"),
         resume: deepagents.py.field(v, "resume"),
         graph: deepagents.py.opt_str(v, "graph"),
+        pairs: deepagents.py.opt_str(v, "pairs"),
         tag: deepagents.py.field(v, "tag"),
     }
 }
