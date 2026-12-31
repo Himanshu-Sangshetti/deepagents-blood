@@ -89,8 +89,13 @@ CASES: dict[str, tuple[dict, list]] = {
     "searching past a link": ({}, [calls(call("grep", {"pattern": "marker"}), call("glob", {"pattern": "**/*"}), call("ls", {"path": "/"}), call("grep", {"pattern": "marker", "path": "/out"}), call("glob", {"pattern": "*", "path": "/out"}))]),
 }
 
+TOO_LONG = "/" + "n" * 300
 CASES |= {
     "sound and film": ({}, [calls(*(call("write_file", {"file_path": f"/x.{end}", "content": "é"}) for end in ("mp3", "wav", "mp4"))), calls(*(call("read_file", {"file_path": f"/x.{end}"}) for end in ("mp3", "wav", "mp4")))]),
+    "a name that is too long": ({}, [calls(
+        call("ls", {"path": TOO_LONG}), call("read_file", {"file_path": TOO_LONG}), call("write_file", {"file_path": TOO_LONG, "content": "x"}), call("edit_file", {"file_path": TOO_LONG, "old_string": "a", "new_string": "b"}),
+        call("delete", {"file_path": TOO_LONG}), call("glob", {"pattern": "*", "path": TOO_LONG}), call("grep", {"pattern": "x", "path": TOO_LONG}), call("ls", {"path": f"{TOO_LONG}/a"}),
+    )]),
 }
 
 TURNS = ("go", "and é\n\"then\"", "stop")
