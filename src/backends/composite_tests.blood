@@ -1,0 +1,77 @@
+namespace deepagents.backends
+
+fn mounts_of(move routes: Vec<(str, Mount)>) -> CompositeMounts { CompositeMounts { default: .State, routes } }
+
+fn memory() -> std.sync.Shared<std.sync.Mutex<StateStep>> { std.sync.Shared.new_mutex(StateStep { files: [], sent: [] }) }
+
+fn entry_paths(entries: Option<Vec<FileInfo>>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in entries ?? [] { out.push(e.path.clone()) }
+    out
+}
+
+test "the longest prefix wins and a route covers only whole path parts" {
+    let routes = Routes.of(["/a/", "/a/b/", "/é/"])
+    assert routes.sorted == ["/a/b/", "/a/", "/é/"]
+    assert route(routes.sorted, "/a/b/c").path == "/c"
+    assert route(routes.sorted, "/a/b").at == .Some("/a/b/")
+    assert route(routes.sorted, "/ab").at == .None
+    assert route(routes.sorted, "/é/x").path == "/x"
+}
+
+test "an anchored pattern skips a route it does not name" {
+    assert route_glob_pattern("/*.py", "/memories/") == .None
+    assert route_glob_pattern("/memories/*.py", "/memories/") == .Some("/*.py")
+    assert route_glob_pattern("memories/*.py", "/memories/") == .Some("/*.py")
+    assert route_glob_pattern("**/*.py", "/memories/") == .Some("**/*.py")
+    // Upstream's quirk: a prefix of `/` names nothing, so an anchored pattern never reaches it.
+    assert route_glob_pattern("/*.py", "/") == .None
+}
+
+test "routes sharing a backend are called once" {
+    let same = Map.new<str, Option<str>>()
+    same.insert("/b/", .Some("/a/"))
+    same.insert("/d/", .None)
+    let out = batches(Routes.of(["/a/", "/b/", "/d/"]), same, ["/b/1", "/x", "/a/2", "/d/3"])
+    assert out.len() == 2
+    assert out[0].at == .Some("/a/") && out[0].indices == [0, 2] && out[0].paths == ["/1", "/2"]
+    assert out[1].at == .None && out[1].indices == [1, 3] && out[1].paths == ["/x", "/3"]
+}
+
+test "a composite backend in Blood keeps a route on disk and the rest in state" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("composite", |dir| {
+            let disk = test_disk(dir, .None)
+            let step = memory()
+            defer std.sync.Shared.release_mutex(move step)
+            let mounts = mounts_of([("/disk/", .Disk(disk))])
+            provide { StateFiles.Memory(step.share()), BackendProtocol.Bare, BackendProtocol.Composite(mounts) } {
+                assert BackendProtocol.write("/disk/a.txt", "needle one")?.path == .Some("/disk/a.txt")
+                assert BackendProtocol.write("/note.txt", "needle two")?.path == .Some("/note.txt")
+                assert std.sys.Fs.read_text("$dir/a.txt")? == "needle one"
+                assert entry_paths(BackendProtocol.ls("/")?.entries) == ["/disk/", "/note.txt"]
+                assert entry_paths(BackendProtocol.ls("/disk")?.entries) == ["/disk/a.txt"]
+                assert entry_paths(BackendProtocol.glob("**/*.txt")?.matches) == ["/disk/a.txt", "/note.txt"]
+                let capped = BackendProtocol.grep("needle", .None, .None, .Some(1), false)?
+                assert capped.truncated && (capped.matches ?? []).len() == 1
+                assert (BackendProtocol.grep("needle", .Some("/disk/"), .None, .None, false)?.matches ?? []).len() == 1
+                assert BackendProtocol.edit("/disk/a.txt", "one", "1", false)?.path == .Some("/disk/a.txt")
+                let got = BackendProtocol.download_files(["/note.txt", "/disk/a.txt", "/disk/none"])?
+                assert got[0].path == "/note.txt" && (got[1].content ?? []).len() == 8
+                assert got[2].error == .Some(FILE_NOT_FOUND)
+                assert BackendProtocol.delete("/disk/a.txt")?.path == .Some("/disk/a.txt")
+                assert BackendProtocol.read("/disk/a.txt")?.error.is_some()
+            }
+        })?
+    }
+}
+
+test "deleting on a backend that cannot says so" {
+    let step = memory()
+    defer std.sync.Shared.release_mutex(move step)
+    let mounts = mounts_of([("/outer/", .Outer)])
+    provide { std.sys.Host, StateFiles.Memory(step.share()), BackendProtocol.Bare, BackendProtocol.Composite(mounts) } {
+        assert BackendProtocol.delete("/outer/x")?.error == .Some("Error: deletion is not supported for '/outer/x'.")
+        assert BackendProtocol.supports_delete()
+    }
+}

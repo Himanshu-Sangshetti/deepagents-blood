@@ -1,0 +1,137 @@
+/// A composite backend that runs in Blood, over its own backends and whatever `BackendProtocol` is already provided:
+///
+///     provide { DiskBackend(disk), BackendProtocol.Composite(mounts) } { BackendProtocol.ls("/")? }
+///
+/// Commands go to the `SandboxBackendProtocol` in scope, which belongs to the default backend.
+namespace deepagents.backends
+
+/// Where one route, or everything else, keeps its files.
+pub enum Mount {
+    /// The `BackendProtocol` provided outside the composite one.
+    Outer,
+    Disk(Disk),
+    State,
+}
+
+pub struct CompositeMounts {
+    pub default: Mount
+    /// Prefix and backend, in the order a search visits them. Prefixes are distinct.
+    pub routes: Vec<(str, Mount)>
+}
+
+priv fn CompositeMounts.prefixes(m: CompositeMounts) -> Routes {
+    let inserted: Vec<str> = []
+    for r in m.routes { inserted.push(r.0.clone()) }
+    Routes.of(inserted)
+}
+
+priv fn CompositeMounts.at(m: CompositeMounts, at: Option<str>) -> Mount {
+    if at is .Some(prefix) {
+        for r in m.routes { if r.0 == prefix { return r.1.clone() } }
+    }
+    m.default.clone()
+}
+
+/// One operation of a mounted backend, in the dict forms the client uses.
+priv fn mounted(mount: Mount, op: str, fields: Vec<(str, std.json.Value)>) -> std.json.Value
+    needs { BackendProtocol, StateFiles, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { deepagents.py.Raise } {
+    let p = deepagents.py.Params.of(dict(fields))
+    match mount {
+        .Outer => backend_rpc(op, p)?,
+        .Disk(disk) => provide { DiskBackend(disk.clone()) } { backend_rpc(op, p)? },
+        .State => provide { StateBackend } { backend_rpc(op, p)? },
+    }
+}
+
+layer Mounts.Native(move mounts: CompositeMounts): Mounts needs { BackendProtocol, StateFiles, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    fn ls(at: Option<str>, path: str) -> Child fails { deepagents.py.Raise } {
+        Child.of(mounted(mounts.at(at), "ls", [("path", deepagents.py.text(path))])?)
+    }
+    fn grep(at: Option<str>, pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> Child
+        fails { deepagents.py.Raise } {
+        Child.of(mounted(mounts.at(at), "grep", [
+            ("pattern", deepagents.py.text(pattern)), ("path", deepagents.py.opt_text(path)), ("glob", deepagents.py.opt_text(glob)),
+            ("max_count", opt_count(max_count)), ("ignore_case", .Bool(ignore_case)),
+        ])?)
+    }
+    fn glob(at: Option<str>, pattern: str, path: Option<str>) -> Child fails { deepagents.py.Raise } {
+        Child.of(mounted(mounts.at(at), "glob", [("pattern", deepagents.py.text(pattern)), ("path", deepagents.py.opt_text(path))])?)
+    }
+}
+
+pub layer BackendProtocol.Composite(move mounts: CompositeMounts): BackendProtocol
+    needs { BackendProtocol, StateFiles, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    fn ls(path: str) -> LsResult fails { deepagents.py.Raise } {
+        LsResult.from_value(provide { Mounts.Native(mounts.clone()) } { composite_ls(mounts.prefixes(), path)? }.data)
+    }
+    fn read(file_path: str, offset: i64, limit: i64) -> ReadResult fails { deepagents.py.Raise } {
+        let to = route(mounts.prefixes().sorted, file_path)
+        ReadResult.from_value(mounted(mounts.at(to.at), "read", [
+            ("file_path", deepagents.py.text(to.path)), ("offset", deepagents.py.int(offset)), ("limit", deepagents.py.int(limit)),
+        ])?)?
+    }
+    fn grep(pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
+        GrepResult.from_value(provide { Mounts.Native(mounts.clone()) } {
+            composite_grep(mounts.prefixes(), pattern, path, glob, max_count, ignore_case)?
+        }.data)
+    }
+    fn glob(pattern: str, path: Option<str>) -> GlobResult fails { deepagents.py.Raise } {
+        GlobResult.from_value(provide { Mounts.Native(mounts.clone()) } { composite_glob(mounts.prefixes(), pattern, path)? }.data)
+    }
+    fn write(file_path: str, content: str) -> WriteResult fails { deepagents.py.Raise } {
+        let to = route(mounts.prefixes().sorted, file_path)
+        let done = WriteResult.from_value(mounted(mounts.at(to.at), "write", [
+            ("file_path", deepagents.py.text(to.path)), ("content", deepagents.py.text(content)),
+        ])?)
+        WriteResult { error: done.error.clone(), path: written_path(done.path, to, file_path) }
+    }
+    fn edit(file_path: str, old_string: str, new_string: str, replace_all: bool) -> EditResult fails { deepagents.py.Raise } {
+        let to = route(mounts.prefixes().sorted, file_path)
+        let done = EditResult.from_value(mounted(mounts.at(to.at), "edit", [
+            ("file_path", deepagents.py.text(to.path)), ("old_string", deepagents.py.text(old_string)),
+            ("new_string", deepagents.py.text(new_string)), ("replace_all", .Bool(replace_all)),
+        ])?)
+        EditResult { error: done.error.clone(), path: changed_path(done.path, file_path), occurrences: done.occurrences }
+    }
+    fn delete(file_path: str) -> DeleteResult fails { deepagents.py.Raise } {
+        let to = route(mounts.prefixes().sorted, file_path)
+        match try mounted(mounts.at(to.at), "delete", [("file_path", deepagents.py.text(to.path))]) {
+            .Ok(v) => {
+                let done = DeleteResult.from_value(v)
+                DeleteResult { error: done.error.clone(), path: changed_path(done.path, file_path) }
+            },
+            .Err(e) if e.kind == "NotImplementedError" => DeleteResult { error: .Some(delete_unsupported(file_path)), path: .None },
+            .Err(e) => fail e.clone(),
+        }
+    }
+    fn upload_files(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } {
+        let paths: Vec<str> = []
+        for f in files { paths.push(f.0.clone()) }
+        let out: Vec<FileUploadResponse> = []
+        for path in paths { out.push(FileUploadResponse { path: path.clone(), error: .None }) }
+        for batch in batches(mounts.prefixes(), Map.new<str, Option<str>>(), paths) {
+            let sent: Vec<(str, Vec<u8>)> = []
+            for i in 0..batch.indices.len() { sent.push((batch.paths[i].clone(), files[batch.indices[i]].1.clone())) }
+            let replies = uploads_of(mounted(mounts.at(batch.at), "upload_files", [("files", files_value(sent))])?)
+            for i in 0..batch.indices.len() {
+                if i < replies.len() { out[batch.indices[i]].error = replies[i].error.clone() }
+            }
+        }
+        out
+    }
+    fn download_files(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } {
+        let out: Vec<FileDownloadResponse> = []
+        for path in paths { out.push(FileDownloadResponse { path: path.clone(), content: .None, error: .None }) }
+        for batch in batches(mounts.prefixes(), Map.new<str, Option<str>>(), paths) {
+            let replies = downloads_of(mounted(mounts.at(batch.at), "download_files", [("paths", deepagents.py.texts(batch.paths))])?)?
+            for i in 0..batch.indices.len() {
+                if i < replies.len() {
+                    out[batch.indices[i]].content = replies[i].content.clone()
+                    out[batch.indices[i]].error = replies[i].error.clone()
+                }
+            }
+        }
+        out
+    }
+    fn supports_delete() -> bool { true }
+}
