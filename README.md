@@ -47,6 +47,7 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | `SKILLS` | none | directories of skills, as `/skills/:/more-skills/` |
 | `CONTEXT_WINDOW` | what `langchain-openai` knows of the model | the tokens the model reads; near the limit older messages are summarized and kept in `/conversation_history` |
 | `TODOS=1` | off | add the `write_todos` tool |
+| `RUBRIC` | none | grade each finished answer against this text and send the agent back to work while criteria fail, as upstream's `RubricMiddleware` with the same model as grader, at most 3 gradings |
 | `EXECUTE=1` | off | add the `execute` tool. **There is no sandbox:** commands run with your permissions and environment, so they can read `API_KEY` |
 | `THREAD=1` | off | one conversation: each stdin line `{"say": TEXT}` is answered by a line `{"answer": TEXT}`; `PROMPT` is not used |
 | `CHECKPOINTS` | none | an SQLite file that keeps the conversation after every step, messages and file contents included. A later process goes on with it, also after a crash; the line `{"continue": true}` takes up a turn that was cut off |

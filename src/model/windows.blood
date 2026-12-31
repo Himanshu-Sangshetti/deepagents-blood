@@ -1,6 +1,25 @@
 /// How much OpenAI's models can read, from the profiles that come with `langchain-openai`.
 namespace deepagents.model
 
+/// Models whose profile says they have structured output and whose names `create_agent`'s own list does not know.
+pub fn openai_structured_output(model: str) -> bool {
+    match model {
+        "gpt-5.6" | "gpt-5.6-luna" | "gpt-5.6-sol" | "gpt-5.6-terra" | "gpt-6.1-sol" | "gpt-6.1-sol-healthcare" | "gpt-6.1-terra"
+        | "gpt-6.1-terra-healthcare" | "gpt-6.2-astra" | "gpt-6.2-astra-healthcare" | "gpt-6.2-sol" | "gpt-6.2-sol-healthcare"
+        | "gpt-6.3-astra" | "gpt-6.3-astra-healthcare" | "gpt-daybreak-blue-latest" | "gpt-daybreak-red-latest" => true,
+        _ => false,
+    }
+}
+
+/// The same of `langchain-anthropic`'s models.
+pub fn anthropic_structured_output(model: str) -> bool {
+    match model {
+        "claude-fable-5-1" | "claude-fable-5-2" | "claude-mythos-5-2" | "claude-opus-5" | "claude-opus-5-5" | "claude-opus-5-6"
+        | "claude-sonnet-5" | "claude-sonnet-5-5" | "claude-sonnet-5-6" => true,
+        _ => false,
+    }
+}
+
 /// `ChatOpenAI(model=...).profile["max_input_tokens"]`, or `.None` for a model without a profile.
 pub fn openai_window(model: str) -> Option<i64> {
     match model {

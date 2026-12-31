@@ -165,3 +165,19 @@ test "a search too costly to finish is refused, and digits are Unicode's" {
     assert regex_search(r#"^x-\d{4}$$"#, "x-\u{662}\u{660}\u{662}\u{666}") == .Some(true)
     assert regex_search(r#"\d"#, "\u{b2}\u{2160}") == .Some(false)
 }
+
+fn refused_reply(reply: str) -> str {
+    match validate_grader_response(rubric_json(reply)) { .Ok(_) => "", .Err(why) => why.clone() }
+}
+
+test "a grader's reply is refused in pydantic's words" {
+    let why = refused_reply("{\"result\": \"maybe\", \"criteria\": [{\"passed\": 0.0}]}")
+    assert why.starts_with("4 validation errors for GraderResponse\nresult\n  Input should be 'satisfied', 'needs_revision' or 'failed' [type=literal_error, input_value='maybe', input_type=str]\n")
+    assert why.contains("\ncriteria.0.`0.0`.name\n  Field required [type=missing, input_value={'passed': 0.0}, input_type=dict]\n")
+    assert why.ends_with("    For further information visit https://errors.pydantic.dev/2.12/v/missing")
+}
+
+test "a long refused value is cut in the middle, between characters" {
+    let why = refused_reply("{\"result\": \"éééééééééééééééééééééééééééééé\", \"explanation\": \"e\", \"criteria\": []}")
+    assert why.contains("input_value='éééééééééééé...ééééééééééé', input_type=str]")
+}

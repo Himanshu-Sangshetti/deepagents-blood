@@ -21,6 +21,9 @@ pub struct Settings {
     pub model: str
     pub stream: bool = false
     pub todos: bool = false
+    /// What a finished answer is graded against, as the `rubric` of an invocation under `RubricMiddleware`. The grader is
+    /// the same model.
+    pub rubric: Option<str> = .None
     /// Files whose text goes into the system prompt, as `create_deep_agent(memory=...)`.
     pub memory: Vec<str> = []
     /// Directories of skills, as `create_deep_agent(skills=...)`.
@@ -54,9 +57,11 @@ fn openai_facts(url: str, model: str, window: Option<i64>) -> std.json.Value {
     o.push("ls_provider", .Str("openai"))
     o.push("llm_type", .Str("openai-chat"))
     let known = if window.is_some() { window } else { deepagents.model.openai_window(model) }
-    if known is .Some(n) {
+    let structured = deepagents.model.openai_structured_output(model)
+    if known.is_some() || structured {
         let profile = std.json.object()
-        profile.push("max_input_tokens", deepagents.py.int(n))
+        if known is .Some(n) { profile.push("max_input_tokens", deepagents.py.int(n)) }
+        if structured { profile.push("structured_output", .Bool(true)) }
         o.push("profile", profile.finish())
     }
     o.finish()
@@ -73,9 +78,11 @@ fn anthropic_facts(model: str, window: Option<i64>) -> std.json.Value {
     o.push("attributes", attributes.finish())
     let listed = deepagents.model.anthropic_window(model)
     let known = if window.is_some() { window } else { listed }
-    if known is .Some(n) {
+    let structured = deepagents.model.anthropic_structured_output(model)
+    if known.is_some() || structured {
         let profile = std.json.object()
-        profile.push("max_input_tokens", deepagents.py.int(n))
+        if known is .Some(n) { profile.push("max_input_tokens", deepagents.py.int(n)) }
+        if structured { profile.push("structured_output", .Bool(true)) }
         if listed.is_some() { for key in ["audio_inputs", "video_inputs"] { profile.push(key, .Bool(false)) } }
         o.push("profile", profile.finish())
     }
@@ -135,6 +142,7 @@ struct Deep {
 
 fn build(s: Settings, files: deepagents.middleware.FsConfig) -> Deep fails { deepagents.py.Raise } {
     let middleware: Vec<deepagents.langchain.MiddlewareSpec> = if s.todos { [deepagents.middleware.todo_list()] } else { [] }
+    if s.rubric.is_some() { middleware.push(deepagents.middleware.rubric_middleware()) }
     let (api, name) = model_spec(s.model)
     let options = deepagents.graph.Options {
         model: deepagents.py.text(name),
@@ -251,7 +259,16 @@ fn take_turns(s: Settings, mounted: Mounted, deep: Deep, threads: Option<deepage
         deepagents.langchain.Checkpoints, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let asks = deepagents.middleware.with_permission_questions(deep.files.rules, s.interrupt_on).len() > 0
+    let (api, name) = model_spec(s.model)
+    let facts = model_facts(s)
+    let class = match api { .OpenAI => "ChatOpenAI", .Anthropic => "ChatAnthropic", .Nvidia => "ChatNvidia" }
+    let grading = deepagents.middleware.RubricSettings {
+        model_label: "$class:$name",
+        effective_strategy: if deepagents.langchain.provider_strategy_for(name, facts) { "ProviderStrategy" } else { "ToolStrategy" },
+    }
     provide {
+        // Before `OwnTools`: the grader is offered its own tool, not the agent's.
+        deepagents.middleware.Grader.Agent(deepagents.py.text(name), facts.clone(), s.stream), deepagents.middleware.RubricSink.Logged,
         deepagents.middleware.VideoFrames.None,
         deepagents.langchain.ChatModel.OwnTools(s.tools, s.todos, s.stream),
         deepagents.middleware.PermissionPaths.Mounted(mounted.mounts.clone()),
@@ -264,6 +281,7 @@ fn take_turns(s: Settings, mounted: Mounted, deep: Deep, threads: Option<deepage
         deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Skills(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),
         deepagents.langchain.Middleware.OverState(mounted.mounts.clone(), deep.files.clone(), deep.agent.middleware.clone()),
         deepagents.langchain.Middleware.HumanInTheLoop(deep.agent.clone()),
+        deepagents.middleware.Middleware.Rubric(grading),
         deepagents.langchain.Tools.Task(deep.subagents.clone()),
     } {
         let state = deepagents.langchain.State.new(deep.agent.channels)
@@ -272,7 +290,7 @@ fn take_turns(s: Settings, mounted: Mounted, deep: Deep, threads: Option<deepage
         while true {
             let asked = match next() { .Ok(p) => p.clone(), .Err(e) => fail e.clone() }
             let .Some(step) = asked else { return }
-            let outcome = turn(deep.agent, state.clone(), step, run, threads)?
+            let outcome = turn(deep.agent, state.clone(), step, s.rubric, run, threads)?
             state = outcome.state.clone()
             let n = state.messages.len()
             let reply: Reply = if outcome.interrupts.len() > 0 {
@@ -286,12 +304,17 @@ fn take_turns(s: Settings, mounted: Mounted, deep: Deep, threads: Option<deepage
 }
 
 /// One step of the conversation. No other process runs the thread of a file meanwhile.
-fn turn(agent: deepagents.langchain.Agent, move state: deepagents.langchain.State, step: Step, run: deepagents.langchain.Run,
+fn turn(agent: deepagents.langchain.Agent, move state: deepagents.langchain.State, step: Step, rubric: Option<str>,
+    run: deepagents.langchain.Run,
     threads: Option<deepagents.langchain.SqliteThreads>) -> deepagents.langchain.Outcome
     needs { deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Middleware, deepagents.langchain.Pace, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let start: deepagents.langchain.Start = match step {
-        .Say { prompt } => .Input { update: deepagents.langchain.Update.messages([deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(prompt) }]) },
+        .Say { prompt } => {
+            let update = deepagents.langchain.Update.messages([deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(prompt) }])
+            if rubric is .Some(text) { update.values.push(("rubric", deepagents.py.text(text))) }
+            .Input { update: move update }
+        },
         .Resume { value } => .Answer { value: value.clone() },
         .Continue => .Continue,
     }

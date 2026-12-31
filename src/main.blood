@@ -184,6 +184,7 @@ fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u
         model: spec.clone(),
         stream: env_flag("STREAM") || events.contains(.Messages),
         todos: env_flag("TODOS"),
+        rubric: given("RUBRIC"),
         memory: paths_in("MEMORY"),
         skills: paths_in("SKILLS"),
         window,

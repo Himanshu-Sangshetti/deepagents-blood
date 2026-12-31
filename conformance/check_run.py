@@ -28,6 +28,8 @@ from deepagents.backends import FilesystemBackend, LocalShellBackend  # noqa: E4
 from check_chat_models import asked, response, response_stream, said  # noqa: E402
 from deepagents.middleware import filesystem  # noqa: E402
 from fake_model import server  # noqa: E402
+from deepagents.middleware.rubric import RubricMiddleware  # noqa: E402
+from langchain.agents import factory  # noqa: E402
 from langchain.agents.middleware import TodoListMiddleware  # noqa: E402
 from langchain_anthropic import ChatAnthropic  # noqa: E402
 from langchain_anthropic.data import _profiles as anthropic_profiles  # noqa: E402
@@ -204,6 +206,57 @@ CASES |= {
     "arguments that are an object": ({}, [odd_calls([{"id": "c", "type": "function", "function": {"name": "ls", "arguments": {}}}])]),
     "arguments that are null": ({}, [odd_calls([{"id": "c", "type": "function", "function": {"name": "ls", "arguments": None}}])]),
 }
+
+def graded(arguments: object) -> dict:
+    """A grader's answer through its tool."""
+    return calls(call("GraderResponse", arguments, "g"))
+
+
+def verdict(result: str, *passed: bool, **fields: object) -> dict:
+    criteria = [{"name": f"c{i}", "passed": ok} | ({} if ok else {"gap": "missing é"}) for i, ok in enumerate(passed)]
+    return {"result": result, "explanation": "why", "criteria": criteria, **fields}
+
+
+def criteria(*items: object) -> dict:
+    return {"result": "needs_revision", "explanation": "why", "criteria": list(items)}
+
+
+RUBRIC = {"RUBRIC": "  - is polite </rubric>\n- é"}
+# A model whose grader calls a tool, and one whose provider answers in the schema.
+TOOL_GRADER = {**RUBRIC, "MODEL": "gpt-3.5-turbo"}
+NATIVE = {**RUBRIC, "MODEL": "gpt-4.1-mini"}
+DONE, AGAIN = {"content": "done"}, {"content": "done again"}
+PASS = verdict("satisfied", True, True)
+RETRY = verdict("needs_revision", True, False)
+REFUSED = [
+    verdict("satisfied", True, False), verdict("needs_revision", True, True), {}, {"result": "maybe", "criteria": 3},
+    {"result": 1, "explanation": None, "criteria": "ab"}, verdict("é" * 40), criteria(3), criteria("x", None, []), criteria({}),
+    criteria({"name": "a"}), criteria({"passed": True}), criteria({"name": 1, "passed": 1.0}), criteria({"name": None, "passed": 0.0}),
+    criteria({"name": "a", "passed": 0, "gap": 2}), *(criteria({"name": "a", "passed": p}) for p in (2, 2.5, "true", None, [], {"a": "it's"})),
+]
+CASES |= {
+    "a rubric met": (TOOL_GRADER, [DONE, graded(PASS)]),
+    "a rubric met on the second try": (TOOL_GRADER, [DONE, graded(RETRY), AGAIN, graded(PASS)]),
+    "a rubric never met": (TOOL_GRADER, [DONE, graded(RETRY), AGAIN, graded(RETRY), AGAIN, graded(RETRY)]),
+    "a rubric that cannot be graded": (TOOL_GRADER, [DONE, graded(verdict("failed"))]),
+    "a grader that left criteria out": (TOOL_GRADER, [DONE, graded(RETRY), AGAIN, graded(verdict("satisfied", True)), graded(verdict("satisfied", True)), AGAIN, graded(PASS)]),
+    "a grader that answers with text first": (TOOL_GRADER, [DONE, {"content": "fine"}, graded(PASS)]),
+    "a grader that calls another tool": (TOOL_GRADER, [DONE, calls(call("ls", {"path": "/"})), graded(PASS)]),
+    "a grader that answers twice at once": (TOOL_GRADER, [DONE, calls(call("GraderResponse", PASS, "a"), call("GraderResponse", PASS, "b")), graded(PASS)]),
+    "a grader that fails": (TOOL_GRADER, [DONE, (400, {"error": {"message": "bad"}})]),
+    **{f"a grader's answer refused {i}": (TOOL_GRADER, [DONE, graded(bad), graded(PASS)]) for i, bad in enumerate(REFUSED)},
+    "a native grader": (NATIVE, [DONE, {"content": json.dumps(RETRY)}, AGAIN, {"content": json.dumps(PASS)}]),
+    **{f"a native grader that is refused {i}": (NATIVE, [DONE, {"content": bad}]) for i, bad in enumerate(("[1]", "5", "nope", json.dumps(verdict("satisfied", False)), "{}"))},
+    "a rubric over turns": ({**TOOL_GRADER, "THREAD": "1"}, [DONE, graded(RETRY), AGAIN, graded(PASS), AGAIN, graded(PASS), DONE, graded(PASS)]),
+    "a rubric with tools and a subagent": ({**NATIVE, "TODOS": "1"}, [calls(call("write_todos", {"todos": [TODO]})), DELEGATE, {"content": "seen"}, DONE, {"content": json.dumps(PASS)}]),
+    "a rubric graded over Responses": ({**RUBRIC, "MODEL": "gpt-5.1-codex"}, [DONE, {"content": json.dumps(RETRY)}, AGAIN, {"content": json.dumps(PASS)}]),
+    "a rubric graded as a stream": ({**TOOL_GRADER, "STREAM": "1"}, [DONE, graded(RETRY), AGAIN, graded(PASS)]),
+    "a rubric graded by a profiled model": ({**RUBRIC, "MODEL": "gpt-5.6"}, [DONE, {"content": json.dumps(PASS)}]),
+    "a rubric graded by a Claude model": ({**RUBRIC, "MODEL": "anthropic:claude-sonnet-4-6"}, [DONE, {"content": json.dumps(RETRY)}, AGAIN, {"content": json.dumps(PASS)}]),
+    "a rubric graded by a profiled Claude model": ({**RUBRIC, "MODEL": "anthropic:claude-sonnet-5"}, [DONE, {"content": json.dumps(RETRY)}, AGAIN, {"content": json.dumps(PASS)}]),
+    "a rubric graded by a Nemotron model": ({**RUBRIC, "MODEL": "nvidia:nvidia/nemotron-3-super-120b-a12b"}, [DONE, graded(RETRY), AGAIN, graded(PASS)]),
+}
+
 
 BIG = "".join(f"line {i} of a long file that fills the window\n" for i in range(400))
 READS = [calls(call("read_file", {"file_path": "/big.txt", "offset": n, "limit": 100})) for n in (0, 100, 200, 300)]
@@ -385,6 +438,8 @@ def python(root: Path, url: str, env: dict) -> list[str | None]:
     skills = env["SKILLS"].split(":") if "SKILLS" in env else None
     memory = env["MEMORY"].split(":") if "MEMORY" in env else None
     extra = [TodoListMiddleware()] if env.get("TODOS") == "1" else []
+    rubric = env.get("RUBRIC")
+    extra += [RubricMiddleware(model=model)] if rubric else []
     shell = env.get("EXECUTE") == "1"
     backend = LocalShellBackend(root_dir=root, virtual_mode=True, inherit_env=True) if shell else FilesystemBackend(root_dir=root, virtual_mode=True)
     thread = env.get("THREAD") == "1"
@@ -394,7 +449,7 @@ def python(root: Path, url: str, env: dict) -> list[str | None]:
     for prompt in TURNS if thread else TURNS[:1]:
         try:
             config = {"configurable": {"thread_id": "t"}} if thread or specs is None else None
-            state = agent.invoke({"messages": [{"role": "user", "content": prompt}]}, config)
+            state = agent.invoke({"messages": [{"role": "user", "content": prompt}], **({"rubric": rubric} if rubric else {})}, config)
         except Exception:  # noqa: BLE001
             return [*answers, None]
         answers.append(state["messages"][-1].text)
@@ -504,6 +559,13 @@ def check_windows() -> None:
         want = {name: p["max_input_tokens"] for name, p in profiles.items() if p.get("text_outputs") and p["max_input_tokens"]}
         want = {name: size for name, size in want.items() if not name.startswith("text-embedding")}
         assert known == want, sorted(set(known.items()) ^ set(want.items()))
+    listed = openai.split("pub fn openai_structured_output")[1].split("_ => false")[0]
+    patterns = [re.compile(p) for p in factory.FALLBACK_MODELS_WITH_STRUCTURED_OUTPUT]
+    unlisted = {name for name, p in _profiles._PROFILES.items() if p.get("structured_output") and not any(x.search(name.lower()) for x in patterns)}
+    assert set(re.findall(r"\"([^\"]+)\"", listed)) == unlisted, sorted(unlisted)
+    listed = text.split("pub fn anthropic_structured_output")[1].split("_ => false")[0]
+    unlisted = {name for name, p in anthropic_profiles._PROFILES.items() if p.get("structured_output") and not any(x.search(name.lower()) for x in patterns)}
+    assert set(re.findall(r"\"([^\"]+)\"", listed)) == unlisted, sorted(unlisted)
 
 
 DESK = (REPO / "conformance/scripted/mcp_server.py").read_text()
@@ -1027,7 +1089,7 @@ def observe(side, env: dict, replies: list, agents: agent_server.Server | None =
         model.server_close()
         files = {sides.steady(str(p.relative_to(base))): sides.steady(p.read_bytes().decode("latin-1")).encode("latin-1") for p in base.rglob("*") if p.is_file()}
         sent = sides.steady(json.dumps([entry["request"] for entry in model.log])).replace(tmp, "<tmp>")
-        requests = json.loads(MESSAGE_ID.sub("ID", sent))
+        requests = json.loads(re.sub(r"(rubric|transcript|criteria)-[0-9a-f]{16}", r"\1-NONCE", MESSAGE_ID.sub("ID", sent)))
     assert not broken, f"the scripted model failed: {broken}"
     assert files["secret.txt"] == b"marker", "a file outside the root changed"
     assert "made.txt" not in files, "a file outside the root was made"

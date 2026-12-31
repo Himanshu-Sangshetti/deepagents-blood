@@ -1,8 +1,8 @@
 /// `RubricMiddleware` on Blood's own runtime. A `Grader` layer runs the grading agent.
 namespace deepagents.middleware
 
-/// One grader run over `payload`, its only user message: the structured response it ended with. Blood's agent has no
-/// structured output yet, so there is no layer that builds a grader from a `ChatModel`.
+/// One grader run over `payload`, its only user message: the structured response it ended with. `Grader.Agent` is
+/// upstream's, an agent on a `ChatModel`.
 pub shareable service Grader {
     fn grade(system_prompt: str, payload: str) -> std.json.Value fails { deepagents.py.Raise }
 }
@@ -12,6 +12,8 @@ pub struct RubricSettings {
     pub system_prompt: str = RUBRIC_GRADER_SYSTEM_PROMPT
     /// Names the grader's model in the explanation of a `grader_error`.
     pub model_label: str
+    /// How the grader is known to answer, for the explanation of a `grader_error` that does not say.
+    pub effective_strategy: str = "unknown"
 }
 
 /// What goes in the agent's `middleware`; `Middleware.Rubric` answers for it.
@@ -65,6 +67,20 @@ priv fn state_update(v: std.json.Value) -> deepagents.langchain.Update {
     update
 }
 
+/// `_strategy_from_exception` for the errors Blood's own grader raises.
+priv fn strategy_of(e: deepagents.py.Raise) -> Option<str> {
+    let reply = deepagents.py.field(e.cause, "ai_message")
+    let node = std.json.object()
+    node.push("multiple", .Bool(e.kind == "MultipleStructuredOutputsError"))
+    if e.kind == "StructuredOutputValidationError" {
+        let calls = deepagents.py.field(reply, "tool_calls")
+        let names: Vec<str> = []
+        for i in 0..calls.len() { if calls.at_view(i) is .Some(c) { names.push(deepagents.py.str_or(c.to_owned(), "name", "")) } }
+        node.push("validation_tools", deepagents.py.texts(names))
+    }
+    strategy_from_exception(deepagents.py.list([node.finish()]))
+}
+
 priv fn grade_once(settings: RubricSettings, state: std.json.Value, entries: std.json.Value, iteration: i64, correction: Option<str>)
     -> std.json.Value needs { Grader, std.sys.Random } fails { deepagents.py.Raise } {
     let payload = grader_payload(state, entries, iteration, correction)?
@@ -91,7 +107,7 @@ priv fn graded_update(settings: RubricSettings, state: deepagents.langchain.Stat
             failure.push("type", deepagents.py.text(e.kind))
             failure.push("message", deepagents.py.text(e.message))
             failure.push("status_code", deepagents.py.field(e.cause, "status_code"))
-            rubric_failure(values, failure.finish(), settings.model_label, "unknown", run_id, iteration)?
+            rubric_failure(values, failure.finish(), settings.model_label, strategy_of(e) ?? settings.effective_strategy, run_id, iteration)?
         },
     }
     .Some(state_update(update))

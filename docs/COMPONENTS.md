@@ -155,7 +155,7 @@ Gaps:
 | `middleware/summarization.py` | 2715 | ported | in the stack. Not translated: the OpenAI Responses and Anthropic MCP server-tool blocks, citations. `Middleware.Summarization` keeps the history in the state, `Middleware.SummarizationOnBackend` in the agent's backend, as `deepagents run` does |
 | `middleware/skills.py`, `_skill_tools.py` | 1790 | ported | `src/middleware/skills*.blood`, `skill_tools.blood`, `skill_yaml*.blood`, `skill_chars.blood`: loading, `yaml.safe_load` as PyYAML reads it, the prompt, pinning, permission checks and skill tools, over any `BackendProtocol` layer. `create_deep_agent(skills=...)` fills the slot for the main, general-purpose, forked and declarative agents. Gaps below |
 | `middleware/memory.py` | 434 | ported | `src/middleware/memory.blood`, `memory_rpc.blood`: prompt, validation, HTML-comment stripping that keeps Markdown code, loading from a backend or state files, Anthropic cache breakpoint on the memory block, and the `create_deep_agent` memory slot (including forked subagent stacks). `memory_tests.blood` covers edge cases; the `create_deep_agent` wiring is in `_on_backend` |
-| `middleware/rubric.py` | 1439 | partial | `src/middleware/rubric*.blood`: the grading loop, verdict rules, transcript and payload, revision prompt, error text, and a `Middleware.Rubric` layer for Blood's runtime; of its 122 tests 93 are recorded `pass` and 29 `vacuous` (21 hollow, 8 that never reach Blood). The grader agent is LangChain's `create_agent`, see "`middleware/rubric.py`" below |
+| `middleware/rubric.py` | 1439 | partial | `src/middleware/rubric*.blood`: the grading loop, verdict rules, transcript and payload, revision prompt, error text, and a `Middleware.Rubric` layer for Blood's runtime; of its 122 tests 93 are recorded `pass` and 29 `vacuous` (21 hollow, 8 that never reach Blood). `Grader.Agent` runs the grader on Blood's runtime; under the shim it is LangChain's `create_agent`, see "`middleware/rubric.py`" below |
 | `middleware/patch_tool_calls.py` | 52 | ported | `src/middleware/patch_tool_calls.blood` |
 | `middleware/_prompt_caching.py` | 226 | partial | `src/middleware/prompt_caching.blood` and the default stack: Anthropic, Bedrock and OpenAI edits, including OpenAI gateway Anthropic `prompt_cache_key`. Fireworks is a no-op because the runtime carries no thread id; lazy provider discovery and provider SDK imports stay in the shim |
 | `middleware/_tool_exclusion.py` | 101 | ported | `src/middleware/tool_exclusion.blood`, wired to the resolved harness profile's `excluded_tools`. |
@@ -274,11 +274,13 @@ evaluations, events, logs, diagnostics and whole fake-model runs under `create_a
 
 Gaps:
 
-- The grader needs structured output, which Blood's agent does not have. The shim builds it with LangChain's
-  `create_agent`. A Blood program has to supply its own `Grader` layer; there is none over `ChatModel`. Its
-  `GraderResponse` check words schema errors its own way, not pydantic's.
-- On Blood's runtime there are no stream events, `on_evaluation` callback, grader tools, grader middleware or
-  message preparation hooks, and `effective_strategy` is always `unknown`.
+- On Blood's runtime the grader is `Grader.Agent` (`rubric_grader.blood`): `create_agent` with `GraderResponse` as
+  structured output, refused replies worded as pydantic 2.12 words them. `RUBRIC` of `deepagents run` uses it, and
+  `check_run.py` compares its requests with upstream's. Under the shim the grader is still LangChain's `create_agent`,
+  since it takes the caller's Python tools, middleware and schemas.
+- On Blood's runtime there are no `rubric_evaluation` stream events or grader tokens in `EVENTS`, no `on_evaluation`
+  callback, grader tools, grader middleware or message preparation hooks. `deepagents run` prints none of the grading
+  logs, and has no setting for another grader model or `max_iterations`.
 - The diagnostic label searches LangChain's model table with `rubric_regex.blood`, which refuses syntax the table
   does not use today (lookarounds, lazy repeats, `\w`) and a search over a million steps, and then reports
   `unknown` where upstream may still answer.

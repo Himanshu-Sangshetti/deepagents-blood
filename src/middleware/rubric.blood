@@ -356,39 +356,10 @@ pub fn check_verdict(result: str, passed: Vec<bool>) fails { deepagents.py.Raise
     }
 }
 
-priv fn bad_response(what: str) -> deepagents.py.Raise { deepagents.py.Raise.of("ValidationError", "GraderResponse: $what") }
-
-/// A `GraderResponse` from the JSON a model sent. The messages here are Blood's, not pydantic's.
-priv fn grader_response(v: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
-    let result = deepagents.py.str_or(v, "result", "")
-    if result != "satisfied" && result != "needs_revision" && result != "failed" {
-        fail bad_response("result must be 'satisfied', 'needs_revision' or 'failed'")
+/// What a `Grader` answered, checked.
+fn grader_response(v: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    match validate_grader_response(v) {
+        .Ok(response) => response.clone(),
+        .Err(why) => fail deepagents.py.Raise.of("ValidationError", why),
     }
-    let .Some(explanation) = deepagents.py.opt_str(v, "explanation") else { fail bad_response("explanation must be a string") }
-    let raw = deepagents.py.field(v, "criteria")
-    if !(raw is .List(_)) { fail bad_response("criteria must be a list") }
-    let criteria: Vec<std.json.Value> = []
-    let passes: Vec<bool> = []
-    for i in 0..raw.len() {
-        let .Some(found) = raw.at_view(i) else { continue }
-        let c = found.to_owned()
-        let .Some(name) = deepagents.py.opt_str(c, "name") else { fail bad_response("criteria.$i.name must be a string") }
-        let passed = deepagents.py.field(c, "passed")
-        let .Bool(ok) = passed else { fail bad_response("criteria.$i.passed must be a boolean") }
-        let o = std.json.object()
-        o.push("name", deepagents.py.text(name))
-        o.push("passed", .Bool(ok))
-        if !ok {
-            let .Some(gap) = deepagents.py.opt_str(c, "gap") else { fail bad_response("criteria.$i.gap must be a string") }
-            o.push("gap", deepagents.py.text(gap))
-        }
-        criteria.push(o.finish())
-        passes.push(ok)
-    }
-    check_verdict(result, passes)?
-    let out = std.json.object()
-    out.push("result", deepagents.py.text(result))
-    out.push("explanation", deepagents.py.text(explanation))
-    out.push("criteria", deepagents.py.list(move criteria))
-    out.finish()
 }

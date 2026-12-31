@@ -1,0 +1,254 @@
+/// The grader of `RubricMiddleware` on Blood's own runtime: an agent with `GraderResponse` as its structured output,
+/// reading replies as pydantic does, down to its error texts.
+namespace deepagents.middleware
+
+/// `GraderResponse.model_json_schema()`, which a provider with structured output is given.
+const GRADER_JSON_SCHEMA: str = r##"{"$defs":{"CriterionFail":{"description":"Per-criterion grader verdict when the criterion fails.","properties":{"name":{"description":@CRITERION_NAME@,"title":"Name","type":"string"},"passed":{"const":false,"title":"Passed","type":"boolean"},"gap":{"description":@CRITERION_GAP@,"title":"Gap","type":"string"}},"required":["name","passed","gap"],"title":"CriterionFail","type":"object"},"CriterionPass":{"description":"Per-criterion grader verdict when the criterion passes.","properties":{"name":{"description":@CRITERION_NAME@,"title":"Name","type":"string"},"passed":{"const":true,"title":"Passed","type":"boolean"}},"required":["name","passed"],"title":"CriterionPass","type":"object"}},"description":"Structured output the grader sub-agent must emit.\n\nPassed as `response_format=GraderResponse` to `create_agent` so the\nunderlying provider's structured output strategy is auto-selected.","properties":{"result":{"description":@RESULT@,"enum":["satisfied","needs_revision","failed"],"title":"Result","type":"string"},"explanation":{"description":@EXPLANATION@,"title":"Explanation","type":"string"},"criteria":{"description":@CRITERIA@,"items":{"discriminator":{"mapping":{"False":"#/$defs/CriterionFail","True":"#/$defs/CriterionPass"},"propertyName":"passed"},"oneOf":[{"$ref":"#/$defs/CriterionPass"},{"$ref":"#/$defs/CriterionFail"}]},"title":"Criteria","type":"array"}},"required":["result","explanation","criteria"],"title":"GraderResponse","type":"object"}"##
+
+/// `GraderResponse` as the tool a model without it calls.
+const GRADER_TOOL: str = r##"{"type":"function","function":{"name":"GraderResponse","description":"Structured output the grader sub-agent must emit.\n\n    Passed as `response_format=GraderResponse` to `create_agent` so the\n    underlying provider's structured output strategy is auto-selected.\n    ","parameters":{"properties":{"result":{"description":@RESULT@,"enum":["satisfied","needs_revision","failed"],"type":"string"},"explanation":{"description":@EXPLANATION@,"type":"string"},"criteria":{"description":@CRITERIA@,"items":{"discriminator":{"mapping":{"False":"#/$defs/CriterionFail","True":"#/$defs/CriterionPass"},"propertyName":"passed"},"oneOf":[{"description":"Per-criterion grader verdict when the criterion passes.","properties":{"name":{"description":@CRITERION_NAME@,"title":"Name","type":"string"},"passed":{"const":true,"title":"Passed","type":"boolean"}},"required":["name","passed"],"title":"CriterionPass","type":"object"},{"description":"Per-criterion grader verdict when the criterion fails.","properties":{"name":{"description":@CRITERION_NAME@,"title":"Name","type":"string"},"passed":{"const":false,"title":"Passed","type":"boolean"},"gap":{"description":@CRITERION_GAP@,"title":"Gap","type":"string"}},"required":["name","passed","gap"],"title":"CriterionFail","type":"object"}]},"type":"array"}},"required":["result","explanation","criteria"],"type":"object"}}}"##
+
+/// `PYDANTIC_VERSION` as it shows in the address of each error's page.
+const PYDANTIC_ERRORS: str = "https://errors.pydantic.dev/2.12/v/"
+
+priv fn grader_json(template: str) -> std.json.Value {
+    let text = template.replace("@CRITERION_NAME@", deepagents.py.text(CRITERION_NAME_DESCRIPTION).encode())
+        .replace("@CRITERION_GAP@", deepagents.py.text(CRITERION_GAP_DESCRIPTION).encode())
+        .replace("@RESULT@", deepagents.py.text(RESULT_DESCRIPTION).encode())
+        .replace("@EXPLANATION@", deepagents.py.text(EXPLANATION_DESCRIPTION).encode())
+        .replace("@CRITERIA@", deepagents.py.text(CRITERIA_DESCRIPTION).encode())
+    match try std.json.Value.parse(text) { .Ok(v) => v.clone(), .Err(_) => .Null }
+}
+
+/// `response_format=GraderResponse`: the strategy is chosen by what the model can do.
+pub fn grader_format() -> std.json.Value {
+    let tool = std.json.object()
+    tool.push("name", deepagents.py.text(GRADER_RESPONSE_NAME))
+    tool.push("definition", deepagents.py.text(grader_json(GRADER_TOOL).encode()))
+    let schema = std.json.object()
+    schema.push("name", deepagents.py.text(GRADER_RESPONSE_NAME))
+    schema.push("schema", grader_json(GRADER_JSON_SCHEMA))
+    schema.push("tool", tool.finish())
+    schema.push("tag", deepagents.py.text(GRADER_RESPONSE_NAME))
+    let format = std.json.object()
+    format.push("kind", .Str("auto"))
+    format.push("schemas", deepagents.py.list([schema.finish()]))
+    format.finish()
+}
+
+/// One error of a `ValidationError`.
+priv struct Fault {
+    /// Empty for the value as a whole.
+    at: str
+    message: str
+    kind: str
+    input: std.json.Value
+}
+
+/// The repr pydantic shows, cut in the middle past 50 bytes.
+priv fn shown_input(v: std.json.Value) -> str {
+    let text = deepagents.py.repr_value(v)
+    if text.len() <= 50 { return text }
+    let head = 25u64
+    while !text.is_char_boundary(head) { head -= 1 }
+    let tail = text.len() - 24
+    while !text.is_char_boundary(tail) { tail += 1 }
+    "${deepagents.py.cut(text, 0, head)}...${deepagents.py.cut(text, tail, text.len())}"
+}
+
+priv fn type_of(v: std.json.Value) -> str {
+    match v {
+        .Null => "NoneType",
+        .Bool(_) => "bool",
+        .Str(_) => "str",
+        .List(_) => "list",
+        .Object { .. } => "dict",
+        .Number(_) => {
+            let written = v.encode()
+            if written.contains(".") || written.contains("e") || written.contains("E") { "float" } else { "int" }
+        },
+    }
+}
+
+priv fn validation_text(faults: Vec<Fault>) -> str {
+    let n = faults.len()
+    let lines: Vec<str> = ["$n validation error${if n == 1 { "" } else { "s" }} for $GRADER_RESPONSE_NAME"]
+    for f in faults {
+        if !f.at.is_empty() { lines.push(f.at.clone()) }
+        lines.push("  ${f.message} [type=${f.kind}, input_value=${shown_input(f.input)}, input_type=${type_of(f.input)}]")
+        lines.push("    For further information visit $PYDANTIC_ERRORS${f.kind}")
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn fault(at: str, kind: str, message: str, input: std.json.Value) -> Fault {
+    Fault { at: at.clone(), message: message.clone(), kind: kind.clone(), input: input.clone() }
+}
+
+priv fn missing(at: str, whole: std.json.Value) -> Fault { fault(at, "missing", "Field required", whole) }
+
+/// Which branch of the union `passed` picks, and how pydantic names it in a location: `1`, `0` or a float in backquotes.
+priv fn verdict_tag(v: std.json.Value) -> Option<(bool, str)> {
+    match v {
+        .Bool(b) => .Some((b, if b { "1" } else { "0" })),
+        .Number(_) => {
+            let n = v.as_f64() ?? 2.0
+            if n != 0.0 && n != 1.0 { return .None }
+            let written = deepagents.py.repr_value(v)
+            .Some((n == 1.0, if type_of(v) == "float" { "`$written`" } else { written }))
+        },
+        _ => .None,
+    }
+}
+
+priv fn string_field(item: std.json.Value, key: str, at: str, mut faults: Vec<Fault>) -> str {
+    let .Some(found) = item.get_view(key) else {
+        faults.push(missing("$at.$key", item))
+        return ""
+    }
+    let value = found.to_owned()
+    if value is .Str(s) { return s.clone() }
+    faults.push(fault("$at.$key", "string_type", "Input should be a valid string", value))
+    ""
+}
+
+priv fn criterion(item: std.json.Value, i: u64, mut faults: Vec<Fault>) -> Option<(std.json.Value, bool)> {
+    let at = "criteria.$i"
+    if !(item is .Object { .. }) {
+        faults.push(fault(at, "model_attributes_type", "Input should be a valid dictionary or object to extract fields from", item))
+        return .None
+    }
+    let .Some(found) = item.get_view("passed") else {
+        faults.push(fault(at, "union_tag_not_found", "Unable to extract tag using discriminator 'passed'", item))
+        return .None
+    }
+    let passed = found.to_owned()
+    let .Some(picked) = verdict_tag(passed) else {
+        let tag = deepagents.py.display(passed)
+        faults.push(fault(at, "union_tag_invalid", "Input tag '$tag' found using 'passed' does not match any of the expected tags: True, False", item))
+        return .None
+    }
+    let (ok, tag) = picked
+    let before = faults.len()
+    let name = string_field(item, "name", "$at.$tag", mut faults)
+    let o = std.json.object()
+    o.push("name", deepagents.py.text(name))
+    o.push("passed", .Bool(ok))
+    if !ok {
+        let gap = string_field(item, "gap", "$at.$tag", mut faults)
+        o.push("gap", deepagents.py.text(gap))
+    }
+    if faults.len() > before { return .None }
+    .Some((o.finish(), ok))
+}
+
+/// What is wrong with a verdict that contradicts its criteria.
+priv fn contradiction(result: str, passed: Vec<bool>) -> Option<str> {
+    match try check_verdict(result, passed) { .Ok(_) => .None, .Err(e) => .Some(e.message.clone()) }
+}
+
+/// `GraderResponse.model_validate(v)`: the response, or the text of pydantic's `ValidationError`.
+pub fn validate_grader_response(v: std.json.Value) -> Result<std.json.Value, str> {
+    if !(v is .Object { .. }) {
+        return .Err(validation_text([fault("", "model_type", "Input should be a valid dictionary or instance of $GRADER_RESPONSE_NAME", v)]))
+    }
+    let faults: Vec<Fault> = []
+    let result = ""
+    if v.get_view("result") is .Some(found) {
+        let value = found.to_owned()
+        if value is .Str(s) && (s == "satisfied" || s == "needs_revision" || s == "failed") {
+            result = s.clone()
+        } else {
+            faults.push(fault("result", "literal_error", "Input should be 'satisfied', 'needs_revision' or 'failed'", value))
+        }
+    } else {
+        faults.push(missing("result", v))
+    }
+    let explanation = ""
+    if v.get_view("explanation") is .Some(found) {
+        let value = found.to_owned()
+        if value is .Str(s) {
+            explanation = s.clone()
+        } else {
+            faults.push(fault("explanation", "string_type", "Input should be a valid string", value))
+        }
+    } else {
+        faults.push(missing("explanation", v))
+    }
+    let criteria: Vec<std.json.Value> = []
+    let passes: Vec<bool> = []
+    if v.get_view("criteria") is .Some(found) {
+        let raw = found.to_owned()
+        if raw is .List(_) {
+            for i in 0..raw.len() {
+                let .Some(item) = raw.at_view(i) else { continue }
+                if criterion(item.to_owned(), i, mut faults) is .Some(read) {
+                    criteria.push(read.0.clone())
+                    passes.push(read.1)
+                }
+            }
+        } else {
+            faults.push(fault("criteria", "list_type", "Input should be a valid list", raw))
+        }
+    } else {
+        faults.push(missing("criteria", v))
+    }
+    if faults.len() == 0 && contradiction(result, passes) is .Some(why) {
+        faults.push(fault("", "value_error", "Value error, $why", v))
+    }
+    if faults.len() > 0 { return .Err(validation_text(faults)) }
+    let out = std.json.object()
+    out.push("result", deepagents.py.text(result))
+    out.push("explanation", deepagents.py.text(explanation))
+    out.push("criteria", deepagents.py.list(move criteria))
+    .Ok(out.finish())
+}
+
+/// Reads the grader agent's structured output for `create_agent`.
+pub layer deepagents.langchain.Middleware.GraderResponse: deepagents.langchain.Middleware {
+    fn parse_structured(tag: std.json.Value, data: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        let o = std.json.object()
+        match validate_grader_response(data) {
+            .Ok(response) => {
+                o.push("value", response.clone())
+                o.push("text", deepagents.py.text(deepagents.py.repr_value(response)))
+            },
+            .Err(why) => o.push("error", deepagents.py.text(why)),
+        }
+        o.finish()
+    }
+}
+
+/// The grader as an agent on a model: `create_agent(model, system_prompt, response_format=GraderResponse)`. `model` is
+/// the name the requests are made under, `facts` what is known of it.
+pub layer Grader.Agent(model: std.json.Value, facts: std.json.Value, stream: bool): Grader
+    needs { deepagents.langchain.ChatModel, std.sys.Random, std.tasks.Tasks } {
+    fn grade(system_prompt: str, payload: str) -> std.json.Value fails { deepagents.py.Raise } {
+        let agent = deepagents.langchain.create_agent(deepagents.langchain.Agent {
+            name: .Some(RUBRIC_GRADER_MESSAGE_SOURCE.clone()),
+            model: model.clone(),
+            model_facts: facts.clone(),
+            system: .Some(deepagents.langchain.Message.system(system_prompt)),
+            channels: [deepagents.langchain.Channel { key: "messages", kind: .Messages }],
+            response_format: grader_format(),
+        })?
+        let asked = deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(payload) }
+        let done: deepagents.langchain.State = provide {
+            deepagents.langchain.Checkpoints.None, deepagents.langchain.Tools.Unhandled, deepagents.langchain.Pace.Free,
+            deepagents.langchain.Stream.None, deepagents.langchain.Middleware.GraderResponse,
+        } {
+            deepagents.langchain.invoke(agent, deepagents.langchain.Update.messages([asked]), deepagents.langchain.Run { stream })?
+        }
+        match done.get("structured_response") {
+            .Some(found) => {
+                let value = found.to_owned()
+                if value.is_null() { check_graded("none", "NoneType")? }
+                value
+            },
+            .None => {
+                check_graded("none", "NoneType")?
+                .Null
+            },
+        }
+    }
+}

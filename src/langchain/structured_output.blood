@@ -43,6 +43,11 @@ pub fn structured_tool_names(format: std.json.Value) -> Vec<str> {
     out
 }
 
+/// Whether `auto` picks the provider's own structured output for a model with these facts, when it has no tools.
+pub fn provider_strategy_for(model: str, model_facts: std.json.Value) -> bool {
+    supports_provider(ChatRequest { model: deepagents.py.text(model), model_facts: model_facts.clone() })
+}
+
 /// `_supports_provider_strategy`.
 fn supports_provider(request: ChatRequest) -> bool {
     let facts = request.model_facts
