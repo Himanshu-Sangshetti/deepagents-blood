@@ -207,7 +207,6 @@ def verdict(raw: dict[str, Any], call: str) -> Any:
 
 def runs() -> list[Any]:
     from langchain.agents import create_agent
-    from langchain.agents.middleware.types import AgentMiddleware
     from langchain_core.messages import AIMessage, HumanMessage
 
     from deepagents import create_deep_agent
@@ -223,17 +222,13 @@ def runs() -> list[Any]:
         "inconsistent then fixed": [verdict(bad, "1"), verdict(GRADED[1], "2")],
         "exhausted grader": [],
     }
-    class SummarizationMiddleware(AgentMiddleware):
-        """Takes the place of the default one, which is not ported."""
-
     seen: list[Any] = []
     for factory in [create_agent, create_deep_agent]:
         for is_async in [False, True]:
             for name, script in scripts.items():
                 evaluations: list[Any] = []
                 middleware = RubricMiddleware(model=fake(list(script)), max_iterations=2 if name == "capped" else 3, on_evaluation=evaluations.append)
-                others = [SummarizationMiddleware()] if factory is create_deep_agent else []
-                agent = factory(model=fake([AIMessage(f"attempt {i}") for i in range(4)]), middleware=[middleware, *others])
+                agent = factory(model=fake([AIMessage(f"attempt {i}") for i in range(4)]), middleware=[middleware])
                 request = {"messages": [HumanMessage("do it")], "rubric": "- built"}
 
                 def invoke() -> Any:
