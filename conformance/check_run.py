@@ -431,10 +431,11 @@ def python_with_mcp(root: Path, url: str, env: dict) -> list[str | None]:
 
 
 def check_mcp_cases() -> int:
+    sides.ensure_python()
     bad = 0
     for name, (env, servers, replies) in MCP_CASES.items():
-        sides_seen = []
         named = servers if isinstance(servers, dict) else {f"s{i}": renamed for i, renamed in enumerate(servers)}
+        sides_seen = []
         for side in (python_with_mcp, blood):
             with tempfile.TemporaryDirectory() as tmp:
                 logs = [Path(tmp, f"{i}.jsonl") for i in range(len(named))]
@@ -448,7 +449,6 @@ def check_mcp_cases() -> int:
         for key in ("answer", "files", "server calls"):
             if want[key] != got[key]:
                 where = where or f"{key}: Python {want[key]!r}, Blood {got[key]!r}"
-    sides.ensure_python()
         if where:
             bad += 1
             print(f"FAIL {name}: {where}")
@@ -496,20 +496,56 @@ def check_mcp_servers() -> None:
         pids = starts.read_text().split()
         assert len(pids) == 1 and len(log.read_text().splitlines()) == 2, "one server for the conversation"
         assert not Path(f"/proc/{pids[0]}").exists(), "the server is gone when the program is"
-        starts.unlink()
-        live = subprocess.Popen([str(REPO / "deepagents"), "run"], env={**env, "THREAD": "1"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        live.stdin.write('{"say": "go"}\n')
-        live.stdin.flush()
-        live.stdout.readline()
-        pid = starts.read_text().strip()
-        live.kill()
-        live.wait()
-        until = time.monotonic() + 10
-        while Path(f"/proc/{pid}").exists() and Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] != "Z":
-            assert time.monotonic() < until, "the server outlived the program"
-            time.sleep(0.01)
+
+        for url in ("http://127.0.0.1:9/mcp?token=SECRET", "http://me:SECRET@127.0.0.1:9/mcp", "http://127.0.0.1:9?SECRET", "http://127.0.0.1:9/a#SECRET",
+                    "http://no.such.invalid/x?SECRET", "https://127.0.0.1:9/mcp?SECRET", "ftp://h/?SECRET", "SECRET", "http://127.0.0.1:99999/?SECRET",
+                    "http://127.0.0.1:9/ x?SECRET", f"{model.url}/mcp?SECRET"):
+            config.write_text(json.dumps({"a": {"url": url, "headers": {"X-Key": "SECRET"}}}))
+            done = program()
+            assert done.returncode == 1 and done.stderr and "SECRET" not in done.stderr + done.stdout, (url, done)
         model.shutdown()
         model.server_close()
+
+
+def running(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def check_mcp_signals() -> None:
+    """A signal to the program, even one it cannot catch, stops its MCP servers and their children, whatever they ignore."""
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+        for busy in (False, True):
+            replies = [calls(call("act", {"case": "hang" if busy else "text"}))]
+            model = serve(replies)
+            with tempfile.TemporaryDirectory() as root:
+                log, config = Path(root, "log"), Path(root, "mcp.json")
+                server = {"command": sys.executable, "args": [str(REPO / "conformance/fake_mcp/server.py")], "env": {"MCP_FAKE_MODE": "lingering", "MCP_FAKE_LOG": str(log)}}
+                config.write_text(json.dumps({"fake": server}))
+                env = {**os.environ, "ROOT": root, "URL": f"{model.url}/chat/completions", "MCP_FILE": str(config), "THREAD": "1"}
+                program = subprocess.Popen([str(REPO / "deepagents"), "run"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                program.stdin.write('{"say": "go"}\n')
+                program.stdin.flush()
+                until = time.monotonic() + 20
+                while '"tools/call"' not in (log.read_text() if log.exists() else ""):
+                    assert time.monotonic() < until, "the tool was never called"
+                    time.sleep(0.01)
+                if not busy:
+                    program.stdout.readline()
+                lines = [json.loads(line) for line in log.read_text().splitlines()]
+                pids = {line["pid"] for line in lines} | {line["params"]["child"] for line in lines if line.get("method") == "child"}
+                assert len(pids) == 2 and all(map(running, pids)), pids
+                program.send_signal(sig)
+                program.wait(10)
+                while any(map(running, pids)):
+                    assert time.monotonic() < until, f"a server or its child outlived {sig.name}"
+                    time.sleep(0.01)
+                program.stdin.close()
+                program.stdout.close()
+            model.shutdown()
+            model.server_close()
 
 
 def observe(side, env: dict, replies: list) -> dict:
@@ -542,6 +578,7 @@ def observe(side, env: dict, replies: list) -> dict:
         model.server_close()
         files = {sides.steady(str(p.relative_to(base))): sides.steady(p.read_bytes().decode("latin-1")).encode("latin-1") for p in base.rglob("*") if p.is_file()}
         requests = json.loads(sides.steady(json.dumps([entry["request"] for entry in model.log])).replace(tmp, "<tmp>"))
+    assert not broken, f"the scripted model failed: {broken}"
     assert files["secret.txt"] == b"marker", "a file outside the root changed"
     assert "made.txt" not in files, "a file outside the root was made"
     return {"answer": answer, "files": files, "requests": requests}
@@ -553,6 +590,7 @@ def main() -> int:
     check_key_and_tls()
     check_windows()
     check_mcp_servers()
+    check_mcp_signals()
     bad = check_mcp_cases()
     different = bad
     for name, (env, replies) in CASES.items():
@@ -571,4 +609,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-    assert not broken, f"the scripted model failed: {broken}"
