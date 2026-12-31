@@ -323,9 +323,9 @@ fn openai_reply_message(raw: std.json.Value) -> deepagents.langchain.Message fai
     let misfits = Misfits { class: "AIMessage" }
     misfits.content(content)
     misfits.text("name", deepagents.py.field(raw, "name"))
-    misfits.text("id", deepagents.py.field(raw, "id"))
+    let id = message_id(mut misfits, deepagents.py.field(raw, "id"))
     let reply = deepagents.langchain.Message {
-        kind: .Ai, content: move content, name: deepagents.py.opt_str(raw, "name"), id: deepagents.py.opt_str(raw, "id"),
+        kind: .Ai, content: move content, name: deepagents.py.opt_str(raw, "name"), id: move id,
     }
     let calls = deepagents.py.field(raw, "tool_calls")
     if deepagents.py.truthy(calls) {
@@ -396,18 +396,17 @@ fn openai_reply(config: OpenAIConfig, text: str) -> deepagents.langchain.Message
     let error = deepagents.py.field(response, "error")
     if deepagents.py.truthy(error) { fail deepagents.py.Raise.value_error(deepagents.py.display(error)) }
     let choices = deepagents.py.field(response, "choices")
-    if !(choices is .List(_)) {
+    if choices.is_null() {
         let keys: Vec<str> = []
         if response is .Object { keys: names, .. } { for i in 0..names.len() { keys.push(names[i].clone()) } }
         fail deepagents.py.Raise.type_error(
             "Received response with null value for 'choices'. This can happen when using OpenAI-compatible APIs (e.g., vLLM) that return a response in an unexpected format. Full response keys: ${deepagents.py.repr_list(keys)}")
     }
-    let .Some(first) = choices.at_view(0) else {
-        fail deepagents.py.Raise.of("IndexError", "list index out of range")
-    }
-    let choice = first.to_owned()
+    let read = reply_choices(choices)?
+    let choice = read[0].clone()
     let raw = deepagents.py.field(choice, "message")
     let reply = openai_reply_message(raw)?
+    for i in 1..read.len() { let _ = openai_reply_message(deepagents.py.field(read[i], "message"))? }
     let refusal = deepagents.py.field(raw, "refusal")
     let extra = std.json.object()
     let function = deepagents.py.field(raw, "function_call")
@@ -470,6 +469,7 @@ fn Pieces.whole(p: Pieces) -> Option<str> {
 }
 
 struct OpenAIStream {
+    id: Option<str> = .None
     content: ContentSum = ContentSum {}
     calls: Vec<PartialCall> = []
     function: std.json.Value = .Null
@@ -477,6 +477,8 @@ struct OpenAIStream {
     finish: std.json.Value = .Null
     refused: bool = false
     chunks: u64 = 0
+    /// Whether a piece had a choice, which is what names the provider.
+    chosen: bool = false
     failure: Option<deepagents.py.Raise> = .None
 }
 
@@ -559,17 +561,16 @@ fn openai_event(config: OpenAIConfig, mut reply: OpenAIStream, data: str) -> Opt
     let tier = str_of(event, "service_tier")
     let measured = if deepagents.py.truthy(usage) { openai_usage(usage, tier) } else { std.json.Value.Null }
     if !measured.is_null() { reply.usage = measured.clone() }
-    let choices = list_items(deepagents.py.field(event, "choices"))
-    if choices.len() == 0 {
+    let .Some(choice) = event_choice(deepagents.py.field(event, "choices"))? else {
         reply.chunks += 1
         reply.content.add(.Str(""))?
         return .Some(chunk(.Str(""), [], obj([]), move measured))
     }
-    let choice = choices[0].clone()
     let delta = deepagents.py.field(choice, "delta")
     if delta.is_null() { return .None }
     if !(delta is .Object { .. }) { fail no_attribute(delta, "get") }
     reply.chunks += 1
+    reply.chosen = true
     let content = deepagents.py.field(delta, "content")
     if !deepagents.py.truthy(content) { content = .Str("") }
     let function = deepagents.py.field(delta, "function_call")
@@ -580,6 +581,8 @@ fn openai_event(config: OpenAIConfig, mut reply: OpenAIStream, data: str) -> Opt
     }
     let misfits = Misfits { class: "AIMessageChunk" }
     misfits.content(content)
+    let id = message_id(mut misfits, deepagents.py.field(delta, "id"))
+    if (reply.id.clone() ?? "").is_empty() { reply.id = move id }
     let pieces = call_pieces(mut reply, mut misfits, deepagents.py.field(delta, "tool_calls"))?
     misfits.check()?
     check_text(content)?
@@ -614,9 +617,9 @@ fn finish_call(mut message: deepagents.langchain.Message, id: Option<str>, name:
 
 fn openai_streamed(reply: OpenAIStream) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
     if reply.chunks == 0 { fail deepagents.py.Raise.value_error("No generation chunks were returned") }
-    let message = deepagents.langchain.Message { kind: .Ai, content: reply.content.settled() }
+    let message = deepagents.langchain.Message { kind: .Ai, content: reply.content.settled(), id: if (reply.id.clone() ?? "").is_empty() { .None } else { reply.id.clone() } }
     for c in reply.calls { finish_call(mut message, c.id, c.name.whole(), c.args.whole()) }
-    let metadata = update(obj([("model_provider", .Str("openai"))]), reply.finish)
+    let metadata = if reply.chosen { update(obj([("model_provider", .Str("openai"))]), reply.finish) } else { obj([]) }
     let rest = std.json.object()
     if !reply.function.is_null() { rest.push("additional_kwargs", obj([("function_call", reply.function.clone())])) }
     rest.push("response_metadata", metadata)

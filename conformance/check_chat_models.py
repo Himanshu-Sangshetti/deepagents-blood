@@ -202,6 +202,10 @@ class Pair:
                 check(f"{name}: {header}", headers.get(header) == their_headers.get(header), headers.get(header))
             check(f"{name}: request", body == their_body,
                   f"\n  blood {json.dumps(body, sort_keys=True)}\n  upstream {json.dumps(their_body, sort_keys=True)}")
+        if "message" in theirs and "message" in ours and self.provider == "openai":
+            their_id = theirs["message"]["id"]
+            their_id = None if their_id is None or their_id.startswith("lc_") else their_id
+            check(f"{name}: message id", ours["message"]["id"] == their_id, f"{ours['message']['id']!r} != {their_id!r}")
         if "message" in theirs:
             got = normal(ours["message"]) if "message" in ours else ours
             check(f"{name}: message", got == normal(theirs["message"]),
@@ -358,8 +362,11 @@ def odd_messages() -> dict[str, Any]:
              [{"type": "text", "text": 5}], [{"text": "a"}, "b"], ["b", {"x": 1}, {"type": "text"}, {"text": None}])}
     for name, value in {"name": "bob", "name ''": "", "name 7": 7}.items():
         out[name] = {"role": "assistant", "content": "a", "name": value}
-    for value in ({"name": "f", "arguments": "{}"}, {}, {"x": 1}, None, "x", 5, ""):
+    for value in ({"name": "f", "arguments": "{}"}, {}, {"x": 1}, None, "x", 5, "", [["a", 1]], ["ab"], ["é1"], [], [["a"]], ["abc"], [5],
+                  [["a", 1], ["a", 2]], [["a", 1], "xyz"], [[["l"], 1]], [{"k": 1, "v": 2}], [{}], [["name", None]]):
         out[f"function_call {value!r}"] = {"role": "assistant", "content": "a", "function_call": value}
+    for value in (5, 5.5, 0, 10**25, True, False, "", "m", None, [1], {"a": 1}):
+        out[f"id {value!r}"] = {"role": "assistant", "content": "a", "id": value}
     for value in ({"id": "au", "data": ""}, {"x": 1}, "zz", None):
         out[f"audio {value!r}"] = {"role": "assistant", "content": "a", "audio": value}
     return out | {"message text": "hi", "message 5": 5, "message null": None, "message list": []}
@@ -419,6 +426,15 @@ def differential(server: Server, probe: Probe) -> None:
         if isinstance(message, dict) and isinstance(message.get("tool_calls"), list):
             delta = {**message, "tool_calls": [{"index": i, **c} if isinstance(c, dict) else c for i, c in enumerate(message["tool_calls"])]}
         openai.compare(f"odd stream {name}", plain_stream, sse([chunk(delta), chunk({}, "stop")], done=True))
+    for value in (5, 0, 1.5, True, False, "x", "", {"a": 1}, {}, [], [5], [None], ["x"], [[1]], [{}]):
+        whole = openai_reply({})
+        whole["body"]["choices"] = value
+        openai.compare(f"choices {value!r}", ask, whole)
+        openai.compare(f"stream choices {value!r}", plain_stream, sse([{**chunk({}), "choices": value}], done=True))
+    second = openai_reply({"content": "a"})
+    second["body"]["choices"].append({"index": 1, "message": 5})
+    openai.compare("a bad second choice", ask, second)
+    openai.compare("stream ids of two pieces", plain_stream, sse([chunk({"id": "", "content": "a"}), chunk({"id": 5}), chunk({"id": "z"}, "stop")], done=True))
     a, b, c = ({"type": "text", "text": t} for t in "abc")
     piece = called("c", "{}")
     for name, deltas in {
