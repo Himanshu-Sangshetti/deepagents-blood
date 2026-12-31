@@ -298,6 +298,11 @@ Gaps:
 - A client's checkpointer gets the whole conversation with each change of it. Upstream's `DeltaChannel` stores only what
   was added: 129 KB against 1.6 MB after 40 tool turns. `test_files_not_in_channel_values` fails for this.
 - The shim's agent has no `stream`, `astream`, `with_config`, `config` or `nodes`.
+- Questions of parallel subagents come in the order of the calls; upstream has them in the order they come in. Answer them
+  by id.
+- Follow-up: upstream fails a run whose gated tool call has no id. Blood goes on, and one rejection then answers every
+  call without an id, so an approved one among them does not run. No rejected call runs.
+- As upstream, an `edit` decision on a call with an empty id is ignored and the model's own call runs.
 
 Gaps in subagents:
 
