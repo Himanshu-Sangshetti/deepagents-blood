@@ -26,25 +26,25 @@ fn uc_first_text(out: Vec<deepagents.langchain.Message>, index: u64) -> str {
 test "profile fields reject only an explicit false and tool messages have their own gates" {
     let blocks = uc_json(r#"[{"type":"text","text":"see"},{"type":"image","base64":"AAAA","mime_type":"image/png"}]"#)
     let f = uc_json(r#"{"profile": {"image_inputs": true, "image_tool_message": false}}"#)
-    assert !filter_messages([uc_human(blocks.clone())], f.clone()).0
-    let (changed, out) = filter_messages([uc_tool(blocks.clone())], f)
+    assert !filter_messages([uc_human(blocks.clone())], f.clone())?.0
+    let (changed, out) = filter_messages([uc_tool(blocks.clone())], f)?
     assert changed
     assert uc_first_text(out.clone(), 0) == "see"
     assert uc_first_text(out, 1) ==
         "[read_file: /photo.png was not attached because this model does not support image content (image/png).]"
     let off = uc_json(r#"{"profile": {"image_inputs": false}}"#)
-    let (changed2, out2) = filter_messages([uc_human(blocks)], off)
+    let (changed2, out2) = filter_messages([uc_human(blocks)], off)?
     assert changed2 && out2.len() == 1
 }
 
 test "pdf blocks are gated only when they are inline base64 pdf files" {
     let off = uc_json(r#"{"profile":{"pdf_inputs":false}}"#)
-    let (c1, _) = filter_messages([uc_human(uc_json(r#"[{"type":"file","file_id":"f"}]"#))], off.clone())
+    let (c1, _) = filter_messages([uc_human(uc_json(r#"[{"type":"file","file_id":"f"}]"#))], off.clone())?
     assert !c1
-    let (c2, out2) = filter_messages([uc_human(uc_json(r#"[{"type":"file","base64":"AAAA","mime_type":"text/plain"}]"#))], off.clone())
+    let (c2, out2) = filter_messages([uc_human(uc_json(r#"[{"type":"file","base64":"AAAA","mime_type":"text/plain"}]"#))], off.clone())?
     assert c2
     assert uc_first_text(out2, 0).contains("does not support file content (text/plain)")
-    let (c3, out3) = filter_messages([uc_human(uc_json(r#"[{"type":"file","base64":"AAAA","mime_type":"application/pdf"}]"#))], off)
+    let (c3, out3) = filter_messages([uc_human(uc_json(r#"[{"type":"file","base64":"AAAA","mime_type":"application/pdf"}]"#))], off)?
     assert c3
     assert uc_first_text(out3, 0).contains("application/pdf")
 }
@@ -52,24 +52,24 @@ test "pdf blocks are gated only when they are inline base64 pdf files" {
 test "non-pdf inline documents are accepted only by an OpenAI Responses file model" {
     let doc = uc_json(r#"[{"type":"file","base64":"AAAA","mime_type":"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}]"#)
     let accepted = uc_json(r#"{"profile": {}, "openai_file_model": true, "use_responses_bool": true}"#)
-    assert !filter_messages([uc_human(doc.clone())], accepted).0
+    assert !filter_messages([uc_human(doc.clone())], accepted)?.0
     let no_responses = uc_json(r#"{"profile": {}, "openai_file_model": true, "use_responses_bool": false}"#)
-    assert filter_messages([uc_human(doc.clone())], no_responses).0
+    assert filter_messages([uc_human(doc.clone())], no_responses)?.0
     let other = uc_json(r#"{"profile": {}, "openai_file_model": false, "use_responses_bool": true}"#)
-    assert filter_messages([uc_human(doc)], other).0
+    assert filter_messages([uc_human(doc)], other)?.0
     let zip = uc_json(r#"[{"type":"file","base64":"A","mime_type":"application/zip"}]"#)
     let model = uc_json(r#"{"profile": {}, "openai_file_model": true, "use_responses_bool": true}"#)
-    assert filter_messages([uc_human(zip)], model).0
+    assert filter_messages([uc_human(zip)], model)?.0
 }
 
 test "the placeholder names an unknown or missing mime type and the default requested file" {
     let off = uc_json(r#"{"profile":{"image_inputs":false}}"#)
-    let (changed, out) = filter_messages([uc_human(uc_json(r#"[{"type":"image","base64":"A"}]"#))], off.clone())
+    let (changed, out) = filter_messages([uc_human(uc_json(r#"[{"type":"image","base64":"A"}]"#))], off.clone())?
     assert changed
     assert uc_first_text(out, 0) ==
         "[read_file: the requested file was not attached because this model does not support image content (unknown).]"
     let null_mime = uc_json(r#"[{"type":"image","base64":"A","mime_type":null}]"#)
-    let (changed2, out2) = filter_messages([uc_human(null_mime)], off)
+    let (changed2, out2) = filter_messages([uc_human(null_mime)], off)?
     assert changed2
     assert uc_first_text(out2, 0).contains("(None)")
 }
@@ -77,16 +77,16 @@ test "the placeholder names an unknown or missing mime type and the default requ
 test "only human and tool messages are filtered, and a supported list keeps the original message" {
     let f = uc_json(r#"{"profile":{"image_inputs":false}}"#)
     let ai = deepagents.langchain.Message { kind: .Ai, content: uc_json(r#"[{"type":"image","base64":"A"}]"#) }
-    let (c1, out1) = filter_messages([ai], f.clone())
+    let (c1, out1) = filter_messages([ai], f.clone())?
     assert !c1 && out1.len() == 1
     let original = uc_human(uc_json(r#"[{"type":"text","text":"ok"}]"#))
-    let (c2, out2) = filter_messages([original], f.clone())
+    let (c2, out2) = filter_messages([original], f.clone())?
     assert !c2 && out2.len() == 1
-    let (c3, out3) = filter_messages([deepagents.langchain.Message.system("x")], f.clone())
+    let (c3, out3) = filter_messages([deepagents.langchain.Message.system("x")], f.clone())?
     assert !c3 && out3.len() == 1
-    let (c4, out4) = filter_messages([uc_human(uc_json(r#""plain""#))], f)
+    let (c4, out4) = filter_messages([uc_human(uc_json(r#""plain""#))], f)?
     assert !c4 && out4[0].content.as_str() == .Some("plain")
-    assert content_blocks(uc_json(r#"["a", 5, {"weird": 1}]"#)).len() == 2
+    assert content_blocks(uc_json(r#"["a", 5, {"weird": 1}]"#))?.len() == 2
 }
 
 test "the unsupported content hook forwards the filtered request" {
@@ -102,16 +102,16 @@ test "the unsupported content hook forwards the filtered request" {
 
 test "provider and v0 input blocks normalize before profile checks" {
     let off = uc_json(r#"{"profile":{"image_inputs":false,"audio_inputs":false,"pdf_inputs":false}}"#)
-    let openai = filter_messages([uc_human(uc_json(r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]"#))], off.clone())
+    let openai = filter_messages([uc_human(uc_json(r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]"#))], off.clone())?
     assert openai.0 && uc_first_text(openai.1, 0).contains("image content (image/png)")
-    let v0 = filter_messages([uc_human(uc_json(r#"[{"type":"image","source_type":"base64","data":"AAAA","mime_type":"image/png"}]"#))], off.clone())
+    let v0 = filter_messages([uc_human(uc_json(r#"[{"type":"image","source_type":"base64","data":"AAAA","mime_type":"image/png"}]"#))], off.clone())?
     assert v0.0 && uc_first_text(v0.1, 0).contains("image content (image/png)")
-    let document = filter_messages([uc_human(uc_json(r#"[{"type":"document","source":{"type":"base64","media_type":"text/plain","data":"AAAA"}}]"#))], off.clone())
+    let document = filter_messages([uc_human(uc_json(r#"[{"type":"document","source":{"type":"base64","media_type":"text/plain","data":"AAAA"}}]"#))], off.clone())?
     assert document.0 && uc_first_text(document.1, 0).contains("file content (text/plain)")
-    let anth = filter_messages([uc_human(uc_json(r#"[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]"#))], off.clone())
+    let anth = filter_messages([uc_human(uc_json(r#"[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]"#))], off.clone())?
     assert anth.0 && uc_first_text(anth.1, 0).contains("image content (image/png)")
     let keep = uc_json(r#"{"profile":{"image_inputs":true,"pdf_inputs":false}}"#)
-    let mixed = filter_messages([uc_human(uc_json(r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},{"type":"file","base64":"AAAA","mime_type":"application/pdf"}]"#))], keep)
+    let mixed = filter_messages([uc_human(uc_json(r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}},{"type":"file","base64":"AAAA","mime_type":"application/pdf"}]"#))], keep)?
     assert mixed.0
     match mixed.1[0].content {
         .List(items) => {
@@ -121,4 +121,46 @@ test "provider and v0 input blocks normalize before profile checks" {
         },
         _ => assert false,
     }
+}
+
+fn uc_error(content: std.json.Value, facts: std.json.Value) -> str {
+    match try filter_messages([uc_human(content.clone())], facts) {
+        .Ok(_) => "",
+        .Err(e) => "${e.kind}: ${e.message}",
+    }
+}
+
+test "malformed provider and v0 sources raise the same ValueErrors as the block creators" {
+    let facts = uc_json(r#"{"profile":{"image_inputs":true,"audio_inputs":true,"pdf_inputs":true}}"#)
+    let source = "ValueError: Must provide one of: url, base64, or file_id"
+    assert uc_error(uc_json(r#"[{"type":"image_url","image_url":{"url":""}}]"#), facts.clone()) == source
+    assert uc_error(uc_json(r#"[{"type":"input_audio","input_audio":{"data":"","format":"wav"}}]"#), facts.clone()) == source
+    assert uc_error(uc_json(r#"[{"type":"file","file":{"file_id":"","file_data":"data:application/pdf;base64,AAAA"}}]"#), facts.clone()) == source
+    assert uc_error(uc_json(r#"[{"type":"audio","source_type":"base64","data":"AAAA","id":"b"}]"#), facts.clone()) ==
+        "ValueError: mime_type is required when using base64 data"
+    assert uc_error(uc_json(r#"[{"type":"file","source_type":"base64","data":"AAAA","id":"b"}]"#), facts.clone()) ==
+        "ValueError: mime_type is required when using base64 data"
+    assert uc_error(uc_json(r#"[{"type":"file","source_type":"id","id":""}]"#), facts.clone()) == source
+    let ok = uc_json(r#"[{"type":"audio","source_type":"base64","data":"AAAA"}]"#)
+    let (changed, _) = filter_messages([uc_human(ok.clone())], facts)?
+    assert !changed
+}
+
+test "v0 file ids keep mime_type at top level and google outcomes compare equal to 1" {
+    let file = content_blocks(uc_json(r#"[{"type":"file","source_type":"id","id":"f1","mime_type":"application/pdf","x":1}]"#))?
+    match file[0] {
+        .Object { .. } => {
+            assert deepagents.py.str_or(file[0], "file_id", "") == "f1"
+            assert deepagents.py.str_or(file[0], "mime_type", "") == "application/pdf"
+            assert deepagents.py.field(file[0], "extras").get_view("mime_type").is_none()
+            assert deepagents.py.i64_or(deepagents.py.field(file[0], "extras"), "x", 0) == 1
+        },
+        _ => assert false,
+    }
+    let success = content_blocks(uc_json(r#"[{"type":"code_execution_result","outcome":true,"code_execution_result":"ok"}]"#))?
+    assert deepagents.py.str_or(success[0], "status", "") == "success"
+    let float_success = content_blocks(uc_json(r#"[{"type":"code_execution_result","outcome":1.0,"code_execution_result":"ok"}]"#))?
+    assert deepagents.py.str_or(float_success[0], "status", "") == "success"
+    let failure = content_blocks(uc_json(r#"[{"type":"code_execution_result","outcome":"1","code_execution_result":"no"}]"#))?
+    assert deepagents.py.str_or(failure[0], "status", "") == "error"
 }

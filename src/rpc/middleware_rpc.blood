@@ -41,7 +41,7 @@ fn unsupported_filter(p: deepagents.py.Params) -> std.json.Value fails { deepage
     for i in 0..raw.len() {
         let message = deepagents.langchain.Message.coerce(raw[i].clone())?
         if message.kind == .Human || message.kind == .Tool {
-            if deepagents.middleware.filter_message(message, facts) is .Some(filtered) {
+            if deepagents.middleware.filter_message(message, facts)? is .Some(filtered) {
                 let item = std.json.object()
                 item.push("index", deepagents.py.uint(i))
                 item.push("message", filtered.to_value())
@@ -250,7 +250,7 @@ pub fn middleware_rpc(name: str, p: deepagents.py.Params) -> std.json.Value need
             } else {
                 .Some(deepagents.langchain.Message.coerce(p.raw("system"))?)
             }
-            deepagents.middleware.append_to_system(system, p.text("text")).to_value()
+            deepagents.middleware.append_to_system(system, p.text("text"))?.to_value()
         },
         "tool_disclosure.insertion_point" => tool_disclosure_insertion_point(p)?,
         "tool_disclosure.plan" => tool_disclosure_plan(p)?,

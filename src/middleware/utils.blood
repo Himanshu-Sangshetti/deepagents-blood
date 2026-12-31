@@ -1,9 +1,9 @@
 /// Shared helpers of deepagents' middleware: `_utils.py`.
 namespace deepagents.middleware
 
-pub fn append_to_system(system: Option<deepagents.langchain.Message>, text: str) -> deepagents.langchain.Message {
+pub fn append_to_system(system: Option<deepagents.langchain.Message>, text: str) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
     let blocks: Vec<std.json.Value> = []
-    if system is .Some(message) { for block in content_blocks(message.content) { blocks.push(block.clone()) } }
+    if system is .Some(message) { for block in content_blocks(message.content)? { blocks.push(block.clone()) } }
     let added = text.clone()
     if blocks.len() > 0 { added = "\n\n$text" }
     let block = std.json.object()

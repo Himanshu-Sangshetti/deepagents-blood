@@ -12,8 +12,8 @@ pub const PDF_MIME_TYPE: str = "application/pdf"
 
 /// The standard content blocks a message's content stands for. Standard v1 blocks pass through unchanged; provider
 /// and v0 input blocks are translated as LangChain's `BaseMessage.content_blocks` translates them.
-pub fn content_blocks(content: std.json.Value) -> Vec<std.json.Value> {
-    normalize_content_blocks(content)
+pub fn content_blocks(content: std.json.Value) -> Vec<std.json.Value> fails { deepagents.py.Raise } {
+    normalize_content_blocks(content)?
 }
 
 fn mime_text(block: std.json.Value) -> str {
@@ -79,9 +79,9 @@ fn placeholder(block: std.json.Value, message: deepagents.langchain.Message) -> 
     out.finish()
 }
 
-pub fn filter_message(message: deepagents.langchain.Message, facts: std.json.Value) -> Option<deepagents.langchain.Message> {
+pub fn filter_message(message: deepagents.langchain.Message, facts: std.json.Value) -> Option<deepagents.langchain.Message> fails { deepagents.py.Raise } {
     let in_tool = message.kind == .Tool
-    let blocks = content_blocks(message.content)
+    let blocks = content_blocks(message.content)?
     let changed = false
     let out: Vec<std.json.Value> = []
     for block in blocks.clone() {
@@ -100,12 +100,12 @@ pub fn filter_message(message: deepagents.langchain.Message, facts: std.json.Val
 
 /// The messages as the active model accepts them, and whether any changed.
 pub fn filter_messages(messages: Vec<deepagents.langchain.Message>, facts: std.json.Value)
-    -> (bool, Vec<deepagents.langchain.Message>) {
+    -> (bool, Vec<deepagents.langchain.Message>) fails { deepagents.py.Raise } {
     let changed = false
     let out: Vec<deepagents.langchain.Message> = []
     for message in messages {
         if message.kind == .Human || message.kind == .Tool {
-            match filter_message(message, facts) {
+            match filter_message(message, facts)? {
                 .Some(filtered) => { changed = true; out.push(filtered) },
                 .None => out.push(message.clone()),
             }
@@ -119,7 +119,7 @@ pub fn filter_messages(messages: Vec<deepagents.langchain.Message>, facts: std.j
 pub fn unsupported_content_hook(request: deepagents.langchain.ChatRequest,
     next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
     -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-    let (changed, messages) = filter_messages(request.messages, request.model_facts)
+    let (changed, messages) = filter_messages(request.messages, request.model_facts)?
     if !changed { return next(request)? }
     let r = request.clone()
     r.messages = messages

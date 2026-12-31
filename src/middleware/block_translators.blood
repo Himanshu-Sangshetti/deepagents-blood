@@ -85,6 +85,21 @@ fn field_present(v: std.json.Value, key: str) -> bool {
     v.get_view(key).is_some()
 }
 
+const MUST_PROVIDE_SOURCE: str = "Must provide one of: url, base64, or file_id"
+const MIME_TYPE_REQUIRED: str = "mime_type is required when using base64 data"
+
+priv fn require_source(has_url: bool, has_base64: bool, has_file_id: bool) fails { deepagents.py.Raise } {
+    if !has_url && !has_base64 && !has_file_id {
+        fail deepagents.py.Raise.value_error(MUST_PROVIDE_SOURCE)
+    }
+}
+
+priv fn require_base64_mime(has_base64: bool, has_mime: bool) fails { deepagents.py.Raise } {
+    if has_base64 && !has_mime {
+        fail deepagents.py.Raise.value_error(MIME_TYPE_REQUIRED)
+    }
+}
+
 fn prefixed_nested(block: std.json.Value, known_top: Vec<str>, nested: std.json.Value, known_nested: Vec<str>, prefix: str, omit_null: bool) -> std.json.Value {
     let extras = extras_except(block, known_top, omit_null)
     let nested_extras: std.json.Value = if nested is .Object { keys, values } {
@@ -162,14 +177,19 @@ fn v0_has_source(block: std.json.Value) -> bool {
     field_present(block, key)
 }
 
-fn v0_convert(block: std.json.Value) -> std.json.Value {
+fn v0_convert(block: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
     let kind = block_kind(block)
     let source_type = deepagents.py.str_or(block, "source_type", "")
     if kind == "image" {
         if source_type == "url" {
             let extras = extras_except(block, ["mime_type", "type", "source_type", "id", "url"], true)
             let fields: Vec<(str, std.json.Value)> = []
-            if field_present(block, "id") { fields.push(("id", deepagents.py.field(block, "id"))) }
+            if field_present(block, "id") {
+                require_source(deepagents.py.truthy(deepagents.py.field(block, "url")),
+                    deepagents.py.truthy(deepagents.py.field(block, "base64")),
+                    deepagents.py.truthy(deepagents.py.field(block, "file_id")))?
+                fields.push(("id", deepagents.py.field(block, "id")))
+            }
             fields.push(("url", deepagents.py.field(block, "url")))
             let mime = deepagents.py.field(block, "mime_type")
             if mime is .Str(_) && !deepagents.py.display(mime).is_empty() { fields.push(("mime_type", mime)) }
@@ -178,7 +198,12 @@ fn v0_convert(block: std.json.Value) -> std.json.Value {
         if source_type == "base64" {
             let extras = extras_except(block, ["mime_type", "type", "source_type", "id", "data"], true)
             let fields: Vec<(str, std.json.Value)> = []
-            if field_present(block, "id") { fields.push(("id", deepagents.py.field(block, "id"))) }
+            if field_present(block, "id") {
+                require_source(deepagents.py.truthy(deepagents.py.field(block, "url")),
+                    deepagents.py.truthy(deepagents.py.field(block, "data")),
+                    deepagents.py.truthy(deepagents.py.field(block, "file_id")))?
+                fields.push(("id", deepagents.py.field(block, "id")))
+            }
             fields.push(("base64", deepagents.py.field(block, "data")))
             let mime = deepagents.py.field(block, "mime_type")
             if mime is .Str(_) && !deepagents.py.display(mime).is_empty() { fields.push(("mime_type", mime)) }
@@ -193,7 +218,14 @@ fn v0_convert(block: std.json.Value) -> std.json.Value {
         if source_type == "url" {
             let extras = extras_except(block, ["mime_type", "type", "source_type", "id", "url"], true)
             let fields: Vec<(str, std.json.Value)> = []
-            if field_present(block, "id") { fields.push(("id", deepagents.py.field(block, "id"))) }
+            if field_present(block, "id") {
+                require_source(deepagents.py.truthy(deepagents.py.field(block, "url")),
+                    deepagents.py.truthy(deepagents.py.field(block, "base64")),
+                    deepagents.py.truthy(deepagents.py.field(block, "file_id")))?
+                require_base64_mime(deepagents.py.truthy(deepagents.py.field(block, "base64")),
+                    deepagents.py.truthy(deepagents.py.field(block, "mime_type")))?
+                fields.push(("id", deepagents.py.field(block, "id")))
+            }
             fields.push(("url", deepagents.py.field(block, "url")))
             let mime = deepagents.py.field(block, "mime_type")
             if mime is .Str(_) && !deepagents.py.display(mime).is_empty() { fields.push(("mime_type", mime)) }
@@ -202,7 +234,14 @@ fn v0_convert(block: std.json.Value) -> std.json.Value {
         if source_type == "base64" {
             let extras = extras_except(block, ["mime_type", "type", "source_type", "id", "data"], true)
             let fields: Vec<(str, std.json.Value)> = []
-            if field_present(block, "id") { fields.push(("id", deepagents.py.field(block, "id"))) }
+            if field_present(block, "id") {
+                require_source(deepagents.py.truthy(deepagents.py.field(block, "url")),
+                    deepagents.py.truthy(deepagents.py.field(block, "data")),
+                    deepagents.py.truthy(deepagents.py.field(block, "file_id")))?
+                require_base64_mime(deepagents.py.truthy(deepagents.py.field(block, "data")),
+                    deepagents.py.truthy(deepagents.py.field(block, "mime_type")))?
+                fields.push(("id", deepagents.py.field(block, "id")))
+            }
             fields.push(("base64", deepagents.py.field(block, "data")))
             let mime = deepagents.py.field(block, "mime_type")
             if mime is .Str(_) && !deepagents.py.display(mime).is_empty() { fields.push(("mime_type", mime)) }
@@ -217,7 +256,14 @@ fn v0_convert(block: std.json.Value) -> std.json.Value {
         if source_type == "url" {
             let extras = extras_except(block, ["mime_type", "type", "source_type", "id", "url"], true)
             let fields: Vec<(str, std.json.Value)> = []
-            if field_present(block, "id") { fields.push(("id", deepagents.py.field(block, "id"))) }
+            if field_present(block, "id") {
+                require_source(deepagents.py.truthy(deepagents.py.field(block, "url")),
+                    deepagents.py.truthy(deepagents.py.field(block, "base64")),
+                    deepagents.py.truthy(deepagents.py.field(block, "file_id")))?
+                require_base64_mime(deepagents.py.truthy(deepagents.py.field(block, "base64")),
+                    deepagents.py.truthy(deepagents.py.field(block, "mime_type")))?
+                fields.push(("id", deepagents.py.field(block, "id")))
+            }
             fields.push(("url", deepagents.py.field(block, "url")))
             let mime = deepagents.py.field(block, "mime_type")
             if mime is .Str(_) && !deepagents.py.display(mime).is_empty() { fields.push(("mime_type", mime)) }
@@ -226,15 +272,34 @@ fn v0_convert(block: std.json.Value) -> std.json.Value {
         if source_type == "base64" {
             let extras = extras_except(block, ["mime_type", "type", "source_type", "id", "data"], true)
             let fields: Vec<(str, std.json.Value)> = []
-            if field_present(block, "id") { fields.push(("id", deepagents.py.field(block, "id"))) }
+            if field_present(block, "id") {
+                require_source(deepagents.py.truthy(deepagents.py.field(block, "url")),
+                    deepagents.py.truthy(deepagents.py.field(block, "data")),
+                    deepagents.py.truthy(deepagents.py.field(block, "file_id")))?
+                require_base64_mime(deepagents.py.truthy(deepagents.py.field(block, "data")),
+                    deepagents.py.truthy(deepagents.py.field(block, "mime_type")))?
+                fields.push(("id", deepagents.py.field(block, "id")))
+            }
             fields.push(("base64", deepagents.py.field(block, "data")))
             let mime = deepagents.py.field(block, "mime_type")
             if mime is .Str(_) && !deepagents.py.display(mime).is_empty() { fields.push(("mime_type", mime)) }
             return make("file", fields, extras)
         }
         if source_type == "id" {
-            let extras = extras_except(block, ["type", "source_type", "id"], true)
-            let fields: Vec<(str, std.json.Value)> = [("file_id", deepagents.py.field(block, "id"))]
+            let url = deepagents.py.field(block, "url")
+            let base64 = deepagents.py.field(block, "base64")
+            let file_id = deepagents.py.field(block, "id")
+            let mime = deepagents.py.field(block, "mime_type")
+            let index = deepagents.py.field(block, "index")
+            require_source(deepagents.py.truthy(url), deepagents.py.truthy(base64), deepagents.py.truthy(file_id))?
+            require_base64_mime(deepagents.py.truthy(base64), deepagents.py.truthy(mime))?
+            let extras = extras_except(block, ["type", "source_type", "id", "url", "base64", "mime_type", "index"], true)
+            let fields: Vec<(str, std.json.Value)> = []
+            if !url.is_null() { fields.push(("url", url.clone())) }
+            if !base64.is_null() { fields.push(("base64", base64.clone())) }
+            if !file_id.is_null() { fields.push(("file_id", file_id.clone())) }
+            if !mime.is_null() { fields.push(("mime_type", mime.clone())) }
+            if !index.is_null() { fields.push(("index", index.clone())) }
             return make("file", fields, extras)
         }
         if source_type == "text" {
@@ -257,13 +322,13 @@ fn v0_convert(block: std.json.Value) -> std.json.Value {
     block.clone()
 }
 
-fn v0_pass(blocks: Vec<std.json.Value>) -> Vec<std.json.Value> {
+fn v0_pass(blocks: Vec<std.json.Value>) -> Vec<std.json.Value> fails { deepagents.py.Raise } {
     let out: Vec<std.json.Value> = []
     for block in blocks {
         let raw = unwrap_block(block)
         if (block_kind(raw) == "image" || block_kind(raw) == "audio" || block_kind(raw) == "file")
             && field_present(raw, "source_type") && v0_has_source(raw) {
-            out.push(v0_convert(raw))
+            out.push(v0_convert(raw)?)
         } else {
             out.push(block.clone())
         }
@@ -304,7 +369,7 @@ fn openai_is_data_block(block: std.json.Value) -> bool {
     }
 }
 
-fn openai_image_block(block: std.json.Value) -> std.json.Value {
+fn openai_image_block(block: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
     let .Some(image_url) = block.get_view("image_url") else { return block.clone() }
     if !is_object(image_url) { return block.clone() }
     let .Some(url_value) = image_url.get_view("url") else { return block.clone() }
@@ -315,18 +380,20 @@ fn openai_image_block(block: std.json.Value) -> std.json.Value {
         fields.push(("base64", .Str(parsed.1.clone())))
         fields.push(("mime_type", .Str(parsed.0.clone())))
     } else {
+        require_source(!url.is_empty(), false, false)?
         fields.push(("url", .Str(url.clone())))
     }
     make("image", fields, extras)
 }
 
-fn openai_audio_block(block: std.json.Value) -> std.json.Value {
+fn openai_audio_block(block: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
     let .Some(audio) = block.get_view("input_audio") else { return block.clone() }
     if !is_object(audio) { return block.clone() }
     let .Some(data_v) = audio.get_view("data") else { return block.clone() }
     let .Some(data) = data_v.as_str() else { return block.clone() }
     let .Some(format_v) = audio.get_view("format") else { return block.clone() }
     let .Some(format) = format_v.as_str() else { return block.clone() }
+    require_source(false, !data.is_empty(), false)?
     let extras = prefixed_nested(block, ["type", "input_audio"], audio, ["data", "format"], "audio_", true)
     let fields: Vec<(str, std.json.Value)> = [
         ("base64", .Str(data.clone())),
@@ -335,14 +402,20 @@ fn openai_audio_block(block: std.json.Value) -> std.json.Value {
     make("audio", fields, extras)
 }
 
-fn openai_file_block(block: std.json.Value) -> Option<std.json.Value> {
+fn openai_file_block(block: std.json.Value) -> Option<std.json.Value> fails { deepagents.py.Raise } {
     let .Some(file) = block.get_view("file") else { return .None }
     if !is_object(file) { return .None }
     match file.get_view("file_id") {
-        .Some(id_v) => {
-            let .Some(file_id) = id_v.as_str() else { return .None }
+        .Some(_) => {
+            let file_id = deepagents.py.field(file, "file_id")
+            require_source(deepagents.py.truthy(deepagents.py.field(block, "url")),
+                deepagents.py.truthy(deepagents.py.field(block, "base64")),
+                deepagents.py.truthy(file_id))?
+            require_base64_mime(deepagents.py.truthy(deepagents.py.field(block, "base64")),
+                deepagents.py.truthy(deepagents.py.field(block, "mime_type")))?
             let extras = prefixed_nested(block, ["type", "file"], file, ["file_id"], "file_", true)
-            let fields: Vec<(str, std.json.Value)> = [("file_id", .Str(file_id.clone()))]
+            let fields: Vec<(str, std.json.Value)> = []
+            if !file_id.is_null() { fields.push(("file_id", file_id.clone())) }
             return .Some(make("file", fields, extras))
         },
         .None => (),
@@ -365,7 +438,7 @@ fn openai_file_block(block: std.json.Value) -> Option<std.json.Value> {
     .None
 }
 
-fn openai_convert(block: std.json.Value) -> Option<std.json.Value> {
+fn openai_convert(block: std.json.Value) -> Option<std.json.Value> fails { deepagents.py.Raise } {
     let raw = unwrap_block(block)
     let is_str_url = block_kind(raw) == "image_url" && match raw.get_view("image_url") {
         .Some(v) => v.as_str() is .Some(_),
@@ -392,11 +465,11 @@ fn openai_convert(block: std.json.Value) -> Option<std.json.Value> {
     if block_kind(candidate) == "image_url" || block_kind(candidate) == "input_audio" || block_kind(candidate) == "file" {
         if openai_is_data_block(candidate) {
             let converted = if block_kind(candidate) == "image_url" {
-                openai_image_block(candidate)
+                openai_image_block(candidate)?
             } else if block_kind(candidate) == "input_audio" {
-                openai_audio_block(candidate)
+                openai_audio_block(candidate)?
             } else {
-                match openai_file_block(candidate) {
+                match openai_file_block(candidate)? {
                     .Some(file_block) => file_block,
                     .None => candidate,
                 }
@@ -449,10 +522,10 @@ fn openai_convert(block: std.json.Value) -> Option<std.json.Value> {
     .None
 }
 
-fn openai_pass(blocks: Vec<std.json.Value>) -> Vec<std.json.Value> {
+fn openai_pass(blocks: Vec<std.json.Value>) -> Vec<std.json.Value> fails { deepagents.py.Raise } {
     let out: Vec<std.json.Value> = []
     for block in blocks {
-        match openai_convert(block) {
+        match openai_convert(block)? {
             .Some(converted) => out.push(converted),
             .None => out.push(block.clone()),
         }
@@ -680,7 +753,11 @@ fn google_convert(block: std.json.Value) -> Option<std.json.Value> {
     }
     if kind == "code_execution_result" {
         let outcome = if field_present(raw, "outcome") { deepagents.py.field(raw, "outcome") } else { deepagents.py.int(1) }
-        let ok = outcome.as_i64() == .Some(1)
+        let ok = match outcome {
+            .Bool(b) => b,
+            .Number(_) => (outcome.as_f64() ?? 0.0) == 1.0,
+            _ => false,
+        }
         let fields: Vec<(str, std.json.Value)> = [
             ("tool_call_id", if field_present(raw, "tool_call_id") { deepagents.py.field(raw, "tool_call_id") } else { .Str("") }),
             ("status", .Str(if ok { "success" } else { "error" })),
@@ -771,10 +848,10 @@ fn converse_pass(blocks: Vec<std.json.Value>) -> Vec<std.json.Value> {
 }
 
 /// `BaseMessage.content_blocks` for input messages: every provider input translator in upstream's order.
-pub fn normalize_content_blocks(content: std.json.Value) -> Vec<std.json.Value> {
+pub fn normalize_content_blocks(content: std.json.Value) -> Vec<std.json.Value> fails { deepagents.py.Raise } {
     let blocks = initial_blocks(content)
-    let blocks = v0_pass(blocks)
-    let blocks = openai_pass(blocks)
+    let blocks = v0_pass(blocks)?
+    let blocks = openai_pass(blocks)?
     let blocks = anthropic_pass(blocks)
     let blocks = google_pass(blocks)
     converse_pass(blocks)
@@ -965,7 +1042,7 @@ fn google_refusal(message: deepagents.langchain.Message) -> Option<std.json.Valu
 }
 
 /// The first standard refusal block `AIMessage.content_blocks` would produce for this message.
-pub fn refusal_from_message(message: deepagents.langchain.Message) -> Option<std.json.Value> {
+pub fn refusal_from_message(message: deepagents.langchain.Message) -> Option<std.json.Value> fails { deepagents.py.Raise } {
     let metadata = response_metadata(message)
     if deepagents.py.str_or(metadata, "output_version", "") == "v1" && message.content is .List(items) {
         let blocks: Vec<std.json.Value> = []
@@ -983,5 +1060,5 @@ pub fn refusal_from_message(message: deepagents.langchain.Message) -> Option<std
         let model_name = deepagents.py.casefold(deepagents.py.str_or(metadata, "model_name", ""))
         if model_name.contains("claude") { return anthropic_refusal(message) }
     }
-    first_refusal(normalize_content_blocks(message.content))
+    first_refusal(normalize_content_blocks(message.content)?)
 }

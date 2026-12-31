@@ -24,7 +24,7 @@ pub fn refusal_error(block: std.json.Value) -> str {
 /// Raise `ModelRefusalError` for the first response message carrying a refusal.
 pub fn check_refusal(messages: Vec<deepagents.langchain.Message>) fails { deepagents.py.Raise } {
     for message in messages {
-        if refusal_from_message(message) is .Some(block) {
+        if refusal_from_message(message)? is .Some(block) {
             let cause = std.json.object()
             cause.push("raw_message", message.to_value())
             fail deepagents.py.Raise {
