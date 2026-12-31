@@ -136,7 +136,7 @@ fn join_real(base: str, rest: str, mut seen: std.Map<str, Option<str>>, mut blin
         let name = names[i].clone()
         if name == "" || name == "." { continue }
         if name == ".." {
-            path = normpath("$path/..")
+            path = normpath(if path.ends_with("/") { "$path.." } else { "$path/.." })
             continue
         }
         let next = if path.ends_with("/") { "$path$name" } else { "$path/$name" }
@@ -245,4 +245,11 @@ pub fn utf8_error(b: [u8]) -> Option<BadUtf8> {
         i += size
     }
     .None
+}
+
+test "going up from the root stays at the root" {
+    provide { std.sys.Host } {
+        assert realpath("/../..//tmp") == realpath("/tmp")
+        assert realpath("/..") == "/"
+    }
 }
