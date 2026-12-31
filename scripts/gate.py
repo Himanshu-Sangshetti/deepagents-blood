@@ -123,6 +123,7 @@ STEPS = [
     pytest("test_parity", "test_parity", needs=("setup",), shim=False),
     check("check_examples", ("build", "examples", "setup")),
     check("check_shell"),
+    check("check_wheel"),
     check("fuzz_glob"),
     check("fuzz_run"),
     pytest("test_runtime-semantics-checkpoints", "test_runtime", "test_agent_semantics", "test_checkpoints", "test_structured_output"),
