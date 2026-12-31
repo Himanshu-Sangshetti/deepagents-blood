@@ -138,6 +138,9 @@ pip install dist/deepagents-*.whl
 
 `conformance/check_wheel.py`, run by `scripts/check.sh`, installs a wheel into a clean environment and runs
 `conformance/wheel_app.py` there and on upstream: the results and every model request must be the same.
+`conformance/check_swap.py` and `conformance/check_api.py` check the drop-in itself: applications on both packages and
+their threads moving between them, and the public API surface against upstream's. `docs/COMPATIBILITY.md` lists every
+known way a swap can break, worst first, and `conformance/api_gaps.json` is the checked-in list of API gaps.
 
 Gaps:
 
@@ -151,6 +154,7 @@ Gaps:
   `AttributeError`. `import` of an unknown module fails as upstream's does.
 - Everything listed as partial or not ported in this file is so in the wheel too.
 - Each run starts or reuses a Blood process (see "Streaming"), about 44 MB on disk, 17 MB in the wheel.
+- `docs/COMPATIBILITY.md` has the rest of what a swap meets, from the API comparison in `conformance/check_api.py`.
 
 ## Backends
 
@@ -351,6 +355,15 @@ checksum, and a row that was changed from outside is refused.
 Only one process runs a thread of an SQLite file at a time. Another waits up to 5 s for its turn, and its answer is
 refused if the thread moved on by then. Runs on a client's own checkpointer have no such guard, as upstream.
 
+A thread moves between the two packages. What a client's checkpointer holds is LangGraph's own format: checkpoint ids
+are UUIDs of version 6, task ids are LangGraph's xxh3 ids, channel versions are in whatever number or text form the client's
+checkpointer counts in, and the tool calls to run (`Send`s), the channel versions seen and the writes that lead to the
+next node are kept as LangGraph keeps them. Channels stored as deltas are put together from their writes. A thread saved by
+upstream continues on Blood and one written by Blood continues on upstream, on `InMemorySaver`, LangGraph's `SqliteSaver`
+and `PostgresSaver`, and a counting saver. `conformance/check_swap.py` runs whole conversations on both packages and moves
+them between sides turn by turn; `docs/COMPATIBILITY.md` lists every difference a swap can meet. A task's question inside
+an agent run as a plain node of another graph is answered through the parent's scratchpad, as LangGraph hands it down.
+
 A checkpoint keeps the channels the running agent does not declare, so a later agent that does finds them;
 `get_state` leaves them out. So `MEMORY` and `SKILLS` read before a turn without them are used again afterwards, not
 reloaded, even if the files changed. Upstream does the same with `InMemorySaver` and reloads with `SqliteSaver`.
@@ -365,7 +378,6 @@ Gaps:
   an older checkpoint, and `when` and callable descriptions in `interrupt_on` need Python.
 - A client's checkpointer gets the whole conversation with each change of it. Upstream's `DeltaChannel` stores only what
   was added: 129 KB against 1.6 MB after 40 tool turns. `test_files_not_in_channel_values` fails for this.
-- The shim's agent has no `stream`, `astream`, `with_config`, `config` or `nodes`.
 - Questions of parallel subagents come in the order of the calls; upstream has them in the order they come in. Answer them
   by id.
 - Follow-up: upstream fails a run whose gated tool call has no id. Blood goes on, and one rejection then answers every
