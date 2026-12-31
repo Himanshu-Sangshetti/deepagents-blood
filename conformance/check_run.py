@@ -372,6 +372,128 @@ def check_windows() -> None:
     assert known == want, sorted(set(known.items()) ^ set(want.items()))
 
 
+DESK = (REPO / "conformance/scripted/mcp_server.py").read_text()
+ISSUE = call("sentry_get_issue", {"issue_id": "PROJ-123"})
+POST = call("slack_post_message", {"channel": "#a", "text": "hi"})
+
+
+def desk(log: Path, **renamed: str) -> dict:
+    """The end-to-end tasks' MCP server, with some tools under other names."""
+    source = DESK
+    for old, new in renamed.items():
+        source = source.replace(old, new)
+    return {"command": sys.executable, "args": ["-c", source, str(log)]}
+
+
+MCP_CASES = {
+    "mcp tools": ({}, [{}], [calls(ISSUE), calls(POST)]),
+    "mcp tools at once": ({}, [{}], [calls({**ISSUE, "id": "a"}, {**POST, "id": "b"}, call("ls", {"path": "/"}, "c"))]),
+    "an mcp tool that fails": ({}, [{}], [calls(call("sentry_get_issue", {"issue_id": "gone"}))]),
+    "mcp arguments the server never asked for": ({}, [{}], [calls(call("sentry_get_issue", {"other": 1}))]),
+    "mcp tools of a subagent": ({}, [{}], [DELEGATE, calls(ISSUE), {"content": "seen"}]),
+    "two mcp servers": ({}, [{}, {"sentry_get_issue": "one", "slack_post_message": "two"}], [calls(call("s1_two", {"channel": "c", "text": "t"})), calls(call("s0_slack_post_message", {"channel": "c", "text": "t"})), calls(POST)]),
+    "two mcp servers with the same tools": ({}, [{}, {}], [calls(call("s1_slack_post_message", {"channel": "c", "text": "t"}))]),
+    "an mcp tool named as a file tool": ({}, [{"slack_post_message": "ls"}], [calls(call("ls", {"path": "/", "channel": "c", "text": "t"}))]),
+    "mcp with memory, skills and commands": ({"MEMORY": "/notes.md", "SKILLS": "/skills/", "EXECUTE": "1"}, [{}], [calls(POST), run("echo hi")]),
+    "mcp and a profile": ({"MODEL": "anthropic:claude-opus-4-7"}, [{}], [calls(POST)]),
+    "mcp and a server of no tools": ({}, [{'"tools": TOOLS': '"tools": []'}], [{"content": "ok"}]),
+}
+
+
+def python_with_mcp(root: Path, url: str, env: dict) -> list[str | None]:
+    """Upstream's side of the end-to-end tasks: its MCP client is only in that environment."""
+    settings = {"model": env.get("MODEL", "gpt-4.1-mini"), "url": url, "root": str(root), "shell": env.get("EXECUTE") == "1",
+                "mcp": json.loads(Path(env["MCP_FILE"]).read_text())["mcpServers"]}
+    settings |= {key.lower(): env[key].split(":") for key in ("MEMORY", "SKILLS") if key in env}
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
+        file.write(json.dumps(settings))
+        file.flush()
+        done = subprocess.run([sides.PYTHON, REPO / "conformance/scripted/python_agent.py", file.name], input=json.dumps({"say": TURNS[0]}) + "\n",
+                              capture_output=True, text=True, timeout=120)
+    lines = done.stdout.splitlines()[1:]
+    return [json.loads(line)["answer"] for line in lines] or [None]
+
+
+def check_mcp_cases() -> int:
+    bad = 0
+    for name, (env, servers, replies) in MCP_CASES.items():
+        sides_seen = []
+        for side in (python_with_mcp, blood):
+            with tempfile.TemporaryDirectory() as tmp:
+                logs = [Path(tmp, f"{i}.jsonl") for i in range(len(servers))]
+                config = Path(tmp, "mcp.json")
+                config.write_text(json.dumps({"mcpServers": {f"s{i}": desk(logs[i], **renamed) for i, renamed in enumerate(servers)}}))
+                seen = observe(side, {**env, "MCP_FILE": str(config)}, replies)
+                seen["server calls"] = [sorted(log.read_text().splitlines()) if log.exists() else [] for log in logs]
+                sides_seen.append(seen)
+        want, got = sides_seen
+        where = report.divergence(want["requests"], got["requests"])
+        for key in ("answer", "files", "server calls"):
+            if want[key] != got[key]:
+                where = where or f"{key}: Python {want[key]!r}, Blood {got[key]!r}"
+        if where:
+            bad += 1
+            print(f"FAIL {name}: {where}")
+    print(f"run with mcp: {len(MCP_CASES) - bad} of {len(MCP_CASES)} conversations are the same")
+    return bad
+
+
+def check_mcp_servers() -> None:
+    """Settings no server can come of stop the run before a request, one server lasts a conversation, and none is left."""
+    with tempfile.TemporaryDirectory() as root:
+        model = serve([calls(POST), {"content": "one"}, calls(POST)])
+        config, log, starts = Path(root, "mcp.json"), Path(root, "log"), Path(root, "starts")
+        env = {**os.environ, "ROOT": root, "URL": f"{model.url}/chat/completions", "MCP_FILE": str(config)}
+
+        def program(**more: str) -> subprocess.CompletedProcess:
+            return subprocess.run([str(REPO / "deepagents"), "run"], env={**env, **more}, capture_output=True, text=True, timeout=60,
+                                  input="".join(json.dumps({"say": turn}) + "\n" for turn in TURNS[:2]))
+
+        assert program().returncode == 2, "a missing file"
+        for text, code in (("{", 2), ("[]", 2), ('{"a": {}}', 2), ('{"a": {"command": "x"}}', 2), ('{"a": {"command": "/no/such", "args": []}}', 1),
+                           ('{"a": {"command": "/bin/true", "args": []}}', 1), ('{"a": {"url": "http://127.0.0.1:1/mcp"}}', 1)):
+            config.write_text(text)
+            done = program()
+            assert done.returncode == code and done.stderr.startswith("deepagents: ") and not done.stdout, (text, done)
+        cert, key = Path(root, "cert.pem"), Path(root, "key.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "2",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"], check=True, capture_output=True)
+        hellos = []
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        context.sni_callback = lambda *args: hellos.append(args[1])
+        host = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+        host.handle_error = lambda *args: None
+        host.socket = context.wrap_socket(host.socket, server_side=True)
+        threading.Thread(target=host.serve_forever, daemon=True).start()
+        config.write_text(json.dumps({"a": {"url": f"https://localhost:{host.server_port}/mcp"}}))
+        assert program().returncode == 1 and hellos, "an https server is reached over TLS, and its unknown certificate refused"
+        host.shutdown()
+        assert not model.log, "a request before the servers were there"
+
+        source = f"import os\nopen({str(starts)!r}, 'a').write(f'{{os.getpid()}}\\n')\n{DESK}"
+        config.write_text(json.dumps({"desk": {"command": sys.executable, "args": ["-c", source, str(log)]}}))
+        done = program(THREAD="1")
+        assert done.returncode == 0 and len(done.stdout.splitlines()) == 2, done
+        pids = starts.read_text().split()
+        assert len(pids) == 1 and len(log.read_text().splitlines()) == 2, "one server for the conversation"
+        assert not Path(f"/proc/{pids[0]}").exists(), "the server is gone when the program is"
+        starts.unlink()
+        live = subprocess.Popen([str(REPO / "deepagents"), "run"], env={**env, "THREAD": "1"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        live.stdin.write('{"say": "go"}\n')
+        live.stdin.flush()
+        live.stdout.readline()
+        pid = starts.read_text().strip()
+        live.kill()
+        live.wait()
+        until = time.monotonic() + 10
+        while Path(f"/proc/{pid}").exists() and Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] != "Z":
+            assert time.monotonic() < until, "the server outlived the program"
+            time.sleep(0.01)
+        model.shutdown()
+        model.server_close()
+
+
 def observe(side, env: dict, replies: list) -> dict:
     model = serve(replies)
     with tempfile.TemporaryDirectory() as tmp:
@@ -405,7 +527,9 @@ def main() -> int:
     check_steps()
     check_key_and_tls()
     check_windows()
-    bad = 0
+    check_mcp_servers()
+    bad = check_mcp_cases()
+    different = bad
     for name, (env, replies) in CASES.items():
         for stream in ({}, {"STREAM": "1"}):
             want, got = (observe(side, {**env, **stream}, replies) for side in (python, blood))
@@ -416,7 +540,7 @@ def main() -> int:
             if where:
                 bad += 1
                 print(f"FAIL {name}{' (stream)' if stream else ''}: {where}")
-    print(f"run: {2 * len(CASES) - bad} of {2 * len(CASES)} conversations are the same")
+    print(f"run: {2 * len(CASES) - bad + different} of {2 * len(CASES)} conversations are the same")
     return int(bad > 0)
 
 

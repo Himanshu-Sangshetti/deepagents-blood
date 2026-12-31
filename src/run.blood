@@ -17,7 +17,9 @@ pub struct Settings {
     pub window: Option<i64> = .None
     /// Offer `execute`: commands run in the root with this process's permissions and environment, in no sandbox.
     pub execute: bool = false
-    /// The tool definitions to send instead of the built-in ones.
+    /// Tools of the caller's, as `create_deep_agent(tools=...)`. The `Tools` layers `converse` is given run them.
+    pub given: Vec<deepagents.langchain.ToolSpec> = []
+    /// The tool definitions to send instead of the agent's own.
     pub tools: Option<std.json.Value> = .None
 }
 
@@ -60,13 +62,6 @@ layer deepagents.langchain.ChatModel.OwnTools(tools: Option<std.json.Value>, tod
     }
 }
 
-/// The end of the tool layers. The runtime only passes on calls to tools the agent has, so none gets here.
-layer deepagents.langchain.Tools.Unknown: deepagents.langchain.Tools {
-    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State) -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
-        fail deepagents.py.Raise.value_error("no layer runs the tool '${request.call.name}'")
-    }
-}
-
 struct Deep {
     agent: deepagents.langchain.Agent
     subagents: deepagents.middleware.Subagents
@@ -81,6 +76,7 @@ fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents
     let options = deepagents.graph.Options {
         model: deepagents.py.text(s.model),
         model_facts: openai_facts(s.url, s.model, s.window),
+        tools: s.given.clone(),
         middleware,
         channels: [deepagents.langchain.Channel { key: "messages", kind: .MessagesDelta }],
         files: files.clone(),
@@ -94,7 +90,7 @@ fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents
 
 /// Take turns until `next` has no prompt, and hand each answer to `said`. The turns are one conversation, kept in memory.
 pub fn converse(s: Settings, next: () -> Result<Option<str>, deepagents.py.Raise>, said: str -> Result<(), deepagents.py.Raise>)
-    needs { deepagents.langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let disk = deepagents.backends.Disk.at(s.root, std.sys.which("rg", .BinaryOnly))?
     let deep = build(s, disk)?
@@ -108,13 +104,13 @@ pub fn converse(s: Settings, next: () -> Result<Option<str>, deepagents.py.Raise
 
 fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, next: () -> Result<Option<str>, deepagents.py.Raise>,
     said: str -> Result<(), deepagents.py.Raise>)
-    needs { deepagents.backends.SandboxBackendProtocol, deepagents.langchain.ChatModel, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { deepagents.backends.SandboxBackendProtocol, deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     provide {
         deepagents.langchain.ChatModel.OwnTools(s.tools, s.todos, s.stream),
         deepagents.backends.DiskBackend(disk.clone()), deepagents.middleware.PermissionPaths.Disk(disk.clone()),
         deepagents.backends.SandboxLog.Logged, deepagents.middleware.FsRunner.Native(false),
-        deepagents.langchain.Tools.Unknown, deepagents.langchain.Tools.Todos, deepagents.langchain.Tools.Filesystem(deep.files.clone()),
+        deepagents.langchain.Tools.Todos, deepagents.langchain.Tools.Filesystem(deep.files.clone()),
         deepagents.langchain.Checkpoints.None, deepagents.langchain.ReviewRules.None,
         deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.Todos,
         deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Skills(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),

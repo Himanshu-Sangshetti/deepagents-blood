@@ -6,17 +6,30 @@ fn env_flag(name: str) -> bool needs { std.sys.Env } {
     (std.sys.Env.var(name) ?? "0") == "1"
 }
 
-/// The tool definitions in `TOOLS_FILE`, if it is set.
-fn own_tools() -> Option<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
-    let .Some(path) = std.sys.Env.var("TOOLS_FILE") else { return .None }
+/// The JSON in the file that the variable `name` gives, if it is set.
+fn json_file(name: str) -> Option<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
+    let .Some(path) = std.sys.Env.var(name) else { return .None }
     let text: Option<str> = try std.sys.Fs.read_text(path)
-    let .Some(json) = text else { fail py.Raise.value_error("cannot read TOOLS_FILE $path") }
+    let .Some(json) = text else { fail py.Raise.value_error("cannot read $name $path") }
     match try std.json.Value.parse(json) {
-        .Ok(v) if v is .List(_) => .Some(v),
-        .Ok(_) => fail py.Raise.value_error("TOOLS_FILE $path is not a JSON list"),
-        .Err(e) => fail py.Raise.value_error("TOOLS_FILE $path is not JSON: $e"),
+        .Ok(v) => .Some(v),
+        .Err(e) => fail py.Raise.value_error("$name $path is not JSON: $e"),
     }
 }
+
+/// The tool definitions in `TOOLS_FILE`, if it is set.
+fn own_tools() -> Option<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
+    let given = json_file("TOOLS_FILE")?
+    if given is .Some(v) && !v.is_array() { fail py.Raise.value_error("TOOLS_FILE ${std.sys.Env.var("TOOLS_FILE") ?? ""} is not a JSON list") }
+    given
+}
+
+/// The MCP servers in `MCP_FILE`, if it is set.
+fn mcp_servers() -> Vec<mcp.ServerConfig> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
+    match json_file("MCP_FILE")? { .Some(v) => mcp.parse_servers(v)?, .None => [] }
+}
+
+fn is_https(url: str) -> bool { url.lower().starts_with("https://") }
 
 /// The key for the model at `url`. A real one is never sent in the clear to another machine.
 fn key_for(url: str, given: Option<str>) -> str fails { py.Raise } {
@@ -66,7 +79,7 @@ fn context_window() -> Option<i64> needs { std.sys.Env } fails { py.Raise } {
     fail py.Raise.value_error("CONTEXT_WINDOW is not a number of tokens: $given")
 }
 
-fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
+fn run_command(servers: Vec<mcp.ServerConfig>) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
     let tools = match try own_tools() {
         .Ok(t) => t,
         .Err(e) => {
@@ -107,7 +120,7 @@ fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.
         model: settings.model.clone(),
     }
     let done: Result<(), py.Raise> = provide { langchain.ChatModel.OpenAI(openai), langchain.ChatModel.Retry(model.RetryConfig {}) } {
-        if env_flag("THREAD") { try run_thread(settings) } else { try run_once(settings, std.sys.Env.var("PROMPT") ?? "do the task") }
+        try run_with(servers, settings)
     }
     if done is .Err(e) {
         std.sys.Stdio.eprintln("deepagents: ${e.kind}: ${e.message}")
@@ -116,8 +129,24 @@ fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.
     0
 }
 
+/// Runs with the tools of the MCP servers beside the agent's own, named after their server when there are several, as
+/// `MCPAdapter` names them. The servers live as long as the run.
+fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings)
+    needs { http.Client, langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    fails { py.Raise } {
+    let client = mcp.Client.connect(servers.clone(), servers.len() > 1)?
+    settings.given = client.with(|c| c.tool_specs())
+    let done: Result<(), py.Raise> = provide { langchain.Tools.Unhandled } {
+        provide { langchain.Tools.Mcp(client) } {
+            if env_flag("THREAD") { try run_thread(settings) } else { try run_once(settings, std.sys.Env.var("PROMPT") ?? "do the task") }
+        }
+    }
+    mcp.Client.close(move client)
+    if done is .Err(e) { fail e.clone() }
+}
+
 fn run_once(settings: run.Settings, prompt: str)
-    needs { langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    needs { langchain.ChatModel, langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
     fails { py.Raise } {
     let asked = false
     run.converse(settings, || {
@@ -129,7 +158,7 @@ fn run_once(settings: run.Settings, prompt: str)
 
 /// One conversation over stdin and stdout, a JSON line for each step and each answer.
 fn run_thread(settings: run.Settings)
-    needs { langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    needs { langchain.ChatModel, langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
     fails { py.Raise } {
     let steps = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: rpc.MAX_LINE })
     run.converse(settings, || {
@@ -156,15 +185,23 @@ pub fn main() -> u8 needs { std.sys.Host } {
     match std.sys.Env.arg(0) ?? "" {
         "run" => {
             let client = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
-            if (std.sys.Env.var("URL") ?? "").lower().starts_with("https://") {
+            let servers = match try mcp_servers() {
+                .Ok(s) => s,
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("deepagents: ${e.message}")
+                    return 2
+                },
+            }
+            let remote = servers.any({ s => s.connection is .Http { url, .. } && is_https(url) })
+            if remote || is_https(std.sys.Env.var("URL") ?? "") {
                 return provide { tls.awslc.Sys } {
                     provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.awslc.Live, http.Client.Reactor(client), std.tasks.PoolTasks } {
-                        run_command()
+                        run_command(servers)
                     }
                 }
             }
             provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client), std.tasks.PoolTasks } {
-                run_command()
+                run_command(servers)
             }
         },
         "rpc" => provide { std.sys.ProcSys, std.Log.Null, std.tasks.PoolTasks } { rpc_command() },

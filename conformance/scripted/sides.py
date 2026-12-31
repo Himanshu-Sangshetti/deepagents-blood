@@ -38,7 +38,6 @@ SUMMARY_TIME = re.compile(r"(## Summarized at )[0-9T:.+-]+")
 # What the standalone binary can be asked to do, and how a task that needs more is reported. When a capability
 # lands, delete its line and teach `Blood` below to pass the setting.
 MISSING = {
-    "mcp": "MCP tools",
     "approval": "approval interrupts",
     "checkpoints": "durable checkpoints",
 }
@@ -345,8 +344,7 @@ class Python:
         if "checkpoints" in task.needs:
             settings["checkpoints"] = str(run.base / "checkpoints.sqlite")
         if "mcp" in task.needs:
-            server = [str(HERE / "mcp_server.py"), str(run.mcp_log)]
-            settings["mcp"] = {"desk": {"command": sys.executable, "args": server}}
+            settings["mcp"] = mcp_servers(run)
         path = run.base / "settings.json"
         path.write_text(json.dumps(settings))
         process = Process(run, [str(PYTHON), str(HERE / "python_agent.py"), str(path)], run.env(self.bin), kind=self.name)
@@ -359,6 +357,10 @@ class Python:
 
     def ask(self, process: Process, step: dict) -> dict | None:
         return ask_line(process, step)
+
+
+def mcp_servers(run: Run) -> dict:
+    return {"desk": {"command": sys.executable, "args": [str(HERE / "mcp_server.py"), str(run.mcp_log)]}}
 
 
 class Blood:
@@ -386,6 +388,10 @@ class Blood:
             settings["MEMORY"] = ":".join(task.settings["memory"])
         if "skills" in task.settings:
             settings["SKILLS"] = ":".join(task.settings["skills"])
+        if "mcp" in task.needs:
+            path = run.base / "mcp.json"
+            path.write_text(json.dumps({"mcpServers": mcp_servers(run)}))
+            settings["MCP_FILE"] = str(path)
         if "context_window" in task.settings:
             settings["CONTEXT_WINDOW"] = str(task.settings["context_window"])
         env = {

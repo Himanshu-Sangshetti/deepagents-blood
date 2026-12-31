@@ -11,7 +11,7 @@ It starts in milliseconds and uses about 20 times less memory per agent. It does
 Working today:
 
 - `deepagents run`: the ported `create_deep_agent` with file tools, subagents, summarization, optional planning, memory,
-  skills and shell commands, and conversations over several turns, against an OpenAI-compatible model
+  skills, MCP tools and shell commands, and conversations over several turns, against an OpenAI-compatible model
 - the filesystem, state, store, sandbox and local shell backends, permission rules, and the glob, grep, path and pagination code all backends share
 
 Not ported yet:
@@ -48,7 +48,8 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | `TODOS=1` | off | add the `write_todos` tool |
 | `EXECUTE=1` | off | add the `execute` tool. **There is no sandbox:** commands run with your permissions and environment, so they can read `API_KEY` |
 | `THREAD=1` | off | one conversation: each stdin line `{"say": TEXT}` is answered by a line `{"answer": TEXT}`; `PROMPT` is not used |
-| `TOOLS_FILE` | none | a JSON list of tool definitions to send instead of the built-in ones |
+| `MCP_FILE` | none | a JSON file of MCP servers, as `{"mcpServers": {"desk": {"command": "python3", "args": ["server.py"]}, "web": {"url": "https://host/mcp"}}}`. With several, a tool is named `<server>_<tool>`. Servers started by `command` run with your permissions |
+| `TOOLS_FILE` | none | a JSON list of tool definitions to send instead of the agent's own, MCP tools included |
 
 A run that fails prints the error on stderr and exits 1.
 
