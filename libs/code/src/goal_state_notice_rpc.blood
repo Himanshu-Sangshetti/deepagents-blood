@@ -1,0 +1,8 @@
+/// `deepagents_code.goal_state_notice` over RPC.
+namespace deepagents_code
+
+pub fn goal_state_notice_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_code.goal_state_notice:$name"),
+    }
+}

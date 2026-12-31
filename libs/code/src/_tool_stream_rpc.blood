@@ -1,0 +1,8 @@
+/// `deepagents_code._tool_stream` over RPC.
+namespace deepagents_code
+
+pub fn _tool_stream_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_code._tool_stream:$name"),
+    }
+}

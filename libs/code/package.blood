@@ -1,0 +1,12 @@
+Package {
+    name: "deepagents_code"
+    version: "0.1.0"
+    src: "src"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "deepagents", source: .Path { path: "../.." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "bridge", source: .Path { path: "../../conformance/bridge" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "deepagents_acp", source: .Path { path: "../acp" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "langchain_daytona", source: .Path { path: "../partners/daytona" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

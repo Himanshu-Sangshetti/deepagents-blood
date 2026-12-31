@@ -1,0 +1,8 @@
+/// `deepagents_code._home_error` over RPC.
+namespace deepagents_code
+
+pub fn _home_error_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_code._home_error:$name"),
+    }
+}

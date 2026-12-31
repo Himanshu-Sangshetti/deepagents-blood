@@ -1,0 +1,8 @@
+/// `deepagents_code.configurable_model` over RPC.
+namespace deepagents_code
+
+pub fn configurable_model_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_code.configurable_model:$name"),
+    }
+}

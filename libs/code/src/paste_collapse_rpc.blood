@@ -1,0 +1,8 @@
+/// `deepagents_code.paste_collapse` over RPC.
+namespace deepagents_code
+
+pub fn paste_collapse_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        _ => fail deepagents.py.Raise.not_ported("deepagents_code.paste_collapse:$name"),
+    }
+}
