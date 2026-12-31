@@ -39,6 +39,7 @@ fn create_deep_agent(p: deepagents.py.Params) -> std.json.Value fails { deepagen
         name: p.opt_text("name"),
         has_store: p.flag("has_store"),
         excluded_tools: p.texts("excluded_tools"),
+        memory: if p.raw("memory").is_null() { .None } else { .Some(p.texts("memory")) },
     }
     deepagents.graph.create_deep_agent(move options)?.to_value()
 }
@@ -68,6 +69,11 @@ fn private_state_keys(p: deepagents.py.Params) -> std.json.Value fails { deepage
     for v in p.items("schemas") { schemas.insert(deepagents.py.str_or(v, "name", ""), deepagents.py.field(v, "channels")) }
     let files = deepagents.middleware.filesystem(deepagents.middleware.FsConfig.in_state())
     let keys = deepagents.graph.private_keys(files.channels)
+    if !p.is_null("memory") {
+        for c in deepagents.middleware.memory_middleware(p.texts("memory")).channels {
+            if c.private && !keys.contains(c.key) { keys.push(c.key.clone()) }
+        }
+    }
     for v in p.items("schemas") {
         let .Some(channels) = schemas.get_view(deepagents.py.str_or(v, "name", "")) else { continue }
         let specs: Vec<deepagents.langchain.Channel> = []

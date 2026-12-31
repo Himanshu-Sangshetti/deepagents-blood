@@ -1,0 +1,265 @@
+namespace deepagents.middleware
+
+fn mem_json(text: str) -> std.json.Value {
+    match try std.json.Value.parse(text) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; .Null },
+    }
+}
+
+fn mem_bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+fn mem_download(path: str, content: Option<Vec<u8>>, error: Option<str>) -> deepagents.backends.FileDownloadResponse {
+    deepagents.backends.FileDownloadResponse { path: path.clone(), content: content.clone(), error: error.clone() }
+}
+
+fn mem_config(sources: Vec<str>, cache: bool, prompt: Option<str>) -> MemoryConfig fails { deepagents.py.Raise } {
+    let o = std.json.object()
+    o.push("sources", deepagents.py.texts(sources))
+    o.push("add_cache_control", .Bool(cache))
+    match prompt {
+        .Some(p) => o.push("system_prompt", deepagents.py.text(p)),
+        .None => o.push("system_prompt", .Null),
+    }
+    memory_config(o.finish())?
+}
+
+fn mem_result(r: Result<str, deepagents.py.Raise>) -> str {
+    match r {
+        .Ok(_) => "",
+        .Err(e) => "${e.kind}: ${e.message}",
+    }
+}
+
+fn mem_contents(r: Result<Vec<(str, str)>, deepagents.py.Raise>) -> str {
+    match r {
+        .Ok(pairs) => {
+            let parts: Vec<str> = []
+            for p in pairs { parts.push("${p.0}=${p.1}") }
+            std.text.join(parts, "|")
+        },
+        .Err(e) => "${e.kind}: ${e.message}",
+    }
+}
+
+layer MemoryTestBackend(move responses: Vec<deepagents.backends.FileDownloadResponse>): deepagents.backends.BackendProtocol {
+    fn download_files(paths: Vec<str>) -> Vec<deepagents.backends.FileDownloadResponse> fails { deepagents.py.Raise } {
+        let _ = paths
+        responses.clone()
+    }
+}
+
+test "html comments are stripped, but comment syntax in code is literal" {
+    assert strip_html_comments("<!-- a -->\nkeep\n") == "\nkeep\n"
+    assert strip_html_comments("preamble\n<!--\n line one\n line two\n-->\npostamble\n") == "preamble\n\npostamble\n"
+    assert strip_html_comments("<!-- deepagents:start -->\n- name\n<!-- deepagents:end -->\n") == "\n- name\n\n"
+    assert strip_html_comments("Never write `<!-- x -->` in JSX.") == "Never write `<!-- x -->` in JSX."
+    assert strip_html_comments("Comments open with `<!--` and close with `-->`.") == "Comments open with `<!--` and close with `-->`."
+    assert strip_html_comments("Use `` `<!--` `` literally.") == "Use `` `<!--` `` literally."
+    assert strip_html_comments("```html\n<!-- generated -->\n<div></div>\n```") == "```html\n<!-- generated -->\n<div></div>\n```"
+    assert strip_html_comments("~~~\n<!-- header -->\n~~~") == "~~~\n<!-- header -->\n~~~"
+    assert strip_html_comments("- step\n    ```bash\n    grep -v '<!--' notes.md\n    ```") == "- step\n    ```bash\n    grep -v '<!--' notes.md\n    ```"
+    assert strip_html_comments("```\n<!-- unclosed fence\nstill code -->") == "```\n<!-- unclosed fence\nstill code -->"
+    assert strip_html_comments("```py``` is the syntax\n<!-- note -->\nmore\n") == "```py``` is the syntax\n\nmore\n"
+    assert strip_html_comments("Filter with `grep -v \"<!--\"`.\n## Required\n<!-- start -->\n- Keep me.\n<!-- end -->\n") == "Filter with `grep -v \"<!--\"`.\n## Required\n\n- Keep me.\n\n"
+    assert strip_html_comments("<!---->x<!--->y<!-- open") == "x<!--->y<!-- open"
+    assert strip_html_comments("a ``b`` c") == "a ``b`` c"
+    assert strip_html_comments("```\r\ncode\n```\r\n") == "```\r\ncode\n```\r\n"
+    assert strip_html_comments("\n```\n```") == "\n```\n```"
+}
+
+test "memory formatting pairs sources in source order and skips missing or empty ones" {
+    let empty = format_agent_memory(["/a"], [], "{agent_memory}")?
+    assert empty == "(No memory loaded)"
+    let none = format_agent_memory([], [], MEMORY_SYSTEM_PROMPT)?
+    assert none.contains("<agent_memory>") && none.contains("No memory loaded")
+    let pairs: Vec<(str, str)> = [("/second", "Second content"), ("/first", "First content")] 
+    let out = format_agent_memory(["/first", "/missing", "/second"], pairs, "{agent_memory}")?
+    assert out == "/first\n\nFirst content\n\n/second\n\nSecond content"
+    let missing = format_agent_memory(["/a", "/b"], [("/a", "only")], "{agent_memory}")?
+    assert missing == "/a\n\nonly" && !missing.contains("/b")
+    let blank = format_agent_memory(["/a", "/b"], [("/a", "<!-- only -->\n"), ("/b", "real\n\n")], "{agent_memory}")?
+    assert blank == "/b\n\nreal"
+    let default = format_agent_memory(["/a"], [("/a", "x")], MEMORY_SYSTEM_PROMPT)?
+    assert default.starts_with("<agent_memory>\n/a\n\nx\n\n</agent_memory>")
+}
+
+test "a template formats like str.format for its one slot" {
+    assert format_agent_memory([], [], "A {{x}} {agent_memory} B")? == "A {x} (No memory loaded) B"
+    assert mem_result(try format_agent_memory([], [], "{agent_memory} {x}")) == "KeyError: x"
+    assert mem_result(try format_agent_memory([], [], "{}")) == "IndexError: Replacement index 0 out of range for positional args tuple"
+    assert mem_result(try format_agent_memory([], [], "}")) == "ValueError: Single '}' encountered in format string"
+    assert mem_result(try format_agent_memory([], [], "{")) == "ValueError: Single '{' encountered in format string"
+}
+
+test "the constructor validates the prompt in Blood with upstream's messages" {
+    let int_prompt = mem_json(r#"{"sources": [], "system_prompt": 0}"#)
+    let e: Result<MemoryConfig, deepagents.py.Raise> = try memory_config(int_prompt)
+    assert mem_result(match e { .Ok(_) => .Ok(""), .Err(x) => .Err(x) }) == "TypeError: system_prompt must be str or None, got int"
+    let missing = mem_json(r#"{"sources": [], "system_prompt": "no slot"}"#)
+    let e2: Result<MemoryConfig, deepagents.py.Raise> = try memory_config(missing)
+    assert mem_result(match e2 { .Ok(_) => .Ok(""), .Err(x) => .Err(x) }) == "ValueError: system_prompt must contain the `{agent_memory}` format slot"
+    let omitted = mem_json(r#"{"sources": ["/a"]}"#)
+    let c = memory_config(omitted)?
+    assert c.system_prompt is .Some(p) && p == MEMORY_SYSTEM_PROMPT
+    let off = memory_config(mem_json(r#"{"sources": [], "system_prompt": null}"#))?
+    assert off.system_prompt.is_none()
+}
+
+test "loading memory skips missing files, decodes UTF-8, and refuses other responses" {
+    let responses: Vec<deepagents.backends.FileDownloadResponse> = [
+        mem_download("/a", .Some(mem_bytes("# A\n")), .None),
+        mem_download("/missing", .None, .Some("file_not_found")),
+        mem_download("/b", .Some(mem_bytes("B")), .None),
+    ]
+    let c = mem_config(["/a", "/missing", "/b"], false, .None)?
+    provide { MemoryTestBackend(responses.clone()) } {
+        let loaded = load_memory(c)?
+        assert mem_contents(.Ok(loaded)) == "/a=# A\n|/b=B"
+    }
+    let denied = mem_config(["/a"], false, .None)?
+    let bad: Vec<deepagents.backends.FileDownloadResponse> = [mem_download("/a", .None, .Some("permission_denied"))]
+    let got = provide { MemoryTestBackend(bad) } { try load_memory(denied) }
+    assert mem_contents(got) == "ValueError: Failed to download /a: permission_denied"
+    let none: Vec<deepagents.backends.FileDownloadResponse> = []
+    let short = provide { MemoryTestBackend(none) } { try load_memory(denied) }
+    assert mem_contents(short) == "ValueError: zip() argument 2 is shorter than argument 1"
+    let two: Vec<deepagents.backends.FileDownloadResponse> = [mem_download("/a", .None, .None), mem_download("/b", .None, .None)]
+    let long = provide { MemoryTestBackend(two) } {
+        try load_memory(denied)
+    }
+    assert mem_contents(long) == "ValueError: zip() argument 2 is longer than argument 1"
+    let raw_bytes: Vec<u8> = [255u8, 254u8]
+    let invalid: Vec<deepagents.backends.FileDownloadResponse> = [mem_download("/a", .Some(raw_bytes), .None)]
+    let got_bad = provide { MemoryTestBackend(invalid) } { try load_memory(denied) }
+    assert mem_contents(got_bad) == "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
+}
+
+test "memory joins the system prompt and tags the last block only for Anthropic" {
+    let c = mem_config(["/a"], true, .Some("{agent_memory}"))?
+    let facts = mem_json(r#"{"is_anthropic": true}"#)
+    let other = mem_json(r#"{"is_openai": true}"#)
+    let base = deepagents.langchain.Message.system("base")
+    let contents: Vec<(str, str)> = [("/a", "MEM")]
+    let tagged = apply_to_system(c, .Some(base.clone()), contents, facts)?
+    let .Some(message) = tagged else { assert false; return }
+    match message.content {
+        .List(items) => {
+            assert items.len() == 2
+            assert deepagents.py.str_or(items[0], "text", "") == "base"
+            assert deepagents.py.str_or(items[1], "text", "") == "\n\n/a\n\nMEM"
+            assert deepagents.py.str_or(deepagents.py.field(items[1], "cache_control"), "type", "") == "ephemeral"
+        },
+        _ => assert false,
+    }
+    let plain = apply_to_system(c, .Some(base.clone()), contents, other)?
+    let .Some(message2) = plain else { assert false; return }
+    match message2.content {
+        .List(items) => {
+            assert items.len() == 2 && ! has_key(items[1], "cache_control")
+        },
+        _ => assert false,
+    }
+    let none_prompt = mem_config(["/a"], false, .None)?
+    assert apply_to_system(none_prompt, .Some(base.clone()), contents, facts)?.is_none()
+    let cache_none = mem_config(["/a"], true, .None)?
+    let tagged_none = apply_to_system(cache_none, .Some(base.clone()), contents, facts)?
+    let .Some(only_tagged) = tagged_none else { assert false; return }
+    match only_tagged.content {
+        .List(items) => {
+            assert items.len() == 1
+            assert deepagents.py.str_or(items[0], "text", "") == "base"
+            assert deepagents.py.str_or(deepagents.py.field(items[0], "cache_control"), "type", "") == "ephemeral"
+        },
+        _ => assert false,
+    }
+    let empty_system = deepagents.langchain.Message.system("")
+    assert apply_to_system(cache_none, .Some(empty_system), [("/a", "MEM")], facts)?.is_none()
+    let from_none = apply_to_system(c, .None, [("/a", "MEM")], facts)?
+    let .Some(new_system) = from_none else { assert false; return }
+    match new_system.content {
+        .List(items) => assert items.len() == 1 && deepagents.py.str_or(items[0], "text", "") == "/a\n\nMEM",
+        _ => assert false,
+    }
+}
+
+test "the deep layer loads memory from state files and injects it" {
+    let spec = memory_middleware(["/mem.md"])
+    let state = deepagents.langchain.State.new([])
+    state.values.insert("files", mem_json("{\"/mem.md\": {\"content\": \"# M\\n\", \"encoding\": \"utf-8\"}}"))
+    provide { std.sys.Clock.Live, deepagents.backends.BackendProtocol.Bare, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.DeepConfigured([spec.clone()]) } {
+        let update = deepagents.langchain.Middleware.before_agent("MemoryMiddleware", state)?
+        let .Some(change) = update else { assert false; return }
+        assert change.values.len() == 1 && change.values[0].0 == "memory_contents"
+        assert deepagents.py.field(change.values[0].1, "/mem.md").as_str() == .Some("# M\n")
+    }
+    let loaded = deepagents.langchain.State.new([])
+    loaded.values.insert("memory_contents", mem_json("{\"/mem.md\": \"# M\\n\"}"))
+    let request = deepagents.langchain.ChatRequest {
+        model: .Null,
+        model_facts: mem_json(r#"{"is_anthropic": true}"#),
+        system: .Some(deepagents.langchain.Message.system("base")),
+    }
+    provide { std.sys.Clock.Live, deepagents.backends.BackendProtocol.Bare, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.DeepConfigured([spec]) } {
+        let response = deepagents.langchain.Middleware.wrap_model_call("MemoryMiddleware", request, loaded, |r| {
+            let system: Option<deepagents.langchain.Message> = match r.system { .Some(m) => .Some(m.clone()), .None => .None }
+            .Ok(deepagents.langchain.ChatResponse { messages: [system ?? deepagents.langchain.Message.system("")] })
+        })?
+        assert response.messages.len() == 1
+        match response.messages[0].content {
+            .List(items) => {
+                assert items.len() == 2
+                assert deepagents.py.str_or(items[1], "text", "").contains("# M")
+                assert deepagents.py.str_or(deepagents.py.field(items[1], "cache_control"), "type", "") == "ephemeral"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "create_deep_agent puts MemoryMiddleware after prompt caching and before unsupported content" {
+    let agent = deepagents.graph.create_deep_agent(deepagents.graph.Options { memory: .Some(["/m"]) })?
+    let names: Vec<str> = []
+    for m in agent.middleware { names.push(m.name.clone()) }
+    let joined = std.text.join(names, " ")
+    assert joined.contains("OpenAIPromptCachingMiddleware MemoryMiddleware UnsupportedContentMiddleware")
+    assert joined.contains("AnthropicPromptCachingMiddleware")
+    let plain = deepagents.graph.create_deep_agent(deepagents.graph.Options {})?
+    let plain_names: Vec<str> = []
+    for m in plain.middleware { plain_names.push(m.name.clone()) }
+    assert !std.text.join(plain_names, " ").contains("MemoryMiddleware")
+    let own = deepagents.langchain.MiddlewareSpec { name: "MemoryMiddleware", hooks: [.BeforeAgent], tag: .Str("mine") }
+    let replaced = deepagents.graph.create_deep_agent(deepagents.graph.Options { memory: .Some(["/m"]), middleware: [own] })?
+    let found = false
+    let count: u64 = 0
+    for m in replaced.middleware {
+        if m.name == "MemoryMiddleware" { count += 1; found = m.tag.as_str() == .Some("mine") }
+    }
+    assert found && count == 1
+}
+
+test "create_deep_agent mirrors memory into forked subagents and marks it private" {
+    let forked = deepagents.graph.SubAgent { name: "forked", description: "d", mode: .Str("fork") }
+    let (agent, subagents) = deepagents.graph.create_deep_agent_with(deepagents.graph.Options { memory: .Some(["/m"]) }, [forked])?
+    let private = false
+    for k in subagents.private_keys { if k == "memory_contents" { private = true } }
+    assert private
+    let listed = false
+    for s in subagents.list { if s.spec.name == "forked" { listed = true } }
+    assert listed
+    let memory_in_fork = false
+    for s in subagents.list {
+        if s.spec.name != "forked" { continue }
+        for m in s.agent.middleware { if m.name == "MemoryMiddleware" { memory_in_fork = true } }
+    }
+    assert memory_in_fork
+    let _ = agent
+    let isolated = deepagents.graph.SubAgent { name: "isolated", description: "d", mode: .Str("isolated") }
+    let (_, others) = deepagents.graph.create_deep_agent_with(deepagents.graph.Options { memory: .Some(["/m"]) }, [isolated])?
+    let isolated_has_memory = false
+    for s in others.list {
+        if s.spec.name != "isolated" { continue }
+        for m in s.agent.middleware { if m.name == "MemoryMiddleware" { isolated_has_memory = true } }
+    }
+    assert !isolated_has_memory
+}

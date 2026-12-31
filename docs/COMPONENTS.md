@@ -45,7 +45,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 
 | upstream module | lines | status | notes |
 |---|---|---|---|
-| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` refuses async subagents, subagent `skills` and `permissions`, `skills`, `memory`, `permissions`, `backend`, `interrupt_on`, `response_format`, `checkpointer` and model names. No `stream`, `get_state` or graph introspection |
+| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), and refuses async subagents, subagent `skills` and `permissions`, `skills`, `permissions`, `backend`, `interrupt_on`, `response_format`, `checkpointer` and model names. No `stream`, `get_state` or graph introspection |
 | `_models.py` | 212 | to do | |
 | `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer. `deepagents run` still uses the simpler tools of `src/agent/tools.blood`. No videos; gaps below |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | partial | `src/middleware/message_eviction.blood`, `blob_offload.blood`; `_overflow_clip.py` waits for summarization |
@@ -55,7 +55,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `_parent_notifier.py` is in the stack and passes through; it only reports on the async path of an Agent Server run |
 | `middleware/summarization.py` | 2715 | to do | |
 | `middleware/skills.py`, `_skill_tools.py` | 1790 | to do | |
-| `middleware/memory.py` | 434 | to do | |
+| `middleware/memory.py` | 434 | ported | `src/middleware/memory.blood`, `memory_rpc.blood`: prompt, validation, HTML-comment stripping that keeps Markdown code, loading from a backend or state files, Anthropic cache breakpoint on the memory block, and the `create_deep_agent` memory slot (including forked subagent stacks). `memory_tests.blood` covers edge cases; the four `create_deep_agent` tests wait for `backend` and `checkpointer`, and invoking the main stack waits for summarization |
 | `middleware/rubric.py` | 1439 | to do | |
 | `middleware/patch_tool_calls.py` | 52 | ported | `src/middleware/patch_tool_calls.blood` |
 | `middleware/_prompt_caching.py` | 226 | partial | `src/middleware/prompt_caching.blood` and the default stack: Anthropic, Bedrock and OpenAI edits, including OpenAI gateway Anthropic `prompt_cache_key`. Fireworks is a no-op because the runtime carries no thread id; lazy provider discovery and provider SDK imports stay in the shim |
@@ -99,6 +99,20 @@ Gaps:
 - A long message's media in the input formats of OpenAI's Responses API, Google or Bedrock comes back as LangChain's
   `non_standard` block, where upstream converts it.
 - `ls` shows the entries above the error when a sandbox or store left out names that are not UTF-8. See `DECISIONS.md`.
+
+### `middleware/memory.py`
+
+Memory is all in Blood. The HTML comment stripper is a scanner, not a regex, and `memory_tests.blood` compares it with
+upstream's cases for inline spans, fenced blocks, list-nested fences, unclosed fences and unclosed comments. Blood also
+tests the comment-only and whitespace-only sources, malformed templates, zip-length and download errors, invalid UTF-8,
+and the Anthropic block tag with and without a prompt.
+
+The 4 failing upstream tests are `test_create_deep_agent_with_memory_and_filesystem_backend`,
+`test_create_deep_agent_with_memory_missing_files`, `test_create_deep_agent_wires_cache_control_for_anthropic_memory`
+(they pass `backend=`, refused until the backend wiring lands) and `test_create_deep_agent_with_memory_default_backend`
+(it passes `checkpointer=`). The memory slot itself is covered by `memory_tests.blood`; full invocation through
+`create_deep_agent` still waits for summarization, and memory over a non-state backend waits for the backend wiring to
+turn off `MemoryConfig.in_state`.
 
 Gaps in subagents:
 

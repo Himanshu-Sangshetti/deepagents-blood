@@ -1,0 +1,54 @@
+/// `middleware.memory.*` over RPC: the memory middleware for a backend that lives in the client.
+namespace deepagents.middleware
+
+fn state_has_key(v: std.json.Value, key: str) -> bool {
+    if v is .Object { keys, .. } { for i in 0..keys.len() { if keys[i] == key { return true } } }
+    false
+}
+
+pub fn memory_rpc(name: str, p: deepagents.py.Params) -> std.json.Value needs { deepagents.rpc.Host } fails { deepagents.py.Raise } {
+    match name {
+        "constants" => {
+            let out = std.json.object()
+            out.push("MEMORY_SYSTEM_PROMPT", deepagents.py.text(MEMORY_SYSTEM_PROMPT))
+            out.finish()
+        },
+        "configure" => {
+            let _ = memory_config(p.raw("config"))?
+            .Null
+        },
+        "format" => {
+            let template = p.text("template")
+            deepagents.py.text(format_agent_memory(p.texts("sources"), contents_of_value(p.raw("contents")), template)?)
+        },
+        "before_agent" => {
+            let config = memory_config(p.raw("config"))?
+            let state = p.raw("state")
+            if state_has_key(state, "memory_contents") { return .Null }
+            let contents = provide { deepagents.backends.BackendProtocol.Host } { load_memory(config)? }
+            let out = std.json.object()
+            out.push("memory_contents", contents_value(contents))
+            out.finish()
+        },
+        "modify_request" => {
+            let config = memory_config(p.raw("config"))?
+            let system: Option<deepagents.langchain.Message> = if p.raw("system").is_null() {
+                .None
+            } else {
+                .Some(deepagents.langchain.Message.coerce(p.raw("system"))?)
+            }
+            let contents = contents_of_state(p.raw("state"))
+            let updated = apply_to_system(config, system, contents, p.raw("model_facts"))?
+            let out = std.json.object()
+            match updated {
+                .Some(message) => {
+                    out.push("changed", .Bool(true))
+                    out.push("system", message.to_value())
+                },
+                .None => out.push("changed", .Bool(false)),
+            }
+            out.finish()
+        },
+        _ => fail deepagents.py.Raise.not_ported("middleware.memory.$name"),
+    }
+}

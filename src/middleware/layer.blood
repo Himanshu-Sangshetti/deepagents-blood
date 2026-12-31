@@ -23,9 +23,23 @@ pub layer deepagents.langchain.Middleware.Deep: deepagents.langchain.Middleware 
 }
 
 /// The deep layer with each middleware's configuration, such as the tools one excludes.
-pub layer deepagents.langchain.Middleware.DeepConfigured(move specs: Vec<deepagents.langchain.MiddlewareSpec>): deepagents.langchain.Middleware needs { deepagents.langchain.Middleware } {
+pub layer deepagents.langchain.Middleware.DeepConfigured(move specs: Vec<deepagents.langchain.MiddlewareSpec>): deepagents.langchain.Middleware needs { deepagents.langchain.Middleware, deepagents.backends.BackendProtocol, std.sys.Clock } {
     fn before_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
         if name == PATCH_TOOL_CALLS { return patched(state.messages) }
+        if name == MEMORY_MIDDLEWARE {
+            if state.get("memory_contents").is_some() { return .None }
+            let config = memory_config(middleware_config(specs, name))?
+            let contents: Vec<(str, str)> = if config.in_state {
+                let step = step_of(state)
+                defer std.sync.Shared.release_mutex(move step)
+                provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.StateBackend } {
+                    load_memory(config)?
+                }
+            } else {
+                load_memory(config)?
+            }
+            return .Some(deepagents.langchain.Update { values: [("memory_contents", contents_value(contents))] })
+        }
         deepagents.langchain.Middleware.before_agent(name, state)?
     }
     fn after_agent(name: str, state: deepagents.langchain.State) -> Option<deepagents.langchain.Update> fails { deepagents.py.Raise } {
@@ -42,6 +56,16 @@ pub layer deepagents.langchain.Middleware.DeepConfigured(move specs: Vec<deepage
         if name == UNSUPPORTED_CONTENT_MIDDLEWARE { return unsupported_content_hook(request, next)? }
         if name == MODEL_REFUSAL { return model_refusal_hook(request, next)? }
         if name == TOOL_EXCLUSION { return tool_exclusion_model_hook(middleware_config(specs.clone(), name), request, next)? }
+        if name == MEMORY_MIDDLEWARE {
+            let config = memory_config(middleware_config(specs, name))?
+            let contents = contents_of_state(state.to_value())
+            if apply_to_system(config, request.system, contents, request.model_facts)? is .Some(system) {
+                let changed = request.clone()
+                changed.system = .Some(system)
+                return next(changed)?
+            }
+            return next(request)?
+        }
         deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)?
     }
     fn wrap_tool_call(name: str, request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State,

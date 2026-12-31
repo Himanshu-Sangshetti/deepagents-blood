@@ -133,7 +133,6 @@ def create_deep_agent(
     unported = {
         "model=None or a model name": model is None or isinstance(model, str),
         "skills": skills is not None,
-        "memory": memory is not None,
         "permissions": permissions is not None,
         "backend": backend is not None,
         "interrupt_on": interrupt_on is not None,
@@ -153,7 +152,9 @@ def create_deep_agent(
     wire = _agent.Wire(_blood.Host())
     schemas = [{"name": None, "channels": wire.channels(state_schema)}] if state_schema is not None else []
     schemas += [{"name": m.name, "channels": wire.channels(m.state_schema)} for m in middleware]
-    private = frozenset(_blood.call("graph.private_state_keys", schemas=schemas))
+    private = frozenset(
+        _blood.call("graph.private_state_keys", schemas=schemas, memory=None if memory is None else list(memory))
+    )
     for m in middleware:
         if isinstance(m, SubAgentMiddleware):
             m.private_state_keys = m.private_state_keys | private
@@ -168,5 +169,6 @@ def create_deep_agent(
         channels=wire.channels(state_keys),
         name=name,
         has_store=store is not None,
+        memory=None if memory is None else list(memory),
     )
     return _agent.Agent(wire, agent, store, context_schema)
