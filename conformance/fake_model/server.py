@@ -201,12 +201,14 @@ class Handler(BaseHTTPRequestHandler):
             base = {key: completion[key] for key in ("id", "created", "model")}
             events = [{**base, "object": "chat.completion.chunk", "choices": [chunk]} for chunk in chunks]
             text = "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
-            self.reply(text.encode(), "text/event-stream")
+            payload, content_type = text.encode(), "text/event-stream"
         else:
-            self.reply(json.dumps(completion).encode(), status=status)
+            payload, content_type = json.dumps(completion).encode(), "application/json"
         entry |= {"sent": time.perf_counter(), "status": status, "completion": completion}
+        # Logged before the reply, so a client that has its answer finds the request here.
         with self.server.lock:
             self.server.log.append(entry)
+        self.reply(payload, content_type, status)
 
 
 def start(scenario: str = "files", *, port: int = 0, tasks: int = 4, delay: float = 0.0, script: Script | None = None) -> Model:
