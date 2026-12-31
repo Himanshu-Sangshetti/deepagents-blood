@@ -163,6 +163,12 @@ layer langchain.ChatModel.Provider(provider: Provider): langchain.ChatModel need
             .OpenAI(config) => provide { langchain.ChatModel.OpenAI(config.clone()) } { langchain.ChatModel.invoke(request, on_chunk)? },
         }
     }
+    fn invoke_on(head: langchain.ChatRequest, messages: Vec<langchain.Message>, on_chunk: std.json.Value -> bool) -> langchain.Message fails { py.Raise } {
+        match provider {
+            .Anthropic(config) => provide { langchain.ChatModel.Anthropic(config.clone()) } { langchain.ChatModel.invoke_on(head, messages, on_chunk)? },
+            .OpenAI(config) => provide { langchain.ChatModel.OpenAI(config.clone()) } { langchain.ChatModel.invoke_on(head, messages, on_chunk)? },
+        }
+    }
 }
 
 fn run_command(flags: command.Flags, servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>, task: Option<str>) -> u8 needs { deepagents.middleware.VideoFrames, http.Client, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {

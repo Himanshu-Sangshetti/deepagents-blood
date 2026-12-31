@@ -827,11 +827,11 @@ fn responses_streamed(s: ResponsesStream) -> deepagents.langchain.Message fails 
 }
 
 fn responses_invoke(config: OpenAIConfig, payload: std.json.Value, request: deepagents.langchain.ChatRequest,
-    on_chunk: std.json.Value -> bool) -> deepagents.langchain.Message
+    messages: Vec<deepagents.langchain.Message>, on_chunk: std.json.Value -> bool) -> deepagents.langchain.Message
     needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
     let endpoint = config.endpoint
     let structured = deepagents.py.truthy(deepagents.py.field(payload, "response_format"))
-    let body = responses_payload(payload, conversation(request)?)?
+    let body = responses_payload(payload, conversation(request.system, messages)?)?
     let http_request = model_request(endpoint, "/responses",
         [("Authorization", "Bearer ${endpoint.api_key}")], body.encode())
     if !request.stream {

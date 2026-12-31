@@ -131,6 +131,11 @@ pub shareable service ChatModel {
     /// With `request.stream`, `on_chunk` runs for each piece in langchain-core's `AIMessageChunk` JSON form, and the
     /// result is still the whole message. `on_chunk` returning false stops the reply.
     fn invoke(request: ChatRequest, on_chunk: std.json.Value -> bool) -> Message fails { deepagents.py.Raise }
+    /// `invoke` with `messages` as the conversation and everything else from `head`. A layer that changes something else
+    /// about a request lends the conversation on this way; one that does not answer it gets a copy in `invoke`.
+    fn invoke_on(head: ChatRequest, messages: Vec<Message>, on_chunk: std.json.Value -> bool) -> Message fails { deepagents.py.Raise } {
+        ChatModel.invoke(head.replacing(messages.clone()), on_chunk)?
+    }
 }
 
 /// Runs the tools an agent was given. A failure of kind `ValidationError` means the model sent bad arguments, and

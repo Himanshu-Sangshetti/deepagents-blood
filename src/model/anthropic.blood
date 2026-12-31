@@ -471,10 +471,10 @@ fn anthropic_tool_choice(choice: std.json.Value) -> std.json.Value fails { deepa
 }
 
 /// What the Anthropic SDK is given. `request.settings` are the arguments bound to the model, and win.
-fn anthropic_payload(config: AnthropicConfig, request: deepagents.langchain.ChatRequest) -> std.json.Value
+fn anthropic_payload(config: AnthropicConfig, request: deepagents.langchain.ChatRequest, messages: Vec<deepagents.langchain.Message>) -> std.json.Value
     fails { deepagents.py.Raise } {
     let model = model_name(request, "anthropic:", config.model)
-    let formatted = anthropic_messages(conversation(request)?)?
+    let formatted = anthropic_messages(conversation(request.system, messages)?)?
     let o = std.json.object()
     o.push("model", deepagents.py.text(model))
     o.push("max_tokens", deepagents.py.uint(config.max_tokens ?? default_max_tokens(model)))
@@ -998,10 +998,11 @@ fn anthropic_event(config: AnthropicConfig, mut reply: AnthropicStream, name: st
     str_of(event, "type") != "message_stop"
 }
 
-fn anthropic_invoke(config: AnthropicConfig, request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+/// `messages` is the conversation, in place of the one in `request`.
+fn anthropic_invoke(config: AnthropicConfig, request: deepagents.langchain.ChatRequest, messages: Vec<deepagents.langchain.Message>, on_chunk: std.json.Value -> bool)
     -> deepagents.langchain.Message needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
     let endpoint = config.endpoint
-    let payload = anthropic_payload(config, request)?
+    let payload = anthropic_payload(config, request, messages)?
     let betas = deepagents.py.field(payload, "betas")
     let body = deepagents.middleware.without_field(payload, "betas").encode()
     let path: str = if betas.is_null() { "/v1/messages" } else { "/v1/messages?beta=true" }
@@ -1026,6 +1027,10 @@ pub layer deepagents.langchain.ChatModel.Anthropic(config: AnthropicConfig): dee
     needs { http.Client, std.sys.Clock } {
     fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
         -> deepagents.langchain.Message fails { deepagents.py.Raise } {
-        anthropic_invoke(config, request, on_chunk)?
+        anthropic_invoke(config, request, request.messages, on_chunk)?
+    }
+    fn invoke_on(head: deepagents.langchain.ChatRequest, messages: Vec<deepagents.langchain.Message>, on_chunk: std.json.Value -> bool)
+        -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        anthropic_invoke(config, head, messages, on_chunk)?
     }
 }

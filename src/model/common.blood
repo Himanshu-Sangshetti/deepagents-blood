@@ -80,11 +80,11 @@ fn model_name(request: deepagents.langchain.ChatRequest, prefix: str, fallback: 
 }
 
 /// The messages a model is sent: `create_agent` puts the system message first.
-fn conversation(request: deepagents.langchain.ChatRequest) -> Vec<deepagents.langchain.Message>
+fn conversation(system: Option<deepagents.langchain.Message>, messages: Vec<deepagents.langchain.Message>) -> Vec<deepagents.langchain.Message>
     fails { deepagents.py.Raise } {
     let out: Vec<deepagents.langchain.Message> = []
-    if request.system is .Some(system) { out.push(normalized(system)?) }
-    for m in request.messages { out.push(normalized(m)?) }
+    if system is .Some(m) { out.push(normalized(m)?) }
+    for m in messages { out.push(normalized(m)?) }
     out
 }
 

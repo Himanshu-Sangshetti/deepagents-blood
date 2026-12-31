@@ -36,12 +36,12 @@ fn pause(ms: u64) needs { std.sys.Clock } {
 
 fn retryable(e: deepagents.py.Raise) -> bool { deepagents.py.bool_or(e.cause, "retryable", false) }
 
-fn retried_invoke(config: RetryConfig, request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+fn retried_invoke(config: RetryConfig, request: deepagents.langchain.ChatRequest, messages: Vec<deepagents.langchain.Message>, on_chunk: std.json.Value -> bool)
     -> deepagents.langchain.Message needs { deepagents.langchain.ChatModel, std.sys.Clock, std.sys.Random } fails { deepagents.py.Raise } {
     let attempt = 0u64
     while true {
         let heard = false
-        let outcome = try deepagents.langchain.ChatModel.invoke(request, |c| {
+        let outcome = try deepagents.langchain.ChatModel.invoke_on(request, messages, |c| {
             heard = true
             on_chunk(c)
         })
@@ -64,6 +64,10 @@ pub layer deepagents.langchain.ChatModel.Retry(config: RetryConfig): deepagents.
     needs { deepagents.langchain.ChatModel, std.sys.Clock, std.sys.Random } {
     fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
         -> deepagents.langchain.Message fails { deepagents.py.Raise } {
-        retried_invoke(config, request, on_chunk)?
+        retried_invoke(config, request, request.messages, on_chunk)?
+    }
+    fn invoke_on(head: deepagents.langchain.ChatRequest, messages: Vec<deepagents.langchain.Message>, on_chunk: std.json.Value -> bool)
+        -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        retried_invoke(config, head, messages, on_chunk)?
     }
 }

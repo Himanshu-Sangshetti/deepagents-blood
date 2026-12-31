@@ -122,11 +122,11 @@ layer deepagents.langchain.ChatModel.OwnTools(tools: Option<std.json.Value>, tod
     needs { deepagents.langchain.ChatModel } {
     fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
         if tools.is_none() && request.stream == stream { return deepagents.langchain.ChatModel.invoke(request, on_chunk)? }
-        let r = request.clone()
+        let r = request.replacing([])
         r.stream = stream
         // A summary of its own is asked for without tools.
-        if r.summary && r.tools.len() == 0 { return deepagents.langchain.ChatModel.invoke(r, on_chunk)? }
-        let .Some(own) = tools else { return deepagents.langchain.ChatModel.invoke(r, on_chunk)? }
+        if r.summary && r.tools.len() == 0 { return deepagents.langchain.ChatModel.invoke_on(r, request.messages, on_chunk)? }
+        let .Some(own) = tools else { return deepagents.langchain.ChatModel.invoke_on(r, request.messages, on_chunk)? }
         let plans = todos || r.tools.any({ t => t.name == "write_todos" })
         r.tools = []
         for i in 0..own.len() {
@@ -135,7 +135,7 @@ layer deepagents.langchain.ChatModel.OwnTools(tools: Option<std.json.Value>, tod
             if (name == "task" && request.lane != "") || (name == "write_todos" && !plans) { continue }
             r.tools.push(deepagents.langchain.ToolSpec { name, definition: t.encode() })
         }
-        deepagents.langchain.ChatModel.invoke(r, on_chunk)?
+        deepagents.langchain.ChatModel.invoke_on(r, request.messages, on_chunk)?
     }
 }
 

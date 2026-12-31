@@ -315,19 +315,19 @@ fn completions_message(m: deepagents.langchain.Message, reasoning_model: bool) -
 }
 
 /// The request as Chat Completions takes it: the messages, and a bound format in the form the API reads.
-fn completions_payload(move payload: std.json.Value, request: deepagents.langchain.ChatRequest) -> std.json.Value
+fn completions_payload(move payload: std.json.Value, request: deepagents.langchain.ChatRequest, given: Vec<deepagents.langchain.Message>) -> std.json.Value
     fails { deepagents.py.Raise } {
     let reasoning_model = o_series(str_of(payload, "model").lower())
     let messages: Vec<std.json.Value> = []
     // Only a list of blocks is written differently, and all are read before any message is refused.
-    let rewritten: Vec<Option<deepagents.langchain.Message>> = Vec.with_capacity(request.messages.len())
+    let rewritten: Vec<Option<deepagents.langchain.Message>> = Vec.with_capacity(given.len())
     let system: Option<deepagents.langchain.Message> = match request.system { .Some(m) => .Some(normalized(m)?), .None => .None }
-    for m in request.messages { rewritten.push(if m.content is .List(_) { .Some(normalized(m)?) } else { .None }) }
+    for m in given { rewritten.push(if m.content is .List(_) { .Some(normalized(m)?) } else { .None }) }
     if system is .Some(m) { messages.push(completions_message(m, reasoning_model)?) }
-    for i in 0..request.messages.len() {
+    for i in 0..given.len() {
         messages.push(match rewritten[i] {
             .Some(m) => completions_message(m, reasoning_model)?,
-            .None => completions_message(request.messages[i], reasoning_model)?,
+            .None => completions_message(given[i], reasoning_model)?,
         })
     }
     let out = with_key(move payload, "messages", deepagents.py.list(move messages))
@@ -737,14 +737,15 @@ fn openai_streamed(reply: OpenAIStream) -> deepagents.langchain.Message fails { 
     message
 }
 
-fn openai_invoke(config: OpenAIConfig, request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+/// `messages` is the conversation, in place of the one in `request`.
+fn openai_invoke(config: OpenAIConfig, request: deepagents.langchain.ChatRequest, messages: Vec<deepagents.langchain.Message>, on_chunk: std.json.Value -> bool)
     -> deepagents.langchain.Message needs { http.Client, std.sys.Clock } fails { deepagents.py.Raise } {
     let endpoint = config.endpoint
     let asked = openai_payload(config, request)?
     if wants_responses(config, str_of(asked, "model"), asked) {
-        return responses_invoke(config, asked, request, on_chunk)?
+        return responses_invoke(config, asked, request, messages, on_chunk)?
     }
-    let body = completions_payload(move asked, request)?.encode()
+    let body = completions_payload(move asked, request, messages)?.encode()
     let http_request = model_request(endpoint, "/chat/completions",
         [("Authorization", "Bearer ${endpoint.api_key}")], body)
     if !request.stream {
@@ -785,6 +786,10 @@ pub layer deepagents.langchain.ChatModel.OpenAI(config: OpenAIConfig): deepagent
     needs { http.Client, std.sys.Clock } {
     fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
         -> deepagents.langchain.Message fails { deepagents.py.Raise } {
-        openai_invoke(config, request, on_chunk)?
+        openai_invoke(config, request, request.messages, on_chunk)?
+    }
+    fn invoke_on(head: deepagents.langchain.ChatRequest, messages: Vec<deepagents.langchain.Message>, on_chunk: std.json.Value -> bool)
+        -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        openai_invoke(config, head, messages, on_chunk)?
     }
 }
