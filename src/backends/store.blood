@@ -158,8 +158,7 @@ pub layer StoreBackend: BackendProtocol needs { Store, std.sys.Clock } {
         }
         for d in subdirs.items_view() { infos.push(FileInfo { path: d.clone(), is_dir: true, size: .Some(0), modified_at: .Some("") }) }
         infos.sort_by_key({ i => i.path.clone() })
-        let partial: Option<str> = if unnamed == 0 { .None } else { .Some("Path '$path': left out $unnamed name(s) that are not UTF-8") }
-        LsResult { error: partial, entries: .Some(infos) }
+        LsResult.listed(path, infos, unnamed)
     }
 
     fn read(file_path: str, offset: i64, limit: i64) -> ReadResult fails { deepagents.py.Raise } {

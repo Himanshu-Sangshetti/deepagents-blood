@@ -70,8 +70,7 @@ fn sandbox_ls_output(output: str, path: str) -> LsResult fails { deepagents.py.R
         entries.push(sandbox_info(deepagents.py.display(deepagents.py.field(v, "path")), v))
     }
     if error is .Some(e) { return LsResult.failed("Path '$path': $e") }
-    let partial: Option<str> = if unnamed == 0 { .None } else { .Some("Path '$path': left out $unnamed name(s) that are not UTF-8") }
-    LsResult { entries: .Some(entries), error: partial }
+    LsResult.listed(path, entries, unnamed)
 }
 
 fn sandbox_read_cmd(path: str, offset: i64, limit: i64) -> str {

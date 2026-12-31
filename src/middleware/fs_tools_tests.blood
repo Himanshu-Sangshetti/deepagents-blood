@@ -1,11 +1,11 @@
 /// What the filesystem tools do with answers that upstream's tests do not give them.
 namespace deepagents.middleware
 
-layer deepagents.backends.BackendProtocol.HalfListed(entries: u64): deepagents.backends.BackendProtocol {
+layer deepagents.backends.BackendProtocol.HalfListed(entries: u64, error: str): deepagents.backends.BackendProtocol {
     fn ls(path: str) -> deepagents.backends.LsResult fails { deepagents.py.Raise } {
         let found: Vec<deepagents.backends.FileInfo> = []
         for i in 0..entries { found.push(deepagents.backends.FileInfo { path: "/f$i", is_dir: false, size: .None, modified_at: .None }) }
-        deepagents.backends.LsResult { error: .Some("1 name is not UTF-8"), entries: .Some(found) }
+        deepagents.backends.LsResult { error: .Some(error.clone()), entries: .Some(found) }
     }
 }
 
@@ -21,11 +21,24 @@ fn result_text(r: Result<str, str>) -> str { match r { .Ok(s) => s.clone(), .Err
 test "a name that cannot be listed does not hide the rest of its directory" {
     provide { PermissionPaths.Plain } {
         let config = FsConfig.in_state()
-        provide { deepagents.backends.BackendProtocol.HalfListed(2) } {
-            assert result_text(ls_tool(config, "/")?) == "['/f0', '/f1']\n\nError: 1 name is not UTF-8"
+        let left_out = "Path '/': left out 1 name(s) that are not UTF-8"
+        provide { deepagents.backends.BackendProtocol.HalfListed(2, left_out) } {
+            assert result_text(ls_tool(config, "/")?) == "['/f0', '/f1']\n\nError: $left_out"
         }
-        provide { deepagents.backends.BackendProtocol.HalfListed(0) } {
-            assert result_text(ls_tool(config, "/")?) == "failed: Error: 1 name is not UTF-8"
+        provide { deepagents.backends.BackendProtocol.HalfListed(0, left_out) } {
+            assert result_text(ls_tool(config, "/")?) == "failed: Error: $left_out"
+        }
+    }
+}
+
+test "any other error answers for the whole listing" {
+    provide { PermissionPaths.Plain } {
+        let config = FsConfig.in_state()
+        for error in ["child error: cannot resolve '/loop'", "Path '/': left out some name(s) that are not UTF-8",
+            "child error\nPath '/': left out 1 name(s) that are not UTF-8", "Path '/d': left out 1 name(s) that are not UTF-8"] {
+            provide { deepagents.backends.BackendProtocol.HalfListed(2, error) } {
+                assert result_text(ls_tool(config, "/")?) == "failed: Error: $error"
+            }
         }
     }
 }

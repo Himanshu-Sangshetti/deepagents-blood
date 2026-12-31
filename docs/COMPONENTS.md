@@ -74,7 +74,7 @@ Gaps:
 - `read_file` does not read videos, and its schema and description are those of upstream without the video packages.
 - A long message's media in the input formats of OpenAI's Responses API, Google or Bedrock comes back as LangChain's
   `non_standard` block, where upstream converts it.
-- `ls` shows the entries it has next to an error, where upstream shows the error alone. See `DECISIONS.md`.
+- `ls` shows the entries above the error when a sandbox or store left out names that are not UTF-8. See `DECISIONS.md`.
 
 Gaps in the permission rules:
 

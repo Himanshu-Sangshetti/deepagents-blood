@@ -21,7 +21,7 @@ SIDES = {"upstream": ROOT / ".upstream/repo/libs/deepagents", "blood": ROOT / "c
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 WORDS = ["needle", "NEEDLE", "é", "日本", "a.*b", "", " ", "\t", "x" * 40, "y" * 2500, "\u2028", "\x0c", "{file_path}", "@@"]
 PATHS = ["/", "/a.txt", "/dir", "/dir/", "/dir/b.py", "/dir/deep/c.md", "/empty.txt", "/secret/k.txt", "/link.txt", "/pic.png", "/none",
-         "a.txt", "../x", "/a/../b", "~/x", "C:\\x", "/new/file.txt", "", "/crlf.txt", "/long.txt"]
+         "a.txt", "../x", "/a/../b", "~/x", "C:\\x", "/new/file.txt", "", "/crlf.txt", "/long.txt", "/loop"]
 
 
 def clear():
@@ -41,6 +41,9 @@ def make_files(rng):
     (FILES / "crlf.txt").write_bytes(b"one\r\ntwo\r\n\r\n")
     (FILES / "pic.png").write_bytes(b"\x89PNG")
     (FILES / "link.txt").symlink_to(FILES / "secret/k.txt")
+    (FILES / "loop").mkdir()
+    (FILES / "loop/a.txt").write_text("needle")
+    (FILES / "loop/self").symlink_to(FILES / "loop/self")
 
 
 def stored():
@@ -269,6 +272,9 @@ def child(rounds):
             for step in range(12):
                 name, args = tool_call(rng)
                 is_async = rng.random() < 0.3
+                if step == 0 and "ls" in tools:
+                    # A file next to a link to itself: the backend has entries and an error.
+                    name, args = "ls", {"path": "/loop"}
                 run = lambda: asyncio.run(tools[name].coroutine(runtime=runtime(), **args)) if is_async else tools[name].func(runtime=runtime(), **args)  # noqa: B023, E731
                 answer = attempt(lambda: dump(run()))  # noqa: B023
                 out.append((f"{seed}.{at}.{step} {name} {args}", answer))

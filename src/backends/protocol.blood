@@ -82,6 +82,24 @@ pub struct LsResult {
 
 pub fn LsResult.failed(error: str) -> LsResult { LsResult { error: .Some(error.clone()), entries: .None } }
 
+const NOT_UTF8: str = " name(s) that are not UTF-8"
+
+/// A name that is not UTF-8 cannot be told exactly, so it is left out and the error says so.
+fn LsResult.listed(path: str, entries: Vec<FileInfo>, unnamed: u64) -> LsResult {
+    LsResult { error: if unnamed == 0 { .None } else { .Some("Path '$path': left out $unnamed$NOT_UTF8") }, entries: .Some(entries.clone()) }
+}
+
+/// Whether the error on a listing of `path` says only that such names were left out. Upstream has no error like it.
+pub fn LsResult.lacks_only_names(r: LsResult, path: str) -> bool {
+    let .Some(error) = r.error else { return false }
+    let rest: Option<str> = try std.text.strip_prefix(error, "Path '$path': left out ")
+    let .Some(tail) = rest else { return false }
+    let digits: Option<str> = try std.text.strip_suffix(tail, NOT_UTF8)
+    let .Some(shown) = digits else { return false }
+    let count: Option<u64> = try std.num.parse_u64(shown)
+    count.is_some()
+}
+
 pub struct GlobResult {
     pub error: Option<str>
     pub matches: Option<Vec<FileInfo>>

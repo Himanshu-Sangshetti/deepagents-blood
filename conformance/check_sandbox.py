@@ -8,12 +8,14 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).parent / "shim"))
 
 from deepagents import _blood
 from deepagents.backends.protocol import ExecuteResponse, FileUploadResponse
 from deepagents.backends.sandbox import BaseSandbox
+from deepagents.middleware.filesystem import FilesystemMiddleware
 
 
 class Shell(BaseSandbox):
@@ -83,6 +85,9 @@ def check_names(root: str) -> None:
     assert box.commands == [] and Path(bad).read_text() == Path(lookalike).read_text() == "keep"
     listed = both(box, "ls", root)
     assert [e["path"] for e in listed.entries] == [lookalike] and "not UTF-8" in listed.error
+    ls = next(t for t in FilesystemMiddleware(backend=box).tools if t.name == "ls")
+    shown = ls.func(runtime=SimpleNamespace(tool_call_id="1"), path=root)
+    assert shown.status == "success" and shown.content == f"[{lookalike!r}]\n\nError: {listed.error}"
     found = both(box, "glob", "v*", root)
     assert [m["path"] for m in found.matches] == [lookalike] and found.truncation_reason == "unreadable"
 

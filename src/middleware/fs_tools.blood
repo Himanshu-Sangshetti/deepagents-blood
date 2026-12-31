@@ -80,13 +80,13 @@ fn path_list(paths: Vec<str>) -> str {
     if paths.is_empty() { "No files found" } else { deepagents.py.repr_list(deepagents.backends.truncate_items(paths)) }
 }
 
-/// Upstream answers an error alone. Our backends name what they could not list next to the entries they could, and one
-/// such name must not hide a directory, so the entries are shown with the error below them.
+/// An error is answered alone, as upstream does. Only the names our own backends leave out because they are not UTF-8,
+/// which upstream lists, must not hide a directory: the entries are shown with that error below them.
 fn ls_tool(cfg: FsConfig, given: str) -> Result<str, str>
     needs { deepagents.backends.BackendProtocol, PermissionPaths } fails { deepagents.py.Raise } {
     let path = match allowed_path(cfg, "read", given)? { .Ok(p) => p.clone(), .Err(e) => return .Err(e.clone()) }
     let found = deepagents.backends.BackendProtocol.ls(path)?
-    let listed = found.entries is .Some(entries) && !entries.is_empty()
+    let listed = found.lacks_only_names(path) && found.entries is .Some(entries) && !entries.is_empty()
     let error = failure_text(found.error)
     if error is .Some(e) && !listed { return .Err("Error: $e") }
     let text = list_paths(cfg, found.entries, bulk_scope(cfg.rules, path, .None))?
