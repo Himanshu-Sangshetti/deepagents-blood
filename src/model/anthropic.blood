@@ -31,7 +31,7 @@ pub fn AnthropicConfig.from_env(model: str) -> AnthropicConfig needs { std.sys.E
 }
 
 /// `max_output_tokens` of langchain-anthropic's model profiles.
-fn default_max_tokens(model: str) -> u64 {
+pub fn default_max_tokens(model: str) -> u64 {
     match model {
         "claude-haiku-4-5" | "claude-haiku-4-5-20251001" | "claude-opus-4-5" | "claude-opus-4-5-20251101" => 64_000,
         "claude-fable-5" | "claude-fable-5-1" | "claude-fable-5-2" | "claude-haiku-5-5" | "claude-mythos-5-2"

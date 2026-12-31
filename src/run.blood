@@ -2,6 +2,16 @@
 /// variables and with nothing but Blood.
 namespace deepagents.run
 
+/// The API a model spec asks for. Any other spec is an OpenAI model's name, sent as it is.
+@derive(Copy, Eq)
+pub enum Api { OpenAI, Anthropic }
+
+/// The API of `spec` and the name the model has there.
+pub fn model_spec(spec: str) -> (Api, str) {
+    if (try std.text.strip_prefix(spec, "anthropic:")) is .Ok(name) { return (.Anthropic, name.clone()) }
+    (.OpenAI, spec.clone())
+}
+
 pub struct Settings {
     /// The directory the file tools see as `/`. Empty means the working directory.
     pub root: str
@@ -51,6 +61,38 @@ fn openai_facts(url: str, model: str, window: Option<i64>) -> std.json.Value {
     o.finish()
 }
 
+/// The facts the agent reads from a `ChatAnthropic`.
+fn anthropic_facts(model: str, window: Option<i64>) -> std.json.Value {
+    let o = std.json.object()
+    o.push("is_anthropic", .Bool(true))
+    o.push("ls_provider", .Str("anthropic"))
+    o.push("llm_type", .Str("anthropic-chat"))
+    let attributes = std.json.object()
+    attributes.push("max_tokens", deepagents.py.uint(deepagents.model.default_max_tokens(model)))
+    o.push("attributes", attributes.finish())
+    let listed = deepagents.model.anthropic_window(model)
+    let known = if window.is_some() { window } else { listed }
+    if known is .Some(n) {
+        let profile = std.json.object()
+        profile.push("max_input_tokens", deepagents.py.int(n))
+        if listed.is_some() { for key in ["audio_inputs", "video_inputs"] { profile.push(key, .Bool(false)) } }
+        o.push("profile", profile.finish())
+    }
+    o.finish()
+}
+
+fn model_facts(s: Settings) -> std.json.Value {
+    let (api, name) = model_spec(s.model)
+    match api {
+        .Anthropic => anthropic_facts(name, s.window),
+        .OpenAI => openai_facts(s.url, name, s.window),
+    }
+}
+
+fn provider_of(api: Api) -> str {
+    match api { .OpenAI => "openai", .Anthropic => "anthropic", }
+}
+
 /// Streams every call when asked to, a subagent's too, and sends a caller's tool definitions in place of the agent's
 /// own. A subagent is not offered `task`, and `write_todos` is only for an agent that plans.
 layer deepagents.langchain.ChatModel.OwnTools(tools: Option<std.json.Value>, todos: bool, stream: bool): deepagents.langchain.ChatModel
@@ -82,9 +124,10 @@ struct Deep {
 
 fn build(s: Settings, files: deepagents.middleware.FsConfig) -> Deep fails { deepagents.py.Raise } {
     let middleware: Vec<deepagents.langchain.MiddlewareSpec> = if s.todos { [deepagents.middleware.todo_list()] } else { [] }
+    let (api, name) = model_spec(s.model)
     let options = deepagents.graph.Options {
-        model: deepagents.py.text(s.model),
-        model_facts: openai_facts(s.url, s.model, s.window),
+        model: deepagents.py.text(name),
+        model_facts: model_facts(s),
         async_subagents: s.async_subagents.clone(),
         tools: s.given.clone(),
         middleware,
@@ -94,7 +137,7 @@ fn build(s: Settings, files: deepagents.middleware.FsConfig) -> Deep fails { dee
         skills: if s.skills.len() > 0 { .Some(s.skills.clone()) } else { .None },
         memory: if s.memory.len() > 0 { .Some(s.memory.clone()) } else { .None },
     }
-    let (profiled, general) = deepagents.graph.with_builtin(move options, deepagents.profiles.builtin_for("openai", s.model)?)?
+    let (profiled, general) = deepagents.graph.with_builtin(move options, deepagents.profiles.builtin_for(provider_of(api), name)?)?
     let (agent, subagents) = deepagents.graph.create_deep_agent_with(move profiled, [general])?
     Deep { agent, subagents, files: files.clone() }
 }

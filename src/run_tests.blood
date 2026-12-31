@@ -221,3 +221,14 @@ test "events of a subagent carry its namespace and its name" {
         })?
     }
 }
+
+test "a model spec names its API" {
+    for (spec, api, name) in [
+        ("anthropic:claude-opus-4-7", Api.Anthropic, "claude-opus-4-7"),
+        ("gpt-4.1-mini", .OpenAI, "gpt-4.1-mini"), ("openai:gpt-5", .OpenAI, "openai:gpt-5"), ("claude-opus-4-7", .OpenAI, "claude-opus-4-7"),
+        ("", .OpenAI, ""),
+    ] {
+        let (found, called) = model_spec(spec)
+        assert found == api && called == name
+    }
+}

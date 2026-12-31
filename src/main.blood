@@ -161,8 +161,12 @@ fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u
             return 2
         },
     }
-    let url = std.sys.Env.var("URL") ?? "http://127.0.0.1:8765/v1/chat/completions"
-    let base = std.text.strip_suffix(url, "/chat/completions") ?? url
+    let spec = std.sys.Env.var("MODEL") ?? "gpt-4.1-mini"
+    let (api, name) = run.model_spec(spec)
+    let anthropic = api == .Anthropic
+    let path = if anthropic { "/v1/messages" } else { "/chat/completions" }
+    let url = std.sys.Env.var("URL") ?? (if anthropic { "http://127.0.0.1:8765/v1/messages" } else { "http://127.0.0.1:8765/v1/chat/completions" })
+    let base = std.text.strip_suffix(url, path) ?? url
     let key = match try key_for(url, std.sys.Env.var("API_KEY")) {
         .Ok(k) => k,
         .Err(e) => {
@@ -173,7 +177,7 @@ fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u
     let settings = run.Settings {
         root: std.sys.Env.var("ROOT") ?? ".",
         url: base.clone(),
-        model: std.sys.Env.var("MODEL") ?? "gpt-4.1-mini",
+        model: spec.clone(),
         stream: env_flag("STREAM") || events.contains(.Messages),
         todos: env_flag("TODOS"),
         memory: paths_in("MEMORY"),
@@ -187,12 +191,17 @@ fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u
         config,
         async_subagents: agents.clone(),
     }
-    let openai = model.OpenAIConfig {
-        endpoint: model.Endpoint { base_url: base.clone(), api_key: key.clone() },
-        model: settings.model.clone(),
-    }
-    let done: Result<(), py.Raise> = provide { langchain.ChatModel.OpenAI(openai), langchain.ChatModel.Retry(model.RetryConfig {}) } {
-        try run_with(servers, settings, events)
+    let endpoint = model.Endpoint { base_url: base.clone(), api_key: key.clone() }
+    let done: Result<(), py.Raise> = if anthropic {
+        let config = model.AnthropicConfig { endpoint: move endpoint, model: name.clone() }
+        provide { langchain.ChatModel.Anthropic(config), langchain.ChatModel.Retry(model.RetryConfig {}) } {
+            try run_with(servers, settings, events)
+        }
+    } else {
+        let config = model.OpenAIConfig { endpoint: move endpoint, model: name.clone() }
+        provide { langchain.ChatModel.OpenAI(config), langchain.ChatModel.Retry(model.RetryConfig {}) } {
+            try run_with(servers, settings, events)
+        }
     }
     if done is .Err(e) {
         if run.Stops.requested() { return 1 }

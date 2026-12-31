@@ -16,3 +16,14 @@ pub fn openai_window(model: str) -> Option<i64> {
         _ => .None,
     }
 }
+
+/// `max_input_tokens` of langchain-anthropic's model profiles.
+pub fn anthropic_window(model: str) -> Option<i64> {
+    match model {
+        "claude-haiku-4-5" | "claude-haiku-4-5-20251001" | "claude-opus-4-5" | "claude-opus-4-5-20251101" => .Some(200_000),
+        "claude-fable-5" | "claude-fable-5-1" | "claude-fable-5-2" | "claude-haiku-5-5"
+        | "claude-opus-4-6" | "claude-opus-4-7" | "claude-opus-4-8" | "claude-opus-5" | "claude-opus-5-5"
+        | "claude-opus-5-6" | "claude-sonnet-4-6" | "claude-sonnet-5" | "claude-sonnet-5-5" | "claude-sonnet-5-6" => .Some(1_000_000),
+        _ => .None,
+    }
+}

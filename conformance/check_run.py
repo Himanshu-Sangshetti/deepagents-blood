@@ -29,6 +29,8 @@ from check_chat_models import asked, response, response_stream, said  # noqa: E4
 from deepagents.middleware import filesystem  # noqa: E402
 from fake_model import server  # noqa: E402
 from langchain.agents.middleware import TodoListMiddleware  # noqa: E402
+from langchain_anthropic import ChatAnthropic  # noqa: E402
+from langchain_anthropic.data import _profiles as anthropic_profiles  # noqa: E402
 from langchain_openai import ChatOpenAI  # noqa: E402
 from langchain_openai.data import _profiles  # noqa: E402
 from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
@@ -241,6 +243,14 @@ CASES |= {
     "a small window from the start": ({"CONTEXT_WINDOW": "50"}, [{"content": "a summary"}]),
 }
 
+CLAUDE = {"MODEL": "anthropic:claude-sonnet-4-6"}
+ON_CLAUDE = (
+    "text blocks and escapes", "a tool that does not exist", "text next to calls", "an image and a document", "todos",
+    "a subagent without todos", "a server error", "a key that is refused", "a link to a file outside", "three turns", "commands",
+    "memory", "memory over turns", "memory and a subagent", "skills", "a full window", "a full window over turns",
+    "a full window in a subagent", "long arguments grow old",
+)
+CASES |= {f"{name}, on Claude": ({**CASES[name][0], **CLAUDE}, CASES[name][1]) for name in ON_CLAUDE}
 
 
 # A random id, as a tool call written as text gets and as messages have.
@@ -268,6 +278,30 @@ def responses_reply(reply: dict, stream: bool) -> dict:
     return response(output)["body"]
 
 
+def anthropic(reply: dict, stream: bool) -> dict:
+    """`reply`, written as the Messages API answers it, whole or as events."""
+    blocks = [{"type": "text", "text": reply["content"]}] if reply.get("content") else []
+    for item in reply.get("tool_calls", []):
+        blocks.append({"type": "tool_use", "id": item["id"], "name": item["function"]["name"], "input": json.loads(item["function"]["arguments"])})
+    stop = "tool_use" if reply.get("tool_calls") else "end_turn"
+    usage = {"input_tokens": 1, "output_tokens": 1}
+    message = {"id": "msg", "type": "message", "role": "assistant", "model": "m", "stop_sequence": None}
+    if not stream:
+        return {**message, "content": blocks, "stop_reason": stop, "usage": usage}
+    events = [{"type": "message_start", "message": {**message, "content": [], "stop_reason": None, "usage": usage}}]
+    for index, block in enumerate(blocks):
+        if block["type"] == "text":
+            start, delta = {**block, "text": ""}, {"type": "text_delta", "text": block["text"]}
+        else:
+            start, delta = {**block, "input": {}}, {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+        events.append({"type": "content_block_start", "index": index, "content_block": start})
+        events.append({"type": "content_block_delta", "index": index, "delta": delta})
+        events.append({"type": "content_block_stop", "index": index})
+    events.append({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 1}})
+    events.append({"type": "message_stop"})
+    return {"events": events}
+
+
 def serve(replies: list, agents: agent_server.Server | None = None) -> server.Model:
     model = server.start()
     left = [*replies]
@@ -280,6 +314,8 @@ def serve(replies: list, agents: agent_server.Server | None = None) -> server.Mo
             return reply
         if "input" in request:
             return 200, responses_reply(reply, request.get("stream", False))
+        if "max_tokens" in request:
+            return 200, anthropic(reply, bool(request.get("stream")))
         if isinstance(reply, Odd):
             if request.get("stream"):
                 return 200, {"deltas": reply.deltas, "choices": reply.choices}
@@ -292,11 +328,19 @@ def serve(replies: list, agents: agent_server.Server | None = None) -> server.Mo
     return model
 
 
+def chat_model(env: dict, url: str) -> object:
+    name = env.get("MODEL", "gpt-4.1-mini")
+    streaming = env.get("STREAM") == "1"
+    if name.startswith("anthropic:"):
+        return ChatAnthropic(model=name.removeprefix("anthropic:"), base_url=url.removesuffix("/v1"), api_key="fake", streaming=streaming)
+    return ChatOpenAI(model=name, base_url=url, api_key="fake", streaming=streaming)
+
+
 def python(root: Path, url: str, env: dict) -> list[str | None]:
     """The agent `deepagents run` stands for. Both choose between Chat Completions and Responses by the model."""
-    model = ChatOpenAI(model=env.get("MODEL", "gpt-4.1-mini"), base_url=url, api_key="fake", streaming=env.get("STREAM") == "1")
+    model = chat_model(env, url)
     if window := env.get("CONTEXT_WINDOW"):
-        model.profile = {**model.profile, "max_input_tokens": int(window)}
+        model.profile = {**(model.profile or {}), "max_input_tokens": int(window)}
     skills = env["SKILLS"].split(":") if "SKILLS" in env else None
     memory = env["MEMORY"].split(":") if "MEMORY" in env else None
     extra = [TodoListMiddleware()] if env.get("TODOS") == "1" else []
@@ -317,7 +361,8 @@ def python(root: Path, url: str, env: dict) -> list[str | None]:
 
 
 def blood(root: Path, url: str, env: dict) -> list[str | None]:
-    env = {**os.environ, "ROOT": str(root), "URL": f"{url}/chat/completions", "PROMPT": TURNS[0], **env}
+    path = "messages" if env.get("MODEL", "").startswith("anthropic:") else "chat/completions"
+    env = {**os.environ, "ROOT": str(root), "URL": f"{url}/{path}", "PROMPT": TURNS[0], **env}
     thread = env.get("THREAD") == "1"
     steps = "".join(json.dumps({"say": prompt}) + "\n" for prompt in TURNS) if thread else ""
     done = subprocess.run([str(REPO / "deepagents"), "run"], env=env, input=steps, capture_output=True, text=True, timeout=60)
@@ -409,13 +454,15 @@ def check_key_and_tls() -> None:
 
 
 def check_windows() -> None:
-    """The windows Blood knows are those of the installed langchain-openai's chat models."""
-    table = (REPO / "src/model/windows.blood").read_text()
-    known = {name: int(size.replace("_", "")) for names, size in re.findall(r"^ {8}(\"[^=]*?) => \.Some\(([0-9_]+)\)", table, re.M)
-             for name in re.findall(r"\"([^\"]+)\"", names)}
-    want = {name: p["max_input_tokens"] for name, p in _profiles._PROFILES.items() if p.get("text_outputs") and p["max_input_tokens"]}
-    want = {name: size for name, size in want.items() if not name.startswith("text-embedding")}
-    assert known == want, sorted(set(known.items()) ^ set(want.items()))
+    """The windows Blood knows are those of the installed langchain-openai's and langchain-anthropic's chat models."""
+    text = (REPO / "src/model/windows.blood").read_text()
+    openai, anthropic = text.split("pub fn anthropic_window")
+    for table, profiles in ((openai, _profiles._PROFILES), (anthropic, anthropic_profiles._PROFILES)):
+        known = {name: int(size.replace("_", "")) for names, size in re.findall(r"^ {8}(\"[^=]*?) => \.Some\(([0-9_]+)\)", table, re.M)
+                 for name in re.findall(r"\"([^\"]+)\"", names)}
+        want = {name: p["max_input_tokens"] for name, p in profiles.items() if p.get("text_outputs") and p["max_input_tokens"]}
+        want = {name: size for name, size in want.items() if not name.startswith("text-embedding")}
+        assert known == want, sorted(set(known.items()) ^ set(want.items()))
 
 
 DESK = (REPO / "conformance/scripted/mcp_server.py").read_text()

@@ -18,6 +18,7 @@ warnings.filterwarnings("ignore")
 
 from deepagents import create_deep_agent  # noqa: E402
 from deepagents.backends import FilesystemBackend, LocalShellBackend  # noqa: E402
+from langchain_anthropic import ChatAnthropic  # noqa: E402
 from langchain_openai import ChatOpenAI  # noqa: E402
 from langgraph.types import Command  # noqa: E402
 from langchain.agents.middleware import TodoListMiddleware  # noqa: E402
@@ -55,7 +56,11 @@ async def announce(agent, config: dict, **options: str) -> None:
 async def main() -> None:
     with open(sys.argv[1], encoding="utf-8") as handle:
         settings = json.load(handle)
-    model = ChatOpenAI(model=settings["model"], base_url=settings["url"], api_key="unused", max_retries=0)
+    if settings["model"].startswith("anthropic:"):
+        name = settings["model"].removeprefix("anthropic:")
+        model = ChatAnthropic(model=name, base_url=settings["url"].removesuffix("/v1"), api_key="unused", max_retries=0)
+    else:
+        model = ChatOpenAI(model=settings["model"], base_url=settings["url"], api_key="unused", max_retries=0)
     if window := settings.get("context_window"):
         model.profile = {**(model.profile or {}), "max_input_tokens": window}
     if settings.get("shell"):
