@@ -18,7 +18,7 @@ fn own_tools() -> Option<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails
     }
 }
 
-fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
+fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
     let tools = match try own_tools() {
         .Ok(t) => t,
         .Err(e) => {
@@ -34,6 +34,7 @@ fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.
         model: std.sys.Env.var("MODEL") ?? "gpt-4.1-mini",
         stream: env_flag("STREAM"),
         todos: env_flag("TODOS"),
+        execute: env_flag("EXECUTE"),
         tools: tools,
     }
     let openai = model.OpenAIConfig {
@@ -51,7 +52,7 @@ fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.
 }
 
 fn run_once(settings: run.Settings, prompt: str)
-    needs { langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    needs { langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
     fails { py.Raise } {
     let asked = false
     run.converse(settings, || {
@@ -63,7 +64,7 @@ fn run_once(settings: run.Settings, prompt: str)
 
 /// One conversation over stdin and stdout, a JSON line for each step and each answer.
 fn run_thread(settings: run.Settings)
-    needs { langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    needs { langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
     fails { py.Raise } {
     let steps = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: rpc.MAX_LINE })
     run.converse(settings, || {
@@ -88,7 +89,7 @@ fn rpc_command() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
 
 pub fn main() -> u8 needs { std.sys.Host } {
     match std.sys.Env.arg(0) ?? "" {
-        "run" => provide { std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }), std.tasks.PoolTasks } {
+        "run" => provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }), std.tasks.PoolTasks } {
             run_command()
         },
         "rpc" => provide { std.sys.ProcSys, std.Log.Null, std.tasks.PoolTasks } { rpc_command() },

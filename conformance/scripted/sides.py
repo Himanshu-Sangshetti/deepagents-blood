@@ -38,8 +38,6 @@ SUMMARY_TIME = re.compile(r"(## Summarized at )[0-9T:.+-]+")
 # What the standalone binary can be asked to do, and how a task that needs more is reported. When a capability
 # lands, delete its line and teach `Blood` below to pass the setting.
 MISSING = {
-    "shell": "shell commands (execute)",
-    "offload": "offloading large tool results",
     "mcp": "MCP tools",
     "skills": "skills",
     "memory": "memory",
@@ -385,6 +383,8 @@ class Blood:
         if "say" not in step:
             return None
         settings = {"THREAD": "1"} if self.keeps(task) else {"PROMPT": step["say"]}
+        if "shell" in task.needs:
+            settings["EXECUTE"] = "1"
         env = {
             **run.env(self.bin),
             "ROOT": str(run.root),

@@ -6,7 +6,7 @@ struct Ran { answer: Result<str, deepagents.py.Raise>, seen: Vec<deepagents.lang
 
 /// Takes `prompts` as the turns of one conversation, in which the model gives `replies`.
 fn talking(settings: Settings, prompts: Vec<str>, replies: Vec<deepagents.langchain.Message>) -> Ran
-    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } {
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } {
     let script = std.sync.Shared.new_mutex(deepagents.middleware.Script { turns: replies.clone(), seen: [] })
     defer std.sync.Shared.release_mutex(move script)
     let answers: Vec<str> = []
@@ -24,7 +24,7 @@ fn talking(settings: Settings, prompts: Vec<str>, replies: Vec<deepagents.langch
 fn settings_at(root: str) -> Settings { Settings { root: root.clone(), url: "http://localhost/v1", model: "m" } }
 
 fn asking(root: str, name: str, args: str) -> Ran
-    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } fails { std.json.Bad } {
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks } fails { std.json.Bad } {
     talking(settings_at(root), ["go"], [deepagents.middleware.turn("", [deepagents.middleware.calls_for("1", name, args)?])])
 }
 
@@ -36,7 +36,7 @@ fn told(ran: Ran) -> str {
 }
 
 test "file tools stay under their root" {
-    provide { std.sys.Host, std.tasks.Tasks.Deterministic, std.Log.Null } {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.Tasks.Deterministic, std.Log.Null } {
         std.test.with_temp_dir("run-root", |dir| {
             let root = "$dir/root"
             std.sys.Fs.make_dir_all(root)?
@@ -79,7 +79,7 @@ test "file tools stay under their root" {
 }
 
 test "a relative or empty root starts at the working directory" {
-    provide { std.sys.Host, std.tasks.Tasks.Deterministic, std.Log.Null } {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.Tasks.Deterministic, std.Log.Null } {
         std.test.with_temp_dir("run-relative", |dir| {
             std.sys.Fs.make_dir_all("$dir/root")?
             std.sys.write_text("$dir/root/ok", "fine")?
@@ -115,7 +115,7 @@ test "a caller's tool definitions replace the agent's own" {
 }
 
 test "a conversation keeps its messages from turn to turn" {
-    provide { std.sys.Host, std.tasks.Tasks.Deterministic, std.Log.Null } {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.Tasks.Deterministic, std.Log.Null } {
         std.test.with_temp_dir("run-thread", |dir| {
             let settings = settings_at(dir)
             settings.todos = true
@@ -127,6 +127,23 @@ test "a conversation keeps its messages from turn to turn" {
             let texts: Vec<str> = []
             for m in ran.seen[3].messages { texts.push(deepagents.middleware.message_text(m)) }
             assert std.text.join(texts, "|") == "one|first|two||Updated todo list to []|second|three"
+        })?
+    }
+}
+
+test "commands run in the root, only when they are asked for" {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks, std.Log.Null } {
+        std.test.with_temp_dir("run-shell", |dir| {
+            let settings = settings_at(dir)
+            let turn = deepagents.middleware.turn("", [deepagents.middleware.calls_for("1", "execute", "{\"command\":\"pwd; echo made > made.txt\"}")?])
+            let without = talking(settings, ["go"], [turn.clone()])
+            assert !without.seen[0].tools.any({ t => t.name == "execute" })
+            assert told(without).contains("Execution not available")
+            settings.execute = true
+            let with = talking(settings, ["go"], [turn.clone()])
+            assert with.seen[0].tools.any({ t => t.name == "execute" })
+            assert told(with).contains(std.path.resolve(dir) ?? dir) && told(with).ends_with("[Command succeeded with exit code 0]")
+            assert std.sys.Fs.read_text("$dir/made.txt")? == "made\n"
         })?
     }
 }

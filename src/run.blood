@@ -9,6 +9,8 @@ pub struct Settings {
     pub model: str
     pub stream: bool = false
     pub todos: bool = false
+    /// Offer `execute`: commands run in the root with this process's permissions and environment, in no sandbox.
+    pub execute: bool = false
     /// The tool definitions to send instead of the built-in ones.
     pub tools: Option<std.json.Value> = .None
 }
@@ -60,7 +62,9 @@ struct Deep {
 }
 
 fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents.py.Raise } {
-    let files = deepagents.middleware.FsConfig { traits: deepagents.middleware.BackendTraits { disk_root: .Some(disk.root.clone()) } }
+    let files = deepagents.middleware.FsConfig { traits: deepagents.middleware.BackendTraits {
+        disk_root: .Some(disk.root.clone()), executes: s.execute, local_shell: s.execute,
+    } }
     let middleware: Vec<deepagents.langchain.MiddlewareSpec> = if s.todos { [deepagents.middleware.todo_list()] } else { [] }
     let (agent, subagents) = deepagents.graph.create_deep_agent_with(deepagents.graph.Options {
         model: deepagents.py.text(s.model),
@@ -76,11 +80,16 @@ fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents
 
 /// Take turns until `next` has no prompt, and hand each answer to `said`. The turns are one conversation, kept in memory.
 pub fn converse(s: Settings, next: () -> Result<Option<str>, deepagents.py.Raise>, said: str -> Result<(), deepagents.py.Raise>)
-    needs { deepagents.langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { deepagents.langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let disk = deepagents.backends.Disk.at(s.root, std.sys.which("rg", .BinaryOnly))?
     let deep = build(s, disk)?
-    provide { deepagents.backends.SandboxBackendProtocol.Bare } { take_turns(s, disk, deep, next, said)? }
+    if !s.execute {
+        provide { deepagents.backends.SandboxBackendProtocol.Bare } { take_turns(s, disk, deep, next, said)? }
+        return
+    }
+    let shell = deepagents.backends.LocalShell.new(disk.clone(), deepagents.backends.ShellOptions { inherit_env: true })?
+    provide { deepagents.backends.ShellCancel.Scope, deepagents.backends.LocalShellBackend(shell) } { take_turns(s, disk, deep, next, said)? }
 }
 
 fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, next: () -> Result<Option<str>, deepagents.py.Raise>,

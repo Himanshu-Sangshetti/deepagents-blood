@@ -89,6 +89,12 @@ CASES |= {
     "a garbled call before the next turn": ({"THREAD": "1"}, [{"content": "x", "tool_calls": [call("ls", '{"path": ')]}, {"content": "one"}]),
     "an image over turns": ({"THREAD": "1"}, [calls(call("read_file", {"file_path": "/dot.png"})), {"content": "one"}]),
     "a turn that fails": ({"THREAD": "1"}, [{"content": "one"}, (500, {"error": {"message": "broken"}})]),
+    "commands": ({"EXECUTE": "1"}, [run("cat a.txt; echo oops >&2; exit 3"), run("pwd; echo hi > made-here.txt"), run("true"), run("")]),
+    "command limits": ({"EXECUTE": "1"}, [run("echo early; sleep 30", timeout=1), run("ls", timeout=-1), run("ls", timeout=4000), run("ls", timeout=0)]),
+    "long output": ({"EXECUTE": "1"}, [run("i=0; while [ $i -lt 9000 ]; do echo line-$i-xxxx; i=$((i+1)); done")]),
+    "commands of one turn": ({"EXECUTE": "1"}, [calls(call("execute", {"command": "echo a"}), call("execute", {"command": "echo b"}))]),
+    "commands of a subagent": ({"EXECUTE": "1"}, [calls(call("task", {"description": "look", "subagent_type": "general-purpose"})), run("echo sub"), {"content": "seen"}]),
+    "no commands without the setting": ({}, [run("echo no")]),
 }
 
 
@@ -139,6 +145,32 @@ def blood(root: Path, url: str, env: dict) -> list[str | None]:
     return [*answers, None]
 
 
+def check_interrupt() -> None:
+    """A signal to the program, even one it cannot catch, stops the command it runs."""
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+        model = serve([run("echo $$ > pid; sleep 300 & wait")])
+        with tempfile.TemporaryDirectory() as root:
+            env = {**os.environ, "ROOT": root, "URL": f"{model.url}/chat/completions", "EXECUTE": "1"}
+            program = subprocess.Popen([str(REPO / "deepagents"), "run"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            pid, until = Path(root, "pid"), time.monotonic() + 10
+            while not (pid.exists() and pid.read_text().strip()):
+                assert time.monotonic() < until, "the command never started"
+                time.sleep(0.01)
+            group = int(pid.read_text())
+            program.send_signal(sig)
+            program.wait(10)
+            while time.monotonic() < until:
+                try:
+                    os.killpg(group, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.01)
+            else:
+                raise AssertionError(f"the command outlived {sig.name}")
+        model.shutdown()
+        model.server_close()
+
+
 def check_steps() -> None:
     """A step that is not one ends the conversation with an error, after the answers before it."""
     model = serve([])
@@ -174,6 +206,7 @@ def observe(side, env: dict, replies: list) -> dict:
 
 
 def main() -> int:
+    check_interrupt()
     check_steps()
     bad = 0
     for name, (env, replies) in CASES.items():
