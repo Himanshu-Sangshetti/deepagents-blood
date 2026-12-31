@@ -2406,7 +2406,7 @@
   },
   "middleware/test_subagent_middleware_init.py": {
    "TestSubagentMiddlewareInit::test_accepts_isolated_subagent_mode": "pass",
-   "TestSubagentMiddlewareInit::test_compiled_subagent_does_not_mutate_original_runnable": "pass",
+   "TestSubagentMiddlewareInit::test_compiled_subagent_does_not_mutate_original_runnable": "vacuous",
    "TestSubagentMiddlewareInit::test_compiled_subagent_name_propagated_via_config": "pass",
    "TestSubagentMiddlewareInit::test_create_sub_agent_compiles_declarative_spec": "fail",
    "TestSubagentMiddlewareInit::test_create_sub_agent_defaults_to_no_system_prompt": "fail",
@@ -2424,8 +2424,8 @@
    "TestSubagentMiddlewareInit::test_forked_subagent_warns_beta[isolated]": "pass",
    "TestSubagentMiddlewareInit::test_isolated_subagent_keeps_its_own_skills_middleware": "fail",
    "TestSubagentMiddlewareInit::test_isolated_subagent_receives_only_task_description": "pass",
-   "TestSubagentMiddlewareInit::test_middleware_delegates_to_create_sub_agent": "pass",
-   "TestSubagentMiddlewareInit::test_multiple_subagents_with_interrupt_on": "pass",
+   "TestSubagentMiddlewareInit::test_middleware_delegates_to_create_sub_agent": "vacuous",
+   "TestSubagentMiddlewareInit::test_multiple_subagents_with_interrupt_on": "vacuous",
    "TestSubagentMiddlewareInit::test_public_init_type_hints_are_runtime_resolvable": "vacuous",
    "TestSubagentMiddlewareInit::test_rejects_duplicate_subagent_names": "pass",
    "TestSubagentMiddlewareInit::test_rejects_invalid_subagent_mode": "pass",
@@ -3469,7 +3469,7 @@
   "test_middleware.py": {
    "TestAddMiddleware::test_filesystem_middleware": "pass",
    "TestAddMiddleware::test_multiple_middleware": "fail",
-   "TestAddMiddleware::test_subagent_middleware": "pass",
+   "TestAddMiddleware::test_subagent_middleware": "vacuous",
    "TestBuildEvictedContent::test_multiple_non_text_blocks_preserved": "pass",
    "TestBuildEvictedContent::test_string_content_returns_string": "pass",
    "TestBuildEvictedContent::test_text_and_image_preserves_image": "pass",
