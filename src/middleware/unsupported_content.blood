@@ -2,10 +2,10 @@
 /// leaving the thread's own content alone.
 namespace deepagents.middleware
 
-pub const UNSUPPORTED_CONTENT: str = "UnsupportedContentMiddleware"
+pub const UNSUPPORTED_CONTENT_MIDDLEWARE: str = "UnsupportedContentMiddleware"
 
 pub fn unsupported_content() -> deepagents.langchain.MiddlewareSpec {
-    deepagents.langchain.MiddlewareSpec { name: UNSUPPORTED_CONTENT, hooks: [.WrapModelCall] }
+    deepagents.langchain.MiddlewareSpec { name: UNSUPPORTED_CONTENT_MIDDLEWARE, hooks: [.WrapModelCall] }
 }
 
 pub const PDF_MIME_TYPE: str = "application/pdf"

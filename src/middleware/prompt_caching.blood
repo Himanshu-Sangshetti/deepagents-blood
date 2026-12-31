@@ -57,7 +57,7 @@ fn tag_system(system: deepagents.langchain.Message, control: std.json.Value) -> 
             for i in 0..items.len() - 1 { out.push(items[i].clone()) }
             let last = items[items.len() - 1]
             out.push(if last is .Object { .. } {
-                with_field(last, "cache_control", control)
+                with_field_value(last, "cache_control", control)
             } else {
                 let base = std.json.object()
                 base.push("cache_control", control)
@@ -80,13 +80,13 @@ fn tag_tools(tools: Vec<deepagents.langchain.ToolSpec>, control: std.json.Value)
     if last.hosted { return .None }
     let out = tools.clone()
     let extras = if last.extras is .Object { .. } { last.extras.clone() } else { std.json.object().finish() }
-    out[tools.len() - 1].extras = with_field(extras, "cache_control", control)
+    out[tools.len() - 1].extras = with_field_value(extras, "cache_control", control)
     .Some(move out)
 }
 
 fn with_settings(request: deepagents.langchain.ChatRequest, extra: std.json.Value) -> deepagents.langchain.ChatRequest {
     let r = request.clone()
-    r.settings = with_field(request.settings, "cache_control", extra)
+    r.settings = with_field_value(request.settings, "cache_control", extra)
     r
 }
 
@@ -170,7 +170,7 @@ pub fn apply_openai(request: deepagents.langchain.ChatRequest, config: std.json.
         fail deepagents.py.Raise.value_error("prompt_cache_key must not be blank.")
     }
     let r = request.clone()
-    r.settings = with_field(request.settings, "prompt_cache_key", deepagents.py.text(key))
+    r.settings = with_field_value(request.settings, "prompt_cache_key", deepagents.py.text(key))
     .Some(r)
 }
 

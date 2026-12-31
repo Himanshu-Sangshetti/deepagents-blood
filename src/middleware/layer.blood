@@ -2,7 +2,7 @@
 /// instance's configuration, such as the tools one middleware excludes.
 namespace deepagents.middleware
 
-fn configured(specs: Vec<deepagents.langchain.MiddlewareSpec>, name: str) -> std.json.Value {
+fn middleware_config(specs: Vec<deepagents.langchain.MiddlewareSpec>, name: str) -> std.json.Value {
     for m in specs {
         if m.name == name { return m.config.clone() }
     }
@@ -21,19 +21,19 @@ pub layer deepagents.langchain.Middleware.Deep(move specs: Vec<deepagents.langch
     fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
         next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
         -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
-        if name == ANTHROPIC_PROMPT_CACHING { return prompt_caching_anthropic_hook(request, configured(specs.clone(), name), next)? }
-        if name == BEDROCK_PROMPT_CACHING { return prompt_caching_bedrock_hook(request, configured(specs.clone(), name), next)? }
-        if name == FIREWORKS_PROMPT_CACHING { return prompt_caching_fireworks_hook(request, configured(specs.clone(), name), next)? }
-        if name == OPENAI_PROMPT_CACHING { return prompt_caching_openai_hook(request, configured(specs.clone(), name), next)? }
-        if name == UNSUPPORTED_CONTENT { return unsupported_content_hook(request, next)? }
+        if name == ANTHROPIC_PROMPT_CACHING { return prompt_caching_anthropic_hook(request, middleware_config(specs.clone(), name), next)? }
+        if name == BEDROCK_PROMPT_CACHING { return prompt_caching_bedrock_hook(request, middleware_config(specs.clone(), name), next)? }
+        if name == FIREWORKS_PROMPT_CACHING { return prompt_caching_fireworks_hook(request, middleware_config(specs.clone(), name), next)? }
+        if name == OPENAI_PROMPT_CACHING { return prompt_caching_openai_hook(request, middleware_config(specs.clone(), name), next)? }
+        if name == UNSUPPORTED_CONTENT_MIDDLEWARE { return unsupported_content_hook(request, next)? }
         if name == MODEL_REFUSAL { return model_refusal_hook(request, next)? }
-        if name == TOOL_EXCLUSION { return tool_exclusion_model_hook(configured(specs.clone(), name), request, next)? }
+        if name == TOOL_EXCLUSION { return tool_exclusion_model_hook(middleware_config(specs.clone(), name), request, next)? }
         deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)?
     }
     fn wrap_tool_call(name: str, request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State,
         next: deepagents.langchain.ToolRequest -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise>)
         -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
-        if name == TOOL_EXCLUSION { return tool_exclusion_tool_hook(configured(specs.clone(), name), request, next)? }
+        if name == TOOL_EXCLUSION { return tool_exclusion_tool_hook(middleware_config(specs.clone(), name), request, next)? }
         deepagents.langchain.Middleware.wrap_tool_call(name, request, state, next)?
     }
     ..

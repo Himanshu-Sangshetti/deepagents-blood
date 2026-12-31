@@ -106,16 +106,29 @@ fn function_definition(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
 
 fn anthropic_definition(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
     let parsed = parsed_definition(tool)
+    let function = match parsed.get_view("function") {
+        .Some(f) if f is .Object { .. } => f.to_owned(),
+        _ => parsed.clone(),
+    }
     let out = std.json.object()
-    out.push("name", deepagents.py.field(parsed, "name"))
-    if parsed.get_view("description").is_some() { out.push("description", deepagents.py.field(parsed, "description")) }
+    if function.get_view("name").is_some() {
+        out.push("name", deepagents.py.field(function, "name"))
+    } else if parsed.get_view("name").is_some() {
+        out.push("name", deepagents.py.field(parsed, "name"))
+    } else {
+        out.push("name", .Str(tool.name.clone()))
+    }
+    if function.get_view("description").is_some() {
+        out.push("description", deepagents.py.field(function, "description"))
+    } else if parsed.get_view("description").is_some() {
+        out.push("description", deepagents.py.field(parsed, "description"))
+    }
     let schema = if parsed.get_view("input_schema").is_some() {
         deepagents.py.field(parsed, "input_schema")
-    } else if parsed.get_view("parameters").is_some() {
-        deepagents.py.field(parsed, "parameters")
-    } else if parsed.get_view("function") is .Some(function) && function is .Object { .. } {
-        if function.get_view("parameters").is_some() { deepagents.py.field(function, "parameters") }
-        else { std.json.object().finish() }
+    } else if function.get_view("parameters").is_some() {
+        deepagents.py.field(function, "parameters")
+    } else if function.get_view("input_schema").is_some() {
+        deepagents.py.field(function, "input_schema")
     } else {
         std.json.object().finish()
     }

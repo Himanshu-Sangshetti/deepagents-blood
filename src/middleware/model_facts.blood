@@ -86,7 +86,7 @@ pub fn root_urls(facts: std.json.Value) -> Vec<str> {
 
 
 /// `{**v, key: value}`: a key keeps its place if it was already there.
-pub fn with_field(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+pub fn with_field_value(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
     let out = std.json.object()
     let found = false
     if v is .Object { keys, values } {

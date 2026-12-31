@@ -73,12 +73,12 @@ fn extras_except(block: std.json.Value, known: Vec<str>, omit_null: bool) -> std
 
 fn add_if_value(extras: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
     if value is .Null { return extras.clone() }
-    with_field(extras, key, value)
+    with_field_value(extras, key, value)
 }
 
 fn add_if_not_null(extras: std.json.Value, key: str, value: std.json.Value, omit_null: bool) -> std.json.Value {
     if omit_null && value is .Null { return extras.clone() }
-    with_field(extras, key, value)
+    with_field_value(extras, key, value)
 }
 
 fn field_present(v: std.json.Value, key: str) -> bool {
@@ -836,7 +836,7 @@ fn openai_refusal_block(raw: std.json.Value) -> std.json.Value {
     let merged_value = merged.finish()
     let merged_value = if top is .Object { keys, values } {
         let out = merged_value
-        for i in 0..keys.len() { out = with_field(out, keys[i], values[i]) }
+        for i in 0..keys.len() { out = with_field_value(out, keys[i], values[i]) }
         out
     } else {
         merged_value
