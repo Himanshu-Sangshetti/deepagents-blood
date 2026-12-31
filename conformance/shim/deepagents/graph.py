@@ -233,6 +233,7 @@ def _subagent_specs(
                 "graph_id": "graph_id" in s,
                 "skills": bool(s.get("skills")),
                 "own_async": any(isinstance(m, AsyncSubAgentMiddleware) and id(m) not in inherited for m in s.get("middleware", [])),
+                "middleware": [m.name for m in s.get("middleware", [])],
             }
             for s in subagents or []
         ],
@@ -266,9 +267,8 @@ def _subagent_specs(
             filled["system_prompt"] = system_prompt
             filled[_FORK_INSTRUCTIONS_KEY] = spec.get("system_prompt")
         else:
-            filled["middleware"] = _on_backend(
-                filled.get("middleware", []), sub_model, backend, spec.get("skills") or None, sub_profile, sub_permissions
-            )
+            own = [*filled.get("middleware", []), *(m for m in middleware if m.name in entry["borrow"])]
+            filled["middleware"] = _on_backend(own, sub_model, backend, spec.get("skills") or None, sub_profile, sub_permissions)
         if backend is None:
             own_skills = skills if entry["forked"] else spec.get("skills") or None
             filled["middleware"] = _listed(filled["middleware"], own_skills, sub_permissions, memory if entry["forked"] else None)

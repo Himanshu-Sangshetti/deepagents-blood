@@ -172,6 +172,7 @@ fn main_stack(
     for s in stack { names.push(s.name()) }
     push_extras(mut stack, harness)
     skills_slot(mut stack, files, skills, custom)
+    tool_search_slot(mut stack, custom)
     push_prompt_caching(mut stack)
     if memory is .Some(sources) { stack.push(built(deepagents.middleware.memory_middleware(sources, files.traits.in_state))) }
     if interrupt_on.len() > 0 { stack.push(built(deepagents.langchain.human_in_the_loop(interrupt_on)?)) }
@@ -205,6 +206,7 @@ fn subagent_base(
     for s in stack { core.push(s.name()) }
     push_extras(mut stack, harness)
     skills_slot(mut stack, files, skills, custom)
+    tool_search_slot(mut stack, custom)
     push_prompt_caching(mut stack)
     if memory is .Some(sources) { stack.push(built(deepagents.middleware.memory_middleware(sources, files.traits.in_state))) }
     stack.push(built(deepagents.middleware.model_refusal()))
@@ -251,12 +253,27 @@ fn filled(move slots: Vec<Slot>) -> (Vec<deepagents.langchain.MiddlewareSpec>, O
     (move middleware, move first_missing)
 }
 
+/// Tool search takes the searchable tools out of the request, so it runs inside Skills, which can only disclose a tool a
+/// skill names while it is still there.
+fn tool_search_slot(mut stack: Vec<Slot>, custom: Vec<deepagents.langchain.MiddlewareSpec>) {
+    for m in custom {
+        if m.name == TOOL_SEARCH {
+            stack.push(built(m))
+            return
+        }
+    }
+}
+
+/// The caller's tool search, which goes wherever the caller's searchable tools go.
+pub const TOOL_SEARCH: str = "ToolSearchMiddleware"
+
 /// The middleware a declarative subagent's stack has: the general-purpose subagent takes a caller's middleware of these.
 pub fn subagent_slot_names(extra: Vec<str>) -> Vec<str> {
     let (stack, _) = subagent_base(deepagents.middleware.FsConfig.in_state(), .None, .Some([]), [], Harness {})
     let out: Vec<str> = []
     for s in stack { out.push(s.name()) }
     for name in extra { out.push(name.clone()) }
+    out.push(TOOL_SEARCH.clone())
     out
 }
 

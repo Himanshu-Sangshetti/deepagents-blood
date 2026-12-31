@@ -76,3 +76,9 @@ test "a text prompt takes the profile's after a blank line, even when it is empt
     assert compose_text_prompt("", "B") is .Some(e) && e.content.as_str() == .Some("\n\nB")
     assert compose_text_prompt("", "") is .None
 }
+
+test "a caller's tool search runs inside skills and before prompt caching" {
+    let search = deepagents.langchain.MiddlewareSpec { name: "ToolSearchMiddleware", hooks: [.WrapModelCall] }
+    let agent = create_deep_agent(Options { middleware: [search], skills: .Some(["/skills/"]) })?
+    assert names(agent).contains("SkillsMiddleware ToolSearchMiddleware AnthropicPromptCachingMiddleware")
+}

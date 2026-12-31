@@ -184,6 +184,10 @@ fn plan_subagents(p: deepagents.py.Params) -> std.json.Value fails { deepagents.
         o.push("forked", .Bool(spec.forked()))
         o.push("inherit_model", .Bool(!deepagents.py.bool_or(v, "has_model", false)))
         o.push("inherit_tools", .Bool(!deepagents.py.bool_or(v, "has_tools", false)))
+        // A fork has all the caller's middleware already; a subagent with tools of its own has nothing to search.
+        let borrows = !spec.compiled && !spec.forked() && !deepagents.py.bool_or(v, "has_tools", false)
+            && !deepagents.py.str_list(v, "middleware").contains(deepagents.graph.TOOL_SEARCH)
+        o.push("borrow", if borrows { deepagents.py.texts([deepagents.graph.TOOL_SEARCH]) } else { deepagents.py.texts([]) })
         entries.push(o.finish())
         at += 1
     }
