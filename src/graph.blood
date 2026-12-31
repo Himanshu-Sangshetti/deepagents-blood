@@ -163,7 +163,7 @@ fn main_stack(
     push_extras(mut stack, harness)
     skills_slot(mut stack, skills, custom)
     push_prompt_caching(mut stack)
-    if memory is .Some(sources) { stack.push(built(deepagents.middleware.memory_middleware(sources))) }
+    if memory is .Some(sources) { stack.push(built(deepagents.middleware.memory_middleware(sources, files.traits.in_state))) }
     stack.push(built(deepagents.middleware.unsupported_content()))
     stack.push(built(deepagents.middleware.model_refusal()))
     (move stack, move names)
@@ -195,7 +195,7 @@ fn subagent_base(
     push_extras(mut stack, harness)
     skills_slot(mut stack, skills, custom)
     push_prompt_caching(mut stack)
-    if memory is .Some(sources) { stack.push(built(deepagents.middleware.memory_middleware(sources))) }
+    if memory is .Some(sources) { stack.push(built(deepagents.middleware.memory_middleware(sources, files.traits.in_state))) }
     stack.push(built(deepagents.middleware.model_refusal()))
     (move stack, move core)
 }
