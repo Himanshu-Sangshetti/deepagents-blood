@@ -1,0 +1,16 @@
+namespace deepagents.langchain
+
+fn blocks_text(content: str) -> str fails { std.json.Bad } {
+    let m = Message { kind: .Human, content: std.json.Value.parse(content)? }
+    deepagents.py.list(m.blocks_without_ids()).encode()
+}
+
+test "content blocks spell each provider's media the same way" {
+    assert blocks_text("\"\"")? == "[]"
+    assert blocks_text("\"hi\"")? == "[{\"type\":\"text\",\"text\":\"hi\"}]"
+    assert blocks_text("[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AA==\",\"detail\":\"low\"}}]")?
+        == "[{\"type\":\"image\",\"id\":null,\"base64\":\"AA==\",\"mime_type\":\"image/png\",\"extras\":{\"detail\":\"low\"}}]"
+    assert blocks_text("[{\"type\":\"odd\",\"x\":1}]")? == "[{\"type\":\"non_standard\",\"value\":{\"type\":\"odd\",\"x\":1}}]"
+    assert blocks_text("[{\"type\":\"document\",\"source\":{\"type\":\"url\",\"url\":\"u\"},\"title\":\"t\"}]")?
+        == "[{\"type\":\"file\",\"url\":\"u\",\"extras\":{\"title\":\"t\"}}]"
+}

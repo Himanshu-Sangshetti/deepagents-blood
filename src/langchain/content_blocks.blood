@@ -1,0 +1,201 @@
+/// `BaseMessage.content_blocks` of langchain-core, for messages people and tools write.
+namespace deepagents.langchain
+
+const KNOWN_BLOCKS: Vec<str> = ["text", "reasoning", "refusal", "tool_call", "invalid_tool_call", "tool_call_chunk", "image",
+    "audio", "file", "text-plain", "video", "server_tool_call", "server_tool_call_chunk", "server_tool_result", "non_standard"]
+
+fn copied(v: std.json.Value, skip: Vec<str>) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if !skip.contains(keys[i]) { o.push(keys[i], values[i]) } }
+    }
+    o
+}
+
+/// `data:<type>;base64,<payload>`.
+fn data_uri(url: str) -> Option<(str, str)> {
+    let rest: Option<str> = try std.text.strip_prefix(url, "data:")
+    let .Some(found) = rest else { return .None }
+    let .Some((mime, payload)) = deepagents.py.partition(found, ";base64,") else { return .None }
+    if mime == "" || payload == "" { .None } else { .Some((mime, payload)) }
+}
+
+/// A standard block. A null `id` stands for one that is still to be made up.
+struct Media { kind: str, id: Option<std.json.Value> = .None, source: (str, std.json.Value), mime: Option<std.json.Value> = .None }
+
+fn Media.block(m: Media, extras: std.json.Value) -> Option<std.json.Value> {
+    let o = std.json.object()
+    o.push("type", .Str(m.kind.clone()))
+    if m.id is .Some(id) { o.push("id", id) }
+    o.push(m.source.0, m.source.1)
+    if m.mime is .Some(mime) && !mime.is_null() { o.push("mime_type", mime) }
+    if extras.len() > 0 { o.push("extras", extras) }
+    .Some(o.finish())
+}
+
+/// What is left of `block`, then what is left of the object `inner` in it under longer names. LangChain drops nulls.
+fn provider_extras(block: std.json.Value, inner: str, prefix: str, skip: Vec<str>) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    if block is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != "type" && keys[i] != "id" && keys[i] != inner && !values[i].is_null() { o.push(keys[i], values[i]) }
+        }
+    }
+    if deepagents.py.field(block, inner) is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if skip.contains(keys[i]) || values[i].is_null() { continue }
+            o.push(if keys[i] == "detail" { "detail" } else { "$prefix${keys[i]}" }, values[i])
+        }
+    }
+    o
+}
+
+/// OpenAI's `{"type": "image_url", "image_url": {"url": ...}}`, where the address may stand alone.
+fn image_block(block: std.json.Value) -> Option<std.json.Value> {
+    if block is .Object { keys, .. } {
+        for i in 0..keys.len() { if keys[i] != "type" && keys[i] != "image_url" && keys[i] != "detail" { return .None } }
+    }
+    let image = deepagents.py.field(block, "image_url")
+    let url = image.as_str() ?? deepagents.py.str_or(image, "url", "")
+    if url == "" { return .None }
+    let extras = provider_extras(block, "image_url", "image_url_", ["url"]).finish()
+    if data_uri(url) is .Some((mime, payload)) {
+        let source = ("base64", deepagents.py.text(payload))
+        return Media { kind: "image", id: .Some(.Null), source, mime: .Some(deepagents.py.text(mime)) }.block(extras)
+    }
+    Media { kind: "image", id: .Some(.Null), source: ("url", deepagents.py.text(url)) }.block(extras)
+}
+
+fn audio_block(block: std.json.Value) -> Option<std.json.Value> {
+    let audio = deepagents.py.field(block, "input_audio")
+    let (Some(_), Some(format)) = (deepagents.py.field(audio, "data").as_str(), deepagents.py.field(audio, "format").as_str()) else { return .None }
+    let mime = deepagents.py.text("audio/$format")
+    Media { kind: "audio", id: .Some(deepagents.py.field(block, "id")), source: ("base64", deepagents.py.field(audio, "data")), mime: .Some(mime) }
+        .block(provider_extras(block, "input_audio", "audio_", ["data", "format"]).finish())
+}
+
+/// OpenAI's `{"type": "file", "file": {...}}`.
+fn file_block(block: std.json.Value) -> Option<std.json.Value> {
+    let file = deepagents.py.field(block, "file")
+    let id = deepagents.py.field(block, "id")
+    if deepagents.py.field(file, "file_id").is_str() {
+        return Media { kind: "file", id: .Some(id), source: ("file_id", deepagents.py.field(file, "file_id")) }
+            .block(provider_extras(block, "file", "file_", ["file_id"]).finish())
+    }
+    let .Some((mime, payload)) = data_uri(deepagents.py.str_or(file, "file_data", "")) else { return .None }
+    let extras = std.json.object()
+    let name = deepagents.py.field(file, "filename")
+    if !name.is_null() { extras.push("filename", name) }
+    if provider_extras(block, "file", "file_", ["file_data", "filename"]).finish() is .Object { keys, values } {
+        for i in 0..keys.len() { extras.push(keys[i], values[i]) }
+    }
+    Media { kind: "file", id: .Some(id), source: ("base64", deepagents.py.text(payload)), mime: .Some(deepagents.py.text(mime)) }.block(extras.finish())
+}
+
+/// Anthropic's images and documents, which say where the data is in `source`.
+fn anthropic_block(block: std.json.Value) -> Option<std.json.Value> {
+    let document = deepagents.py.str_or(block, "type", "") == "document"
+    let source = deepagents.py.field(block, "source")
+    let (from, to) = match deepagents.py.str_or(source, "type", "") {
+        "base64" => ("data", "base64"),
+        "url" => ("url", "url"),
+        "file" => ("file_id", "file_id"),
+        "text" if document => ("data", "text"),
+        _ => return .None,
+    }
+    let .Some(data) = source.get_view(from) else { return .None }
+    let mime: Option<std.json.Value> = .None
+    if to == "base64" {
+        let .Some(found) = source.get_view("media_type") else { return .None }
+        mime = .Some(found.to_owned())
+    } else if to == "text" {
+        mime = .Some(match block.get_view("media_type") { .Some(found) => found.to_owned(), .None => .Str("text/plain") })
+    }
+    let kind = if to == "text" { "text-plain" } else if document { "file" } else { "image" }
+    Media { kind, source: (to, data.to_owned()), mime }.block(copied(block, ["type", "source"]).finish())
+}
+
+/// LangChain's own older form, which says where the data is in `source_type`.
+fn v0_block(block: std.json.Value) -> Option<std.json.Value> {
+    let kind = deepagents.py.str_or(block, "type", "")
+    if kind != "image" && kind != "audio" && kind != "file" { return .None }
+    let (from, to) = match deepagents.py.str_or(block, "source_type", "") {
+        "url" => ("url", "url"),
+        "base64" => ("data", "base64"),
+        "id" => ("id", "file_id"),
+        "text" if kind == "file" => (if block.get_view("text").is_some() { "text" } else { "url" }, "text"),
+        _ => return .None,
+    }
+    let .Some(source) = block.get_view(from) else { return .None }
+    let left = copied(block, if from == "id" { ["type", "source_type", "id"] } else { ["type", "source_type", "mime_type", "id", from.clone()] }).finish()
+    let extras = std.json.object()
+    if left is .Object { keys, values } {
+        for i in 0..keys.len() { if !values[i].is_null() { extras.push(keys[i], values[i]) } }
+    }
+    let id: Option<std.json.Value> = if from == "id" {
+        if kind == "file" { .Some(.Null) } else { .None }
+    } else {
+        match block.get_view("id") { .Some(given) => .Some(given.to_owned()), .None => .None }
+    }
+    let mime: Option<std.json.Value> = if from == "id" { .None } else { .Some(deepagents.py.field(block, "mime_type")) }
+    if to == "text" && (id.is_some() || deepagents.py.str_or(block, "mime_type", "") == "") { mime = .Some(.Str("text/plain")) }
+    Media { kind: if to == "text" { "text-plain" } else { kind }, id, source: (to, source.to_owned()), mime }.block(extras.finish())
+}
+
+fn standard_block(item: std.json.Value) -> std.json.Value {
+    let kind = deepagents.py.str_or(item, "type", "")
+    let old = item.get_view("source_type").is_some()
+    let converted: Option<std.json.Value> = if old { v0_block(item) } else {
+        match kind {
+            "image_url" => image_block(item),
+            "input_audio" => audio_block(item),
+            "file" => file_block(item),
+            "image" | "document" => anthropic_block(item),
+            _ => .None,
+        }
+    }
+    if converted is .Some(b) { return b.clone() }
+    if KNOWN_BLOCKS.contains(kind) && !old { return item.clone() }
+    let o = std.json.object()
+    o.push("type", .Str("non_standard"))
+    o.push("value", item)
+    o.finish()
+}
+
+/// The content as LangChain's standard blocks. OpenAI's Responses input and Google's and Bedrock's blocks are not
+/// converted and come as `non_standard`. LangChain makes up ids for some blocks: those are null here.
+fn Message.blocks_without_ids(m: Message) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let items: Vec<std.json.Value> = []
+    match m.content {
+        .Str(s) => if s != "" { items.push(m.content.clone()) },
+        .List(found) => for i in 0..found.len() { items.push(found[i].clone()) },
+        _ => (),
+    }
+    for item in items {
+        if item.as_str() is .Some(text) {
+            let o = std.json.object()
+            o.push("type", .Str("text"))
+            o.push("text", deepagents.py.text(text))
+            out.push(o.finish())
+        } else if item.is_object() {
+            out.push(standard_block(item))
+        }
+    }
+    out
+}
+
+/// The content as LangChain's standard blocks, each with the id LangChain would make up for it.
+pub fn Message.content_blocks(m: Message) -> Vec<std.json.Value> needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let out: Vec<std.json.Value> = []
+    for b in m.blocks_without_ids() {
+        if b.get_view("id") is .Some(id) && id.is_null() && b is .Object { keys, values } {
+            let o = std.json.object()
+            for i in 0..keys.len() { if keys[i] == "id" { o.push("id", deepagents.py.text("lc_${new_id()?}")) } else { o.push(keys[i], values[i]) } }
+            out.push(o.finish())
+        } else {
+            out.push(b.clone())
+        }
+    }
+    out
+}
