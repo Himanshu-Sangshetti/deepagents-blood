@@ -38,6 +38,8 @@ shareable service Lanes {
     /// See `Pace`. A job also starts with the first frame it sends on a lane of its own.
     fn started()
     fn wait_start()
+    /// The calling job has ended, so what `started` keeps of it can go.
+    fn forget()
 }
 
 fn new_lane(id: u64) -> Lane {
@@ -159,6 +161,9 @@ layer Lanes.Switched(board: std.sync.Shared<std.sync.Mutex<Switch>>): Lanes need
         }
     }
     fn started() { start(board) }
+    fn forget() {
+        std.sync.Shared.with_mutex(board) { mut s => let _ = s.started.remove(std.tasks.job_id()) }
+    }
     fn wait_start() {
         let starts = std.sync.Shared.with_mutex(board) { mut s => s.starts.share() }
         std.sync.Shared.with(starts) { p => p.acquire(1) }

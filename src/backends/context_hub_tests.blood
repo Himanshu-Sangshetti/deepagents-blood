@@ -1,0 +1,325 @@
+/// What upstream's tests ask of the batch queue by reaching into Python's threads, and URLs they leave out.
+namespace deepagents.backends
+
+enum Pushed { Url(str), Fails(str) }
+
+struct HubScript {
+    trees: Vec<HubTree>
+    pulls: u64
+    answers: Vec<Pushed>
+    pushes: Vec<(Vec<HubChange>, Option<str>)>
+    logs: Vec<str>
+}
+
+/// Each pull gives the next tree and each push the next answer; the last of each repeats. A push announces itself on
+/// `started`, and with `gated` above zero it then waits for a permit on `gate`.
+layer Hub.Scripted(
+    script: std.sync.Shared<std.sync.Mutex<HubScript>>, started: std.sync.Channel<u64>, gate: std.sync.Channel<u64>, move gated: u64,
+): Hub {
+    fn pull() -> HubTree fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(script) { mut s =>
+            let at = std.num.min(s.pulls, s.trees.len() - 1)
+            s.pulls += 1
+            s.trees[at].clone()
+        }
+    }
+    fn push(changes: Vec<HubChange>, parent_commit: Option<str>) -> str fails { deepagents.py.Raise } {
+        let at = std.sync.Shared.with_mutex(script) { mut s =>
+            s.pushes.push((changes.clone(), parent_commit.clone()))
+            s.pushes.len() - 1
+        }
+        let _ = started.send(at)
+        if at < gated { let _ = try std.sync.Channel.recv(gate) }
+        std.sync.Shared.with_mutex(script) { mut s =>
+            match s.answers[std.num.min(at, s.answers.len() - 1)] {
+                .Url(url) => url.clone(),
+                .Fails(kind) => fail api_error(kind),
+            }
+        }
+    }
+    fn exception(message: str, error: deepagents.py.Raise) fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(script) { mut s => s.logs.push(message.clone()) }
+    }
+    fn warning(message: str) fails { deepagents.py.Raise } {
+        std.sync.Shared.with_mutex(script) { mut s => s.logs.push(message.clone()) }
+    }
+}
+
+/// An error of the SDK, with the classes a host would name.
+fn api_error(kind: str) -> deepagents.py.Raise {
+    let classes = std.json.object()
+    classes.push("is", deepagents.py.texts([kind.clone(), "LangSmithError"]))
+    deepagents.py.Raise { kind: kind.clone(), message: kind.clone(), cause: classes.finish() }
+}
+
+const PARENT: str = "abcd1234"
+const URL: str = "https://host/context/agent/ef567890?organizationId=org"
+const HASHLESS: str = "https://host/context/agent?organizationId=org"
+
+fn tree(commit: str, files: Vec<(str, str)>) -> HubTree {
+    let out: Vec<HubFile> = []
+    for f in files { out.push(HubFile { path: f.0.clone(), content: f.1.clone() }) }
+    HubTree { files: move out, linked: [], commit_hash: if commit == "" { .None } else { .Some(commit.clone()) } }
+}
+
+fn scripted(move trees: Vec<HubTree>, move answers: Vec<Pushed>) -> std.sync.Shared<std.sync.Mutex<HubScript>> {
+    std.sync.Shared.new_mutex(HubScript { trees: move trees, pulls: 0, answers: move answers, pushes: [], logs: [] })
+}
+
+fn slow_state(window_ms: u64) -> std.sync.Shared<std.sync.Mutex<HubState>> {
+    let s = HubState.empty()
+    s.window_ms = window_ms
+    std.sync.Shared.new_mutex(move s)
+}
+
+fn queued(hub: std.sync.Shared<std.sync.Mutex<HubState>>, n: u64) needs { std.sys.Clock } {
+    while (std.sync.Shared.with_mutex(hub) { mut s => s.pending.len() }) < n { std.sys.Clock.sleep(std.time.millis(1)) }
+}
+
+fn release(
+    move script: std.sync.Shared<std.sync.Mutex<HubScript>>, move hub: std.sync.Shared<std.sync.Mutex<HubState>>,
+    move turn: std.sync.Shared<std.sync.Mutex<u64>>, move started: std.sync.Channel<u64>, move gate: std.sync.Channel<u64>,
+) {
+    std.sync.Shared.release_mutex(move script)
+    std.sync.Shared.release_mutex(move hub)
+    std.sync.Shared.release_mutex(move turn)
+    std.sync.Channel.release(move started)
+    std.sync.Channel.release(move gate)
+}
+
+fn pushes_of(script: std.sync.Shared<std.sync.Mutex<HubScript>>) -> Vec<(Vec<HubChange>, Option<str>)> {
+    std.sync.Shared.with_mutex(script) { mut s => s.pushes.clone() }
+}
+
+/// `path=content` for each change of a push, in order; `path` alone removes.
+fn told(changes: Vec<HubChange>) -> str {
+    let out: Vec<str> = []
+    for c in changes { out.push(match c.content { .Some(t) => "${c.path}=$t", .None => c.path.clone() }) }
+    std.text.join(out, " ")
+}
+
+fn wrote(path: str, content: str) -> str needs { BackendProtocol } {
+    match try BackendProtocol.write(path, content) { .Ok(r) => r.error.clone() ?? "ok", .Err(e) => "raised ${e.message}" }
+}
+
+fn edited(path: str, old: str, new: str) -> str needs { BackendProtocol } {
+    match try BackendProtocol.edit(path, old, new, false) { .Ok(r) => r.error.clone() ?? "ok", .Err(e) => "raised ${e.message}" }
+}
+
+fn removed(path: str) -> str needs { BackendProtocol } {
+    match try BackendProtocol.delete(path) { .Ok(r) => r.error.clone() ?? "ok", .Err(e) => "raised ${e.message}" }
+}
+
+fn content_of(path: str) -> str needs { BackendProtocol } {
+    match try BackendProtocol.read(path, 0, 2000) {
+        .Ok(r) => match r.file { .Some(f) => f.content.clone(), .None => r.error.clone() ?? "" },
+        .Err(e) => "raised ${e.message}",
+    }
+}
+
+test "changes made within the window share one commit, the later write of a path winning" {
+    let script = scripted([tree(PARENT, [("edit.md", "before"), ("delete.md", "x")])], [.Url(URL)])
+    let hub = slow_state(300)
+    let turn = std.sync.Shared.new_mutex(0u64)
+    let started: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    let gate: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, Hub.Scripted(script, started, gate, 0) } {
+        provide { ContextHubBackend("-/agent", hub, turn) } {
+            scope {
+                let first = fork { wrote("/same.md", "first") }
+                queued(hub, 1)
+                let opened = std.sync.Shared.with_mutex(hub) { mut s => s.deadline }
+                let second = fork { wrote("/same.md", "second") }
+                queued(hub, 2)
+                assert std.sync.Shared.with_mutex(hub) { mut s => s.deadline } == opened
+                let edit = fork { edited("/edit.md", "before", "after") }
+                let remove = fork { removed("/delete.md") }
+                let first_said = first.join_ok()
+                let second_said = second.join_ok()
+                assert first_said == "ok" && second_said == "ok"
+                let edit_said = edit.join_ok()
+                let remove_said = remove.join_ok()
+                assert edit_said == "ok" && remove_said == "ok"
+            }
+        }
+    }
+    let pushes = pushes_of(script)
+    assert pushes.len() == 1
+    assert pushes[0].0.len() == 3
+    assert told(pushes[0].0).contains("same.md=second")
+    assert std.sync.Shared.with_mutex(script) { mut s => s.pulls } == 1
+    release(move script, move hub, move turn, move started, move gate)
+}
+
+test "a change accepted during a commit is visible at once and commits after it, from its hash" {
+    let script = scripted([tree(PARENT, [("gone.md", "x")])], [.Url("https://host/hub/-/agent:00000001"), .Url(URL)])
+    let hub = slow_state(1)
+    let turn = std.sync.Shared.new_mutex(0u64)
+    let started: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    let gate: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, Hub.Scripted(script, started, gate, 1) } {
+        provide { ContextHubBackend("-/agent", hub, turn) } {
+            scope {
+                let first = fork { wrote("/chain.md", "hello") }
+                let _ = try std.sync.Channel.recv(started)
+                let second = fork { edited("/chain.md", "hello", "goodbye") }
+                let third = fork { removed("/gone.md") }
+                queued(hub, 2)
+                assert content_of("/chain.md") == "goodbye"
+                assert content_of("/gone.md") == "File '/gone.md' not found"
+                assert pushes_of(script).len() == 1
+                let _ = gate.send(1)
+                let first_said = first.join_ok()
+                let second_said = second.join_ok()
+                let third_said = third.join_ok()
+                assert first_said == "ok" && second_said == "ok" && third_said == "ok"
+            }
+        }
+    }
+    let pushes = pushes_of(script)
+    assert pushes.len() == 2
+    assert pushes[1].1 == .Some("00000001")
+    release(move script, move hub, move turn, move started, move gate)
+}
+
+test "a failed commit fails the changes queued behind it and drops the cache" {
+    let script = scripted([tree(PARENT, [])], [.Fails("LangSmithAPIError"), .Url(URL)])
+    let hub = slow_state(1)
+    let turn = std.sync.Shared.new_mutex(0u64)
+    let started: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    let gate: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, Hub.Scripted(script, started, gate, 1) } {
+        provide { ContextHubBackend("-/agent", hub, turn) } {
+            scope {
+                let first = fork { wrote("/first.md", "1") }
+                let _ = try std.sync.Channel.recv(started)
+                let second = fork { wrote("/second.md", "2") }
+                queued(hub, 1)
+                let _ = gate.send(1)
+                assert first.join_ok() == "Hub unavailable: LangSmithAPIError"
+                assert second.join_ok() == "Hub unavailable: LangSmithAPIError"
+            }
+            assert content_of("/second.md") == "File '/second.md' not found"
+            assert wrote("/next.md", "3") == "ok"
+        }
+    }
+    assert pushes_of(script).len() == 2
+    assert std.sync.Shared.with_mutex(script) { mut s => s.pulls } == 2
+    release(move script, move hub, move turn, move started, move gate)
+}
+
+test "a conflict applies the batch again to the new tree and rejects a queued edit that no longer fits" {
+    let initial = tree(PARENT, [("base.md", "before"), ("folder/old.md", "o"), ("pending.md", "edit me")])
+    let remote = tree("feedface", [("base.md", "top\nbefore"), ("folder/new.md", "n"), ("pending.md", "changed")])
+    let script = scripted([move initial, move remote], [.Fails("LangSmithConflictError"), .Url(URL)])
+    let hub = slow_state(200)
+    let turn = std.sync.Shared.new_mutex(0u64)
+    let started: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    let gate: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, Hub.Scripted(script, started, gate, 1) } {
+        provide { ContextHubBackend("-/agent", hub, turn) } {
+            scope {
+                let edit = fork { edited("/base.md", "before", "after") }
+                queued(hub, 1)
+                let remove = fork { removed("/folder") }
+                let _ = try std.sync.Channel.recv(started)
+                let pending = fork { edited("/pending.md", "edit me", "edited") }
+                queued(hub, 1)
+                let _ = gate.send(1)
+                let edit_said = edit.join_ok()
+                let remove_said = remove.join_ok()
+                assert edit_said == "ok" && remove_said == "ok"
+                assert pending.join_ok() == "Hub unavailable: LangSmithConflictError"
+            }
+            assert content_of("/pending.md") == "changed"
+        }
+    }
+    let pushes = pushes_of(script)
+    assert pushes.len() == 2
+    assert pushes[1].1 == .Some("feedface")
+    assert told(pushes[1].0) == "base.md=top\nafter folder/new.md"
+    release(move script, move hub, move turn, move started, move gate)
+}
+
+test "a commit is given up after three conflicts" {
+    let script = scripted([tree(PARENT, [])], [.Fails("LangSmithConflictError")])
+    let hub = slow_state(1)
+    let turn = std.sync.Shared.new_mutex(0u64)
+    let started: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    let gate: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, Hub.Scripted(script, started, gate, 0) } {
+        provide { ContextHubBackend("-/agent", hub, turn) } {
+            assert wrote("/a.md", "a") == "Hub unavailable: LangSmithConflictError"
+        }
+    }
+    assert pushes_of(script).len() == 4
+    assert std.sync.Shared.with_mutex(script) { mut s => s.pulls } == 4
+    release(move script, move hub, move turn, move started, move gate)
+}
+
+test "a URL without a hash reads the tree again, and fails only a queued edit that no longer fits" {
+    let initial = tree(PARENT, [("shared.md", "edit me")])
+    let reloaded = tree("feedface", [("batch.md", "d"), ("shared.md", "changed")])
+    let script = scripted([move initial, move reloaded], [.Url(HASHLESS), .Url(URL)])
+    let hub = slow_state(1)
+    let turn = std.sync.Shared.new_mutex(0u64)
+    let started: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    let gate: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, Hub.Scripted(script, started, gate, 1) } {
+        provide { ContextHubBackend("-/agent", hub, turn) } {
+            scope {
+                let first = fork { wrote("/batch.md", "d") }
+                let _ = try std.sync.Channel.recv(started)
+                let second = fork { edited("/shared.md", "edit me", "edited") }
+                queued(hub, 1)
+                let _ = gate.send(1)
+                assert first.join_ok() == "ok"
+                assert second.join_ok().starts_with("Hub unavailable: ")
+            }
+            assert content_of("/shared.md") == "changed"
+            assert wrote("/next.md", "n") == "ok"
+        }
+    }
+    let pushes = pushes_of(script)
+    assert pushes.len() == 2
+    assert pushes[1].1 == .Some("feedface")
+    release(move script, move hub, move turn, move started, move gate)
+}
+
+test "a commit whose hash cannot be found raises and drops the cache" {
+    let script = scripted([tree(PARENT, []), tree("", [("a.md", "a")])], [.Url(HASHLESS)])
+    let hub = slow_state(1)
+    let turn = std.sync.Shared.new_mutex(0u64)
+    let started: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    let gate: std.sync.Channel<u64> = std.sync.Channel.unbounded()
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, Hub.Scripted(script, started, gate, 0) } {
+        provide { ContextHubBackend("-/agent", hub, turn) } {
+            assert wrote("/a.md", "a") == "raised Context Hub commit succeeded but its hash could not be resolved"
+        }
+    }
+    assert std.sync.Shared.with_mutex(hub) { mut s => s.tree.is_none() && s.pending.len() == 0 && s.in_flight.len() == 0 }
+    release(move script, move hub, move turn, move started, move gate)
+}
+
+test "the commit hash is read from either form of URL and from nothing else" {
+    assert hub_commit_hash("-/agent", URL) == .Some("ef567890")
+    assert hub_commit_hash("agent", "/context/agent/ef567890#top") == .Some("ef567890")
+    assert hub_commit_hash("me/agent:latest", "https://host/hub/me/agent:0123abcd") == .Some("0123abcd")
+    for url in [HASHLESS, "https://host/context/other/ef567890", "https://host/context/agent/EF567890",
+        "https://host/context/agent/ef567890/", "https://host?x=/context/agent/ef567890", "",
+        "http://[::1/context/agent/ef567890", "http://::1]/context/agent/ef567890", "http://[nope]/context/agent/ef567890"] {
+        assert hub_commit_hash("-/agent", url) == .None
+    }
+    for identifier in ["", "/agent", "a/b/c", "agent/", ":x"] {
+        assert hub_commit_hash(identifier, URL) == .None
+    }
+}
+
+test "fnmatch brackets and stars follow CPython" {
+    assert fnmatchcase("a/b.py", "*.py") && fnmatchcase("a/b.py", "a?b.py") && !fnmatchcase(".py", "*.pyc")
+    assert fnmatchcase("x.{py,md}", "*.{py,md}") && !fnmatchcase("x.py", "*.{py,md}")
+    assert fnmatchcase("]", "[]]") && fnmatchcase("[", "[") && fnmatchcase("[a", "[a")
+    assert fnmatchcase("b", "[!a]") && !fnmatchcase("a", "[!a]") && fnmatchcase("^", "[^a]") && !fnmatchcase("b", "[^a]")
+    assert !fnmatchcase("z", "[z-a]") && !fnmatchcase("a", "[z-a]") && fnmatchcase("q", "[!z-a]")
+    assert fnmatchcase("-", "[a-]") && fnmatchcase("-", "[-a]") && fnmatchcase("c", "[a-c-z]") && fnmatchcase("-", "[a-c-z]")
+}

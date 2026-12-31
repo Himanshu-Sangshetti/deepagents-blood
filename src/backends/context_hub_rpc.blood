@@ -1,0 +1,131 @@
+/// The RPC client's session with one Context Hub backend.
+///
+/// The cache and the batch queue live as long as the backend, and calls made at the same time have to share a batch, so
+/// one request stays open for them all. Blood asks for each operation with `hub.accept`, runs each in a task of its own
+/// and returns it with `hub.reply`. A null job ends the session.
+namespace deepagents.backends
+
+fn tree_of(v: std.json.Value) -> HubTree {
+    let files: Vec<HubFile> = []
+    let linked: Vec<HubLink> = []
+    let entries = deepagents.py.field(v, "entries")
+    for i in 0..entries.len() {
+        if entries.at_view(i) is .Some(e) {
+            let path = deepagents.py.str_or(e, "path", "")
+            if e.get_view("content").is_some() {
+                files.push(HubFile { path: path, content: deepagents.py.str_or(e, "content", "") })
+            } else {
+                linked.push(HubLink { path: path, repo_handle: deepagents.py.str_or(e, "repo_handle", "") })
+            }
+        }
+    }
+    HubTree { files: move files, linked: move linked, commit_hash: deepagents.py.opt_str(v, "commit_hash") }
+}
+
+layer Hub.Client: Hub needs { deepagents.rpc.Host } {
+    fn pull() -> HubTree fails { deepagents.py.Raise } {
+        tree_of(deepagents.rpc.Host.call("hub.pull", .Null)?)
+    }
+    fn push(changes: Vec<HubChange>, parent_commit: Option<str>) -> str fails { deepagents.py.Raise } {
+        let files: Vec<std.json.Value> = []
+        for change in changes {
+            let o = std.json.object()
+            o.push("path", deepagents.py.text(change.path))
+            o.push("content", deepagents.py.opt_text(change.content))
+            files.push(o.finish())
+        }
+        let request = std.json.object()
+        request.push("files", deepagents.py.list(move files))
+        request.push("parent_commit", deepagents.py.opt_text(parent_commit))
+        let url = deepagents.rpc.Host.call("hub.push", request.finish())?
+        let .Some(text) = url.as_str() else { fail deepagents.py.Raise.type_error("push_agent must return a str") }
+        text.clone()
+    }
+    fn exception(message: str, error: deepagents.py.Raise) fails { deepagents.py.Raise } {
+        let o = std.json.object()
+        o.push("message", deepagents.py.text(message))
+        o.push("error", error.cause)
+        let _ = deepagents.rpc.Host.call("hub.exception", o.finish())?
+    }
+    fn warning(message: str) fails { deepagents.py.Raise } {
+        let _ = deepagents.rpc.Host.call("hub.warning", deepagents.py.text(message))?
+    }
+}
+
+fn hub_operation(op: str, p: deepagents.py.Params, hub: std.sync.Shared<std.sync.Mutex<HubState>>)
+    -> std.json.Value needs { BackendProtocol, Hub } fails { deepagents.py.Raise } {
+    if op == "get_linked_entries" {
+        let o = std.json.object()
+        for link in hub_linked_entries(hub)? { o.push(link.path, deepagents.py.text(link.repo_handle)) }
+        return o.finish()
+    }
+    if op == "has_prior_commits" { return .Bool(hub_has_prior_commits(hub)?) }
+    backend_rpc(op, p)?
+}
+
+fn hub_job(job: std.json.Value, hub: std.sync.Shared<std.sync.Mutex<HubState>>) needs { BackendProtocol, Hub, deepagents.rpc.Host } {
+    let p = deepagents.py.Params.of(deepagents.py.field(job, "params"))
+    let outcome: Result<std.json.Value, deepagents.py.Raise> = try hub_operation(deepagents.py.str_or(job, "op", ""), p, hub)
+    let reply = std.json.object()
+    reply.push("id", deepagents.py.field(job, "id"))
+    match outcome {
+        .Ok(v) => reply.push("result", v),
+        .Err(e) => {
+            let error = std.json.object()
+            error.push("type", deepagents.py.text(e.kind))
+            error.push("message", deepagents.py.text(e.message))
+            if !e.cause.is_null() { error.push("cause", e.cause) }
+            reply.push("error", error.finish())
+        },
+    }
+    // A client that cannot be answered has gone, and `hub.accept` then ends the session.
+    let _ = try deepagents.rpc.Host.call("hub.reply", reply.finish())
+    deepagents.rpc.Host.finished()
+}
+
+/// A job goes to its task over a channel: a task cannot take it from this one.
+fn hub_accept(hub: std.sync.Shared<std.sync.Mutex<HubState>>, jobs: std.sync.Channel<std.json.Value>)
+    needs { BackendProtocol, Hub, deepagents.rpc.Host, std.tasks.Tasks } {
+    scope {
+        let running: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        while true {
+            // It fails only once the client has gone, which ends the session too.
+            let .Ok(job) = try deepagents.rpc.Host.call("hub.accept", .Null) else { break }
+            if job.is_null() { break }
+            let _ = jobs.send(job.clone())
+            running.push(fork { if (try std.sync.Channel.recv(jobs)) is .Ok(next) { hub_job(next, hub) } })
+            // A finished task is let go at once: the session may live through any number of calls.
+            let i: u64 = 0
+            while i < running.len() {
+                if !std.tasks.Task.is_finished(running[i]) { i += 1; continue }
+                if running.try_remove(i) is .Some(done) { done.join_ok() }
+            }
+        }
+        for task in move running { task.join_ok() }
+    }
+}
+
+/// Lane 0 stays with the request, which reads the pipe, so the calls that ask for work come from a task of their own.
+fn serve_hub(hub: std.sync.Shared<std.sync.Mutex<HubState>>, jobs: std.sync.Channel<std.json.Value>)
+    needs { BackendProtocol, Hub, deepagents.rpc.Host, std.tasks.Tasks } {
+    scope {
+        let acceptor = fork { hub_accept(hub, jobs) }
+        acceptor.join_ok()
+    }
+}
+
+pub fn context_hub_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
+    needs { deepagents.rpc.Host, std.sys.Clock, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    if name != "serve" { fail deepagents.py.Raise.not_ported("backends.context_hub.$name") }
+    let identifier = p.text("identifier")
+    let hub = std.sync.Shared.new_mutex(HubState.empty())
+    let turn = std.sync.Shared.new_mutex(0u64)
+    let jobs: std.sync.Channel<std.json.Value> = std.sync.Channel.unbounded()
+    provide { Hub.Client } {
+        provide { ContextHubBackend(identifier, hub, turn) } { serve_hub(hub, jobs) }
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Shared.release_mutex(move hub)
+    std.sync.Shared.release_mutex(move turn)
+    .Null
+}

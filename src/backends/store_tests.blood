@@ -179,6 +179,7 @@ layer deepagents.rpc.Host.Fixed(move answers: std.Map<str, Result<str, str>>): d
     }
     fn wrap(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json.Value, deepagents.py.Raise>)
         -> std.json.Value fails { deepagents.py.Raise } { fail deepagents.py.Raise.value_error("unexpected $op") }
+    fn finished() {}
 }
 
 fn resolved_store(explicit: str, context: Result<str, str>) -> Result<std.json.Value, deepagents.py.Raise> fails { std.json.Bad } {

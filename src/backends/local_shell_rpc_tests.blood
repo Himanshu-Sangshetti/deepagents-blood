@@ -29,6 +29,7 @@ layer deepagents.rpc.Host.Gone: deepagents.rpc.Host {
         -> std.json.Value fails { deepagents.py.Raise } {
         fail deepagents.py.Raise.of("ProtocolError", "nobody to ask $op of ${next(params) is .Ok(_)}")
     }
+    fn finished() {}
 }
 
 const NOT_A_SLICE: str = "Error executing command (TypeError): slice indices must be integers or None or have an __index__ method"

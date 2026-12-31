@@ -43,6 +43,8 @@ fn dispatch(method: str, params: std.json.Value) -> std.json.Value needs { Event
     if composite is .Some(name) { return deepagents.backends.composite_rpc(name, p)? }
     let summary: Option<str> = try std.text.strip_prefix(method, "middleware.summarization.")
     if summary is .Some(name) { return summarization_rpc(name, p)? }
+    let hub: Option<str> = try std.text.strip_prefix(method, "backends.context_hub.")
+    if hub is .Some(name) { return deepagents.backends.context_hub_rpc(name, p)? }
     let hosted: Option<str> = try std.text.strip_prefix(method, "backends.langsmith.")
     if hosted is .Some(name) { return deepagents.backends.langsmith_rpc(name, p)? }
     let store: Option<str> = try std.text.strip_prefix(method, "backends.store.")

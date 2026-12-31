@@ -1,0 +1,628 @@
+/// Files in a LangSmith Hub agent repo, committed in batches.
+///
+/// Changes accepted within a short window make one commit. There is one commit under way at a time, and what is
+/// accepted meanwhile is visible to reads at once and makes the next one. There is no worker thread: the caller that
+/// gets the `turn` lock pushes the batch that is waiting, its own change included.
+namespace deepagents.backends
+
+pub struct HubFile { pub path: str, pub content: str }
+
+/// An entry that points to another repo, such as a skill.
+pub struct HubLink { pub path: str, pub repo_handle: str }
+
+pub struct HubTree { pub files: Vec<HubFile>, pub linked: Vec<HubLink>, pub commit_hash: Option<str> }
+
+/// `content` of `.None` removes the path.
+pub struct HubChange { pub path: str, pub content: Option<str> }
+
+/// The LangSmith client. A failure is named by the class the SDK raises, such as `LangSmithConflictError`.
+pub shareable service Hub {
+    fn pull() -> HubTree fails { deepagents.py.Raise }
+    /// The URL of the commit.
+    fn push(changes: Vec<HubChange>, parent_commit: Option<str>) -> str fails { deepagents.py.Raise }
+    fn exception(message: str, error: deepagents.py.Raise) fails { deepagents.py.Raise }
+    fn warning(message: str) fails { deepagents.py.Raise }
+}
+
+/// What a change meant, so it can be applied again to a tree that moved under it.
+enum HubIntent {
+    Put,
+    Replace { path: str, old: str, new: str, replace_all: bool },
+    Remove { base: str },
+}
+
+struct HubMutation { id: u64, intent: HubIntent, changes: Vec<HubChange>, occurrences: Option<u64> }
+
+struct HubOutcome { id: u64, error: Option<deepagents.py.Raise>, occurrences: Option<u64> }
+
+pub struct HubState {
+    tree: Option<HubTree>
+    pending: Vec<HubMutation>
+    in_flight: Vec<HubMutation>
+    /// When the window of the waiting batch closes, on `std.sys.Clock.now`.
+    deadline: u64
+    window_ms: u64
+    accepted: u64
+    outcomes: Vec<HubOutcome>
+}
+
+pub fn HubState.empty() -> HubState {
+    HubState { tree: .None, pending: [], in_flight: [], deadline: 0, window_ms: HUB_WINDOW_MS, accepted: 0, outcomes: [] }
+}
+
+const HUB_WINDOW_MS: u64 = 50
+const HUB_CONFLICT_RETRIES: u64 = 3
+
+fn hub_conflict(message: str) -> deepagents.py.Raise {
+    let classes = std.json.object()
+    classes.push("is", deepagents.py.texts(["LangSmithConflictError", "LangSmithError", "Exception"]))
+    deepagents.py.Raise { kind: "LangSmithConflictError", message: message.clone(), cause: classes.finish() }
+}
+
+fn hub_index(files: Vec<HubFile>, path: str) -> Option<u64> { files.find_index { f => f.path == path } }
+
+/// Apply changes the way a Python dict takes them: a replaced path keeps its place, a new one goes to the end.
+fn overlay(mut files: Vec<HubFile>, changes: Vec<HubChange>) {
+    for change in changes {
+        let at = hub_index(files, change.path)
+        match change.content {
+            .Some(content) => {
+                let file = HubFile { path: change.path.clone(), content: content.clone() }
+                if at is .Some(i) { files[i] = file } else { files.push(move file) }
+            },
+            .None => if at is .Some(i) { let _ = files.try_remove(i) },
+        }
+    }
+}
+
+/// Fill the cache. It runs under the state lock, so a cold start pulls once however many callers wait.
+fn load(mut s: HubState) needs { Hub } fails { deepagents.py.Raise } {
+    if s.tree.is_none() { s.tree = .Some(fetch_tree()?) }
+}
+
+/// A repo that does not exist yet is empty.
+fn fetch_tree() -> HubTree needs { Hub } fails { deepagents.py.Raise } {
+    match try Hub.pull() {
+        .Ok(tree) => tree,
+        .Err(e) => if e.is_a("LangSmithNotFoundError") {
+            HubTree { files: [], linked: [], commit_hash: .None }
+        } else {
+            fail e.clone()
+        },
+    }
+}
+
+fn cached_files(s: HubState) -> Vec<HubFile> {
+    match s.tree { .Some(t) => t.files.clone(), .None => [] }
+}
+
+/// The cache with every accepted change over it.
+fn visible(mut s: HubState) -> Vec<HubFile> needs { Hub } fails { deepagents.py.Raise } {
+    load(mut s)?
+    let files = cached_files(s)
+    for m in s.in_flight { overlay(mut files, m.changes) }
+    for m in s.pending { overlay(mut files, m.changes) }
+    files
+}
+
+fn snapshot(hub: std.sync.Shared<std.sync.Mutex<HubState>>) -> Vec<HubFile> needs { Hub } fails { deepagents.py.Raise } {
+    std.sync.Shared.with_mutex(hub) { mut s => visible(mut s)? }
+}
+
+pub fn hub_linked_entries(hub: std.sync.Shared<std.sync.Mutex<HubState>>) -> Vec<HubLink> needs { Hub } fails { deepagents.py.Raise } {
+    std.sync.Shared.with_mutex(hub) { mut s =>
+        load(mut s)?
+        match s.tree { .Some(t) => t.linked.clone(), .None => [] }
+    }
+}
+
+pub fn hub_has_prior_commits(hub: std.sync.Shared<std.sync.Mutex<HubState>>) -> bool needs { Hub } fails { deepagents.py.Raise } {
+    std.sync.Shared.with_mutex(hub) { mut s =>
+        load(mut s)?
+        match s.tree { .Some(t) => t.commit_hash.is_some(), .None => false }
+    }
+}
+
+fn enqueue(mut s: HubState, move intent: HubIntent, move changes: Vec<HubChange>, occurrences: Option<u64>) -> u64 needs { std.sys.Clock } {
+    if s.pending.len() == 0 { s.deadline = std.sys.Clock.now() + s.window_ms * 1000000 }
+    s.accepted += 1
+    s.pending.push(HubMutation { id: s.accepted, intent: move intent, changes: move changes, occurrences: occurrences })
+    s.accepted
+}
+
+fn taken_outcome(hub: std.sync.Shared<std.sync.Mutex<HubState>>, id: u64) -> Option<HubOutcome> {
+    std.sync.Shared.with_mutex(hub) { mut s =>
+        match s.outcomes.find_index({ o => o.id == id }) {
+            .Some(i) => match s.outcomes.try_remove(i) { .Some(o) => .Some(move o), .None => .None },
+            .None => .None,
+        }
+    }
+}
+
+/// Wait until change `id` is committed or has failed, pushing batches as long as nobody else does.
+fn settle(hub: std.sync.Shared<std.sync.Mutex<HubState>>, turn: std.sync.Shared<std.sync.Mutex<u64>>, identifier: str, id: u64) -> Option<u64>
+    needs { Hub, std.sys.Clock } fails { deepagents.py.Raise } {
+    while true {
+        std.sync.Shared.with_mutex(turn) { mut batches =>
+            let done = std.sync.Shared.with_mutex(hub) { mut s => s.outcomes.any({ o => o.id == id }) }
+            if !done {
+                commit_batch(hub, identifier)
+                batches += 1
+            }
+        }
+        if taken_outcome(hub, id) is .Some(outcome) {
+            if outcome.error is .Some(e) { fail e.clone() }
+            return outcome.occurrences
+        }
+    }
+    fail deepagents.py.Raise.of("RuntimeError", "unreachable")
+}
+
+fn wait_for_window(hub: std.sync.Shared<std.sync.Mutex<HubState>>) needs { std.sys.Clock } {
+    while true {
+        let deadline = std.sync.Shared.with_mutex(hub) { mut s => s.deadline }
+        let now = std.sys.Clock.now()
+        if now >= deadline { return }
+        std.sys.Clock.sleep(std.time.millis(((deadline - now + 999999) / 1000000).to_i64()))
+    }
+}
+
+/// Push the waiting changes as one commit. Every failure settles every waiter, those queued behind the batch too.
+fn commit_batch(hub: std.sync.Shared<std.sync.Mutex<HubState>>, identifier: str) needs { Hub, std.sys.Clock } {
+    wait_for_window(hub)
+    std.sync.Shared.with_mutex(hub) { mut s =>
+        s.in_flight = s.pending.clone()
+        s.pending = []
+    }
+    let pushed: Result<(), deepagents.py.Raise> = try push_batch(hub, identifier)
+    if pushed is .Err(e) { fail_burst(hub, e) }
+}
+
+fn settled(mut s: HubState, batch: Vec<HubMutation>, error: Option<deepagents.py.Raise>) {
+    for m in batch { s.outcomes.push(HubOutcome { id: m.id, error: error.clone(), occurrences: m.occurrences }) }
+}
+
+fn fail_burst(hub: std.sync.Shared<std.sync.Mutex<HubState>>, error: deepagents.py.Raise) {
+    std.sync.Shared.with_mutex(hub) { mut s =>
+        let batch = s.in_flight.clone()
+        let queued = s.pending.clone()
+        settled(mut s, batch, .Some(error.clone()))
+        settled(mut s, queued, .Some(error.clone()))
+        s.in_flight = []
+        s.pending = []
+        s.tree = .None
+    }
+}
+
+fn merged(batch: Vec<HubMutation>) -> Vec<HubChange> {
+    let out: Vec<HubChange> = []
+    let at: std.Map<str, u64> = std.Map.new()
+    for m in batch {
+        for change in m.changes {
+            if at.get_cloned_str(change.path) is .Some(i) {
+                out[i] = change.clone()
+            } else {
+                at.insert(change.path.clone(), out.len())
+                out.push(change.clone())
+            }
+        }
+    }
+    out
+}
+
+/// What a change does to `files`. An edit that no longer applies fails with the conflict.
+fn rematerialized(m: HubMutation, files: Vec<HubFile>, conflict: deepagents.py.Raise) -> HubMutation fails { deepagents.py.Raise } {
+    let changes: Vec<HubChange> = []
+    let occurrences: Option<u64> = .None
+    match m.intent {
+        .Put => { changes = m.changes.clone() },
+        .Replace { path, old, new, replace_all } => {
+            let .Some(i) = hub_index(files, path) else { fail conflict.clone() }
+            match replace_string(files[i].content, old, new, replace_all) {
+                .Ok(r) => {
+                    changes.push(HubChange { path: path.clone(), content: .Some(r.content.clone()) })
+                    occurrences = .Some(r.occurrences)
+                },
+                .Err(_) => fail conflict.clone(),
+            }
+        },
+        .Remove { base } => {
+            let prefix = "$base/"
+            for f in files {
+                if f.path == base || f.path.starts_with(prefix) { changes.push(HubChange { path: f.path.clone(), content: .None }) }
+            }
+        },
+    }
+    HubMutation { id: m.id, intent: m.intent.clone(), changes: move changes, occurrences: occurrences }
+}
+
+/// Every change applied in turn to `files`, all or none.
+fn rematerialize(mutations: Vec<HubMutation>, mut files: Vec<HubFile>, conflict: deepagents.py.Raise) -> Vec<HubMutation> fails { deepagents.py.Raise } {
+    let out: Vec<HubMutation> = []
+    for m in mutations {
+        let next = rematerialized(m, files, conflict)?
+        overlay(mut files, next.changes)
+        out.push(move next)
+    }
+    out
+}
+
+/// Apply the queued changes to `files` again; when one no longer applies, the whole queue fails.
+fn rebase_pending(mut s: HubState, mut files: Vec<HubFile>, conflict: deepagents.py.Raise) {
+    match try rematerialize(s.pending, mut files, conflict) {
+        .Ok(next) => { s.pending = next.clone() },
+        .Err(e) => {
+            let queued = s.pending.clone()
+            settled(mut s, queued, .Some(e.clone()))
+            s.pending = []
+        },
+    }
+}
+
+fn reload_after_conflict(hub: std.sync.Shared<std.sync.Mutex<HubState>>, conflict: deepagents.py.Raise)
+    needs { Hub } fails { deepagents.py.Raise } {
+    let tree = fetch_tree()?
+    std.sync.Shared.with_mutex(hub) { mut s =>
+        let files = tree.files.clone()
+        s.in_flight = rematerialize(s.in_flight, mut files, conflict)?
+        let under = tree.files.clone()
+        for m in s.in_flight { overlay(mut under, m.changes) }
+        rebase_pending(mut s, mut under, conflict)
+        s.tree = .Some(tree.clone())
+    }
+}
+
+/// The batch is committed as `commit_hash`. `reloaded` is the tree the hub then had, when it had to be asked.
+fn complete_batch(hub: std.sync.Shared<std.sync.Mutex<HubState>>, changes: Vec<HubChange>, commit_hash: Option<str>, reloaded: Option<HubTree>)
+    needs { Hub } fails { deepagents.py.Raise } {
+    std.sync.Shared.with_mutex(hub) { mut s =>
+        let tree = match reloaded {
+            .Some(t) => {
+                let files = t.files.clone()
+                rebase_pending(mut s, mut files, hub_conflict("Context Hub changed before a pending mutation could be applied"))
+                t.clone()
+            },
+            .None => {
+                load(mut s)?
+                let t = match s.tree { .Some(t) => t.clone(), .None => HubTree { files: [], linked: [], commit_hash: .None } }
+                overlay(mut t.files, changes)
+                move t
+            },
+        }
+        tree.commit_hash = commit_hash.clone()
+        s.tree = .Some(move tree)
+        let batch = s.in_flight.clone()
+        settled(mut s, batch, .None)
+        s.in_flight = []
+    }
+}
+
+fn push_batch(hub: std.sync.Shared<std.sync.Mutex<HubState>>, identifier: str) needs { Hub } fails { deepagents.py.Raise } {
+    for attempt in 0..HUB_CONFLICT_RETRIES + 1 {
+        let changes = std.sync.Shared.with_mutex(hub) { mut s => merged(s.in_flight) }
+        let parent: Option<str> = std.sync.Shared.with_mutex(hub) { mut s =>
+            match s.tree { .Some(t) => t.commit_hash.clone(), .None => .None }
+        }
+        if changes.len() == 0 { return complete_batch(hub, changes, parent, .None)? }
+        let url = match try Hub.push(changes, parent) {
+            .Ok(u) => u.clone(),
+            .Err(e) => {
+                if !e.is_a("LangSmithConflictError") || attempt == HUB_CONFLICT_RETRIES { fail e.clone() }
+                reload_after_conflict(hub, e)?
+                continue
+            },
+        }
+        if hub_commit_hash(identifier, url) is .Some(commit) { return complete_batch(hub, changes, .Some(commit.clone()), .None)? }
+        let tree = fetch_tree()?
+        let .Some(commit) = tree.commit_hash.clone() else {
+            fail deepagents.py.Raise.of("RuntimeError", "Context Hub commit succeeded but its hash could not be resolved")
+        }
+        return complete_batch(hub, changes, .Some(commit.clone()), .Some(tree.clone()))?
+    }
+    fail deepagents.py.Raise.of("RuntimeError", "Context Hub conflict retry loop exhausted unexpectedly")
+}
+
+/// `parse_hub_identifier`: the owner and name of `owner/name:hash` or `name`, `-` for the caller's own.
+fn hub_owner_name(identifier: str) -> Option<(str, str)> {
+    let slashes = std.text.split(identifier, "/").len() - 1
+    if identifier == "" || slashes > 1 || identifier.starts_with("/") || identifier.ends_with("/") { return .None }
+    let owner_name = match deepagents.py.partition(identifier, ":") { .Some((head, _)) => head.clone(), .None => identifier.clone() }
+    match deepagents.py.partition(owner_name, "/") {
+        .Some((owner, name)) => if owner == "" || name == "" { .None } else { .Some((owner.clone(), name.clone())) },
+        .None => if owner_name == "" { .None } else { .Some(("-", owner_name.clone())) },
+    }
+}
+
+/// The path of a URL as `urlsplit` finds it.
+fn url_path(url: str) -> str {
+    let text = url.replace("\t", "").replace("\r", "").replace("\n", "")
+    let start: u64 = 0
+    while start < text.len() && text.byte(start) <= ' ' { start += 1 }
+    let rest = deepagents.py.cut(text, start, text.len())
+    if (try rest.find(":")) is .Ok(colon) && is_scheme(deepagents.py.cut(rest, 0, colon)) { rest = deepagents.py.cut(rest, colon + 1, rest.len()) }
+    if rest.starts_with("//") {
+        let end = rest.len()
+        for i in 2..rest.len() {
+            let b = rest.byte(i)
+            if b == '/' || b == '?' || b == '#' { end = i; break }
+        }
+        let netloc = deepagents.py.cut(rest, 2, end)
+        // `urlsplit` raises `ValueError` for these, so there is no hash to read.
+        if netloc.contains("[") != netloc.contains("]") { return "" }
+        if netloc.contains("[") && !deepagents.is_bracketed_host(netloc) { return "" }
+        rest = deepagents.py.cut(rest, end, rest.len())
+    }
+    for mark in ["#", "?"] { if (try rest.find(mark)) is .Ok(at) { rest = deepagents.py.cut(rest, 0, at) } }
+    rest
+}
+
+fn is_scheme(s: str) -> bool {
+    if s == "" || !std.text.is_ascii_alpha(s.byte(0)) { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '+' && b != '-' && b != '.' { return false }
+    }
+    true
+}
+
+fn is_commit_hash(s: str) -> bool {
+    if s.len() != 8 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') { return false }
+    }
+    true
+}
+
+pub fn hub_commit_hash(identifier: str, url: str) -> Option<str> {
+    let .Some((owner, name)) = hub_owner_name(identifier) else { return .None }
+    let path = url_path(url)
+    for prefix in ["/context/$name/", "/hub/$owner/$name:"] {
+        if !path.starts_with(prefix) { continue }
+        let rest = deepagents.py.cut(path, prefix.len(), path.len())
+        if is_commit_hash(rest) { return .Some(rest) }
+    }
+    .None
+}
+
+fn hub_key(path: str) -> str { deepagents.py.lstrip(path, '/') }
+
+/// The error to report when the hub failed. Anything else goes on to the caller.
+fn hub_unavailable(identifier: str, what: str, e: deepagents.py.Raise) -> str needs { Hub } fails { deepagents.py.Raise } {
+    if !e.is_a("LangSmithError") { fail e.clone() }
+    Hub.exception("Hub $what failed for ${deepagents.py.repr(identifier)}", e)?
+    "Hub unavailable: ${e.message}"
+}
+
+/// Queue an edit of what is visible now, or say why it cannot be made.
+fn accept_edit(hub: std.sync.Shared<std.sync.Mutex<HubState>>, file_path: str, old: str, new: str, replace_all: bool) -> Result<u64, str>
+    needs { Hub, std.sys.Clock } fails { deepagents.py.Raise } {
+    let key = hub_key(file_path)
+    std.sync.Shared.with_mutex(hub) { mut s =>
+        let files = visible(mut s)?
+        match hub_index(files, key) {
+            .None => .Err("Error: File '$file_path' not found"),
+            .Some(i) => match replace_string(files[i].content, old, new, replace_all) {
+                .Err(message) => .Err(message.clone()),
+                .Ok(r) => .Ok(enqueue(
+                    mut s,
+                    .Replace { path: key.clone(), old: old.clone(), new: new.clone(), replace_all: replace_all },
+                    [HubChange { path: key.clone(), content: .Some(r.content.clone()) }],
+                    .Some(r.occurrences),
+                )),
+            },
+        }
+    }
+}
+
+/// Queue the removal of `base` and all under it. `.None` when nothing is there.
+fn accept_delete(hub: std.sync.Shared<std.sync.Mutex<HubState>>, base: str) -> Option<u64>
+    needs { Hub, std.sys.Clock } fails { deepagents.py.Raise } {
+    std.sync.Shared.with_mutex(hub) { mut s =>
+        let prefix = "$base/"
+        let changes: Vec<HubChange> = []
+        for f in visible(mut s)? {
+            if f.path == base || f.path.starts_with(prefix) { changes.push(HubChange { path: f.path.clone(), content: .None }) }
+        }
+        if changes.len() == 0 { .None } else { .Some(enqueue(mut s, .Remove { base: base.clone() }, move changes, .None)) }
+    }
+}
+
+pub layer ContextHubBackend(identifier: str, hub: std.sync.Shared<std.sync.Mutex<HubState>>, turn: std.sync.Shared<std.sync.Mutex<u64>>): BackendProtocol needs { Hub, std.sys.Clock } {
+    fn ls(path: str) -> LsResult fails { deepagents.py.Raise } {
+        let prefix = deepagents.py.rstrip(hub_key(path), '/')
+        let files = match try snapshot(hub) {
+            .Ok(f) => f.clone(),
+            .Err(e) => return LsResult.failed(hub_unavailable(identifier, "pull", e)?),
+        }
+        let dirs: std.Set<str> = std.Set.new()
+        let entries: Vec<FileInfo> = []
+        for f in files {
+            if prefix != "" && !f.path.starts_with("$prefix/") { continue }
+            let relative = if prefix == "" { f.path.clone() } else { deepagents.py.cut(f.path, prefix.len() + 1, f.path.len()) }
+            if relative == "" { continue }
+            match deepagents.py.partition(relative, "/") {
+                .None => entries.push(FileInfo { path: "/${f.path}", is_dir: false, size: .None, modified_at: .None }),
+                .Some((name, _)) => {
+                    let dir = if prefix == "" { name.clone() } else { "$prefix/$name" }
+                    if dirs.insert(dir.clone()) { entries.push(FileInfo { path: "/$dir", is_dir: true, size: .None, modified_at: .None }) }
+                },
+            }
+        }
+        LsResult { error: .None, entries: .Some(move entries) }
+    }
+
+    fn read(file_path: str, offset: i64, limit: i64) -> ReadResult fails { deepagents.py.Raise } {
+        let files = match try snapshot(hub) {
+            .Ok(f) => f.clone(),
+            .Err(e) => return ReadResult.failed(hub_unavailable(identifier, "pull", e)?),
+        }
+        let .Some(i) = hub_index(files, hub_key(file_path)) else { return ReadResult.failed("File '$file_path' not found") }
+        slice_read_response(create_file_data(files[i].content, .None, "utf-8"), offset, limit)
+    }
+
+    fn write(file_path: str, content: str) -> WriteResult fails { deepagents.py.Raise } {
+        let changes: Vec<HubChange> = [HubChange { path: hub_key(file_path), content: .Some(content.clone()) }]
+        match try submit(hub, turn, identifier, changes) {
+            .Ok(_) => WriteResult.ok(file_path),
+            .Err(e) => WriteResult { error: .Some(hub_unavailable(identifier, "write", e)?), path: .None },
+        }
+    }
+
+    fn edit(file_path: str, old_string: str, new_string: str, replace_all: bool) -> EditResult fails { deepagents.py.Raise } {
+        let accepted: Result<Result<u64, str>, deepagents.py.Raise> = try accept_edit(hub, file_path, old_string, new_string, replace_all)
+        let committed: Result<Option<u64>, deepagents.py.Raise> = match accepted {
+            .Ok(.Err(message)) => return EditResult.failed(message),
+            .Ok(.Ok(id)) => try settle(hub, turn, identifier, id),
+            .Err(e) => .Err(e.clone()),
+        }
+        match committed {
+            .Ok(occurrences) => EditResult { error: .None, path: .Some(file_path.clone()), occurrences: occurrences },
+            .Err(e) => EditResult.failed(hub_unavailable(identifier, "edit", e)?),
+        }
+    }
+
+    fn delete(file_path: str) -> DeleteResult fails { deepagents.py.Raise } {
+        let base = deepagents.py.rstrip(hub_key(file_path), '/')
+        let accepted: Result<Option<u64>, deepagents.py.Raise> = try accept_delete(hub, base)
+        let committed: Result<Option<u64>, deepagents.py.Raise> = match accepted {
+            .Ok(.None) => return DeleteResult { error: .Some("Error: File '$file_path' not found"), path: .None },
+            .Ok(.Some(id)) => try settle(hub, turn, identifier, id),
+            .Err(e) => .Err(e.clone()),
+        }
+        match committed {
+            .Ok(_) => DeleteResult { error: .None, path: .Some(file_path.clone()) },
+            .Err(e) => DeleteResult { error: .Some(hub_unavailable(identifier, "delete", e)?), path: .None },
+        }
+    }
+
+    fn supports_delete() -> bool { true }
+
+    fn grep(pattern: str, path: Option<str>, glob: Option<str>, max_count: Option<u64>, ignore_case: bool) -> GrepResult fails { deepagents.py.Raise } {
+        let files = match try snapshot(hub) {
+            .Ok(f) => f.clone(),
+            .Err(e) => return GrepResult.failed(hub_unavailable(identifier, "pull", e)?),
+        }
+        let matches: Vec<GrepMatch> = []
+        let prefix = deepagents.py.rstrip(hub_key(path ?? ""), '/')
+        let filter = glob ?? ""
+        let needle = if ignore_case { deepagents.py.casefold(pattern) } else { pattern.clone() }
+        for f in files {
+            if prefix != "" && !f.path.starts_with(prefix) { continue }
+            if filter != "" && !fnmatchcase(f.path, filter) { continue }
+            let lines = deepagents.py.splitlines(f.content)
+            for n in 0..lines.len() {
+                let hit = if ignore_case { deepagents.py.casefold(lines[n]).contains(needle) } else { lines[n].contains(needle) }
+                if !hit { continue }
+                if max_count is .Some(cap) && matches.len() >= cap {
+                    return GrepResult { error: .None, matches: .Some(move matches), truncated: true }
+                }
+                matches.push(GrepMatch { path: "/${f.path}", line: n + 1, text: lines[n].clone(), before: .None, after: .None })
+            }
+        }
+        GrepResult { error: .None, matches: .Some(move matches), truncated: false }
+    }
+
+    fn glob(pattern: str, path: Option<str>) -> GlobResult fails { deepagents.py.Raise } {
+        let files = match try snapshot(hub) {
+            .Ok(f) => f.clone(),
+            .Err(e) => return glob_failure(hub_unavailable(identifier, "pull", e)?),
+        }
+        let matcher = match try Glob.compile(pattern) {
+            .Ok(g) => g,
+            .Err(e) => {
+                if e.kind != "InvalidGlobPatternError" { fail e.clone() }
+                Hub.warning("Refused glob pattern ${deepagents.py.repr(pattern)} for ${deepagents.py.repr(identifier)}: ${e.message}")?
+                return glob_failure(e.message)
+            },
+        }
+        let found: Vec<FileInfo> = []
+        let root = match try normalize_search_path(path) {
+            .Ok(r) => r,
+            .Err(_) => return GlobResult { error: .None, matches: .Some(move found), truncation: .None },
+        }
+        let paths: Vec<str> = []
+        for f in files { paths.push("/${f.path}") }
+        let under: Vec<str> = []
+        for p in paths { if p == root { under = [p.clone()] } }
+        if under.len() == 0 {
+            let prefix = if root == "/" { "/" } else { "$root/" }
+            for p in paths { if p.starts_with(prefix) { under.push(p.clone()) } }
+        }
+        for p in under {
+            if matcher.matches(relative_to_root(p, root)) || matcher.matches(deepagents.py.cut(p, 1, p.len())) {
+                found.push(FileInfo { path: p.clone(), is_dir: false, size: .None, modified_at: .None })
+            }
+        }
+        GlobResult { error: .None, matches: .Some(move found), truncation: .None }
+    }
+
+    fn upload_files(files: Vec<(str, Vec<u8>)>) -> Vec<FileUploadResponse> fails { deepagents.py.Raise } {
+        let changes: Vec<HubChange> = []
+        let valid: Vec<bool> = []
+        for (path, bytes) in files {
+            let text: Option<str> = try std.text.from_utf8_slice(bytes.view_of())
+            match text {
+                .Some(t) => {
+                    changes.push(HubChange { path: hub_key(path), content: .Some(t.clone()) })
+                    valid.push(true)
+                },
+                .None => valid.push(false),
+            }
+        }
+        let failed: Option<str> = .None
+        if changes.len() > 0 {
+            let committed: Result<Option<u64>, deepagents.py.Raise> = try submit(hub, turn, identifier, merged_changes(changes))
+            if committed is .Err(e) { failed = .Some(hub_unavailable(identifier, "batch upload", e)?) }
+        }
+        let out: Vec<FileUploadResponse> = []
+        for i in 0..files.len() {
+            out.push(FileUploadResponse { path: files[i].0.clone(), error: if valid[i] { failed.clone() } else { .Some(INVALID_PATH) } })
+        }
+        out
+    }
+
+    fn download_files(paths: Vec<str>) -> Vec<FileDownloadResponse> fails { deepagents.py.Raise } {
+        let out: Vec<FileDownloadResponse> = []
+        let files = match try snapshot(hub) {
+            .Ok(f) => f.clone(),
+            .Err(e) => {
+                let error = hub_unavailable(identifier, "pull", e)?
+                for p in paths { out.push(FileDownloadResponse { path: p.clone(), content: .None, error: .Some(error.clone()) }) }
+                return out
+            },
+        }
+        for path in paths {
+            out.push(match hub_index(files, hub_key(path)) {
+                .Some(i) => FileDownloadResponse { path: path.clone(), content: .Some(std.bytes.of_str(files[i].content)), error: .None },
+                .None => FileDownloadResponse { path: path.clone(), content: .None, error: .Some(FILE_NOT_FOUND) },
+            })
+        }
+        out
+    }
+}
+
+/// The last write of a path wins, in the place of its first.
+fn merged_changes(changes: Vec<HubChange>) -> Vec<HubChange> {
+    let out: Vec<HubChange> = []
+    overlay_changes(mut out, changes)
+    out
+}
+
+fn overlay_changes(mut out: Vec<HubChange>, changes: Vec<HubChange>) {
+    for change in changes {
+        match out.find_index({ c => c.path == change.path }) {
+            .Some(i) => { out[i] = change.clone() },
+            .None => out.push(change.clone()),
+        }
+    }
+}
+
+fn submit(hub: std.sync.Shared<std.sync.Mutex<HubState>>, turn: std.sync.Shared<std.sync.Mutex<u64>>, identifier: str, move changes: Vec<HubChange>)
+    -> Option<u64> needs { Hub, std.sys.Clock } fails { deepagents.py.Raise } {
+    let id = std.sync.Shared.with_mutex(hub) { mut s =>
+        load(mut s)?
+        enqueue(mut s, .Put, move changes, .None)
+    }
+    settle(hub, turn, identifier, id)?
+}

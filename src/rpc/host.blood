@@ -25,6 +25,8 @@ pub shareable service Host {
     /// Like `call`, for an operation that wraps `next`.
     fn wrap(op: str, params: std.json.Value, next: std.json.Value -> Result<std.json.Value, deepagents.py.Raise>)
         -> std.json.Value fails { deepagents.py.Raise }
+    /// The calling job, which made callbacks, is about to end. A request that stays open for many jobs says so.
+    fn finished()
 }
 
 /// The `result` or `error` frame for an outcome.
@@ -91,4 +93,5 @@ layer Host.Client: Host needs { Events, Lanes } {
         -> std.json.Value fails { deepagents.py.Raise } {
         converse(op, params, next)?
     }
+    fn finished() { Lanes.forget() }
 }

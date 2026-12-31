@@ -1,5 +1,6 @@
 from deepagents import _stubs
 from deepagents.backends.composite import CompositeBackend  # noqa: F401
+from deepagents.backends.context_hub import ContextHubBackend  # noqa: F401
 from deepagents.backends.filesystem import FilesystemBackend  # noqa: F401
 from deepagents.backends.state import StateBackend  # noqa: F401
 from deepagents.backends.langsmith import LangSmithSandbox  # noqa: F401

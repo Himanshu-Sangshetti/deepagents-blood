@@ -36,7 +36,7 @@ fn is_scheme(text: str) -> bool {
 
 /// Whether the first `[...]` of `netloc` holds what `urlsplit` accepts there: an IPv6 address, with an
 /// optional zone, or a `v<hex>.<anything>` future form.
-fn is_bracketed_host(netloc: str) -> bool {
+pub fn is_bracketed_host(netloc: str) -> bool {
     let (_, after) = deepagents.py.partition(netloc, "[") ?? ("", "")
     let (host, _) = deepagents.py.partition(after, "]") ?? (after.clone(), "")
     if host.starts_with("v") {
