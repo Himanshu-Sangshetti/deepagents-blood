@@ -249,8 +249,10 @@ fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings, events:
     settings.given = client.with(|c| c.tool_specs())
     if servers.len() > 1 { settings.given = first_of_each(settings.given) }
     let agents = settings.async_subagents.clone()
+    // The thread that is saved, as `run.converse` names it.
+    let saved: Option<str> = if settings.checkpoints.is_some() || settings.interrupt_on.len() > 0 { .Some(settings.thread_id.clone()) } else { .None }
     let done: Result<(), py.Raise> = provide { langchain.Tools.Unhandled, middleware.AgentProtocol.Http(middleware.agent_protocol_key(), .None) } {
-        provide { langchain.Tools.AsyncSubagents(move agents) } {
+        provide { langchain.Tools.AsyncSubagents(move agents, move saved) } {
             provide { langchain.Tools.Mcp(client) } {
                 let hub = run.open_hub(events)
                 let done: Result<(), py.Raise> = provide { run.EventLines.Stdout, langchain.Stream.Lines(hub) } {

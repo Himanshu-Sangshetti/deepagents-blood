@@ -133,7 +133,9 @@ fn forked_messages(state: deepagents.langchain.State, task: str) -> Vec<std.json
     out
 }
 
-fn async_runtime_of(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State) -> AsyncRuntime {
+fn async_runtime_of(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State, thread_id: Option<str>) -> AsyncRuntime {
+    let configurable: Vec<(str, std.json.Value)> = []
+    if thread_id is .Some(id) { configurable.push(("thread_id", deepagents.py.text(id))) }
     let turn: Vec<std.json.Value> = []
     let i = state.messages.len()
     while i > 0 {
@@ -147,7 +149,7 @@ fn async_runtime_of(request: deepagents.langchain.ToolRequest, state: deepagents
         forked: false,
         call_id: request.call.id.clone(),
         turn_calls: deepagents.py.list(move turn),
-        configurable: with_keys(.Null, []),
+        configurable: with_keys(.Null, configurable),
         metadata: with_keys(.Null, []),
         context: .Null,
         trace: .Null,
@@ -171,8 +173,9 @@ fn async_reply(reply: std.json.Value, call: deepagents.langchain.ToolCall) -> de
     } })
 }
 
-/// Answers the five async task tools for `specs`, and passes every other call on.
-pub layer deepagents.langchain.Tools.AsyncSubagents(move specs: Vec<std.json.Value>): deepagents.langchain.Tools
+/// Answers the five async task tools for `specs`, and passes every other call on. `thread_id` is the saved
+/// conversation's, which the server is told so that it can name it.
+pub layer deepagents.langchain.Tools.AsyncSubagents(move specs: Vec<std.json.Value>, move thread_id: Option<str>): deepagents.langchain.Tools
     needs { deepagents.langchain.Tools, AgentProtocol, std.sys.Clock, std.sys.Random, std.Log, std.tasks.Tasks } {
     fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
         -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
@@ -183,7 +186,7 @@ pub layer deepagents.langchain.Tools.AsyncSubagents(move specs: Vec<std.json.Val
         let args = request.call.args.clone()
         let errors = argument_errors(tool, args)
         if errors.len() > 0 { fail deepagents.py.Raise.of("ValidationError", std.text.join(errors, "\n")) }
-        let rt = async_runtime_of(request, state)
+        let rt = async_runtime_of(request, state, thread_id)
         let reply = match tool {
             "start_async_task" => start_task(specs.clone(), deepagents.py.str_or(args, "description", ""), deepagents.py.str_or(args, "subagent_type", ""), rt,
                 { task => try forked_messages(state, task) })?,
