@@ -110,7 +110,7 @@ fn summarized_call(mut request: deepagents.langchain.ChatRequest, state: deepage
     let event = SummaryEvent.from_value(state_value(state, SUMMARIZATION_EVENT_KEY))?
     let answer: Result<Wrapped, deepagents.py.Raise> = provide {
         deepagents.langchain.TokenCounter.Approximate(deepagents.langchain.chars_per_token(deepagents.py.str_or(facts, "llm_type", ""))),
-        CompactionSteps.Native(standard_summarization(request_facts(facts)), model.clone(), agent_facts(facts)),
+        CompactionSteps.Native(standard_summarization(request_facts(facts)), model, agent_facts(facts)),
     } {
         let overflow: Option<deepagents.py.Raise> = .None
         if fits_as_sent(cfg, agent_facts(facts), event, request)? {
