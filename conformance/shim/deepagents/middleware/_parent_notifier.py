@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -11,6 +12,8 @@ from langgraph.errors import GraphInterrupt
 
 from deepagents import _blood
 from deepagents.middleware.async_subagents import _PREFIX, _Clients, _context, _plain
+
+logger = logging.getLogger(__name__)
 
 
 class _ParentNotifierMiddleware(AgentMiddleware):
@@ -47,12 +50,12 @@ class _ParentNotifierMiddleware(AgentMiddleware):
         config = get_config()
         configurable = _plain(config.get("configurable") or {}, "deepagents_parent", "thread_id", "checkpoint_ns")
         metadata = _plain(config.get("metadata") or {}, "run_id", "subagent_name", "graph_id", "parent_thread_id", "parent_assistant_id")
-        kept = _blood.call(_PREFIX + "gate", configurable=configurable, metadata=metadata, reported=self._reported)
+        kept = _blood.call(_PREFIX + "gate", configurable=configurable, metadata=metadata, reported=self._reported)["reported"]
         if kept is None:
             return
         self._reported = kept
         wire = _agent.Wire(_blood.Host())
-        await _blood.acall(
+        answer = await _blood.acall(
             _PREFIX + "report",
             host=_blood.Host({"agent_protocol": _Clients().acall}),
             configurable=configurable,
@@ -62,3 +65,5 @@ class _ParentNotifierMiddleware(AgentMiddleware):
             values={"messages": [wire.dump(m) for m in messages or []]},
             runtime={},
         )
+        if not answer["woken"]:
+            logger.debug("No notification run was started")

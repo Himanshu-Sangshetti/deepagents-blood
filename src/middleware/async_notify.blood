@@ -238,9 +238,10 @@ pub fn report_gate(configurable: std.json.Value, metadata: std.json.Value, repor
 }
 
 /// Wake the parent with how this run's task ended. `error` is the class of the exception that failed it, and `values`
-/// the finished run's state; only its last message is read. Never raises for a parent that cannot be woken.
+/// the finished run's state; only its last message is read. Never raises for a parent that cannot be woken. True when
+/// a notification run was started.
 pub fn report_to_parent(configurable: std.json.Value, metadata: std.json.Value, context: std.json.Value, error: Option<str>,
-    values: std.json.Value) needs { AgentProtocol, std.sys.Clock, std.sys.Random, std.Log } fails { deepagents.py.Raise } {
+    values: std.json.Value) -> bool needs { AgentProtocol, std.sys.Clock, std.sys.Random, std.Log } fails { deepagents.py.Raise } {
     let parent = launching_agent(configurable, metadata)
     let name = deepagents.py.field(metadata, "subagent_name")
     if !deepagents.py.truthy(name) { name = deepagents.py.field(metadata, "graph_id") }
@@ -255,7 +256,7 @@ pub fn report_to_parent(configurable: std.json.Value, metadata: std.json.Value, 
         .None => event.push(("result", deepagents.py.list(final_content(values)?))),
     }
     if current_run(metadata) is .Some(run) { event.push(("run_id", deepagents.py.text(run))) }
-    if parent.get_view("thread_id").is_none() || parent.get_view("assistant_id").is_none() { return }
+    if parent.get_view("thread_id").is_none() || parent.get_view("assistant_id").is_none() { return false }
     wake_parent(deepagents.py.field(parent, "thread_id"), deepagents.py.field(parent, "assistant_id"), with_keys(.Null, event),
         forwarded_context(context))
 }
@@ -263,21 +264,25 @@ pub fn report_to_parent(configurable: std.json.Value, metadata: std.json.Value, 
 /// Start a notification run on the parent's thread only while it is idle or its last run failed: a new run on a
 /// thread waiting for a human would cancel that approval, and `reject` covers one that just became busy.
 fn wake_parent(thread_id: std.json.Value, assistant_id: std.json.Value, event: std.json.Value, context: std.json.Value)
-    needs { AgentProtocol, std.sys.Clock, std.Log } {
-    let done: Result<(), deepagents.py.Raise> = try start_wake(thread_id, assistant_id, event, context)
-    if done is .Err(e) {
-        let line = "Didn't deliver the notification for task ${deepagents.py.str_or(event, "task_id", "")}: ${e.message}"
-        let status = deepagents.py.i64_or(e.cause, "status_code", 0)
-        if status == 404 || status == 409 { std.Log.debug(line) } else { std.Log.warn(line) }
+    -> bool needs { AgentProtocol, std.sys.Clock, std.Log } {
+    let done: Result<bool, deepagents.py.Raise> = try start_wake(thread_id, assistant_id, event, context)
+    match done {
+        .Ok(started) => started,
+        .Err(e) => {
+            let line = "Didn't deliver the notification for task ${deepagents.py.str_or(event, "task_id", "")}: ${e.message}"
+            let status = deepagents.py.i64_or(e.cause, "status_code", 0)
+            if status == 404 || status == 409 { std.Log.debug(line) } else { std.Log.warn(line) }
+            false
+        },
     }
 }
 
 fn start_wake(thread_id: std.json.Value, assistant_id: std.json.Value, event: std.json.Value, context: std.json.Value)
-    needs { AgentProtocol, std.sys.Clock } fails { deepagents.py.Raise } {
+    -> bool needs { AgentProtocol, std.sys.Clock } fails { deepagents.py.Raise } {
     // The parent is on this deployment: the SDK's default client.
     let server = with_keys(.Null, [])
     let status = deepagents.py.str_or(read_thread(server, thread_id, false, .None)?, "status", "")
-    if status != "idle" && status != "error" { return }
+    if status != "idle" && status != "error" { return false }
     let args: Vec<(str, std.json.Value)> = [
         ("thread_id", thread_id.clone()), ("assistant_id", assistant_id.clone()),
         ("input", with_keys(.Null, [("messages", deepagents.py.list([notification_message(event)?]))])),
@@ -286,6 +291,7 @@ fn start_wake(thread_id: std.json.Value, assistant_id: std.json.Value, event: st
     for (key, value) in stream_options() { args.push((key.clone(), value.clone())) }
     if !context.is_null() { args.push(("context", context.clone())) }
     let _ = AgentProtocol.call(server, "runs.create", with_keys(.Null, args), .None)?
+    true
 }
 
 test "a subagent's text cannot close the notification's tags" {

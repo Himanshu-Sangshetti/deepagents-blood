@@ -86,11 +86,8 @@ pub fn async_call(name: str, p: deepagents.py.Params, fork: str -> Result<Vec<st
         "list" => deepagents.middleware.list_tasks(async_specs(p), p.opt_text("status_filter"), async_runtime(p))?,
         "hook" => async_hook(p)?,
         "notification" => deepagents.middleware.notification_message(p.raw("update"))?,
-        "report" => {
-            deepagents.middleware.report_to_parent(p.raw("configurable"), p.raw("metadata"), p.raw("context"), p.opt_text("error"),
-                p.raw("values"))?
-            .Null
-        },
+        "report" => .Bool(deepagents.middleware.report_to_parent(p.raw("configurable"), p.raw("metadata"), p.raw("context"),
+            p.opt_text("error"), p.raw("values"))?),
         _ => fail deepagents.py.Raise.not_ported("middleware.async_subagents.$name"),
     }
 }
@@ -132,11 +129,16 @@ fn async_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
     if name == "merge_tasks" { return deepagents.middleware.merge_tasks(p.raw("existing"), p.raw("update")) }
     if name == "gate" {
         let kept = deepagents.middleware.report_gate(p.raw("configurable"), p.raw("metadata"), p.texts("reported"))
-        return match kept {
+        return named("reported", match kept {
             .Some(run_keys) => deepagents.py.texts(run_keys.clone()),
             .None => .Null,
-        }
+        })
     }
     let runtime = p.raw("runtime")
-    provide { deepagents.middleware.AgentProtocol.Client } { async_call(name, p, { task => try fork_from_client(runtime, task) })? }
+    let answer: std.json.Value = provide { deepagents.middleware.AgentProtocol.Client } {
+        async_call(name, p, { task => try fork_from_client(runtime, task) })?
+    }
+    if name == "hook" { return named("update", answer) }
+    if name == "report" { return named("woken", answer) }
+    answer
 }

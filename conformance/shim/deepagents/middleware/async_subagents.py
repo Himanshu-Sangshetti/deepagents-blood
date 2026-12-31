@@ -358,11 +358,12 @@ class AsyncSubAgentMiddleware(AgentMiddleware):
 
     def _hook(self, hook: str, state: Mapping[str, Any]) -> dict[str, Any] | None:
         host = _blood.Host({"agent_protocol": self._clients.call})
-        return self._update(_blood.call(_PREFIX + "hook", host=host, **self._hook_params(hook, state)), state)
+        return self._update(_blood.call(_PREFIX + "hook", host=host, **self._hook_params(hook, state))["update"], state)
 
     async def _ahook(self, hook: str, state: Mapping[str, Any]) -> dict[str, Any] | None:
         host = _blood.Host({"agent_protocol": self._clients.acall})
-        return self._update(await _blood.acall(_PREFIX + "hook", host=host, **self._hook_params(hook, state)), state)
+        reply = await _blood.acall(_PREFIX + "hook", host=host, **self._hook_params(hook, state))
+        return self._update(reply["update"], state)
 
     def before_agent(self, state: AsyncSubAgentState, runtime: Any) -> dict[str, Any] | None:
         return self._hook("before_agent", state)

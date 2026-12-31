@@ -309,6 +309,9 @@ def compare(blood: Blood, upstream: Upstream, server: Server) -> int:
     theirs, ours = scenario(upstream, server), scenario(blood, server)
     for (name, answer, log), (_, our_answer, our_log) in zip(theirs, ours, strict=True):
         check(f"{name}: upstream ran", not (isinstance(answer, dict) and "crash" in answer), answer)
+        if name.startswith("report"):
+            # Upstream's hook returns nothing; Blood says whether it woke the parent, which the requests show.
+            answer = any(method == "POST" and path.endswith("/runs") for method, path, *_ in log)
         # A server error's text carries the SDK's exception wording; the message before it must match.
         check(f"{name}: answer", our_answer == answer, f"\n  upstream {json.dumps(answer)[:700]}\n  blood    {json.dumps(our_answer)[:700]}")
         check(f"{name}: requests", our_log == log, f"\n  upstream {json.dumps(log)[:700]}\n  blood    {json.dumps(our_log)[:700]}")
