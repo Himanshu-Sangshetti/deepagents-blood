@@ -463,3 +463,37 @@ def test_a_jump_to_tools_with_nothing_pending_has_no_effect():
     made = agent(middleware=[hook(jump, "before_model")], tools=[direct_tool])
     result = made.invoke({"messages": history})
     assert [m.content for m in result["messages"]] == ["hi", "", "old", "done"]
+
+
+# Overrides
+
+
+class Outer(AgentMiddleware):
+    def wrap_model_call(self, request, handler):
+        return handler(request.override(state={**request.state, "label": "model"}))
+
+    def wrap_tool_call(self, request, handler):
+        return handler(request.override(state={**request.state, "label": "overridden"}))
+
+
+class Inner(AgentMiddleware):
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    def wrap_model_call(self, request, handler):
+        self.seen.append(request.state["label"])
+        return handler(request)
+
+    def wrap_tool_call(self, request, handler):
+        self.seen.append(request.state["label"])
+        return handler(request)
+
+
+def test_an_overridden_state_reaches_inner_wrappers_and_the_tool():
+    inner = Inner()
+    made = agent(
+        calls("labelled", {}), middleware=[Outer(), inner], tools=[labelled], state_schema=state(label=str)
+    )
+    assert tool_texts(made.invoke({**HELLO, "label": "original"})) == ["overridden"]
+    assert inner.seen == ["model", "overridden", "model"]

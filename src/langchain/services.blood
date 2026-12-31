@@ -47,6 +47,8 @@ pub struct ChatRequest {
     pub stream: bool = false
     /// Which conversation this call belongs to: empty for the main agent, the launching tool call's id for a subagent.
     pub lane: str = ""
+    /// The state a wrapper replaced the run's with, for the wrappers inside it.
+    pub state: Option<std.json.Value> = .None
 }
 
 /// `langgraph.types.Command`.
@@ -70,6 +72,8 @@ pub struct ToolRequest {
     pub tool: Option<ToolSpec>
     /// The parameters to fill in next to `call.args`. Set by the runtime for `Tools.call`; a wrapper sees none.
     pub fill: Vec<HiddenParam> = []
+    /// The state a wrapper replaced the run's with: the inner wrappers and the tool get this one.
+    pub state: Option<std.json.Value> = .None
 }
 
 /// What a tool gave back.

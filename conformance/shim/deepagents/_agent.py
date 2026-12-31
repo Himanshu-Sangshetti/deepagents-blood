@@ -410,6 +410,13 @@ class Session:
             runtime=self.runtime(),
         )
 
+    def replaced_state(self, request: Any, given: dict[str, Any], before: dict[str, Any]) -> dict[str, Any]:
+        """The state of a request a wrapper passed on, if it gave another or assigned to this one."""
+        state = request.state
+        if state is given and len(state) == len(before) and all(state.get(k, MISSING) is v for k, v in before.items()):
+            return {}
+        return {"state": {str(k): self.wire.write(k, v) for k, v in state.items()}}
+
     def model_request_value(self, request: ModelRequest) -> dict[str, Any]:
         return {
             "model": self.wire.encode(request.model),
@@ -437,15 +444,20 @@ class Session:
         middleware = self.wire.decode(params["middleware"])
         state = self.wire.state(params["state"])
         request = self.model_request(params["request"], state)
+        before = dict(state)
+
+        def passed(req: ModelRequest) -> dict[str, Any]:
+            return self.model_request_value(req) | self.replaced_state(req, state, before)
+
         if self.is_async:
 
             async def ahandler(req: ModelRequest) -> ModelResponse:
-                return self.model_response(await next_(self.model_request_value(req)))
+                return self.model_response(await next_(passed(req)))
 
             return self._then(middleware.awrap_model_call(request, ahandler), self.model_response_value)
 
         def handler(req: ModelRequest) -> ModelResponse:
-            return self.model_response(next_(self.model_request_value(req)))
+            return self.model_response(next_(passed(req)))
 
         return self.model_response_value(middleware.wrap_model_call(request, handler))
 
@@ -467,15 +479,20 @@ class Session:
         middleware = self.wire.decode(params["middleware"])
         state = self.wire.state(params["state"])
         request = self.tool_request(params["request"], state)
+        before = dict(state)
+
+        def passed(req: Any) -> dict[str, Any]:
+            return self.tool_request_value(req) | self.replaced_state(req, state, before)
+
         if self.is_async:
 
             async def ahandler(req: Any) -> Any:
-                return self.tool_result(await next_(self.tool_request_value(req)))
+                return self.tool_result(await next_(passed(req)))
 
             return self._then(middleware.awrap_tool_call(request, ahandler), self.reply)
 
         def handler(req: Any) -> Any:
-            return self.tool_result(next_(self.tool_request_value(req)))
+            return self.tool_result(next_(passed(req)))
 
         return self.reply(middleware.wrap_tool_call(request, handler))
 

@@ -11,9 +11,13 @@ fn injected(params: Vec<HiddenParam>, request: ToolRequest, state: State, has_st
     let r = request.clone()
     if params.len() == 0 { return r }
     for p in params {
-        if p.state && p.field is .Some(key) && state.get(key).is_none() && key != "messages" {
+        let missing = p.field is .Some(key) && match request.state {
+            .Some(replaced) => replaced.get_view(key).is_none(),
+            .None => state.get(key).is_none() && key != "messages",
+        }
+        if p.state && missing {
             if p.optional { continue }
-            fail deepagents.py.Raise.of("KeyError", key)
+            fail deepagents.py.Raise.of("KeyError", p.field ?? "")
         }
         if p.state || p.store || p.runtime { r.fill.push(p.clone()) }
     }

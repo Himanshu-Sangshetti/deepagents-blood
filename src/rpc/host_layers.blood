@@ -31,7 +31,7 @@ fn tool_params(request: deepagents.langchain.ToolRequest, state: deepagents.lang
     let o = std.json.object()
     o.push("request", request.to_value())
     o.push("fill", deepagents.langchain.params_value(request.fill))
-    o.push("state", state.to_value())
+    o.push("state", request.state ?? state.to_value())
     o.finish()
 }
 
@@ -99,21 +99,27 @@ fn run_hook(op: str, tag: std.json.Value, state: deepagents.langchain.State) -> 
     update_of(Host.call(op, hook_params(tag, state))?)?
 }
 
-fn model_next(v: std.json.Value, next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+/// What a wrapper passed on. A state it left alone is still the one an outer wrapper may have replaced.
+fn model_next(v: std.json.Value, replaced: Option<std.json.Value>,
+    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
     -> Result<std.json.Value, deepagents.py.Raise> {
     let request = match try deepagents.langchain.ChatRequest.from_value(v) {
         .Ok(r) => r,
         .Err(e) => return .Err(e.clone()),
     }
+    if request.state.is_none() { request.state = replaced.clone() }
     match next(request) {
         .Ok(response) => .Ok(response.to_value()),
         .Err(e) => .Err(e.clone()),
     }
 }
 
-fn tool_next(v: std.json.Value, next: deepagents.langchain.ToolRequest -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise>)
+fn tool_next(v: std.json.Value, replaced: Option<std.json.Value>,
+    next: deepagents.langchain.ToolRequest -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise>)
     -> Result<std.json.Value, deepagents.py.Raise> {
-    match next(deepagents.langchain.ToolRequest.from_value(v)) {
+    let request = deepagents.langchain.ToolRequest.from_value(v)
+    if request.state.is_none() { request.state = replaced.clone() }
+    match next(request) {
         .Ok(reply) => .Ok(reply.to_value()),
         .Err(e) => .Err(e.clone()),
     }
@@ -145,8 +151,8 @@ pub layer deepagents.langchain.Middleware.Host(hosted: Hosted): deepagents.langc
         let o = std.json.object()
         o.push("middleware", tag)
         o.push("request", request.to_value())
-        o.push("state", state.to_value())
-        let reply = Host.wrap("middleware.wrap_model_call", o.finish(), |v| model_next(v, next))?
+        o.push("state", request.state ?? state.to_value())
+        let reply = Host.wrap("middleware.wrap_model_call", o.finish(), |v| model_next(v, request.state, next))?
         deepagents.langchain.ChatResponse.from_value(reply)?
     }
     fn wrap_tool_call(name: str, request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State,
@@ -158,8 +164,8 @@ pub layer deepagents.langchain.Middleware.Host(hosted: Hosted): deepagents.langc
         let o = std.json.object()
         o.push("middleware", tag)
         o.push("request", request.to_value())
-        o.push("state", state.to_value())
-        let reply = Host.wrap("middleware.wrap_tool_call", o.finish(), |v| tool_next(v, next))?
+        o.push("state", request.state ?? state.to_value())
+        let reply = Host.wrap("middleware.wrap_tool_call", o.finish(), |v| tool_next(v, request.state, next))?
         deepagents.langchain.ToolReply.from_value(reply)?
     }
     fn reduce(channel: str, old: Option<std.json.Value>, write: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {

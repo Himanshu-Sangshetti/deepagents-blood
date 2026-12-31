@@ -261,6 +261,10 @@ pub fn Agent.from_value(v: std.json.Value) -> Agent fails { deepagents.py.Raise 
     }
 }
 
+fn state_of(v: std.json.Value) -> Option<std.json.Value> {
+    match v.get_view("state") { .Some(x) => .Some(x.to_owned()), .None => .None }
+}
+
 pub fn ChatRequest.to_value(r: ChatRequest) -> std.json.Value {
     let o = std.json.object()
     o.push("model", r.model)
@@ -284,6 +288,7 @@ pub fn ChatRequest.from_value(v: std.json.Value) -> ChatRequest fails { deepagen
         settings: deepagents.py.field(v, "settings"),
         stream: deepagents.py.bool_or(v, "stream", false),
         lane: deepagents.py.str_or(v, "lane", ""),
+        state: state_of(v),
     }
 }
 
@@ -336,6 +341,7 @@ pub fn ToolRequest.from_value(v: std.json.Value) -> ToolRequest {
     ToolRequest {
         call: ToolCall.from_value(deepagents.py.field(v, "call")),
         tool: if tool.is_null() { .None } else { .Some(ToolSpec.from_value(tool)) },
+        state: state_of(v),
     }
 }
 
