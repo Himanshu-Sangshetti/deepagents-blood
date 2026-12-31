@@ -303,7 +303,8 @@ pub fn Disk.grep(d: Disk, s: Search, path: Option<str>, context: i64) -> GrepRes
         .Err(e) => return no_matches(if is_answer(e) { .Some("Error searching path '$given': ${e.message}") } else { .None }),
     }
     match try deepagents.py.kind_of(base) {
-        .Ok(.Some(_)) => (),
+        // Ripgrep reads a pipe or a device it is named, and may wait on it for as long as it is given.
+        .Ok(.Some(k)) => if k == .Other { return no_matches(.None) },
         .Ok(.None) => return no_matches(.None),
         .Err(e) => return no_matches(.Some("Error searching path '$given': ${deepagents.py.Raise.from_io(e).message}")),
     }

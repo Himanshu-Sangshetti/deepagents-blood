@@ -354,3 +354,18 @@ test "a transfer through a name too long is an invalid path" {
         })?
     }
 }
+
+test "a search of a pipe starts no search program" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("disk", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            let make = std.sys.command("/usr/bin/mkfifo")
+            std.sys.arg(mut make, "$dir/root/pipe")
+            let child = std.sys.spawn_io(make, std.sys.SpawnOptions.piped())?
+            let made = child.close()?
+            assert made.status is .Code { code } && code == 0
+            let rg = fake_ripgrep(dir, "printf '%s\\n' '${frame("pipe", 1, "hello")}'")?
+            assert shown(test_disk("$dir/root", .Some(rg)).grep(find("hello"), .Some("/pipe"), 0)?).len() == 0
+        })?
+    }
+}
