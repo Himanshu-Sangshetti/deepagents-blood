@@ -310,9 +310,10 @@ test "a link reached only past PATH_MAX does not lead out of the root" {
             std.sys.Fs.make_dir_all("$dir/root")?
             create("$dir/secret", "marker\n", 0o644)?
             // Twenty directories resolve to more than PATH_MAX, which two relative links walk from a short path.
+            // macOS rejects creating the chain itself (its PATH_MAX is 1024), so this runs where /proc exists.
+            if !std.sys.Fs.exists("/proc/version")? { return }
             let names: Vec<str> = []
-            let per_half: u64 = if std.sys.Fs.exists("/proc/version")? { 10 } else { 3 }
-            for _ in 0..per_half { names.push(std.text.repeat("d", 250)) }
+            for _ in 0..10 { names.push(std.text.repeat("d", 250)) }
             let half = std.text.join(names, "/")
             std.sys.Fs.make_dir_all("$dir/root/$half")?
             std.sys.Fs.symlink(half.clone(), "$dir/root/s1")?
