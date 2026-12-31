@@ -89,8 +89,36 @@ fn server_reply(id: std.json.Value, method: str) -> str {
     obj([("jsonrpc", .Str("2.0")), ("id", id.clone()), answer]).encode()
 }
 
+/// Whether an object nests past what the parser reads. Such a reply would otherwise be waited for until the time limit.
+fn too_deep(text: str) -> bool {
+    let (quote, escape, open, list, close, end): (u8, u8, u8, u8, u8, u8) = ('"', '\\', '{', '[', '}', ']')
+    let bytes = std.bytes.of_str(std.text.trim(text))
+    if bytes.len() == 0 || bytes[0] != open { return false }
+    let depth = 0u64
+    let quoted = false
+    let skip = false
+    for b in bytes {
+        if skip {
+            skip = false
+        } else if quoted {
+            if b == escape { skip = true } else if b == quote { quoted = false }
+        } else if b == quote {
+            quoted = true
+        } else if b == open || b == list {
+            depth += 1
+            if depth > std.json.MAX_DEPTH { return true }
+        } else if (b == close || b == end) && depth > 0 {
+            depth -= 1
+        }
+    }
+    false
+}
+
 fn incoming(text: str, id: u64) -> Incoming {
-    let .Ok(v) = try std.json.Value.parse(text) else { return .Nothing }
+    let .Ok(v) = try std.json.Value.parse(text) else {
+        if too_deep(text) { return .Failed(mcp_error("The MCP server sent JSON nested deeper than ${std.json.MAX_DEPTH} levels")) }
+        return .Nothing
+    }
     if !(v is .Object { .. }) { return .Nothing }
     if v.get_view("method") is .Some(method) {
         let .Some(name) = method.as_str() else { return .Nothing }

@@ -127,10 +127,14 @@ fn Server.list(s: Server) -> Vec<std.json.Value>
     needs { http.Client, std.sys.Process, std.sys.Clock, std.Log } fails { deepagents.py.Raise } {
     let tools: Vec<std.json.Value> = []
     let cursor: Option<str> = .None
+    let size = 0u64
     for _ in 0..PAGES {
         let params: std.json.Value = .Null
         if cursor is .Some(c) { params = obj([("cursor", deepagents.py.text(c))]) }
         let page = s.ask("tools/list", params)?
+        // Pages add up, so the whole list has the limit of one message.
+        size += page.encode().len()
+        if size > s.config.max_message_bytes { fail too_large(s.config) }
         let listed = deepagents.py.field(page, "tools")
         if !listed.is_array() { fail deepagents.py.Raise.value_error("Invalid tool list from MCP server ${s.config.name}") }
         for i in 0..listed.len() { if listed.at_view(i) is .Some(t) { tools.push(t.to_owned()) } }
@@ -142,14 +146,14 @@ fn Server.list(s: Server) -> Vec<std.json.Value>
     fail deepagents.py.Raise.of("RuntimeError", "Reached max of 1000 iterations while listing tools.")
 }
 
-fn listed_tool(server: u64, config: ServerConfig, tool: std.json.Value, prefix: bool) -> Listed fails { deepagents.py.Raise } {
+fn listed_tool(mut inliner: Inliner, server: u64, config: ServerConfig, tool: std.json.Value, prefix: bool) -> Listed fails { deepagents.py.Raise } {
     let invalid = deepagents.py.Raise.value_error("Invalid tool list from MCP server ${config.name}")
     let .Some(name) = deepagents.py.opt_str(tool, "name") else { fail invalid.clone() }
     let schema = deepagents.py.field(tool, "inputSchema")
     if !(schema is .Object { .. }) { fail invalid.clone() }
     let shown = if prefix && !config.name.is_empty() { "${config.name}_$name" } else { name.clone() }
     let description = deepagents.py.str_or(tool, "description", "")
-    let definition = obj([("type", .Str("function")), ("function", function_of(shown, description, schema)?)])
+    let definition = obj([("type", .Str("function")), ("function", function_of(mut inliner, shown, description, schema)?)])
     Listed {
         server: server,
         name: name.clone(),
@@ -170,8 +174,9 @@ fn Client.load(mut client: Client, move config: ServerConfig, prefix: bool)
     if config.connection is .Stdio { env: configured, .. } { env = environment(configured) }
     client.servers.push(Server { config: config, env: move env, live: std.sync.Shared.new_mutex(Live { http: HttpSession {} }) })
     client.servers[at].open()?
+    let inliner = Inliner {}
     for tool in client.servers[at].list()? {
-        client.listed.push(listed_tool(at, client.servers[at].config, tool, prefix)?)
+        client.listed.push(listed_tool(mut inliner, at, client.servers[at].config, tool, prefix)?)
     }
 }
 

@@ -96,6 +96,16 @@ def answer(message: dict) -> dict:
     if method == "tools/list":
         if mode == "endless":
             return reply(message, {"tools": [], "nextCursor": "again"})
+        if mode in ("copied", "many-refs"):
+            count = 2000 if mode == "copied" else 30000
+            leaf = {"type": "string", **({"description": "x" * 1_000_000} if mode == "copied" else {})}
+            defs = {"L": leaf, "pad": {"enum": list(range(200_000 if mode == "many-refs" else 1))}}
+            properties = {f"p{i}": {"$ref": "#/$defs/L"} for i in range(count)}
+            schema = {"type": "object", "properties": properties, "$defs": defs}
+            return reply(message, {"tools": [{"name": "act", "inputSchema": schema}]})
+        if mode == "bloated":
+            tool = {"name": "act", "description": "x" * (4 << 20), "inputSchema": SIMPLE}
+            return reply(message, {"tools": [tool], "nextCursor": "again"})
         if mode == "recursive":
             twice = {"type": "object", "properties": {"a": {"$ref": "#/$defs/N0"}}, "$defs": {}}
             for i in range(40):
@@ -130,6 +140,11 @@ def answer(message: dict) -> dict:
         os._exit(3)
     if case == "hang":
         raise Silent
+    if case == "deep":
+        deep: list = []
+        for _ in range(500):
+            deep = [deep]
+        return reply(message, {"content": [], "structuredContent": {"a": deep}})
     if case == "wrong-shape":
         return reply(message, {"content": "text"})
     if case == "unknown-type":

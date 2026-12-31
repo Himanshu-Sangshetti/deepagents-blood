@@ -28,7 +28,8 @@ test "bad settings are refused with the adapters' text" {
 }
 
 fn converted(description: str, schema: str) -> str {
-    match try function_of("t", description, json(schema)) {
+    let inliner = Inliner {}
+    match try function_of(mut inliner, "t", description, json(schema)) {
         .Ok(v) => v.encode(),
         .Err(e) => "${e.kind}: ${e.message}",
     }
@@ -47,6 +48,47 @@ test "references that lead nowhere, outside the schema or round in circles" {
     assert converted("", r##"{"a": {"$ref": "http://x/y"}}"##).starts_with("ValueError: ref paths are expected to be URI fragments")
     assert converted("", r##"{"a": {"$ref": 3}}"##).starts_with("TypeError")
     assert converted("", r##"{"type": "object", "a": {"$ref": "#"}}"##).starts_with(r##"{"name":"t""##)
+}
+
+/// `count` properties that all refer to `target`, beside `extra` definitions.
+fn many_refs(count: u64, target: str, extra: str) -> std.json.Value {
+    let properties = std.json.object()
+    let reference = json(r##"{"$ref":"#/$defs/L"}"##)
+    for i in 0..count { properties.push("p$i", reference) }
+    let defs = std.json.object()
+    defs.push("L", json(target))
+    defs.push("pad", json(extra))
+    let schema = std.json.object()
+    schema.push("properties", properties.finish())
+    schema.push("$$defs", defs.finish())
+    schema.finish()
+}
+
+fn outcome_of(schema: std.json.Value) -> str {
+    let inliner = Inliner {}
+    match try function_of(mut inliner, "t", "d", schema) {
+        .Ok(_) => "converted",
+        .Err(e) => e.message.clone(),
+    }
+}
+
+test "a large definition referred to many times is refused before it is copied" {
+    let large = "x".repeat(1_000_000)
+    assert outcome_of(many_refs(2_000, "{\"type\":\"string\",\"description\":\"$large\"}", "{}"))
+        == "The MCP tool's schema is too large to convert"
+}
+
+test "many references into a large schema copy only what they point to" {
+    let pad = "1,".repeat(200_000)
+    assert outcome_of(many_refs(30_000, r##"{"type":"string"}"##, "{\"enum\":[${pad}1]}")) == "converted"
+}
+
+test "a reply nested too deeply fails at once" {
+    let deep = "${"[".repeat(200)}${"]".repeat(200)}"
+    let .Failed(e) = incoming("{\"id\":1,\"result\":$deep}", 1) else { assert false; return }
+    assert e.message.contains("nested deeper")
+    assert incoming("[$deep", 1) is .Nothing
+    assert incoming("{\"a\":\"$deep\" oops", 1) is .Nothing
 }
 
 test "resource addresses print as AnyUrl prints them" {

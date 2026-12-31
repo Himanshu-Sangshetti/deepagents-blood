@@ -2,15 +2,28 @@
 /// References are inlined and titles removed, as `langchain_core` does.
 namespace deepagents.mcp
 
-/// Inlining can grow a small hostile schema exponentially.
-const SCHEMA_NODES: u64 = 100_000
+/// Inlining lets a small hostile schema grow without end, so all of one server's schemas share these limits on what
+/// conversion may produce (values, and bytes of strings and keys) and on the work of following references.
+const SCHEMA_NODES: u64 = 1_000_000
+const SCHEMA_BYTES: u64 = 16_777_216
+const SCHEMA_WORK: u64 = 20_000_000
 const SCHEMA_DEPTH: u64 = 100
 
 struct Inliner {
-    root: std.json.Value
     active: Vec<str> = []
     nodes: u64 = 0
+    bytes: u64 = 0
+    work: u64 = 0
     depth: u64 = 0
+}
+
+fn too_big() -> deepagents.py.Raise { deepagents.py.Raise.value_error("The MCP tool's schema is too large to convert") }
+
+fn Inliner.charge(mut s: Inliner, nodes: u64, bytes: u64, work: u64) fails { deepagents.py.Raise } {
+    s.nodes += nodes
+    s.bytes += bytes
+    s.work = std.u64.saturating_add(s.work, work)
+    if s.nodes > SCHEMA_NODES || s.bytes > SCHEMA_BYTES || s.work > SCHEMA_WORK { fail too_big() }
 }
 
 fn missing(path: str) -> deepagents.py.Raise { deepagents.py.Raise.of("KeyError", "Reference '$path' not found.") }
@@ -41,80 +54,98 @@ fn unquote(s: str) -> str {
     std.text.from_utf8_lossy(out)
 }
 
-/// What a `#/...` reference points to.
-fn Inliner.target(s: Inliner, path: str) -> std.json.Value fails { deepagents.py.Raise } {
-    if !path.starts_with("#") {
-        fail deepagents.py.Raise.value_error("ref paths are expected to be URI fragments, meaning they should start with #.")
-    }
-    let pointer = unquote(path[1..path.len()].clone())
-    let at = s.root.clone()
-    if pointer.is_empty() { return at }
-    if !pointer.starts_with("/") { fail missing(path) }
-    let parts = std.text.split(pointer[1..pointer.len()].clone(), "/")
-    for part in parts {
-        let key = std.text.replace(std.text.replace(part, "~1", "/"), "~0", "~")
-        let next: Option<std.json.Value> = match at {
-            .List { .. } => {
-                let index: Option<u64> = try std.text.parse_u64(key)
-                match index {
-                    .Some(i) => match at.at_view(i) { .Some(v) => .Some(v.to_owned()), .None => .None },
-                    .None => .None,
-                }
-            },
-            _ => match at.get_view(key) { .Some(v) => .Some(v.to_owned()), .None => .None },
-        }
-        match next {
-            .Some(v) => at = v,
-            .None => fail missing(path),
-        }
-    }
-    at
+/// A copy of `v` as it is, charged before it is made.
+fn Inliner.copied(mut s: Inliner, v: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    s.weigh(v)?
+    v.clone()
 }
 
-fn Inliner.visit(mut s: Inliner, v: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
-    s.nodes += 1
-    s.depth += 1
-    if s.nodes > SCHEMA_NODES || s.depth > SCHEMA_DEPTH {
-        fail deepagents.py.Raise.value_error("The MCP tool's schema is too large to convert")
+fn Inliner.weigh(mut s: Inliner, v: std.json.Value) fails { deepagents.py.Raise } {
+    let text = match v { .Str(t) => t.len(), _ => 0 }
+    s.charge(1, text, 0)?
+    if v is .List { items } { for i in 0..items.len() { s.weigh(items[i])? } }
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            s.charge(0, keys[i].len(), 0)?
+            s.weigh(values[i])?
+        }
     }
-    let out = if v.is_array() {
-        let items: Vec<std.json.Value> = []
-        for i in 0..v.len() { if v.at_view(i) is .Some(x) { items.push(s.visit(x.to_owned())?) } }
-        deepagents.py.list(move items)
+}
+
+/// `v` with its references inlined from `root`.
+fn Inliner.visit(mut s: Inliner, root: std.json.Value, v: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    if !(v is .Object { .. }) && !(v is .List { .. }) { return s.copied(v)? }
+    s.charge(1, 0, 0)?
+    s.depth += 1
+    if s.depth > SCHEMA_DEPTH { fail too_big() }
+    let out = if v is .List { items } {
+        let visited: Vec<std.json.Value> = []
+        for i in 0..items.len() { visited.push(s.visit(root, items[i])?) }
+        deepagents.py.list(move visited)
     } else if v.get_view("$$ref") is .Some(reference) {
-        s.follow(v, reference.to_owned())?
-    } else if v is .Object { .. } {
-        s.members(v, "")?
+        s.follow(root, v, reference.to_owned())?
     } else {
-        v.clone()
+        s.members(root, v, "")?
     }
     s.depth -= 1
     out
 }
 
 /// The object's members, inlined, without `skip`.
-fn Inliner.members(mut s: Inliner, v: std.json.Value, skip: str) -> std.json.Value fails { deepagents.py.Raise } {
+fn Inliner.members(mut s: Inliner, root: std.json.Value, v: std.json.Value, skip: str) -> std.json.Value
+    fails { deepagents.py.Raise } {
     let o = std.json.object()
     if v is .Object { keys, values } {
         for i in 0..keys.len() {
             if keys[i] == skip { continue }
-            let child = if keys[i] == "$$defs" { values[i].clone() } else { s.visit(values[i])? }
+            s.charge(0, keys[i].len(), 0)?
+            let child = if keys[i] == "$$defs" { s.copied(values[i])? } else { s.visit(root, values[i])? }
             o.push(keys[i], child)
         }
     }
     o.finish()
 }
 
-fn Inliner.follow(mut s: Inliner, v: std.json.Value, reference: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+/// What the rest of a JSON pointer leads to from `at`, inlined. Only the target is ever copied.
+fn Inliner.pointed(mut s: Inliner, root: std.json.Value, at: std.json.Value, parts: Vec<str>, next: u64, path: str)
+    -> std.json.Value fails { deepagents.py.Raise } {
+    if next == parts.len() { return s.visit(root, at)? }
+    let key = std.text.replace(std.text.replace(parts[next], "~1", "/"), "~0", "~")
+    // A lookup compares keys one by one.
+    s.charge(0, 0, at.len())?
+    if at is .List { items } {
+        let index: Option<u64> = try std.text.parse_u64(key)
+        if index is .Some(i) && i < items.len() { return s.pointed(root, items[i], parts, next + 1, path)? }
+        fail missing(path)
+    }
+    let .Some(child) = at.get_view(key) else { fail missing(path) }
+    s.pointed(root, child, parts, next + 1, path)?
+}
+
+/// What a `#/...` reference points to, inlined.
+fn Inliner.target(mut s: Inliner, root: std.json.Value, path: str) -> std.json.Value fails { deepagents.py.Raise } {
+    if !path.starts_with("#") {
+        fail deepagents.py.Raise.value_error("ref paths are expected to be URI fragments, meaning they should start with #.")
+    }
+    let pointer = unquote(path[1..path.len()].clone())
+    if pointer.is_empty() { return s.visit(root, root)? }
+    if !pointer.starts_with("/") { fail missing(path) }
+    let parts = std.text.split(pointer[1..pointer.len()].clone(), "/")
+    s.pointed(root, root, parts, 0, path)?
+}
+
+fn Inliner.follow(mut s: Inliner, root: std.json.Value, v: std.json.Value, reference: std.json.Value) -> std.json.Value
+    fails { deepagents.py.Raise } {
     let .Some(path) = reference.as_str() else { fail deepagents.py.Raise.type_error("$$ref must be a string") }
+    s.charge(0, 0, path.len())?
     let alone = v.len() == 1
-    if s.active.contains(path) { return s.members(v, "$$ref")? }
+    if s.active.contains(path) { return s.members(root, v, "$$ref")? }
     s.active.push(path.clone())
-    let target = s.target(path)?
-    let resolved = s.visit(target)?
+    let resolved = s.target(root, path)?
     s.active.retain(|p| p != path)
     if alone { return resolved }
-    let extra = s.members(v, "$$ref")?
+    let extra = s.members(root, v, "$$ref")?
+    s.charge(0, 0, std.u64.saturating_mul(resolved.len(), extra.len()))?
     let o = std.json.object()
     if resolved is .Object { keys, values } {
         for i in 0..keys.len() {
@@ -140,7 +171,7 @@ fn without_titles(v: std.json.Value, parent: str) -> std.json.Value {
 }
 
 /// The `function` object for a tool with this description and `inputSchema`.
-fn function_of(name: str, description: str, schema: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+fn function_of(mut inliner: Inliner, name: str, description: str, schema: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
     let o = std.json.object()
     o.push("name", deepagents.py.text(name))
     // `tool_call_schema` adds the tool's description to its schema, so only a tool with neither is "empty".
@@ -154,8 +185,7 @@ fn function_of(name: str, description: str, schema: std.json.Value) -> std.json.
         ]))
         return o.finish()
     }
-    let inliner = Inliner { root: schema.clone() }
-    let inlined = inliner.visit(schema)?
+    let inlined = inliner.visit(schema, schema)?
     let shown = if description.is_empty() { deepagents.py.str_or(inlined, "description", "") } else { description.clone() }
     let parameters = std.json.object()
     if inlined is .Object { keys, values } {
