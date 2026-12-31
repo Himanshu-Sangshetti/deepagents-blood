@@ -183,7 +183,9 @@ def create_sub_agent(spec: SubAgent, *, state_schema: type | None = None, respon
         skills=spec.get(_SKILLS_KEY),
         **profiled,
     )
-    return _agent.Agent(wire, agent, None, None, video=video, rules=rules)
+    base = state_schema if state_schema is not None else AgentState
+    schemas = (base, *(m.state_schema for m in spec.get("middleware", [])))
+    return _agent.Agent(wire, agent, None, None, video=video, rules=rules, schemas=schemas)
 
 
 _STREAM_MODES = ["values", "checkpoints"]

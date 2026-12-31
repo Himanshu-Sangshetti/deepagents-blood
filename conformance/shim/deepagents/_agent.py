@@ -21,10 +21,11 @@ import sys
 import threading
 import types
 import typing
+import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import is_dataclass, replace
 from types import SimpleNamespace
-from typing import Annotated, Any
+from typing import Annotated, Any, TypedDict
 
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse, OmitFromSchema, PrivateStateAttr, ToolCallRequest
 from langchain.agents.structured_output import (
@@ -43,7 +44,9 @@ from langchain_core.runnables.config import merge_configs, var_child_runnable_co
 from langchain_core.tools import tool as as_tool
 from langchain_core.tools.base import get_all_basemodel_annotations
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from langgraph._internal._config import ensure_config
+from langchain_core.runnables import Runnable, RunnableLambda
+from langchain_core.runnables.graph import Graph
+from langgraph._internal._config import ensure_config, get_async_callback_manager_for_config, get_callback_manager_for_config
 from langgraph._internal._constants import (
     CONFIG_KEY_CHECKPOINT_ID,
     CONFIG_KEY_CHECKPOINT_NS,
@@ -54,6 +57,7 @@ from langgraph._internal._constants import (
     CONFIG_KEY_RUNTIME,
     CONFIG_KEY_SCRATCHPAD,
     CONFIG_KEY_SEND,
+    CONFIG_KEY_STREAM,
     CONFIG_KEY_TASK_ID,
     CONFIG_KEY_THREAD_ID,
     RESUME,
@@ -66,15 +70,19 @@ from langgraph.channels.any_value import AnyValue
 from langgraph.channels.binop import BinaryOperatorAggregate
 from langgraph.channels.delta import DeltaChannel
 from langgraph.channels.ephemeral_value import EphemeralValue
+from langgraph.channels.last_value import LastValue
+from langgraph.channels.topic import Topic
 from langgraph.channels.untracked_value import UntrackedValue
-from langgraph.errors import EmptyInputError, GraphInterrupt, GraphRecursionError, InvalidUpdateError
+from langgraph.errors import EmptyInputError, GraphInterrupt, GraphRecursionError, InvalidUpdateError, ParentCommand
 from langgraph.graph.message import _messages_delta_reducer, add_messages
 from langgraph.graph.state import _get_channel
+from langgraph.pregel._messages import StreamMessagesHandler
+from langgraph.pregel.protocol import StreamProtocol
 from langgraph.runtime import Runtime
 from langgraph.types import Command, GraphOutput, Interrupt, Overwrite, PregelTask, StateSnapshot
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from deepagents import _blood
+from deepagents import _blood, _stream
 
 _blood.raises(EmptyInputError)
 _blood.raises(MultipleStructuredOutputsError)
@@ -83,6 +91,7 @@ _blood.raises(ModelRefusalError)
 _blood.raises(GraphInterrupt)
 _blood.raises(GraphRecursionError)
 _blood.raises(InvalidUpdateError)
+_blood.raises(ParentCommand)
 
 HOOKS = ("before_agent", "before_model", "after_model", "after_agent", "wrap_model_call", "wrap_tool_call")
 JUMPING_HOOKS = ("before_agent", "before_model", "after_model", "after_agent")
@@ -672,11 +681,12 @@ class Wire:
 
     def middleware(self, middleware: AgentMiddleware) -> dict[str, Any]:
         hooks = [h for h in HOOKS if _overrides(middleware, h) or _overrides(middleware, _async_name(h))]
-        jumps = [h for h in JUMPING_HOOKS if h in hooks and _can_jump(middleware, h)]
+        jumps = [h for h in JUMPING_HOOKS if h in hooks and _jump_targets(middleware, h)]
         return {
             "name": middleware.name,
             "hooks": hooks,
             "jumps": jumps,
+            "targets": {h: _jump_targets(middleware, h) for h in jumps},
             "async_only": {
                 h: getattr(getattr(middleware, _async_name(h)), "__name__", None)
                 for h in JUMPING_HOOKS
@@ -688,11 +698,11 @@ class Wire:
         }
 
 
-def _can_jump(middleware: AgentMiddleware, hook: str) -> bool:
+def _jump_targets(middleware: AgentMiddleware, hook: str) -> list[str]:
     for method in (hook, _async_name(hook)):
-        if _overrides(middleware, method) and getattr(getattr(type(middleware), method), "__can_jump_to__", None):
-            return True
-    return False
+        if _overrides(middleware, method) and (targets := getattr(getattr(type(middleware), method), "__can_jump_to__", None)):
+            return list(targets)
+    return []
 
 
 def _is_private(hint: Any) -> bool:
@@ -765,7 +775,7 @@ class Session:
     def __init__(self, agent: Agent, config: dict[str, Any] | None, context: Any, *, is_async: bool) -> None:
         self.agent = agent
         self.wire = agent.wire.fork()
-        self.config = ensure_config({"recursion_limit": agent.agent["recursion_limit"]}, config)
+        self.config = ensure_config(agent.config, config)
         self.config["metadata"] = dict(self.config["metadata"])
         schema = agent.context_schema
         if isinstance(context, dict) and schema is not None and (is_dataclass(schema) or issubclass(schema, BaseModel)):
@@ -779,6 +789,101 @@ class Session:
         self.saver = self.configurable.get(CONFIG_KEY_CHECKPOINTER) if own is None or own is True else own or None
         self.pads: dict[str, PregelScratchpad] = {}
         self.loaded: dict[str, Any] = {}
+        self.plan: dict[str, Any] = {"modes": [], "shares": False}
+        self.graph_run: Any = None
+        self.node_runs: dict[str, Any] = {}
+        self.listener: _stream.Listener | None = None
+        self.outer = self.configurable.get(CONFIG_KEY_STREAM)
+        self.events: _stream.Events | None = None
+        self.follows = False
+
+    # What the run tells while it goes on
+
+    def manager(self, config: dict[str, Any]) -> Any:
+        return (get_async_callback_manager_for_config if self.is_async else get_callback_manager_for_config)(config)
+
+    def begin(self, graph_input: Any, output_keys: Any = None) -> Any:
+        """Set up callbacks and events the way LangGraph's `stream` does. In an async run the result is awaitable."""
+        manager = self.manager(self.config)
+        if CONFIG_KEY_TASK_ID not in self.configurable:
+            for handlers in (manager.handlers, manager.inheritable_handlers):
+                handlers[:] = [h for h in handlers if not isinstance(h, (StreamMessagesHandler, _stream.Listener)) or h.subgraphs]
+        self.follows = bool(manager.handlers)
+        if self.plan["modes"] or self.outer is not None:
+            self.events = _stream.Events(self.wire, self.saver_config, self.loaded, self.outer, output_keys if isinstance(output_keys, str) else None)
+            self.wire.host.listener = self.events
+        name = self.config.get("run_name") or self.agent.get_name()
+        started = manager.on_chain_start(None, graph_input, name=name, run_id=self.config.get("run_id"))
+        return self._then(started, self.began) if self.is_async else self.began(started)
+
+    def began(self, graph_run: Any) -> None:
+        self.graph_run = graph_run
+        if "messages" in self.plan["modes"]:
+            self.listener = _stream.Listener(self.wire.host.tell, self.wire.encode, self.events.told, subgraphs=self.plan["shares"])
+            graph_run.inheritable_handlers.append(self.listener)
+
+    def stream_params(self, output_keys: Any = None, *, every_key: bool = False, paced: bool = False) -> dict[str, Any]:
+        return {
+            "modes": self.plan["modes"],
+            "outer": sorted(self.outer.modes) if self.outer is not None else [],
+            "subgraphs": self.plan["shares"],
+            "output_keys": list(output_keys) if isinstance(output_keys, tuple) else output_keys,
+            "every_key": every_key,
+            "paced": paced,
+        }
+
+    def writer(self) -> Callable[[Any], None]:
+        """Where `get_stream_writer` writes to."""
+        if "custom" in self.plan["modes"]:
+
+            def write(value: Any) -> None:
+                ns = self.run_config()["configurable"][CONFIG_KEY_CHECKPOINT_NS]
+                self.wire.host.tell({"on": "custom", "ns": ns, "data": self.events.told.keep(value)})
+
+            return write
+        if self.outer is not None and CONFIG_KEY_RUNTIME in self.configurable:
+            return self.configurable[CONFIG_KEY_RUNTIME].stream_writer
+        return lambda _value: None
+
+    def node_start(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+        task = params["task"]
+        run_id = uuid.uuid4()
+        if self.listener is not None:
+            self.listener.own.add(run_id)
+        given = params["input"]
+        given = self.wire.state(given) if isinstance(given, dict) else self.wire.decode(given)
+        config = {**self.task_config(task), "callbacks": self.graph_run.get_child(f"graph:step:{task['step']}")}
+        started = self.manager(config).on_chain_start(None, given, name=params["name"], run_id=run_id)
+
+        def keep(run: Any) -> None:
+            self.node_runs[task["id"]] = run
+
+        return self._then(started, keep) if self.is_async else keep(started)
+
+    def node_end(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
+        run = self.node_runs.pop(params["task"]["id"], None)
+        if run is None:
+            return None
+        if "error" in params:
+            pending = run.on_chain_error(_blood.exception(params["error"], self.wire.host))
+        else:
+            writes = [self.wire.state(w) for w in params["writes"]]
+            pending = run.on_chain_end(self.node_output(params["name"], writes, commands=params["commands"]))
+        return self._then(pending, lambda _value: None) if self.is_async else None
+
+    @staticmethod
+    def node_output(name: str, writes: list[dict[str, Any]], *, commands: bool) -> Any:
+        """What the node's function returns upstream: commands from the model, messages from a tool, an update from a hook."""
+        if commands:
+            return [Command(update=w) for w in writes]
+        if name == "tools":
+            return {"messages": [m for w in writes for m in w["messages"]]}
+        return writes[0] if writes else None
+
+    def pass_on(self, event: tuple[tuple[str, ...], str, Any]) -> None:
+        """An event of a graph inside this run. Through Blood, which keeps it in order with the tokens around it."""
+        ns, mode, data = event
+        self.wire.host.tell({"on": "graph", "ns": "|".join(ns), "mode": mode, "data": self.events.told.keep(data)})
 
     def thread(self) -> dict[str, Any]:
         """What the config says of the thread, and of the task this run is part of."""
@@ -832,7 +937,16 @@ class Session:
             keys[CONFIG_KEY_RESUME_MAP] = self.wire.decode(task["answers"])
         if self.saver is not None:
             keys[CONFIG_KEY_CHECKPOINTER] = self.saver
-        return {**self.config, "configurable": {**self.configurable, **keys}}
+        if self.plan["shares"]:
+            keys[CONFIG_KEY_STREAM] = StreamProtocol(self.pass_on, {*self.plan["modes"], *(self.outer.modes if self.outer is not None else ())})
+        metadata = {k: tuple(v) if isinstance(v, list) else v for k, v in task["metadata"].items()}
+        run = self.node_runs.get(task["id"])
+        return {
+            **{k: v for k, v in self.config.items() if k not in ("run_name", "run_id")},
+            "configurable": {**self.configurable, **keys},
+            "metadata": {**self.config["metadata"], **metadata},
+            "callbacks": self.graph_run.get_child() if run is None else run.get_child("seq:step:1"),
+        }
 
     def in_task(self, operation: Callable[..., Any]) -> Callable[..., Any]:
         """Run a callback under its task's config, and tell Blood what was answered before a question."""
@@ -853,6 +967,8 @@ class Session:
 
         def run(params: dict[str, Any], next_: Callable[..., Any]) -> Any:
             task = params["task"]
+            if task is None:
+                return operation(params, next_)
             token = var_child_runnable_config.set(self.task_config(task))
             try:
                 result = operation(params, next_)
@@ -945,7 +1061,7 @@ class Session:
             state=state,
             context=self.context,
             config=self.run_config(),
-            stream_writer=lambda _chunk: None,
+            stream_writer=self.writer(),
             tool_call_id=call.get("id"),
             store=self.agent.store,
         )
@@ -955,15 +1071,20 @@ class Session:
         describe, call, state = self.review(params)
         return describe(call, state, self.runtime())
 
+    def call_config(self, call: dict[str, Any]) -> dict[str, Any]:
+        """The config of a tool call, which names the call in the metadata of what it runs, as `ToolNode` has it."""
+        config = self.run_config()
+        return {**config, "metadata": {**config["metadata"], "lc_tool_call_id": call.get("id")}}
+
     def runtime(self) -> Runtime:
-        return Runtime(context=self.context, store=self.agent.store)
+        return Runtime(context=self.context, store=self.agent.store, stream_writer=self.writer())
 
     def tool_runtime(self, state: dict[str, Any], call_id: str | None) -> ToolRuntime:
         return ToolRuntime(
             state=state,
             context=self.context,
-            config=self.run_config(),
-            stream_writer=lambda _chunk: None,
+            config=self.call_config({"id": call_id}),
+            stream_writer=self.writer(),
             tool_call_id=call_id,
             store=self.agent.store,
             tools=[self.wire.decode(t["tag"]) for t in self.agent.agent["node_tools"]],
@@ -1032,7 +1153,7 @@ class Session:
         if self.is_async:
             return self._guard(tool, call_args, access)
         try:
-            with access.within(self.run_config()) as config:
+            with access.within(self.call_config(call_args)) as config:
                 value = tool.invoke(call_args, config)
         except ValidationError as error:
             return self.invalid(error)
@@ -1040,7 +1161,7 @@ class Session:
 
     async def _guard(self, tool: Any, call_args: dict[str, Any], access: _StateAccess) -> Any:
         try:
-            with access.within(self.run_config()) as config:
+            with access.within(self.call_config(call_args)) as config:
                 value = await tool.ainvoke(call_args, config)
         except ValidationError as error:
             return self.invalid(error)
@@ -1287,7 +1408,9 @@ class Session:
 
     def operations(self) -> dict[str, Callable[..., Any]]:
         ops: dict[str, Callable[..., Any]] = {
-            "model.invoke": self.lent(self.model_invoke, 1),
+            "model.invoke": self.in_task(self.lent(self.model_invoke, 1)),
+            "node.start": self.node_start,
+            "node.end": self.node_end,
             "tool.invoke": self.in_task(self.lent(self.tool_invoke, 1)),
             "middleware.wrap_model_call": self.in_task(self.lent(self.wrap_model_call, 2)),
             "middleware.wrap_tool_call": self.in_task(self.lent(self.wrap_tool_call, 1)),
@@ -1311,7 +1434,7 @@ class Session:
 
         return _video_extract(params)
 
-    def params(self, graph_input: Any) -> dict[str, Any]:
+    def params(self, graph_input: Any, stream: dict[str, Any]) -> dict[str, Any]:
         limits = {key: self.config.get(key) for key in ("recursion_limit", "max_concurrency")}
         command = isinstance(graph_input, Command)
         return {
@@ -1323,7 +1446,29 @@ class Session:
             "thread": self.thread(),
             "video": self.agent.video,
             "rules": [vars(rule) for rule in self.agent.rules],
+            "stream": stream,
+            "follows": self.follows,
+            "metadata": self.wire.encode(dict(self.config["metadata"])) if stream["modes"] or stream["outer"] else None,
+            "tags": self.config.get("tags") or [],
         }
+
+    def finish(self, graph_input: Any, stream: dict[str, Any], version: str) -> Any:
+        try:
+            result = self.result(_blood.call("graph.invoke", host=self.wire.host, **self.params(graph_input, stream)), version)
+        except BaseException as error:
+            self.graph_run.on_chain_error(error)
+            raise
+        self.graph_run.on_chain_end(result)
+        return result
+
+    async def afinish(self, graph_input: Any, stream: dict[str, Any], version: str) -> Any:
+        try:
+            result = self.result(await _blood.acall("graph.invoke", host=self.wire.host, **self.params(graph_input, stream)), version)
+        except BaseException as error:
+            await self.graph_run.on_chain_error(error)
+            raise
+        await self.graph_run.on_chain_end(result)
+        return result
 
     def result(self, answer: dict[str, Any], version: str) -> Any:
         values = self.wire.state(answer["values"])
@@ -1363,10 +1508,10 @@ class Session:
         )
 
 
-class Agent:
+class Agent(Runnable):
     """What `create_deep_agent` returns: the agent Blood assembled, and the objects it names."""
 
-    def __init__(self, wire: Wire, agent: dict[str, Any], store: Any, context_schema: type | None, checkpointer: Any = None, *, video: bool = False, rules: list[Any] | None = None) -> None:
+    def __init__(self, wire: Wire, agent: dict[str, Any], store: Any, context_schema: type | None, checkpointer: Any = None, *, video: bool = False, rules: list[Any] | None = None, schemas: tuple[type, ...] = ()) -> None:
         self.wire = wire
         self.video = video
         self.rules = list(rules or [])
@@ -1374,32 +1519,93 @@ class Agent:
         self.store = store
         self.context_schema = context_schema
         self.checkpointer = checkpointer
-        self.bound: dict[str, Any] = {}
+        self.config = wire.decode(agent["config"])
+        self.name = agent["name"]
+        self.schemas = schemas
 
-    def with_config(self, config: dict[str, Any]) -> Agent:
-        """This agent with `config` under each call's own, as a `RunnableBinding` has it."""
+    def with_config(self, config: dict[str, Any] | None = None, **kwargs: Any) -> Agent:
+        """This agent with `config` under each call's own."""
         agent = copy.copy(self)
-        agent.bound = merge_configs(self.bound, config)
+        agent.config = merge_configs(self.config, config, kwargs)
         return agent
+
+    def get_name(self, suffix: str | None = None, *, name: str | None = None) -> str:
+        return super().get_name(suffix, name=name or self.name or "LangGraph")
+
+    @functools.cached_property
+    def shape(self) -> dict[str, Any]:
+        return _blood.call("graph.shape", host=self.wire.host, agent=self.agent)
+
+    @property
+    def stream_channels(self) -> list[str]:
+        return self.shape["stream_channels"]
+
+    @property
+    def output_channels(self) -> list[str]:
+        return self.shape["output_channels"]
+
+    @property
+    def input_channels(self) -> str:
+        return self.shape["input_channels"]
+
+    @property
+    def channels(self) -> dict[str, Any]:
+        """LangGraph's channel objects, of the kinds Blood gives the state's keys."""
+        kinds: dict[str, Callable[[Any], Any]] = {
+            "last": lambda _reducer: LastValue(Any),
+            "ephemeral": lambda _reducer: EphemeralValue(Any),
+            "untracked": lambda _reducer: UntrackedValue(Any),
+            "messages": lambda _reducer: BinaryOperatorAggregate(list, add_messages),
+            "messages_delta": lambda _reducer: DeltaChannel(_messages_delta_reducer, list),
+            "fold": lambda reducer: BinaryOperatorAggregate(dict, reducer),
+            "delta": lambda reducer: DeltaChannel(reducer, dict),
+        }
+        out = {c["key"]: kinds[c["kind"]](self.wire.decode(c["tag"]) or operator.or_) for c in self.agent["channels"]}
+        out |= {self.input_channels: EphemeralValue(Any), "__pregel_tasks": Topic(Any, accumulate=False)}
+        out |= {f"branch:to:{name}": EphemeralValue(Any) for name in self.shape["nodes"][1:]}
+        for key, channel in out.items():
+            channel.key = key
+        return out
+
+    def get_graph(self, config: dict[str, Any] | None = None, *, xray: int | bool = False) -> Graph:
+        graph = Graph()
+        for name, node in self.nodes.items():
+            tools = list(node.bound.tools_by_name) if name == "tools" else []
+            graph.add_node(RunnableLambda(lambda value: value, name=name), name, metadata={"__tools": tools} if tools else None)
+        graph.add_node(None, "__end__")
+        for edge in self.shape["edges"]:
+            graph.add_edge(graph.nodes[edge["source"]], graph.nodes[edge["target"]], None, edge["conditional"])
+        return graph
+
+    def _jsonschema(self, name: str, keys: list[str]) -> dict[str, Any]:
+        hints = {k: v for schema in self.schemas for k, v in typing.get_type_hints(schema, include_extras=True).items()}
+        return TypeAdapter(TypedDict(name, {k: hints.get(k, Any) for k in keys})).json_schema()
+
+    def get_input_jsonschema(self, config: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self._jsonschema("InputSchema", self.shape["input_keys"])
+
+    def get_output_jsonschema(self, config: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self._jsonschema("OutputSchema", self.shape["output_channels"])
 
     @property
     def nodes(self) -> dict[str, Any]:
-        """The tool node by name: this package's objects, and for the filesystem tools Blood runs under permission
+        """The nodes by name. The tool node has its tools: this package's objects, and for the filesystem tools Blood runs under permission
         rules, tools of a `FilesystemMiddleware` declaring those rules."""
         from deepagents.middleware.filesystem import FilesystemMiddleware  # noqa: PLC0415  # That module imports this one.
 
-        declared = {t.name: t for t in FilesystemMiddleware(permissions=self.rules).tools} if self.rules else {}
+        declared = {t.name: t for t in FilesystemMiddleware(permissions=self.rules or None).tools}
         tools = {}
         for tool in self.agent["node_tools"]:
             if tool["tag"] is not None:
                 tools[tool["name"]] = self.wire.decode(tool["tag"])
             elif tool["name"] in declared:
                 tools[tool["name"]] = declared[tool["name"]]
-        return {"tools": SimpleNamespace(bound=SimpleNamespace(_tools_by_name=tools))}
+        node = SimpleNamespace(_tools_by_name=tools, tools_by_name=tools)
+        return {name: SimpleNamespace(bound=node if name == "tools" else None) for name in self.shape["nodes"]}
 
     @contextlib.contextmanager
     def _session(self, config: dict[str, Any] | None, context: Any = None, *, is_async: bool) -> Iterator[Session]:
-        session = Session(self, merge_configs(self.bound, config) if self.bound else config, context, is_async=is_async)
+        session = Session(self, config, context, is_async=is_async)
         session.wire.host.operations = session.operations()
         try:
             yield session
@@ -1408,11 +1614,77 @@ class Agent:
 
     def invoke(self, graph_input: Any, config: dict[str, Any] | None = None, *, context: Any = None, version: str = "v1", **_kwargs: Any) -> Any:
         with self._session(config, context, is_async=False) as run:
-            return run.result(_blood.call("graph.invoke", host=run.wire.host, **run.params(graph_input)), version)
+            run.begin(graph_input)
+            return run.finish(graph_input, run.stream_params(), version)
 
     async def ainvoke(self, graph_input: Any, config: dict[str, Any] | None = None, *, context: Any = None, version: str = "v1", **_kwargs: Any) -> Any:
         with self._session(config, context, is_async=True) as run:
-            return run.result(await _blood.acall("graph.invoke", host=run.wire.host, **run.params(graph_input)), version)
+            await run.begin(graph_input)
+            return await run.afinish(graph_input, run.stream_params(), version)
+
+    def _plan(self, run: Session, stream_mode: Any, print_mode: Any, subgraphs: bool, debug: bool | None, version: str, given: dict[str, Any]) -> None:  # noqa: FBT001
+        run.plan = _blood.call(
+            "graph.stream_plan",
+            stream_mode=list(stream_mode) if isinstance(stream_mode, (list, tuple, set)) else stream_mode,
+            listed=isinstance(stream_mode, list),
+            print_mode=print_mode if isinstance(print_mode, str) else list(print_mode),
+            nested=CONFIG_KEY_TASK_ID in run.configurable,
+            subgraphs=subgraphs,
+            debug=bool(debug),
+            version=version,
+            given=[name for name in ("interrupt_before", "interrupt_after") if given.get(name)],
+        )
+
+    def stream(
+        self,
+        input: Any,  # noqa: A002
+        config: dict[str, Any] | None = None,
+        *,
+        context: Any = None,
+        stream_mode: Any = None,
+        print_mode: Any = (),
+        output_keys: Any = None,
+        subgraphs: bool = False,
+        debug: bool | None = None,
+        version: str = "v1",
+        **kwargs: Any,
+    ) -> Iterator[Any]:
+        with self._session(config, context, is_async=False) as run:
+            self._plan(run, stream_mode, print_mode, subgraphs, debug, version, kwargs)
+            run.begin(input, output_keys)
+            reader = _stream.Reader()
+            run.events.put = reader.events.put
+            run.wire.host.operations["stream.pause"] = reader.pause
+            params = run.stream_params(output_keys, every_key=output_keys is None, paced=True)
+            with contextlib.closing(reader.read(lambda: run.finish(input, params, version))) as events:
+                for event in events:
+                    yield from _stream.shown(run.plan, event)
+
+    async def astream(
+        self,
+        input: Any,  # noqa: A002
+        config: dict[str, Any] | None = None,
+        *,
+        context: Any = None,
+        stream_mode: Any = None,
+        print_mode: Any = (),
+        output_keys: Any = None,
+        subgraphs: bool = False,
+        debug: bool | None = None,
+        version: str = "v1",
+        **kwargs: Any,
+    ) -> AsyncIterator[Any]:
+        with self._session(config, context, is_async=True) as run:
+            self._plan(run, stream_mode, print_mode, subgraphs, debug, version, kwargs)
+            await run.begin(input, output_keys)
+            reader = _stream.AsyncReader(live=run.plan["live"])
+            run.events.put = reader.put
+            run.wire.host.operations["stream.pause"] = reader.pause
+            params = run.stream_params(output_keys, every_key=output_keys is None, paced=True)
+            async with contextlib.aclosing(reader.read(run.afinish(input, params, version))) as events:
+                async for event in events:
+                    for item in _stream.shown(run.plan, event):
+                        yield item
 
     def get_state(self, config: dict[str, Any]) -> StateSnapshot:
         with self._session(config, is_async=False) as run:

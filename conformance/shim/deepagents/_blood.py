@@ -18,6 +18,7 @@ import queue
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -144,6 +145,15 @@ class Host:
         self._lock = threading.Lock()
         # The messages Blood announced, in order. See src/rpc/kept.blood.
         self.messages: list[dict[str, Any]] = []
+        # Gets a run's events. See src/rpc/events.blood.
+        self.listener: Callable[[dict[str, Any]], None] | None = None
+
+    def tell(self, event: dict[str, Any]) -> None:
+        """Tell Blood what happens inside the callback this is called from. Nothing answers it."""
+        for host, connection, lane in reversed(_answering.get()):
+            if host is self:
+                connection.tell(lane, event)
+                return
 
     def fork(self) -> Host:
         """Keep the graph's reference numbers but own all objects added during a run."""
@@ -176,6 +186,10 @@ class Host:
         return {"error": {"type": type(error).__name__, "message": _well_formed(str(error)), "cause": cause}}
 
 
+# The callbacks the current code runs in, outermost first: the host, its connection and the lane.
+_answering: contextvars.ContextVar[tuple[tuple[Host, Any, Any], ...]] = contextvars.ContextVar("answering", default=())
+
+
 class ProtocolError(RuntimeError):
     """The peer did not return an RPC frame."""
 
@@ -203,7 +217,7 @@ def _read(process: subprocess.Popen[bytes]) -> dict[str, Any]:
             return reply
         case {"callback": str(), "params": _, **rest} if not rest.keys() - {"lane"}:
             return reply
-        case {"cancel": int()} | {"keep": list()} if len(reply) == 1:
+        case {"cancel": int()} | {"keep": list()} | {"stream": dict()} if len(reply) == 1:
             return reply
         case _:
             raise ProtocolError("Invalid RPC frame")
@@ -245,9 +259,19 @@ def _value(reply: dict[str, Any], host: Host) -> Any:
         from deepagents import _agent as agent_module  # noqa: PLC0415  # As above.
 
         exc = cls(agent_module.Wire(host).interrupts(cause["interrupts"]))
+    if error["type"] == "ParentCommand" and isinstance(cause, dict) and "command" in cause:
+        exc = cls(replace(host.kept(cause["command"]), graph=cause["graph"]))
     if "from" in cause:
         raise exc from host.kept(cause["from"])
     raise exc
+
+
+def exception(error: dict[str, Any], host: Host) -> BaseException:
+    """The exception a frame's `error` names."""
+    try:
+        return _value({"error": error}, host)
+    except Exception as raised:  # noqa: BLE001
+        return raised
 
 
 class _Lane:
@@ -290,6 +314,12 @@ class _Connection:
         self.lanes: dict[int, _Lane] = {}
         self.turn = threading.Lock()
         self.broken: BaseException | None = None
+        # With a listener a thread of its own reads the pipe, so that events do not wait for lane 0's callbacks.
+        self.inbox: queue.SimpleQueue[dict[str, Any] | ProtocolError] | None = None
+        self.awaited = 1
+        if host.listener is not None:
+            self.inbox = queue.SimpleQueue()
+            self.pump = threading.Thread(target=contextvars.copy_context().run, args=(self.read_on,), daemon=True)
 
     encode = staticmethod(_encode)
 
@@ -297,7 +327,29 @@ class _Connection:
         with self.turn:
             _send(self.process, frame)
 
+    def tell(self, lane: _Lane | _Connection, event: dict[str, Any]) -> None:
+        lane.send(lane.encode({"event": event}))
+
+    def read_on(self) -> None:
+        """Read until lane 0 has every answer it waits for: what comes after belongs to the process's next request."""
+        while self.awaited:
+            try:
+                reply = self.next_frame()
+            except BaseException as error:  # noqa: BLE001  # Raised again where lane 0 waits.
+                self.inbox.put(error)
+                return
+            self.awaited -= "callback" not in reply
+            self.inbox.put(reply)
+
     def receive(self) -> dict[str, Any]:
+        if self.inbox is None:
+            return self.next_frame()
+        reply = self.inbox.get()
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    def next_frame(self) -> dict[str, Any]:
         """The next frame for lane 0."""
         while True:
             try:
@@ -308,6 +360,9 @@ class _Connection:
                 raise
             if "keep" in reply:
                 self.host.messages += reply["keep"]
+                continue
+            if "stream" in reply:
+                self.host.listener(reply["stream"])
                 continue
             number = reply.get("lane", 0)
             if number == 0:
@@ -327,14 +382,18 @@ class _Connection:
 
     def answer(self, call: dict[str, Any], lane: _Lane | _Connection) -> None:
         def handler(request: Any) -> Any:
+            self.awaited += lane is self
             return _value(self.converse(lane.encode({"next": request}), lane), self.host)
 
+        token = _answering.set((*_answering.get(), (self.host, self, lane)))
         try:
             frame = lane.encode({"result": self.host.operations[call["callback"]](call["params"], handler)})
         except ProtocolError:
             raise
         except Exception as error:  # noqa: BLE001  # Blood decides what an error in a callback means.
             frame = lane.encode(self.host.failure(error))
+        finally:
+            _answering.reset(token)
         lane.send(frame)
 
     def abort(self, error: BaseException) -> None:
@@ -397,13 +456,41 @@ class _AsyncConnection:
         self.broken: BaseException | None = None
         self.answering = 0
         self.died = False
+        # As in `_Connection`, with a task instead of the thread.
+        self.inbox: asyncio.Queue[dict[str, Any] | BaseException] | None = None
+        self.awaited = 1
+        if host.listener is not None:
+            self.inbox = asyncio.Queue()
 
     encode = staticmethod(_encode)
 
     async def send(self, frame: bytes) -> None:
         await asyncio.get_running_loop().run_in_executor(self.writer, _send, self.process, frame)
 
+    def tell(self, lane: _AsyncLane | _AsyncConnection, event: dict[str, Any]) -> None:
+        """From any thread, and in order with what is sent before and after."""
+        with contextlib.suppress(RuntimeError):  # The run is over.
+            self.writer.submit(_send, self.process, lane.encode({"event": event}))
+
+    async def read_on(self) -> None:
+        while self.awaited:
+            try:
+                reply = await self.next_frame()
+            except Exception as error:  # noqa: BLE001  # Raised again where lane 0 waits.
+                self.inbox.put_nowait(error)
+                return
+            self.awaited -= "callback" not in reply
+            self.inbox.put_nowait(reply)
+
     async def receive(self) -> dict[str, Any]:
+        if self.inbox is None:
+            return await self.next_frame()
+        reply = await self.inbox.get()
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    async def next_frame(self) -> dict[str, Any]:
         while True:
             try:
                 reply = await asyncio.get_running_loop().run_in_executor(self.reader, _read, self.process)
@@ -413,6 +500,9 @@ class _AsyncConnection:
                 raise
             if "keep" in reply:
                 self.host.messages += reply["keep"]
+                continue
+            if "stream" in reply:
+                self.host.listener(reply["stream"])
                 continue
             if "cancel" in reply:
                 if reply["cancel"] in self.lanes:
@@ -433,10 +523,12 @@ class _AsyncConnection:
 
     async def answer(self, call: dict[str, Any], lane: _AsyncLane | _AsyncConnection) -> None:
         async def handler(request: Any) -> Any:
+            self.awaited += lane is self
             return _value(await self.converse(lane.encode({"next": request}), lane), self.host)
 
         own = lane is self
         self.answering += own
+        token = _answering.set((*_answering.get(), (self.host, self, lane)))
         try:
             result: Any | Awaitable[Any] = self.host.operations[call["callback"]](call["params"], handler)
             frame = lane.encode({"result": await result if inspect.isawaitable(result) else result})
@@ -446,6 +538,7 @@ class _AsyncConnection:
             frame = lane.encode(self.host.failure(error))
         finally:
             self.answering -= own
+            _answering.reset(token)
         await lane.send(frame)
 
     async def watch(self, caller: asyncio.Task[Any]) -> None:
@@ -507,6 +600,8 @@ def call(method: str, *, host: Host | None = None, **params: Any) -> Any:
     with _borrowed() as process:
         connection = _Connection(process, host)
         wait = True
+        if connection.inbox is not None:
+            connection.pump.start()
         try:
             reply = connection.converse(frame, connection)
         except BaseException as error:
@@ -526,6 +621,7 @@ async def acall(method: str, *, host: Host | None = None, **params: Any) -> Any:
         connection = _AsyncConnection(process, host)
         caller = asyncio.current_task()
         watcher = asyncio.ensure_future(connection.watch(caller))
+        pump = None if connection.inbox is None else asyncio.ensure_future(connection.read_on())
         try:
             reply = await connection.converse(frame, connection)
         except BaseException as error:
@@ -535,5 +631,7 @@ async def acall(method: str, *, host: Host | None = None, **params: Any) -> Any:
             raise
         finally:
             watcher.cancel()
+            if pump is not None:
+                pump.cancel()
             await connection.close()
     return _answered(reply, host)

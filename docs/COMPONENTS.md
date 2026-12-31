@@ -22,8 +22,8 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | Checkpoints and resume | partial | `src/langchain/checkpoint*.blood`: the `Checkpoints` service, with layers in memory, in an SQLite file and in the client's own checkpointer. `resume.blood` and `snapshot.blood`: going on after a crash, an answer or from an older checkpoint, `get_state`, `get_state_history`, `update_state`. Gaps under "Threads" |
 | Interrupts for human approval | partial | `src/langchain/human_in_the_loop.blood`: approve, edit, reject and respond, one question per turn; `per_call` mode is not ported |
 | MCP client | partial | `src/mcp`: tools over stdio and streamable HTTP as `langchain-mcp-adapters` 0.3.2 offers them, as a `Tools.Mcp` layer; `deepagents run` takes the servers in `MCP_FILE`. See "MCP" |
-| Streaming of steps and tokens | to do | |
-| Middleware hooks | ported | the six hooks, `jump_to`, middleware tools and state; Blood middleware is a `Middleware` layer. A hook may return one `Command` with an update; a list of them, `goto`, `resume` and `graph` raise `NotPortedError`. The `config` hooks and tools get lacks LangGraph's own `metadata` and `configurable` entries |
+| Streaming of steps and tokens | partial | `src/langchain/stream.blood` makes the events of `stream` and `astream`, `stream_hub.blood` decides who sees them, `src/rpc/events.blood` carries them; `src/stream_lines.blood` prints them for `EVENTS`. `draw.blood` has the graph's nodes and edges. `conformance/check_streaming.py` compares every event with upstream. Gaps under "Streaming" |
+| Middleware hooks | ported | the six hooks, `jump_to`, middleware tools and state; Blood middleware is a `Middleware` layer. A hook may return one `Command` with an update; a list of them, `goto`, `resume` and `graph` raise `NotPortedError`, except a tool's `Command.PARENT`, which leaves for the parent graph as `ParentCommand`. The `config` hooks and tools get lacks LangGraph's own `metadata` and `configurable` entries |
 | `TodoListMiddleware` | ported | `src/middleware/todo.blood`; LangChain's, for `TODOS=1`. The shim keeps LangChain's own |
 | Host callbacks over RPC | ported | `src/rpc/host.blood`, `host_layers.blood`: Python models, tools, middleware and reducers answer the runtime's services. `src/rpc/lanes.blood` gives each concurrent tool call its own lane; `conformance/shim/deepagents/_agent.py` marshals |
 | Python text, time and value semantics | ported | `src/py` |
@@ -65,6 +65,19 @@ Gaps:
 - Token counts that do not fit in 64 bits after adding stop at the largest number; Python keeps counting.
 - OpenAI: a whole reply's message is taken as the assistant's whatever its `role`; LangChain refuses one without a role.
 - A streamed reply with tens of thousands of distinct tool call indexes adds up in quadratic time.
+
+### Streaming
+
+Gaps:
+
+- `stream_mode="tools"`, `interrupt_before` and `interrupt_after` raise `NotPortedError`. No upstream test uses them.
+- `astream_events` works through LangChain's own code over `astream`, but nodes send no `on_chain_stream` events, and
+  `version="v3"` is not supported.
+- Checkpoint events have no `counters_since_delta_snapshot`, and those of a subagent no `checkpoint_map` or `parents`.
+- `durability` is ignored: every step is saved before the next one starts.
+- A tool Blood runs itself makes no `on_tool_start` or `on_tool_end` callback.
+- `get_input_jsonschema` types the keys of middleware that Blood adds as anything.
+- `deepagents run` keeps no checkpoints, so `EVENTS=checkpoints` prints nothing.
 
 ### MCP
 
