@@ -224,3 +224,11 @@ test "a node may only return an update" {
     let cleared = Update.from_value(parsed(r#"{"messages": {"__overwrite__": null}}"#))?
     assert cleared.overwrite_messages && cleared.messages.len() == 0
 }
+
+test "a new turn starts without what a checkpoint leaves out" {
+    let s = State.new([Channel { key: "kept" }, Channel { key: "loose", kind: .Untracked }])
+    s.values.insert("kept", .Bool(true))
+    s.values.insert("loose", .Bool(true))
+    s.forget_untracked()
+    assert s.get("kept").is_some() && s.get("loose").is_none()
+}

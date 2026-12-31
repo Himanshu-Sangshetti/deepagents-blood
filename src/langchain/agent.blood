@@ -308,8 +308,14 @@ fn tools_step(agent: Agent, state: State, run: Run) -> Vec<Update> needs { Middl
 /// Run an agent until it is done, and return its final state.
 pub fn invoke(agent: Agent, move input: Update, run: Run) -> State
     needs { ChatModel, Middleware, Pace, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
+    invoke_after(agent, State.new(agent.channels), move input, run)?
+}
+
+/// Another turn of the conversation that ended in `state`: what `invoke` does on a thread that has a checkpoint.
+pub fn invoke_after(agent: Agent, move state: State, move input: Update, run: Run) -> State
+    needs { ChatModel, Middleware, Pace, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     if agent.missing_middleware is .Some(name) { fail deepagents.py.Raise.not_ported(name) }
-    let state = State.new(agent.channels)
+    state.forget_untracked()
     let given = state.input(move input)
     state.apply([move given])?
     let node = first(agent, .BeforeAgent) ?? loop_entry(agent)

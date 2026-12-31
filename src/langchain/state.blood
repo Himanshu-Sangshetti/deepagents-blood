@@ -121,6 +121,11 @@ pub fn State.new(channels: Vec<Channel>) -> State {
     s
 }
 
+/// Drops what a checkpoint leaves out, so that a new turn starts without it.
+fn State.forget_untracked(mut s: State) {
+    for c in s.channels.clone() { if c.kind == .Untracked { let _ = s.values.remove(c.key) } }
+}
+
 /// The caller's input without the keys that are not part of it.
 pub fn State.input(s: State, move input: Update) -> Update {
     let kept = Update { overwrite_messages: input.overwrite_messages }
