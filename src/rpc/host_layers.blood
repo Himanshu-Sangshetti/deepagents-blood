@@ -16,7 +16,7 @@ fn provider_format(request: deepagents.langchain.ChatRequest) -> bool {
 
 fn model_params(request: deepagents.langchain.ChatRequest) -> std.json.Value needs { Kept } fails { deepagents.py.Raise } {
     let o = std.json.object()
-    if request.with_messages(Kept.refer(request.messages)?) is .Object { keys, values } {
+    if request.with_inputs(Kept.refer(request.messages)?, Kept.tools(request.tools)?) is .Object { keys, values } {
         let provider = provider_format(request)
         for i in 0..keys.len() {
             // `create_agent` binds a provider strategy with no tool choice at all.
@@ -121,15 +121,26 @@ fn run_hook(op: str, tag: std.json.Value, state: deepagents.langchain.State) -> 
     update_of(Host.call(op, hook_params(tag, state)?)?)?
 }
 
-fn passed_request(v: std.json.Value) -> deepagents.langchain.ChatRequest needs { Kept } fails { deepagents.py.Raise } {
-    deepagents.langchain.ChatRequest.of(v, Kept.recall(deepagents.py.field(v, "messages"))?)?
+/// The request a wrapper passed on. A number among its tools is one of `given` that it left in place.
+fn passed_request(v: std.json.Value, given: deepagents.langchain.ChatRequest)
+    -> deepagents.langchain.ChatRequest needs { Kept } fails { deepagents.py.Raise } {
+    let request = deepagents.langchain.ChatRequest.of(v, Kept.recall(deepagents.py.field(v, "messages"))?)?
+    if v.get_view("tools") is .Some(tools) {
+        for i in 0..request.tools.len() {
+            if tools.at_view(i) is .Some(spec) && spec.as_i64() is .Some(index) {
+                if i >= given.tools.len() || index < 0 || index.to_u64() != i { fail broken("bad reference to a tool") }
+                request.tools[i] = given.tools[i].clone()
+            }
+        }
+    }
+    request
 }
 
 /// What a wrapper passed on. A state it left alone is still the one an outer wrapper may have replaced.
 fn model_next(v: std.json.Value, given: deepagents.langchain.ChatRequest,
     next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
     -> Result<std.json.Value, deepagents.py.Raise> needs { Kept } {
-    let request = match try passed_request(v) {
+    let request = match try passed_request(v, given) {
         .Ok(r) => r,
         .Err(e) => return .Err(e.clone()),
     }
@@ -177,7 +188,7 @@ pub layer deepagents.langchain.Middleware.Host(hosted: Hosted): deepagents.langc
         }
         let o = std.json.object()
         o.push("middleware", tag)
-        o.push("request", request.with_messages(Kept.refer(request.messages)?))
+        o.push("request", request.with_inputs(Kept.refer(request.messages)?, Kept.tools(request.tools)?))
         o.push("state", state_value(state, request.state)?)
         o.push("task", task_value(state.task))
         let reply = Host.wrap("middleware.wrap_model_call", o.finish(), |v| model_next(v, request, next))?

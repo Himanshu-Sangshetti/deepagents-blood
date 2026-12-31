@@ -614,7 +614,9 @@ class Wire:
                 tool = tool.model_copy(update={"extras": decoded})
         return tool
 
-    def tools_from_specs(self, raw: list[dict[str, Any]] | None) -> list[Any]:
+    def tools_from_specs(self, raw: list[dict[str, Any]] | int | None) -> list[Any]:
+        if isinstance(raw, int):
+            raw = self.host.tool_sets[raw]
         return [self._tool_from_spec(t) for t in raw or []]
 
     def tool(self, tool: Any) -> dict[str, Any]:
@@ -1451,6 +1453,9 @@ class Session:
 
         def passed(req: ModelRequest) -> dict[str, Any]:
             value = self.model_request_value(req, request_copies) | self.replaced_state(req, state, before)
+            if isinstance(raw.get("tools"), int):
+                specs = self.wire.host.tool_sets[raw["tools"]]
+                value["tools"] = [i if i < len(specs) and spec is specs[i] else spec for i, spec in enumerate(value["tools"])]
             if unread:
                 value["messages"] = params["request"]["messages"]
             return value

@@ -182,6 +182,7 @@ class Host:
         self._lock = threading.Lock()
         # The messages Blood announced, in order. See src/rpc/kept.blood.
         self.messages: list[dict[str, Any]] = []
+        self.tool_sets: list[list[dict[str, Any]]] = []
         # Gets a run's events. See src/rpc/events.blood.
         self.listener: Callable[[dict[str, Any]], None] | None = None
 
@@ -256,7 +257,7 @@ def _read(process: subprocess.Popen[bytes]) -> dict[str, Any]:
             return reply
         case {"callback": str(), "params": _, **rest} if not rest.keys() - {"lane"}:
             return reply
-        case {"cancel": int()} | {"keep": list()} | {"stream": dict()} if len(reply) == 1:
+        case {"cancel": int()} | {"keep": list()} | {"keep_tools": list()} | {"stream": dict()} if len(reply) == 1:
             return reply
         case _:
             raise ProtocolError("Invalid RPC frame")
@@ -399,6 +400,9 @@ class _Connection:
                 raise
             if "keep" in reply:
                 self.host.messages += reply["keep"]
+                continue
+            if "keep_tools" in reply:
+                self.host.tool_sets.append(reply["keep_tools"])
                 continue
             if "stream" in reply:
                 self.host.listener(reply["stream"])
@@ -576,6 +580,8 @@ class _AsyncConnection:
             self.host.listener(reply["stream"])
         elif "keep" in reply:
             self.host.messages += reply["keep"]
+        elif "keep_tools" in reply:
+            self.host.tool_sets.append(reply["keep_tools"])
         else:
             return reply
         return None

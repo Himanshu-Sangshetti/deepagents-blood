@@ -76,7 +76,7 @@ pub fn ToolSpec.from_value(v: std.json.Value) -> ToolSpec {
     }
 }
 
-fn tools_value(tools: Vec<ToolSpec>) -> std.json.Value {
+pub fn tools_value(tools: Vec<ToolSpec>) -> std.json.Value {
     let out: Vec<std.json.Value> = []
     for t in tools { out.push(t.to_value()) }
     deepagents.py.list(move out)
@@ -292,13 +292,17 @@ pub fn ChatRequest.to_value(r: ChatRequest) -> std.json.Value { r.with_messages(
 
 /// `to_value` with the conversation in the form given.
 pub fn ChatRequest.with_messages(r: ChatRequest, messages: std.json.Value) -> std.json.Value {
+    r.with_inputs(messages, tools_value(r.tools))
+}
+
+pub fn ChatRequest.with_inputs(r: ChatRequest, messages: std.json.Value, tools: std.json.Value) -> std.json.Value {
     let o = std.json.object()
     o.push("model", r.model)
     o.push("model_facts", r.model_facts)
     if r.summary { o.push("summary", .Bool(true)) }
     o.push("system", opt_message(r.system))
     o.push("messages", messages)
-    o.push("tools", tools_value(r.tools))
+    o.push("tools", tools)
     o.push("tool_choice", r.tool_choice)
     o.push("settings", r.settings)
     if !r.response_format.is_null() { o.push("response_format", r.response_format) }

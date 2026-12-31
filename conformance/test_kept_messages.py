@@ -1,5 +1,6 @@
 """Messages that Blood sends once: every callback still gets the conversation as if it had crossed again."""
 
+import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 
@@ -76,6 +77,52 @@ def test_a_conversation_crosses_once(monkeypatch):
     assert texts(model.sent[-1]) == texts(out)[:-1]
     # The result answers a tool call, is announced once, and is in the final state.
     assert sum("\"1.0 after 2" in line for line in lines) == 2
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_tool_sets_follow_each_wrapper_even_after_the_cache_fills(monkeypatch, is_async):
+    announced = []
+    read = _blood._read
+
+    def recorded(process):
+        reply = read(process)
+        if "keep_tools" in reply:
+            announced.append(reply["keep_tools"])
+        return reply
+
+    requested = []
+    bound = []
+
+    class Rotate(AgentMiddleware):
+        def change(self, request):
+            tools = request.tools
+            n = len(requested) % 6
+            chosen = tools[n:] + tools[:n]
+            requested.append(chosen)
+            tools.clear()
+            return request.override(tools=chosen)
+
+        def wrap_model_call(self, request, handler):
+            return handler(self.change(request))
+
+        async def awrap_model_call(self, request, handler):
+            return await handler(self.change(request))
+
+    class Recording(Model):
+        def bind_tools(self, tools, **kwargs):
+            bound.append(list(tools))
+            return self
+
+    monkeypatch.setattr(_blood, "_read", recorded)
+    agent = create_deep_agent(model=Recording(7), tools=[look], middleware=[Rotate()])
+    if is_async:
+        result = asyncio.run(agent.ainvoke({"messages": ["go"]}))
+    else:
+        result = agent.invoke({"messages": ["go"]})
+    assert result["messages"][-1].content == "done"
+    assert len(requested) == len(bound) == 8
+    assert all([id(t) for t in expected] == [id(t) for t in actual] for expected, actual in zip(requested, bound, strict=True))
+    assert len(announced) == 4
 
 
 @pytest.mark.parametrize("edit", [

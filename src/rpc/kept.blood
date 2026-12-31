@@ -8,6 +8,10 @@
 /// The client numbers what is kept from 0, in the order it came. After that either side may write a conversation as
 /// `{"__kept__": [[0, 2], {"type": "tool", ...}]}`: `[first, count]` for kept messages, and any other message in full.
 /// What is kept never changes. A message that was edited is another message.
+///
+/// `{"keep_tools": [...]}` announces an ordered tool list the same way. A callback's `tools` is either a list
+/// or its number. On the way back a wrapper may replace a spec in its list with its position in the list it got.
+/// Only the first `FORMS` distinct lists are kept; a wrapper may change the tools at every turn.
 namespace deepagents.rpc
 
 /// How many forms of one message id are kept. Middleware may show the model another form than the state has; one that
@@ -15,9 +19,17 @@ namespace deepagents.rpc
 const FORMS: u64 = 4
 
 /// `values` has the messages as they were sent, and the first `announced` of them were.
-struct Table { messages: Vec<deepagents.langchain.Message>, values: Vec<std.json.Value>, announced: u64, by_id: Map<str, Vec<u64>> }
+struct Table {
+    messages: Vec<deepagents.langchain.Message>
+    values: Vec<std.json.Value>
+    announced: u64
+    by_id: Map<str, Vec<u64>>
+    tool_sets: Vec<Vec<deepagents.langchain.ToolSpec>> = []
+}
 
 pub shareable service Kept {
+    /// The tools of a callback as the client gets them: a kept list's number, or the list.
+    fn tools(specs: Vec<deepagents.langchain.ToolSpec>) -> std.json.Value fails { deepagents.py.Raise }
     /// The conversation as the client gets it.
     fn refer(messages: Vec<deepagents.langchain.Message>) -> std.json.Value fails { deepagents.py.Raise }
     /// `refer` for a list of messages in the form they are sent in, as a checkpoint has them.
@@ -28,6 +40,7 @@ pub shareable service Kept {
 
 /// Every message in full, for a client that keeps nothing.
 layer Kept.Whole: Kept {
+    fn tools(specs: Vec<deepagents.langchain.ToolSpec>) -> std.json.Value { deepagents.langchain.tools_value(specs) }
     fn refer(messages: Vec<deepagents.langchain.Message>) -> std.json.Value { deepagents.langchain.messages_value(messages) }
     fn refer_values(messages: std.json.Value) -> std.json.Value { messages.clone() }
     fn recall(v: std.json.Value) -> Vec<deepagents.langchain.Message> fails { deepagents.py.Raise } { deepagents.langchain.coerce_messages(v)? }
@@ -117,6 +130,20 @@ fn announce(mut t: Table) needs { Lanes } fails { deepagents.py.Raise } {
 
 /// The announcement goes out while the table is locked, so no other lane can refer to a message before it.
 layer Kept.Once(table: std.sync.Shared<std.sync.Mutex<Table>>): Kept needs { Lanes } {
+    fn tools(specs: Vec<deepagents.langchain.ToolSpec>) -> std.json.Value fails { deepagents.py.Raise } {
+        if specs.len() == 0 { return deepagents.py.list([]) }
+        std.sync.Shared.with_mutex(table) { mut t =>
+            for i in 0..t.tool_sets.len() {
+                if t.tool_sets[i] == specs { return deepagents.py.uint(i) }
+            }
+            let value = deepagents.langchain.tools_value(specs)
+            let index = t.tool_sets.len()
+            if index >= FORMS { return value }
+            Lanes.announce(deepagents.py.object("keep_tools", move value))?
+            t.tool_sets.push(specs.clone())
+            deepagents.py.uint(index)
+        }
+    }
     fn refer(messages: Vec<deepagents.langchain.Message>) -> std.json.Value fails { deepagents.py.Raise } {
         std.sync.Shared.with_mutex(table) { mut t =>
             let runs = Runs {}

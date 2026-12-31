@@ -4,6 +4,7 @@ namespace deepagents.langchain
 
 /// A parameter of a tool that the model neither sees nor sets: LangGraph's `InjectedState`, `InjectedStore` and
 /// `ToolRuntime`, or another `InjectedToolArg`, which is only taken away from the model.
+@derive(std.Eq)
 pub struct HiddenParam {
     pub name: str
     pub state: bool = false
@@ -18,6 +19,7 @@ pub struct HiddenParam {
 }
 
 /// A tool as the model sees it.
+@derive(std.Eq)
 pub struct ToolSpec {
     pub name: str
     pub description: str = ""
