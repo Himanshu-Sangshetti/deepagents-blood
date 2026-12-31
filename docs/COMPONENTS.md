@@ -476,7 +476,10 @@ Tests of the local shell and its pipe reader whose behaviour is covered are `na`
 | `TestMultimodalProfileScrub*` and other binary/image tests in `test_end_to_end.py` | profile-to-middleware wiring and subagents | `unsupported_content_tests.blood` covers block normalization, profile gates, OpenAI file MIME gates and placeholders |
 | `middleware/test_skill_tools_payload.py` | `SkillsMiddleware`, the skill tool resolver and skill tools | `tool_disclosure_tests.blood` and `skills_tests.blood`; upstream's end-to-end ones wait for summarization |
 
-In `test_graph.py`, the failing tests read what upstream hands to its own Python, which Blood does not call:
+In `test_graph.py`, the shim hands `graph.create_agent` the stack Blood assembled for the main agent (each caller's
+object, and a declaration for each of Blood's own middleware), so tests that read it see Blood's names, order and
+exclusions. The subagent stacks are not handed over this way. The failing tests read what upstream hands to its own
+Python, which Blood does not call:
 
 | upstream tests | what they replace or read | covered by |
 |---|---|---|

@@ -21,6 +21,8 @@ from deepagents.backends.protocol import BackendConsumer
 from deepagents.backends.state import StateBackend
 from deepagents.middleware import filesystem as _filesystem
 from deepagents.middleware._fs_interrupt import _build_interrupt_on_from_permissions
+from deepagents.middleware import _prompt_caching
+from deepagents.middleware._tool_exclusion import _ToolExclusionMiddleware
 from deepagents.middleware.filesystem import FilesystemMiddleware
 from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.skills import SkillsMiddleware
@@ -61,6 +63,9 @@ _SDK_PACKAGES = ("deepagents", "langchain", "langchain_anthropic", "langchain_aw
 
 def _class_key(cls):
     """How an exclusion by class names `cls`: the SDK's own by name, any other one by identity too."""
+    for name, lazy in _PROMPT_CACHING.items():
+        if lazy().excluded_as is cls:
+            return name
     return cls.__name__ if cls.__module__.split(".")[0] in _SDK_PACKAGES else f"{cls.__name__}#{id(cls)}"
 
 
@@ -320,6 +325,60 @@ def _subagent_specs(
     return out
 
 
+class _Built(AgentMiddleware):
+    """A slot Blood fills with its own middleware."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self._name = name
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+
+_PROMPT_CACHING = {
+    cls._class_name: cls
+    for cls in (
+        _prompt_caching._LazyAnthropicPromptCachingMiddleware,
+        _prompt_caching._LazyBedrockPromptCachingMiddleware,
+        _prompt_caching._LazyFireworksPromptCachingMiddleware,
+        _prompt_caching._LazyOpenAIPromptCachingMiddleware,
+    )
+}
+
+
+def _declared(wire: _agent.Wire, spec: dict[str, Any]) -> AgentMiddleware:
+    """The object for one middleware of the stack Blood assembled: the caller's own, or a declaration of Blood's."""
+    if spec["tag"] is not None:
+        return wire.host.kept(spec["tag"])
+    if spec["name"] == _ToolExclusionMiddleware.__name__:
+        return _ToolExclusionMiddleware(excluded=frozenset(spec["config"]["excluded"]))
+    if cls := _PROMPT_CACHING.get(spec["name"]):
+        return cls()
+    return _Built(spec["name"])
+
+
+def create_agent(
+    model: Any,
+    *,
+    system_prompt: Any,
+    tools: Any,
+    middleware: Sequence[AgentMiddleware],
+    state_schema: type,
+    context_schema: type | None,
+    checkpointer: Any,
+    store: Any,
+    wire: _agent.Wire,
+    assembled: dict[str, Any],
+    schemas: tuple[type, ...],
+    video: bool,
+    rules: list[Any] | None,
+) -> _agent.Agent:
+    """The client's side of the agent Blood assembled; `model`, `system_prompt`, `tools` and `middleware` describe it."""
+    return _agent.Agent(wire, assembled, store, context_schema, checkpointer, video=video, rules=rules, schemas=schemas)
+
+
 def create_deep_agent(
     model: Any = None,
     tools: Sequence[Any] | None = None,
@@ -363,6 +422,7 @@ def create_deep_agent(
         profile=_pack(profile, {}),
         system_prompt=wire.dump(system_prompt) if isinstance(system_prompt, SystemMessage) else system_prompt,
     )
+    as_text = not isinstance(system_prompt, SystemMessage)
     if prompt["changed"] or system_prompt == "":
         system_prompt = None if prompt["message"] is None else wire.load(prompt["message"])
     specs = _subagent_specs(model, profile, tools, system_prompt, middleware, interrupt_on, subagents, backend, skills, memory, permissions, bound_backend)
@@ -417,8 +477,19 @@ def create_deep_agent(
         response_format=wire.response_format(response_format),
         lc_version=_lc_version(),
     )
-    video = _filesystem.video_dependencies_available()
-    schemas = (state_keys, *(m.state_schema for m in middleware))
-    rules = permissions if backend is None else None
-    built = _agent.Agent(wire, agent, store, context_schema, checkpointer, video=video, rules=rules, schemas=schemas)
+    built = create_agent(
+        model,
+        system_prompt=system_prompt.content if as_text and isinstance(system_prompt, SystemMessage) else system_prompt,
+        tools=own_tools,
+        middleware=[_declared(wire, spec) for spec in agent["middleware"]],
+        state_schema=state_keys,
+        context_schema=context_schema,
+        checkpointer=checkpointer,
+        store=store,
+        wire=wire,
+        assembled=agent,
+        schemas=(state_keys, *(m.state_schema for m in middleware)),
+        video=_filesystem.video_dependencies_available(),
+        rules=permissions if backend is None else None,
+    )
     return built.with_config(_blood.call("graph.run_config", name=name, version=_lc_version()))
