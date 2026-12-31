@@ -320,7 +320,7 @@ fn run_with(move flags: command.Flags, servers: Vec<mcp.ServerConfig>, move sett
                 let done: Result<(), py.Raise> = provide { run.EventLines.Stdout, langchain.Stream.Lines(hub) } {
                     let thread = match task {
                         .Some(_) => flags.thread ?? false,
-                        .None => flag_on(flags.thread.clone(), "THREAD"),
+                        .None => flag_on(flags.thread, "THREAD"),
                     }
                     if thread { try run_thread(settings) }
                     else if task is .Some(prompt) { try task_once(settings, prompt) }

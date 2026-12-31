@@ -96,7 +96,8 @@ Options (a flag overrides the environment variable named beside it):
       --thread           for a task: read steps from stdin as JSON lines, each answered by a JSON
                          line (THREAD=1)
       --no-thread        for `run`: one task asked from PROMPT or the first argument
-  -q, --quiet            with a task: print the answer even if the model's events are on
+  -q, --quiet            accepted for compatibility: a task already prints only the answer on stdout,
+                         unless --events is given
   -h, --help             show this help
   -V, --version          print the version
 
