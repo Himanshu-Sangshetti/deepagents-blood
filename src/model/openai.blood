@@ -142,7 +142,7 @@ fn function_call(id: Option<str>, move name: std.json.Value, move arguments: std
 fn openai_message(m: deepagents.langchain.Message) -> std.json.Value fails { deepagents.py.Raise } {
     let content = openai_content(m.content)?
     let extra = kwargs(m)
-    let o = std.json.object()
+    let o: Vec<(str, std.json.Value)> = []
     let name = if m.name is .Some(n) && !n.is_empty() { deepagents.py.text(n) } else { deepagents.py.field(extra, "name") }
     let role = match m.kind {
         .Human => "user",
@@ -164,10 +164,10 @@ fn openai_message(m: deepagents.langchain.Message) -> std.json.Value fails { dee
             }
             content = deepagents.py.list(move blocks)
         }
-        o.push("content", content)
-        o.push("role", .Str(move role))
-        o.push("tool_call_id", deepagents.py.opt_text(m.tool_call_id))
-        return o.finish()
+        o.push(("content", move content))
+        o.push(("role", .Str(move role)))
+        o.push(("tool_call_id", deepagents.py.opt_text(m.tool_call_id)))
+        return obj(move o)
     }
     let calls: Vec<std.json.Value> = []
     let function = std.json.Value.Null
@@ -184,11 +184,11 @@ fn openai_message(m: deepagents.langchain.Message) -> std.json.Value fails { dee
     }
     let called = m.kind == .Ai && (calls.len() > 0 || !function.is_null() || has(extra, "tool_calls"))
     if called && !deepagents.py.truthy(content) { content = .Null }
-    o.push("content", content)
-    if !name.is_null() { o.push("name", name) }
-    o.push("role", .Str(move role))
-    if calls.len() > 0 || (m.kind == .Ai && has(extra, "tool_calls")) { o.push("tool_calls", deepagents.py.list(move calls)) }
-    if !function.is_null() { o.push("function_call", function) }
+    o.push(("content", move content))
+    if !name.is_null() { o.push(("name", move name)) }
+    o.push(("role", .Str(move role)))
+    if calls.len() > 0 || (m.kind == .Ai && has(extra, "tool_calls")) { o.push(("tool_calls", deepagents.py.list(move calls))) }
+    if !function.is_null() { o.push(("function_call", move function)) }
     if m.kind == .Ai {
         let audio = std.json.Value.Null
         for block in list_items(m.content) {
@@ -199,9 +199,9 @@ fn openai_message(m: deepagents.langchain.Message) -> std.json.Value fails { dee
             let raw = deepagents.py.field(extra, "audio")
             audio = if has(raw, "id") { obj([("id", deepagents.py.field(raw, "id"))]) } else { raw }
         }
-        if !audio.is_null() { o.push("audio", audio) }
+        if !audio.is_null() { o.push(("audio", move audio)) }
     }
-    o.finish()
+    obj(move o)
 }
 
 /// The tool types `convert_to_openai_tool` passes as they are.
@@ -308,17 +308,29 @@ fn openai_payload(config: OpenAIConfig, request: deepagents.langchain.ChatReques
     payload
 }
 
+fn completions_message(m: deepagents.langchain.Message, reasoning_model: bool) -> std.json.Value fails { deepagents.py.Raise } {
+    let converted = openai_message(m)?
+    if reasoning_model && str_of(converted, "role") == "system" { return update(converted, obj([("role", .Str("developer"))])) }
+    converted
+}
+
 /// The request as Chat Completions takes it: the messages, and a bound format in the form the API reads.
-fn completions_payload(payload: std.json.Value, request: deepagents.langchain.ChatRequest) -> std.json.Value
+fn completions_payload(move payload: std.json.Value, request: deepagents.langchain.ChatRequest) -> std.json.Value
     fails { deepagents.py.Raise } {
     let reasoning_model = o_series(str_of(payload, "model").lower())
     let messages: Vec<std.json.Value> = []
-    for m in conversation(request)? {
-        let converted = openai_message(m)?
-        if reasoning_model && str_of(converted, "role") == "system" { converted = update(converted, obj([("role", .Str("developer"))])) }
-        messages.push(move converted)
+    // Only a list of blocks is written differently, and all are read before any message is refused.
+    let rewritten: Vec<Option<deepagents.langchain.Message>> = Vec.with_capacity(request.messages.len())
+    let system: Option<deepagents.langchain.Message> = match request.system { .Some(m) => .Some(normalized(m)?), .None => .None }
+    for m in request.messages { rewritten.push(if m.content is .List(_) { .Some(normalized(m)?) } else { .None }) }
+    if system is .Some(m) { messages.push(completions_message(m, reasoning_model)?) }
+    for i in 0..request.messages.len() {
+        messages.push(match rewritten[i] {
+            .Some(m) => completions_message(m, reasoning_model)?,
+            .None => completions_message(request.messages[i], reasoning_model)?,
+        })
     }
-    let out = update(payload, obj([("messages", deepagents.py.list(move messages))]))
+    let out = with_key(move payload, "messages", deepagents.py.list(move messages))
     let format = deepagents.py.field(out, "response_format")
     if str_of(request.response_format, "kind") != "provider" || !deepagents.py.truthy(format) { return out }
     for t in list_items(deepagents.py.field(out, "tools")) {
@@ -732,7 +744,7 @@ fn openai_invoke(config: OpenAIConfig, request: deepagents.langchain.ChatRequest
     if wants_responses(config, str_of(asked, "model"), asked) {
         return responses_invoke(config, asked, request, on_chunk)?
     }
-    let body = completions_payload(asked, request)?.encode()
+    let body = completions_payload(move asked, request)?.encode()
     let http_request = model_request(endpoint, "/chat/completions",
         [("Authorization", "Bearer ${endpoint.api_key}")], body)
     if !request.stream {

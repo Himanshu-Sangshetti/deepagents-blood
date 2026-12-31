@@ -5,10 +5,29 @@ fn str_of(v: std.json.Value, key: str) -> str { deepagents.py.str_or(v, key, "")
 
 fn has(v: std.json.Value, key: str) -> bool { v.get_view(key).is_some() }
 
-fn obj(pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
-    let o = std.json.object()
-    for (k, v) in pairs { o.push(k, v) }
-    o.finish()
+/// Takes the values in: `ObjectBuilder.push` copies them, and a request nests a whole conversation.
+fn obj(move pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    for pair in move pairs {
+        let (k, v) = move pair
+        keys.push(move k)
+        values.push(move v)
+    }
+    .Object { keys: move keys, values: move values }
+}
+
+/// `update` of one key that takes the object and the value in.
+fn with_key(move base: std.json.Value, key: str, move value: std.json.Value) -> std.json.Value {
+    if has(base, key) || !(base is .Object { .. }) { return update(base, obj([(key.clone(), move value)])) }
+    match move base {
+        .Object { keys, values } => {
+            keys.push(key.clone())
+            values.push(move value)
+            .Object { keys: move keys, values: move values }
+        },
+        _ => .Null,
+    }
 }
 
 fn list_items(v: std.json.Value) -> Vec<std.json.Value> {
