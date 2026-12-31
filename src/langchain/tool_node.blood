@@ -50,7 +50,7 @@ fn execute(agent: Agent, request: ToolRequest, state: State) -> ToolReply needs 
         .Ok(reply) => checked(reply, call)?,
         .Err(e) => {
             if e.kind != "ValidationError" { fail e.clone() }
-            .Message(Message.tool_error(invalid_arguments(call, e.message), call.name, call.id))
+            .Message(Message.tool_error(invalid_arguments(call, deepagents.py.str_or(e.cause, "fields", e.message)), call.name, call.id))
         },
     }
 }
