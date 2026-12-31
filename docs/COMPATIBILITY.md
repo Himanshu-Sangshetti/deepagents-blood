@@ -46,8 +46,9 @@ Threads saved by either package are read by the other: checkpoint ids are UUIDs 
 LangGraph's do), task ids are LangGraph's xxh3 ids, channel versions are whatever the client's checkpointer counts in
 (integers or text), and what is stored is LangGraph's own checkpoint shape, so `SqliteSaver` and `PostgresSaver` files
 written by either package load in the other. A thread main wrote before this is continued too: a task it recorded under
-Blood's older id keeps that id, and its text channel versions are counted in the saver's own numbers where the saver
-refuses text.
+Blood's older id keeps that id. The first save after a legacy UUIDv7 checkpoint writes every live channel under fresh
+versions allocated by the saver. A fork counts from the newer of its own and the latest thread versions, so its writes
+do not overwrite sibling checkpoints on integer-version savers. This assumes one writer per thread.
 
 ## Known ways a swap can break, worst first
 

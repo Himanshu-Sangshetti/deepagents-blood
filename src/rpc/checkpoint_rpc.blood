@@ -108,6 +108,10 @@ fn checkpoint_of(v: std.json.Value) -> deepagents.langchain.Checkpoint {
     c.marks.seen = deepagents.py.field(raw, "versions_seen")
     c.marks.next = c.next.clone()
     c.last = last_run(c.marks.seen)
+    let id: Option<std.Uuid> = try std.Uuid.parse(c.id)
+    if id is .Some(u) && u.version() == 7 {
+        c.marks = deepagents.langchain.Marks { next: c.next.clone() }
+    }
     let replays = deepagents.py.field(v, "replays")
     for i in 0..replays.len() {
         let .Some(r) = replays.at_view(i) else { continue }
@@ -214,7 +218,24 @@ pub layer deepagents.langchain.Checkpoints.Host: deepagents.langchain.Checkpoint
     }
     fn save(thread: deepagents.langchain.Thread, checkpoint: deepagents.langchain.Checkpoint) -> deepagents.langchain.Marks fails { deepagents.py.Raise } {
         let changed = changed_channels(checkpoint)
+        let current = std.json.Value.Null
+        if thread.at.is_some() && thread.at == checkpoint.parent {
+            let head = Host.call("checkpoint.load", thread_value(deepagents.langchain.Thread { id: thread.id.clone(), ns: thread.ns.clone() }))?
+            if !head.is_null() {
+                let latest = checkpoint_of(head)
+                for (_, v) in latest.marks.versions.entries() {
+                    if current.is_null() || newer(v, current) { current = v.clone() }
+                }
+                if latest.id != (checkpoint.parent ?? "") && checkpoint.values is .Object { keys, .. } {
+                    for i in 0..keys.len() { if !changed.contains(keys[i]) { changed.push(keys[i].clone()) } }
+                }
+            }
+        }
+        for (_, v) in checkpoint.marks.versions.entries() {
+            if current.is_null() || newer(v, current) { current = v.clone() }
+        }
         let o = std.json.object()
+        o.push("current", current)
         o.push("ns", deepagents.py.text(thread.ns))
         o.push("parent", deepagents.py.opt_text(checkpoint.parent))
         o.push("checkpoint", langgraph_checkpoint(checkpoint)?)

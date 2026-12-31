@@ -1149,40 +1149,6 @@ class Session:
             return None
         return self.wire.interrupt_values(value) if channel == "__interrupt__" else self.wire.write(channel, value)
 
-    def next_version(self, checkpoint: dict[str, Any]) -> Any:
-        """The saver's next version, from the highest stored one.
-
-        A thread main wrote has text versions, `step.checkpoint id` zero-padded. A saver that counts in whole numbers
-        refuses text, so its numbers are taken from before the dot instead.
-        """
-        versions = checkpoint["channel_versions"]
-        try:
-            return self.saver.get_next_version(max(versions.values(), default=None), None)
-        except (NotImplementedError, TypeError) as error:
-            numbers = {k: self._version_number(v) for k, v in versions.items()}
-            if any(v is None for v in numbers.values()):
-                raise error
-            converted: dict[str, Any] = {k: v for k, v in numbers.items() if v is not None}
-            checkpoint["channel_versions"] = converted
-            seen = checkpoint.get("versions_seen")
-            if isinstance(seen, dict):
-                checkpoint["versions_seen"] = {
-                    node: {channel: self._version_number(value) for channel, value in channels.items()}
-                    for node, channels in seen.items()
-                    if isinstance(channels, dict)
-                }
-            return self.saver.get_next_version(max(converted.values(), default=None), None)
-
-    @staticmethod
-    def _version_number(version: Any) -> Any:
-        if isinstance(version, int):
-            return version
-        if isinstance(version, str):
-            head = version.split(".", 1)[0]
-            if head.isdigit():
-                return int(head)
-        return None
-
     def checkpoint_save(self, params: dict[str, Any], _next: Callable[..., Any], copies: _Copies) -> Any:
         config = self.saver_config(params["ns"], params["parent"])
         checkpoint = params["checkpoint"]
@@ -1191,7 +1157,7 @@ class Session:
             checkpoint["channel_values"][START] = self.wire.state(checkpoint["channel_values"][START])
         if params["calls"]:
             checkpoint["channel_values"][TASKS] = [self.send(call) for call in params["calls"]]
-        version = self.next_version(checkpoint)
+        version = self.saver.get_next_version(params["current"], None)
         changed = dict.fromkeys(params["changed"], version)
         checkpoint["channel_versions"] |= changed
         put = self.saver.aput if self.is_async else self.saver.put
