@@ -50,7 +50,7 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | `THREAD=1` | off | one conversation: each stdin line `{"say": TEXT}` is answered by a line `{"answer": TEXT}`; `PROMPT` is not used |
 | `CHECKPOINTS` | none | an SQLite file that keeps the conversation after every step, messages and file contents included. A later process goes on with it, also after a crash; the line `{"continue": true}` takes up a turn that was cut off |
 | `THREAD_ID` | `main` | which conversation of that file |
-| `INTERRUPT_ON` | none | tools that wait for approval, as `{"delete": true}`; needs `THREAD=1`. A turn that stops prints `{"answer": null, "interrupts": [...]}`, and `{"resume": {"decisions": [{"type": "approve"}]}}` answers it, with `reject`, `edit` and `respond` as in LangChain |
+| `INTERRUPT_ON` | none | tools that wait for approval, as `{"delete": true}`; needs `THREAD=1`. A turn that stops prints `{"answer": null, "interrupts": [...]}`, and `{"resume": {"decisions": [{"type": "approve"}]}}` answers it, with `reject`, `edit` and `respond` as in LangChain. When several processes answer one thread, name the question, as `{"resume": {ID: {"decisions": [...]}}}`: an answer without its `id` goes to whatever the thread asks by then |
 | `MCP_FILE` | none | a JSON file of MCP servers, as `{"mcpServers": {"desk": {"command": "python3", "args": ["server.py"]}, "web": {"url": "https://host/mcp"}}}`. With several, a tool is named `<server>_<tool>`. Servers started by `command` run with your permissions |
 | `TOOLS_FILE` | none | a JSON list of tool definitions to send instead of the agent's own, MCP tools included |
 

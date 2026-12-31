@@ -768,6 +768,28 @@ def check_command_signals() -> None:
         model.server_close()
 
 
+def check_late_answer() -> None:
+    """An approval that names its question by id does nothing once another process has answered it."""
+    model = serve([calls(call("delete", {"file_path": "/a.txt"})), calls(call("delete", {"file_path": "/b.txt"}))])
+    with tempfile.TemporaryDirectory() as root:
+        for name in ("a.txt", "b.txt"):
+            Path(root, name).touch()
+        env = {**os.environ, "ROOT": root, "URL": f"{model.url}/chat/completions", "CHECKPOINTS": f"{root}/kept/t.db", **ASK, "THREAD": "1"}
+
+        def question(step: dict) -> dict:
+            done = subprocess.run([str(REPO / "deepagents"), "run"], env=env, input=json.dumps(step) + "\n", capture_output=True, text=True, timeout=60)
+            assert done.returncode == 0, done
+            return json.loads(done.stdout)["interrupts"][0]
+
+        first = question(GO)
+        answer = {"resume": {first["id"]: {"decisions": [YES]}}}
+        second = question(answer)
+        assert not Path(root, "a.txt").exists() and second["id"] != first["id"]
+        assert question(answer) == second and Path(root, "b.txt").exists() and len(model.log) == 2, "a late answer"
+    model.shutdown()
+    model.server_close()
+
+
 def observe(side, env: dict, replies: list) -> dict:
     model, broken = serve(replies), []
 
@@ -814,6 +836,7 @@ def main() -> int:
     check_thread_settings()
     check_checkpoint_files()
     check_command_signals()
+    check_late_answer()
     bad = check_mcp_cases() + check_thread_cases()
     different = bad
     for name, (env, replies) in CASES.items():

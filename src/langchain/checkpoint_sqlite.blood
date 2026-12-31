@@ -158,7 +158,8 @@ fn lock_error(e: std.sys.IoError) -> deepagents.py.Raise { deepagents.py.Raise.o
 /// Claim `thread` before a run of it that is not part of another's. Two runs at once would each make the same tool calls.
 /// Every thread is a byte of one file beside the database, and the system drops the lock of a process that dies.
 ///
-/// An answer is refused if the thread moved on before its turn came: it was meant for another question.
+/// An answer is refused if the thread moved on while it waited for its turn. One that comes later goes to what the thread
+/// asks then, as upstream, unless it names its question's id.
 pub fn SqliteThreads.claim(s: SqliteThreads, thread: Thread, answers: bool) -> Claim needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
     let before = if answers { open_questions(s, thread)? } else { [] }
     let digest = std.hash.blake3(std.bytes.of_str(thread.id))
