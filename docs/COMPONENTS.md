@@ -224,8 +224,7 @@ Gaps in the small middleware:
 - `ModelRefusalMiddleware` is ported in `src/middleware/model_refusal.blood` and in the default stack. It catches Anthropic refusal blocks and `stop_details`, OpenAI refusal blocks and `additional_kwargs.refusal`, and Google GenAI finish/block metadata, with the exact upstream error text and the refusing message attached as `ModelRefusalError.raw_message`. Structured-output refusal handling is unchecked while `create_agent` structured output is unported.
 - Tool disclosure schema conversion uses the host's provider converters in the shim; Blood decides placement, binding, rejected root combinators and inline block shape. 
 - `deepagents run` applies the built-in harness profile of `MODEL` (`graph.with_builtin`), Nemotron 3 Ultra's middleware
-  included (`src/middleware/nemotron_layers.blood`). It has no Responses API, which LangChain picks for Codex and GPT-6
-  models. `nvidia:` models go over the OpenAI layer: `check_run.py` compares them with a `ChatOpenAI` that answers to the
+  included (`src/middleware/nemotron_layers.blood`). `nvidia:` models go over the OpenAI layer: `check_run.py` compares them with a `ChatOpenAI` that answers to the
   `nvidia` provider, not with `ChatNVIDIA`, so what only `ChatNVIDIA` puts on the wire is unchecked. A profile for an
   `openrouter:`, `together:`, `nebius:` or `fireworks:` spec of the same model is found, but the whole spec is sent as
   the model's name.
