@@ -138,8 +138,16 @@ def _printed(describe: Callable[[object], str], error: BaseException) -> str:
     """`describe(error)`. An exception that cannot describe itself still has to reach Blood, or its caller waits."""
     try:
         return describe(error)
-    except Exception:  # noqa: BLE001
+    except BaseException:  # noqa: BLE001
         return f"<unprintable {type(error).__name__}>"
+
+
+def _read_off(error: Exception, name: str, default: Any = None) -> Any:
+    """An attribute of `error`. A property that fails must not keep the failure from reaching Blood."""
+    try:
+        return getattr(error, name, default)
+    except BaseException:  # noqa: BLE001
+        return default
 
 
 class Host:
@@ -188,11 +196,11 @@ class Host:
     def failure(self, error: Exception) -> dict[str, Any]:
         """`is` names the classes `error` derives from, so Blood can tell what an `except` would catch."""
         described = _well_formed(_printed(repr, error))
-        cause = {**self.keep(error), "is": [base.__name__ for base in type(error).__mro__], "repr": described, **getattr(error, "blood_cause", {})}
-        status = getattr(error, "status_code", None)
+        cause = {**self.keep(error), "is": [base.__name__ for base in type(error).__mro__], "repr": described, **_read_off(error, "blood_cause", {})}
+        status = _read_off(error, "status_code")
         if isinstance(status, int):
             cause["status_code"] = status
-        if getattr(error, "is_retryable", None) is False:
+        if _read_off(error, "is_retryable") is False:
             cause["no_retry"] = True
         return {"error": {"type": type(error).__name__, "message": _well_formed(_printed(str, error)), "cause": cause}}
 

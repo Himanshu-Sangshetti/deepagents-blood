@@ -296,35 +296,42 @@ def unprintable():
     def broken(self):
         raise ZeroDivisionError("no description")
 
-    for base in (RuntimeError, LangSmithAPIError, LangSmithNotFoundError, KeyboardInterrupt):
-        for names in (["__str__"], ["__repr__"], ["__str__", "__repr__"]):
-            kind = type(f"Odd{base.__name__}", (base,), dict.fromkeys(names, broken))
-            for method in ("push_agent", "pull_agent"):
-                hub = Hub({})
-                real = getattr(hub, method)
-                raised = []
+    def interrupting(self):
+        raise KeyboardInterrupt
 
-                def once(*args, real=real, kind=kind, raised=raised, **kwargs):
-                    if not raised:
-                        raised.append(1)
-                        raise kind("stop")
-                    return real(*args, **kwargs)
+    kinds = [(base, names, dict.fromkeys(names, broken))
+             for base in (RuntimeError, LangSmithAPIError, LangSmithNotFoundError, KeyboardInterrupt)
+             for names in (["__str__"], ["__repr__"], ["__str__", "__repr__"])]
+    kinds += [(base, ["__str__ interrupts"], {"__str__": interrupting}) for base in (RuntimeError, LangSmithAPIError)]
+    kinds += [(RuntimeError, ["status_code"], {"status_code": property(broken)})]
+    for base, names, members in kinds:
+        kind = type(f"Odd{base.__name__}", (base,), members)
+        for method in ("push_agent", "pull_agent"):
+            hub = Hub({})
+            real = getattr(hub, method)
+            raised = []
 
-                setattr(hub, method, once)
-                files = ContextHubBackend("-/agent", client=hub)
-                got = []
+            def once(*args, real=real, kind=kind, raised=raised, **kwargs):
+                if not raised:
+                    raised.append(1)
+                    raise kind("stop")
+                return real(*args, **kwargs)
 
-                def call(files=files, got=got):
-                    try:
-                        got.append(plain(files.write("/a", "1")))
-                    except BaseException as error:  # noqa: BLE001
-                        got.append(type(error).__name__)
+            setattr(hub, method, once)
+            files = ContextHubBackend("-/agent", client=hub)
+            got = []
 
-                caller = threading.Thread(target=call, daemon=True)
-                caller.start()
-                caller.join(20)
-                assert not caller.is_alive(), f"a write is still blocked after {method} raised {kind.__name__} {names}"
-                out.append([base.__name__, names, method, got, plain(files.write("/b", "2")), hub.files])
+            def call(files=files, got=got):
+                try:
+                    got.append(plain(files.write("/a", "1")))
+                except BaseException as error:  # noqa: BLE001
+                    got.append(type(error).__name__)
+
+            caller = threading.Thread(target=call, daemon=True)
+            caller.start()
+            caller.join(20)
+            assert not caller.is_alive(), f"a write is still blocked after {method} raised {kind.__name__} {names}"
+            out.append([base.__name__, names, method, got, plain(files.write("/b", "2")), hub.files])
     return out
 
 
