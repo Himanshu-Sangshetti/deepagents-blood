@@ -14,6 +14,7 @@ python3 conformance/lint_shim.py
 python3 conformance/scripted/test_e2e.py
 python3 conformance/scripted/run.py
 conformance/setup.sh
+python3 conformance/check_mcp.py
 .venv/bin/python conformance/check_rpc.py
 .venv/bin/python conformance/check_shell.py
 .venv/bin/python conformance/check_sandbox.py

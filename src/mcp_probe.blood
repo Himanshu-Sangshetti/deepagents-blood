@@ -1,0 +1,103 @@
+/// The entry of the MCP probe: an agent on Blood's runtime whose tools come from the configured MCP servers, wired as
+/// a program would wire them. It reads `{"mcpServers", "url", "model", "prompt", "prefix"}` and prints the final
+/// messages, or the failure, as one line of JSON. With `"delegate": true` the agent also has a `helper` subagent with the
+/// same tools.
+namespace deepagents.mcp_probe
+
+fn say(line: std.json.Value) -> u8 needs { std.sys.Stdio } {
+    match try std.sys.Stdio.write_out("${line.encode()}\n") {
+        .Ok(_) => 0,
+        .Err(_) => 1,
+    }
+}
+
+fn failure(e: deepagents.py.Raise) -> std.json.Value {
+    let error = std.json.object()
+    error.push("kind", deepagents.py.text(e.kind))
+    error.push("message", deepagents.py.text(e.message))
+    let o = std.json.object()
+    o.push("error", error.finish())
+    o.finish()
+}
+
+fn drive(settings: std.json.Value) -> std.json.Value
+    needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.tasks.Tasks, std.Log }
+    fails { deepagents.py.Raise } {
+    let servers = deepagents.mcp.parse_servers(deepagents.py.field(settings, "mcpServers"))?
+    let client = deepagents.mcp.Client.connect(move servers, deepagents.py.bool_or(settings, "prefix", false))?
+    let answered: Result<std.json.Value, deepagents.py.Raise> = try converse(settings, client)
+    deepagents.mcp.Client.close(move client)
+    match answered {
+        .Ok(v) => v.clone(),
+        .Err(e) => fail e.clone(),
+    }
+}
+
+fn converse(settings: std.json.Value, client: std.sync.Shared<deepagents.mcp.Client>) -> std.json.Value
+    needs { http.Client, std.sys.Clock, std.sys.Process, std.sys.Random, std.tasks.Tasks, std.Log }
+    fails { deepagents.py.Raise } {
+    let specs = client.with(|c| c.tool_specs())
+    let middleware: Vec<deepagents.langchain.MiddlewareSpec> = []
+    let list: Vec<deepagents.middleware.Subagent> = []
+    if deepagents.py.bool_or(settings, "delegate", false) {
+        let helper = deepagents.middleware.SubagentSpec { name: "helper", description: "Helps." }
+        middleware.push(deepagents.middleware.subagent_middleware([helper.clone()], .None)?)
+        list.push(deepagents.middleware.Subagent {
+            spec: move helper,
+            agent: deepagents.langchain.create_agent(deepagents.langchain.Agent { model: .Null, tools: specs.clone() })?,
+        })
+    }
+    let subagents = deepagents.middleware.Subagents { list: move list }
+    let agent = deepagents.langchain.create_agent(deepagents.langchain.Agent { model: .Null, tools: move specs, middleware: move middleware })?
+    let config = deepagents.model.OpenAIConfig {
+        endpoint: deepagents.model.Endpoint { base_url: deepagents.py.str_or(settings, "url", ""), api_key: "unused" },
+        model: deepagents.py.str_or(settings, "model", "gpt-4.1-mini"),
+    }
+    let prompt = deepagents.py.str_or(settings, "prompt", "go")
+    let input = deepagents.langchain.Update.messages([
+        deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(prompt) },
+    ])
+    let done: Result<deepagents.langchain.State, deepagents.py.Raise> = provide {
+        deepagents.langchain.ChatModel.OpenAI(config), deepagents.langchain.Tools.Unhandled,
+        deepagents.langchain.Middleware.None, deepagents.langchain.Pace.Free,
+    } {
+        // `Task` goes above `Mcp`, so a subagent's calls reach the MCP tools.
+        provide { deepagents.langchain.Tools.Mcp(client) } {
+            provide { deepagents.langchain.Tools.Task(subagents) } {
+                try deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run {})
+            }
+        }
+    }
+    let state = match done {
+        .Ok(v) => v.clone(),
+        .Err(e) => fail e.clone(),
+    }
+    let messages: Vec<std.json.Value> = []
+    for m in state.messages { messages.push(m.to_value()) }
+    let o = std.json.object()
+    o.push("messages", deepagents.py.list(move messages))
+    o.finish()
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let .Some(path) = std.sys.Env.arg(0) else {
+        std.sys.Stdio.eprintln("usage: mcp-probe SETTINGS.json")
+        return 2
+    }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(text) = text else {
+        std.sys.Stdio.eprintln("mcp-probe: cannot read $path")
+        return 2
+    }
+    let .Ok(settings) = try std.json.Value.parse(text) else {
+        std.sys.Stdio.eprintln("mcp-probe: the settings are not JSON")
+        return 2
+    }
+    let client = http.ClientReactorConfig { allow_http: true, allow_private_ips: true }
+    provide { http.DnsLookup, tls.Disabled, http.Client.Reactor(client), std.tasks.PoolTasks, std.Log.Null } {
+        match try drive(settings) {
+            .Ok(v) => say(v),
+            .Err(e) => say(failure(e)),
+        }
+    }
+}
