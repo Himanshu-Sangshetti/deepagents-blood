@@ -138,11 +138,11 @@ class Talk:
         dice = random.Random(seed)
         self.env = {name: "1" for name in ("TODOS", "EXECUTE", "STREAM") if dice.random() < 0.4}
         if dice.random() < 0.15:
-            self.env |= {"CONTEXT_WINDOW": dice.choice(["9000", "20000"])}
+            self.env |= {"CONTEXT_WINDOW": dice.choice(["3000", "6000", "9000", "20000", "60000"])}
         if dice.random() < 0.15:
-            self.env["MEMORY"] = dice.choice(["/notes.md", "/a.txt:/gone.md", "/raw.bin", "/dir"])
+            self.env["MEMORY"] = dice.choice(["/notes.md", "/a.txt:/gone.md", "/raw.bin", "/dir", "/notes.md:/notes.md", "notes.md", "/", "/big.txt", "/locked.txt", "/loop", "/../x", "~/x", "/to-a", "/dir/a:/a.txt"])
         if dice.random() < 0.15:
-            self.env["SKILLS"] = dice.choice(["/skills/", "/skills:/more", "/dir"])
+            self.env["SKILLS"] = dice.choice(["/skills/", "/skills:/more", "/dir", "/skills:/skills", "skills", "/", "/gone", "/a.txt", "/locked:/skills", "/loop", "/more:/dir:/skills", "/../x", "/inside"])
         if dice.random() < 0.15:
             self.env["MODEL"] = dice.choice(check_run.PROFILED)
         self.turns = dice.choice([1, 1, 2, 3])
@@ -151,7 +151,7 @@ class Talk:
             if dice.random() < 0.5:
                 tools = dice.sample(["ls", "delete", "write_file", "edit_file", "execute", "task", "read_file"], 2)
                 self.env["INTERRUPT_ON"] = json.dumps({tool: dice.choice([True, True, {"allowed_decisions": ["approve", "reject"]}]) for tool in tools})
-        self.prompts = [some_text(dice, 3).replace("\x00", "") or "go" for _ in range(self.turns)]
+        self.prompts = [(some_text(dice, 3) * (3000 if self.turns > 1 and dice.random() < 0.05 else 1)).replace("\x00", "") or "go" for _ in range(self.turns)]
         self.restarts = self.turns > 1 and dice.random() < 0.4
         self.fails = dice.random() < 0.1
         self.garbles = dice.random() < 0.15
@@ -347,8 +347,10 @@ def observe(side: "callable", seed: int) -> dict:
     def prepared(root: Path, url: str, _: dict) -> list:
         talk.names += make_files(random.Random(f"files {seed}"), root)
         talk.root = str(root).encode()
+        (root.parent / "linked root é").symlink_to(root)
+        spelled = random.Random(f"root {seed}").choice([root, root, f"{root}/", f"{root}/../root", f"{root}//.", root.parent / "linked root é"])
         try:
-            return side(talk, root, url)
+            return side(talk, spelled, url)
         finally:
             for name in ("locked.txt", "locked"):
                 if (root / name).exists():
@@ -428,13 +430,16 @@ def answering(talk: Talk) -> object:
 
 
 def compare(seed: int) -> tuple[int, str]:
-    """Where the sides differ. Upstream does not always do the same twice: ripgrep's threads decide which matches come first."""
+    """Where the sides differ.
+
+    Upstream does not always do the same twice: ripgrep's threads decide which matches
+    come first, and of two calls that fail at once either may end the run."""
     if not (where := compared(seed)[1]):
         return seed, ""
     for _ in range(3):
         if not compared(seed)[1]:
             return seed, ""
-    first, *others = (json.dumps([(run := observe(python, seed))["requests"], run["answer"]]) for _ in range(5))
+    first, *others = (json.dumps([(run := observe(python, seed))["requests"], run["answer"], run["error"]]) for _ in range(5))
     return seed, "" if any(other != first for other in others) and "CRASH" not in where else where
 
 
