@@ -24,11 +24,14 @@ from langchain_core.tools.base import get_all_basemodel_annotations
 from langgraph._internal._config import ensure_config
 from langgraph._internal._fields import get_cached_annotated_keys, get_update_as_tuples
 from langgraph._internal._runnable import ANY_TYPE, KWARGS_CONFIG_KEYS, VALID_KINDS
+from langgraph._internal._typing import MISSING
+from langgraph.channels.binop import BinaryOperatorAggregate
 from langgraph.channels.delta import DeltaChannel
 from langgraph.channels.ephemeral_value import EphemeralValue
 from langgraph.channels.untracked_value import UntrackedValue
 from langgraph.errors import EmptyInputError, GraphRecursionError, InvalidUpdateError
 from langgraph.graph.message import _messages_delta_reducer, add_messages
+from langgraph.graph.state import _get_channel
 from langgraph.runtime import Runtime
 from langgraph.types import Command, Overwrite
 from pydantic import BaseModel, ValidationError
@@ -160,37 +163,39 @@ class Wire:
         for key, hint in typing.get_type_hints(schema, include_extras=True).items():
             while typing.get_origin(hint) in (typing.Required, typing.NotRequired):
                 hint = typing.get_args(hint)[0]
-            metadata = list(getattr(hint, "__metadata__", ()))
             channel: dict[str, Any] = {"key": key, "kind": "last"}
-            for meta in metadata:
+            for meta in getattr(hint, "__metadata__", ()):
                 if isinstance(meta, OmitFromSchema):
                     channel["input"] = channel.get("input", True) and not meta.input
                     channel["output"] = channel.get("output", True) and not meta.output
-                elif isinstance(meta, DeltaChannel):
-                    if meta.reducer is _messages_delta_reducer:
-                        channel["kind"] = "messages_delta"
-                    else:
-                        channel["kind"] = "delta"
-                        channel["tag"] = self.host.keep(meta.reducer)
-                elif meta is EphemeralValue or isinstance(meta, EphemeralValue):
-                    channel["kind"] = "ephemeral"
-                elif meta is UntrackedValue or isinstance(meta, UntrackedValue):
-                    channel["kind"] = "untracked"
-                elif meta is add_messages:
-                    channel["kind"] = "messages"
-                elif callable(meta) and not isinstance(meta, type):
-                    channel["kind"] = "fold"
-                    channel["tag"] = self.host.keep(meta)
-            if channel["kind"] in ("fold", "delta"):
-                base = typing.get_origin(hint.__origin__) or hint.__origin__
-                try:
-                    empty = base()
-                except Exception:  # noqa: BLE001
-                    pass
-                else:
-                    channel["initial"] = self.encode(empty)
+            self._channel_type(channel, _get_channel(key, hint))
             out.append(channel)
         return out
+
+    def _channel_type(self, channel: dict[str, Any], built: Any) -> None:
+        """Declare what LangGraph itself reads from the annotation: the channel, its reducer and its empty value."""
+        if isinstance(built, DeltaChannel):
+            if built.reducer is _messages_delta_reducer:
+                channel["kind"] = "messages_delta"
+                return
+            channel["kind"] = "delta"
+            channel["tag"] = self.host.keep(built.reducer)
+            try:
+                channel["initial"] = self.encode(built.from_checkpoint(MISSING).get())
+            except Exception:  # noqa: BLE001
+                pass
+        elif isinstance(built, BinaryOperatorAggregate):
+            if built.operator is add_messages:
+                channel["kind"] = "messages"
+                return
+            channel["kind"] = "fold"
+            channel["tag"] = self.host.keep(built.operator)
+            if built.is_available():
+                channel["initial"] = self.encode(built.get())
+        elif isinstance(built, EphemeralValue):
+            channel["kind"] = "ephemeral"
+        elif isinstance(built, UntrackedValue):
+            channel["kind"] = "untracked"
 
     def middleware(self, middleware: AgentMiddleware) -> dict[str, Any]:
         hooks = [h for h in HOOKS if _overrides(middleware, h) or _overrides(middleware, _async_name(h))]

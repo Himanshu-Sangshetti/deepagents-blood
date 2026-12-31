@@ -11,6 +11,7 @@ import math
 import operator
 import threading
 import time
+from collections.abc import Mapping, MutableSequence, Sequence
 from typing import Annotated, Any, NotRequired
 
 import pytest
@@ -411,3 +412,35 @@ def test_max_concurrency(limit):
     made = agent(calls("work", *[{"n": n} for n in range(6)]), tools=[work])
     assert tool_texts(made.invoke(HELLO, {"max_concurrency": limit})) == [f"r{n}" for n in range(6)]
     assert max(most) == limit
+
+
+# Channel annotations
+
+
+@pytest.mark.parametrize("kind", [Sequence, MutableSequence, Mapping])
+@pytest.mark.parametrize("make", [lambda: DeltaChannel(lambda old, new: old), lambda: operator.or_], ids=["delta", "fold"])
+def test_abstract_collections_start_empty(kind, make):
+    want = {} if kind is Mapping else []
+    seen = []
+    watch = hook(lambda self, state: seen.append(state["key"]))
+    result = agent(middleware=[watch], state_schema=state(key=Annotated[kind, make()])).invoke(HELLO)
+    assert seen == [want]
+    assert result["key"] == want
+
+
+@pytest.mark.parametrize("kind", [Sequence, Mapping])
+def test_overwrite_of_nothing_empties_an_abstract_delta_channel(kind):
+    schema = state(key=Annotated[kind, DeltaChannel(lambda old, new: old)])
+    made = agent(calls("write", {"value": {"overwrite": None}}), tools=[write], state_schema=schema)
+    assert made.invoke(HELLO)["key"] == ({} if kind is Mapping else [])
+
+
+def test_a_reducer_counts_only_as_the_last_annotation():
+    schema = state(key=Annotated[int, operator.add, "note"])
+    with pytest.raises(InvalidUpdateError, match="^At key 'key': Can receive only one value per step."):
+        agent(calls("write", {"value": 1}, {"value": 2}), tools=[write], state_schema=schema).invoke(HELLO)
+
+
+def test_a_reducer_must_take_two_arguments():
+    with pytest.raises(ValueError, match="^Invalid reducer signature"):
+        agent(state_schema=state(key=Annotated[list, lambda only: only])).invoke(HELLO)
