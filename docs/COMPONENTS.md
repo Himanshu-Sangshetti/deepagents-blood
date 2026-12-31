@@ -306,6 +306,10 @@ checksum, and a row that was changed from outside is refused.
 Only one process runs a thread of an SQLite file at a time. Another waits up to 5 s for its turn, and its answer is
 refused if the thread moved on by then. Runs on a client's own checkpointer have no such guard, as upstream.
 
+A checkpoint keeps the channels the running agent does not declare, so a later agent that does finds them;
+`get_state` leaves them out. So `MEMORY` and `SKILLS` read before a turn without them are used again afterwards, not
+reloaded, even if the files changed. Upstream does the same with `InMemorySaver` and reloads with `SqliteSaver`.
+
 Gaps:
 
 - `invoke` with a `Command` that has `goto`, `graph` or `update` raises `NotPortedError`.
