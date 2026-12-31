@@ -5,6 +5,8 @@ argv[1] is a JSON file of settings. Each stdin line is one step; each step answe
     {"say": TEXT}          a user message
     {"decide": {ID: ...}}  approve or reject the pending tool calls, by their file path
     {"continue": true}     carry on from the last checkpoint
+    {"resume": VALUE}      answer the questions, whatever they are
+    {"resume_each": [...]} answer each open question by its id
 """
 
 import asyncio
@@ -23,6 +25,7 @@ from langchain.agents.middleware import TodoListMiddleware  # noqa: E402
 
 async def serve(agent, config: dict, **options: str) -> None:
     pending: list[dict] = []
+    interrupts: list = []
     loop = asyncio.get_running_loop()
     while line := await loop.run_in_executor(None, sys.stdin.readline):
         step = json.loads(line)
@@ -31,13 +34,17 @@ async def serve(agent, config: dict, **options: str) -> None:
         elif "decide" in step:
             kinds = [step["decide"].get(call["args"].get("file_path"), "reject") for call in pending]
             request = Command(resume={"decisions": [{"type": kind} for kind in kinds]})
+        elif "resume" in step:
+            request = Command(resume=step["resume"])
+        elif "resume_each" in step:
+            request = Command(resume={question.id: value for question, value in zip(interrupts, step["resume_each"], strict=True)})
         else:
             request = None
         state = await agent.ainvoke(request, config=config, **options)
         interrupts = state.get("__interrupt__") or []
         pending = [call for interrupt in interrupts for call in interrupt.value["action_requests"]]
         answer = None if pending else state["messages"][-1].text
-        print(json.dumps({"answer": answer, "pending": pending}), flush=True)
+        print(json.dumps({"answer": answer, "pending": pending, "questions": [question.value for question in interrupts]}), flush=True)
 
 
 async def announce(agent, config: dict, **options: str) -> None:
@@ -58,7 +65,7 @@ async def main() -> None:
     options = {key: settings[key] for key in ("skills", "memory", "interrupt_on") if key in settings}
     if settings.get("todos"):
         options["middleware"] = [TodoListMiddleware()]
-    config = {"configurable": {"thread_id": "e2e"}, "recursion_limit": 200}
+    config = {"configurable": {"thread_id": settings.get("thread_id", "e2e")}, "recursion_limit": 200}
 
     if "mcp" in settings:
         from langchain.mcp import MCPAdapter

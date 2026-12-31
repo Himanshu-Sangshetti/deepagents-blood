@@ -9,7 +9,7 @@ results next to it.
 
 ## Tasks
 
-Status on 2026-12-31. Python passes all 16. Blood passes 13, with the same requests as Python, and 3 are blocked.
+Status on 2026-12-31. Python passes all 16. Blood passes all 16 too, with the same requests as Python.
 
 | task | taken from | Blood |
 |---|---|---|
@@ -25,9 +25,9 @@ Status on 2026-12-31. Python passes all 16. Blood passes 13, with the same reque
 | `skills` | evals, `test_skills.py` | pass |
 | `memory` | evals, `test_memory.py` | pass |
 | `summarization` | evals, `test_summarization.py` | pass |
-| `human_approval` | integration, `test_hitl.py` | blocked: approval |
-| `checkpoint_resume` | evals, `test_summarization.py`; `libs/code` | blocked: durable checkpoints |
-| `interrupted_run` | `backends/local_shell.py`; `examples/ralph_mode` | blocked: durable checkpoints |
+| `human_approval` | integration, `test_hitl.py` | pass |
+| `checkpoint_resume` | evals, `test_summarization.py`; `libs/code` | pass |
+| `interrupted_run` | `backends/local_shell.py`; `examples/ralph_mode` | pass |
 | `multi_turn` | evals, `test_memory_multiturn.py` | pass |
 
 `tasks.py` names the exact upstream test of each. Prompts are adapted so that the result is a file, and so can be checked
@@ -36,7 +36,7 @@ without judging words. Upstream has no real-model test for a killed or cancelled
 
 ## What to build next
 
-**Durable checkpoints** unblock 2 of the 3: `checkpoint_resume` and `interrupted_run`. Approval unblocks the other. Neither needs the other.
+Nothing is blocked.
 
 `deepagents run` has no setting for any of these, so each also needs a way in. With `THREAD=1` it already reads JSON steps
 from stdin, where `decide` and `continue` steps can go. The README lists the settings.

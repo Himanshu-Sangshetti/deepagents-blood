@@ -14,8 +14,8 @@ fn talking(settings: Settings, prompts: Vec<str>, replies: Vec<deepagents.langch
     let ended: Result<(), deepagents.py.Raise> = provide { deepagents.langchain.ChatModel.Turns(script.share()), deepagents.langchain.Tools.Unhandled } {
         try converse(settings, || {
             taken += 1
-            .Ok(if taken > prompts.len() { .None } else { .Some(prompts[taken - 1].clone()) })
-        }, |text| { answers.push(text.clone()); .Ok(()) })
+            .Ok(if taken > prompts.len() { .None } else { .Some(.Say { prompt: prompts[taken - 1].clone() }) })
+        }, |reply| { answers.push(match reply { .Answer { text } => text.clone(), .Asked { .. } => "?" }); .Ok(()) })
     }
     let answer: Result<str, deepagents.py.Raise> = match ended { .Ok(_) => .Ok(std.text.join(answers, "|")), .Err(e) => .Err(e.clone()) }
     Ran { answer, seen: std.sync.Shared.with_mutex(script) { mut s => s.seen.clone() } }
@@ -149,9 +149,11 @@ test "commands run in the root, only when they are asked for" {
 }
 
 test "a step is an object with a text to say" {
-    assert read_step("{\"say\":\"hi\"}")? == "hi"
-    for line in ["", "hi", "[]", "{}", "{\"say\":1}", "{\"continue\":true}"] { assert (try read_step(line)).is_err() }
-    assert answer_line("a\n\"b\"") == "{\"answer\":\"a\\n\\\"b\\\"\"}"
+    assert read_step("{\"say\":\"hi\"}")? is .Say { prompt } && prompt == "hi"
+    assert read_step("{\"resume\":{\"decisions\":[]}}")? is .Resume { value } && value.encode() == "{\"decisions\":[]}"
+    assert read_step("{\"continue\":true}")? is .Continue
+    for line in ["", "hi", "[]", "{}", "{\"say\":1}", "{\"continue\":false}", "{\"continue\":1}"] { assert (try read_step(line)).is_err() }
+    assert reply_line(.Answer { text: "a\n\"b\"" }) == "{\"answer\":\"a\\n\\\"b\\\"\"}"
 }
 
 fn answered_by(root: str, model: str) -> Ran

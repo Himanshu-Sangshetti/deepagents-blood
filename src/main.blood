@@ -24,6 +24,23 @@ fn own_tools() -> Option<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails
     given
 }
 
+/// `INTERRUPT_ON`, a JSON object of tool names. Only a conversation on stdin and stdout can answer the questions.
+fn interrupt_on() -> std.json.Value needs { std.sys.Env } fails { py.Raise } {
+    let given = std.sys.Env.var("INTERRUPT_ON") ?? ""
+    if given.is_empty() { return .Null }
+    let read: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(given)
+    let .Ok(rules) = read else { fail py.Raise.value_error("INTERRUPT_ON is not JSON: $given") }
+    if !(rules is .Object { .. }) { fail py.Raise.value_error("INTERRUPT_ON is not a JSON object: $given") }
+    if !env_flag("THREAD") { fail py.Raise.value_error("INTERRUPT_ON needs THREAD=1") }
+    rules
+}
+
+/// The variable `name`, unless it is empty.
+fn given(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
 /// The MCP servers in `MCP_FILE`, if it is set.
 fn mcp_servers() -> Vec<mcp.ServerConfig> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
     match json_file("MCP_FILE")? { .Some(v) => mcp.parse_servers(v)?, .None => [] }
@@ -94,6 +111,13 @@ fn run_command(servers: Vec<mcp.ServerConfig>) -> u8 needs { http.Client, std.sy
             return 2
         },
     }
+    let rules = match try interrupt_on() {
+        .Ok(r) => r,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("deepagents: ${e.message}")
+            return 2
+        },
+    }
     let url = std.sys.Env.var("URL") ?? "http://127.0.0.1:8765/v1/chat/completions"
     let base = std.text.strip_suffix(url, "/chat/completions") ?? url
     let key = match try key_for(url, std.sys.Env.var("API_KEY")) {
@@ -113,6 +137,9 @@ fn run_command(servers: Vec<mcp.ServerConfig>) -> u8 needs { http.Client, std.sy
         skills: paths_in("SKILLS"),
         window,
         execute: env_flag("EXECUTE"),
+        checkpoints: given("CHECKPOINTS"),
+        thread_id: given("THREAD_ID") ?? "main",
+        interrupt_on: rules.clone(),
         tools: tools,
     }
     let openai = model.OpenAIConfig {
@@ -160,8 +187,11 @@ fn run_once(settings: run.Settings, prompt: str)
     run.converse(settings, || {
         if asked { return .Ok(.None) }
         asked = true
-        .Ok(.Some(prompt.clone()))
-    }, |text| print_line("RESULT $text"))?
+        .Ok(.Some(.Say { prompt: prompt.clone() }))
+    }, |reply| match reply {
+        .Answer { text } => print_line("RESULT $text"),
+        .Asked { .. } => .Err(py.Raise.value_error("the agent asked a question, which only THREAD=1 can answer")),
+    })?
 }
 
 /// One conversation over stdin and stdout, a JSON line for each step and each answer.
@@ -172,11 +202,11 @@ fn run_thread(settings: run.Settings)
     run.converse(settings, || {
         let line: Result<Option<str>, py.Raise> = try rpc.next_line(mut steps)
         match line {
-            .Ok(.Some(step)) => match try run.read_step(step) { .Ok(prompt) => .Ok(.Some(prompt)), .Err(e) => .Err(e.clone()) },
+            .Ok(.Some(step)) => match try run.read_step(step) { .Ok(s) => .Ok(.Some(s)), .Err(e) => .Err(e.clone()) },
             .Ok(.None) => .Ok(.None),
             .Err(e) => .Err(e.clone()),
         }
-    }, |text| print_line(run.answer_line(text)))?
+    }, |reply| print_line(run.reply_line(reply)))?
 }
 
 fn print_line(line: str) -> Result<(), py.Raise> needs { std.sys.Stdio } {

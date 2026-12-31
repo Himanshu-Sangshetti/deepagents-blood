@@ -11,14 +11,14 @@ It starts in milliseconds and uses about 20 times less memory per agent. It does
 Working today:
 
 - `deepagents run`: the ported `create_deep_agent` with file tools, subagents, summarization, optional planning, memory,
-  skills, MCP tools and shell commands, and conversations over several turns, against an OpenAI-compatible model
+  skills, MCP tools and shell commands, human approval, and conversations that go on in a later process, against an OpenAI-compatible model
 - the filesystem, state, store, sandbox and local shell backends, permission rules, and the glob, grep, path and pagination code all backends share
 
 Not ported yet:
 
 - the hosted backends
 - async subagents and the rubric
-- checkpoints and resume, human approval, and streaming to the caller
+- streaming to the caller
 - the Anthropic model in `deepagents run`: its layer is in `src/model`, but the program only wires the OpenAI-compatible one
 - model profiles, but for the context windows of OpenAI models
 
@@ -48,6 +48,9 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | `TODOS=1` | off | add the `write_todos` tool |
 | `EXECUTE=1` | off | add the `execute` tool. **There is no sandbox:** commands run with your permissions and environment, so they can read `API_KEY` |
 | `THREAD=1` | off | one conversation: each stdin line `{"say": TEXT}` is answered by a line `{"answer": TEXT}`; `PROMPT` is not used |
+| `CHECKPOINTS` | none | an SQLite file that keeps the conversation after every step, messages and file contents included. A later process goes on with it, also after a crash; the line `{"continue": true}` takes up a turn that was cut off |
+| `THREAD_ID` | `main` | which conversation of that file |
+| `INTERRUPT_ON` | none | tools that wait for approval, as `{"delete": true}`; needs `THREAD=1`. A turn that stops prints `{"answer": null, "interrupts": [...]}`, and `{"resume": {"decisions": [{"type": "approve"}]}}` answers it, with `reject`, `edit` and `respond` as in LangChain |
 | `MCP_FILE` | none | a JSON file of MCP servers, as `{"mcpServers": {"desk": {"command": "python3", "args": ["server.py"]}, "web": {"url": "https://host/mcp"}}}`. With several, a tool is named `<server>_<tool>`. Servers started by `command` run with your permissions |
 | `TOOLS_FILE` | none | a JSON list of tool definitions to send instead of the agent's own, MCP tools included |
 

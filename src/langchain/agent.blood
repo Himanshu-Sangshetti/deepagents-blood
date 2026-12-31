@@ -512,7 +512,7 @@ pub fn start(agent: Agent, move start: Start, run: Run) -> Outcome
 }
 
 /// `start` on a conversation that ended in `state`, which a checkpoint of the run's thread takes the place of.
-fn start_after(agent: Agent, move state: State, move start: Start, run: Run) -> Outcome
+pub fn start_after(agent: Agent, move state: State, move start: Start, run: Run) -> Outcome
     needs { ChatModel, Checkpoints, Middleware, Pace, Tools, std.sys.Random, std.tasks.Tasks } fails { deepagents.py.Raise } {
     if agent.missing_middleware is .Some(name) { fail deepagents.py.Raise.not_ported(name) }
     let answered = start is .Answer { .. }

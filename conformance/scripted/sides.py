@@ -39,8 +39,6 @@ SUMMARY_TIME = re.compile(r"(## Summarized at )[0-9T:.+-]+")
 # What the standalone binary can be asked to do, and how a task that needs more is reported. When a capability
 # lands, delete its line and teach `Blood` below to pass the setting.
 MISSING = {
-    "approval": "approval interrupts",
-    "checkpoints": "durable checkpoints",
 }
 
 
@@ -286,6 +284,7 @@ class Process:
         self.leftover_path = run.base / f"leftovers-{uuid.uuid4().hex}"
         self.kind = kind
         self.interrupted = False
+        self.pending: list[dict] = []
         self.timed = TIME.exists() and sys.platform == "linux"
         isolation = isolation_prefix() if isolate else None
         init = init_program() if isolation else None
@@ -404,8 +403,6 @@ class Blood:
         return "threads" in task.needs
 
     def start(self, run: Run, url: str, model: str, task, step: dict) -> Process | None:
-        if "say" not in step:
-            return None
         settings = {"THREAD": "1"} if self.keeps(task) else {"PROMPT": step["say"]}
         if "shell" in task.needs:
             settings["EXECUTE"] = "1"
@@ -417,6 +414,10 @@ class Blood:
             path = run.base / "mcp.json"
             path.write_text(json.dumps({"mcpServers": mcp_servers(run)}))
             settings["MCP_FILE"] = str(path)
+        if "interrupt_on" in task.settings:
+            settings["INTERRUPT_ON"] = json.dumps(task.settings["interrupt_on"])
+        if "checkpoints" in task.needs:
+            settings["CHECKPOINTS"] = str(run.base / "checkpoints.sqlite")
         if "context_window" in task.settings:
             settings["CONTEXT_WINDOW"] = str(task.settings["context_window"])
         env = {
@@ -432,8 +433,14 @@ class Blood:
 
     def ask(self, process: Process, step: dict) -> dict | None:
         if process.thread:
+            if "decide" in step:
+                kinds = [step["decide"].get(call["args"].get("file_path"), "reject") for call in process.pending]
+                step = {"resume": {"decisions": [{"type": kind} for kind in kinds]}}
             reply = ask_line(process, step)
-            return reply and {"pending": [], **reply}
+            if reply is None:
+                return None
+            process.pending = [call for question in reply.get("interrupts", []) for call in question["value"]["action_requests"]]
+            return {"answer": reply["answer"], "pending": process.pending}
         out = process.popen.stdout.read()
         return {"answer": out.removeprefix("RESULT ").removesuffix("\n"), "pending": []} if out else None
 

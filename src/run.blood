@@ -17,6 +17,12 @@ pub struct Settings {
     pub window: Option<i64> = .None
     /// Offer `execute`: commands run in the root with this process's permissions and environment, in no sandbox.
     pub execute: bool = false
+    /// The SQLite file that keeps the conversation, for a later process to go on with. Only this process has it without one.
+    pub checkpoints: Option<str> = .None
+    /// The conversation's name in that file.
+    pub thread_id: str = "main"
+    /// The tools that wait for a person, as `create_deep_agent(interrupt_on=...)`.
+    pub interrupt_on: std.json.Value = .Null
     /// Tools of the caller's, as `create_deep_agent(tools=...)`. The `Tools` layers `converse` is given run them.
     pub given: Vec<deepagents.langchain.ToolSpec> = []
     /// The tool definitions to send instead of the agent's own.
@@ -81,6 +87,7 @@ fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents
         middleware,
         channels: [deepagents.langchain.Channel { key: "messages", kind: .MessagesDelta }],
         files: files.clone(),
+        interrupt_on: s.interrupt_on.clone(),
         skills: if s.skills.len() > 0 { .Some(s.skills.clone()) } else { .None },
         memory: if s.memory.len() > 0 { .Some(s.memory.clone()) } else { .None },
     }
@@ -89,23 +96,61 @@ fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents
     Deep { agent, subagents, files }
 }
 
-/// Take turns until `next` has no prompt, and hand each answer to `said`. The turns are one conversation, kept in memory.
-pub fn converse(s: Settings, next: () -> Result<Option<str>, deepagents.py.Raise>, said: str -> Result<(), deepagents.py.Raise>)
+/// What the caller does next.
+pub enum Step {
+    Say { prompt: str }
+    /// Answer the questions the conversation stopped at: `Command(resume=...)`.
+    Resume { value: std.json.Value }
+    /// Go on from where another process stopped.
+    Continue
+}
+
+/// How a turn ended.
+pub enum Reply {
+    Answer { text: str }
+    /// It waits for a `Resume`.
+    Asked { interrupts: Vec<deepagents.langchain.Interrupt> }
+}
+
+/// Take turns until `next` has no step, and hand each reply to `said`. The turns are one conversation.
+pub fn converse(s: Settings, next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
     needs { deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+    fails { deepagents.py.Raise } {
+    let threads: Option<deepagents.langchain.SqliteThreads> = match s.checkpoints {
+        .Some(path) => .Some(deepagents.langchain.SqliteThreads.open(path)?),
+        .None => .None,
+    }
+    let done: Result<(), deepagents.py.Raise> = .Ok(())
+    if threads is .Some(t) {
+        done = provide { deepagents.langchain.Checkpoints.Sqlite(t.db) } { try on_disk(s, threads, next, said) }
+    } else if s.interrupt_on.len() > 0 {
+        let kept = std.sync.Shared.new_mutex(deepagents.langchain.MemoryThreads {})
+        done = provide { deepagents.langchain.Checkpoints.Memory(kept) } { try on_disk(s, threads, next, said) }
+        std.sync.Shared.release_mutex(move kept)
+    } else {
+        done = provide { deepagents.langchain.Checkpoints.None } { try on_disk(s, threads, next, said) }
+    }
+    if move threads is .Some(t) { t.close() }
+    done?
+}
+
+fn on_disk(s: Settings, threads: Option<deepagents.langchain.SqliteThreads>, next: () -> Result<Option<Step>, deepagents.py.Raise>,
+    said: Reply -> Result<(), deepagents.py.Raise>)
+    needs { deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let disk = deepagents.backends.Disk.at(s.root, std.sys.which("rg", .BinaryOnly))?
     let deep = build(s, disk)?
     if !s.execute {
-        provide { deepagents.backends.SandboxBackendProtocol.Bare } { take_turns(s, disk, deep, next, said)? }
+        provide { deepagents.backends.SandboxBackendProtocol.Bare } { take_turns(s, disk, deep, threads, next, said)? }
         return
     }
     let shell = deepagents.backends.LocalShell.new(disk.clone(), deepagents.backends.ShellOptions { inherit_env: true })?
-    provide { deepagents.backends.ShellCancel.Scope, deepagents.backends.LocalShellBackend(shell) } { take_turns(s, disk, deep, next, said)? }
+    provide { deepagents.backends.ShellCancel.Scope, deepagents.backends.LocalShellBackend(shell) } { take_turns(s, disk, deep, threads, next, said)? }
 }
 
-fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, next: () -> Result<Option<str>, deepagents.py.Raise>,
-    said: str -> Result<(), deepagents.py.Raise>)
-    needs { deepagents.backends.SandboxBackendProtocol, deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
+fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, threads: Option<deepagents.langchain.SqliteThreads>,
+    next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
+    needs { deepagents.backends.SandboxBackendProtocol, deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     provide {
         deepagents.middleware.VideoFrames.None,
@@ -113,39 +158,74 @@ fn take_turns(s: Settings, disk: deepagents.backends.Disk, deep: Deep, next: () 
         deepagents.backends.DiskBackend(disk.clone()), deepagents.middleware.PermissionPaths.Disk(disk.clone()),
         deepagents.backends.SandboxLog.Logged, deepagents.middleware.FsRunner.Native(false),
         deepagents.langchain.Tools.Todos, deepagents.langchain.Tools.Filesystem(deep.files.clone()),
-        deepagents.langchain.Checkpoints.None, deepagents.langchain.ReviewRules.None,
+        deepagents.langchain.ReviewRules.None,
         deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.SummarizationOnBackend, deepagents.langchain.Middleware.Todos,
         deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Skills(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),
+        deepagents.langchain.Middleware.HumanInTheLoop(deep.agent.clone()),
         deepagents.langchain.Tools.Task(deep.subagents.clone()),
     } {
-        let thread = deepagents.langchain.State.new(deep.agent.channels)
+        let state = deepagents.langchain.State.new(deep.agent.channels)
+        let run = deepagents.langchain.Run {}
+        if s.checkpoints.is_some() || s.interrupt_on.len() > 0 { run.thread = .Some(deepagents.langchain.Thread { id: s.thread_id.clone() }) }
         while true {
             let asked = match next() { .Ok(p) => p.clone(), .Err(e) => fail e.clone() }
-            let .Some(prompt) = asked else { return }
-            let input = deepagents.langchain.Update.messages([deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(prompt) }])
-            thread = deepagents.langchain.invoke_after(deep.agent, thread.clone(), move input, deepagents.langchain.Run {})?
-            let n = thread.messages.len()
-            let text = if n == 0 { "" } else { deepagents.middleware.ai_text(thread.messages[n - 1].content) }
-            if said(text) is .Err(e) { fail e.clone() }
+            let .Some(step) = asked else { return }
+            let outcome = turn(deep.agent, state.clone(), step, run, threads)?
+            state = outcome.state.clone()
+            let n = state.messages.len()
+            let reply: Reply = if outcome.interrupts.len() > 0 {
+                .Asked { interrupts: outcome.interrupts.clone() }
+            } else {
+                .Answer { text: if n == 0 { "" } else { deepagents.middleware.ai_text(state.messages[n - 1].content) } }
+            }
+            if said(reply) is .Err(e) { fail e.clone() }
         }
     }
 }
 
-/// The prompt in one line of the conversation: `{"say": TEXT}`.
-pub fn read_step(line: str) -> str fails { deepagents.py.Raise } {
-    let step: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(line)
-    match step {
-        .Ok(v) => match deepagents.py.opt_str(v, "say") {
-            .Some(prompt) => prompt,
-            .None => fail deepagents.py.Raise.value_error("a step must be an object with a text `say`, got $line"),
-        },
-        .Err(e) => fail deepagents.py.Raise.value_error("a step is not JSON: $e"),
+/// One step of the conversation. No other process runs the thread of a file meanwhile.
+fn turn(agent: deepagents.langchain.Agent, move state: deepagents.langchain.State, step: Step, run: deepagents.langchain.Run,
+    threads: Option<deepagents.langchain.SqliteThreads>) -> deepagents.langchain.Outcome
+    needs { deepagents.langchain.ChatModel, deepagents.langchain.Checkpoints, deepagents.langchain.Middleware, deepagents.langchain.Pace, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks }
+    fails { deepagents.py.Raise } {
+    let start: deepagents.langchain.Start = match step {
+        .Say { prompt } => .Input { update: deepagents.langchain.Update.messages([deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(prompt) }]) },
+        .Resume { value } => .Answer { value: value.clone() },
+        .Continue => .Continue,
     }
+    let .Some(thread) = run.thread else {
+        if !(step is .Say { .. }) { fail deepagents.py.Raise.value_error("this step needs a kept conversation: set CHECKPOINTS or INTERRUPT_ON") }
+        return deepagents.langchain.start_after(agent, move state, move start, run)?
+    }
+    let .Some(file) = threads else { return deepagents.langchain.start_after(agent, move state, move start, run)? }
+    let claim = file.claim(thread, step is .Resume { .. })?
+    let done: Result<deepagents.langchain.Outcome, deepagents.py.Raise> = try deepagents.langchain.start_after(agent, move state, move start, run)
+    claim.release()
+    done?
 }
 
-/// The line that answers a step: `{"answer": TEXT}`.
-pub fn answer_line(text: str) -> str {
+/// One line of the conversation: `{"say": TEXT}`, `{"resume": VALUE}` or `{"continue": true}`.
+pub fn read_step(line: str) -> Step fails { deepagents.py.Raise } {
+    let step: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(line)
+    let v = match step {
+        .Ok(v) => v.clone(),
+        .Err(e) => fail deepagents.py.Raise.value_error("a step is not JSON: $e"),
+    }
+    if deepagents.py.opt_str(v, "say") is .Some(prompt) { return .Say { prompt } }
+    if v.get_view("resume") is .Some(answer) { return .Resume { value: answer.to_owned() } }
+    if deepagents.py.field(v, "continue") == .Bool(true) { return .Continue }
+    fail deepagents.py.Raise.value_error("a step must be an object with a text `say`, a `resume` or a true `continue`, got $line")
+}
+
+/// The line that answers a step: `{"answer": TEXT}`, or `{"answer": null, "interrupts": [{"value", "id"}]}`.
+pub fn reply_line(reply: Reply) -> str {
     let o = std.json.object()
-    o.push("answer", deepagents.py.text(text))
+    match reply {
+        .Answer { text } => o.push("answer", deepagents.py.text(text)),
+        .Asked { interrupts } => {
+            o.push("answer", .Null)
+            o.push("interrupts", deepagents.langchain.interrupts_value(interrupts))
+        },
+    }
     o.finish().encode()
 }

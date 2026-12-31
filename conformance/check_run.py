@@ -416,6 +416,125 @@ MCP_CASES = {
 }
 
 
+DELETE = calls(call("delete", {"file_path": "/a.txt"}))
+DELETES = calls(call("delete", {"file_path": "/a.txt"}, "a"), call("read_file", {"file_path": "/notes.md"}, "b"), call("delete", {"file_path": "/big.txt"}, "c"))
+ASK = {"INTERRUPT_ON": '{"delete": true}'}
+TWO_TASKS = calls(*(call("task", {"description": f"look {i}", "subagent_type": "general-purpose"}, i) for i in "ab"))
+GO, ON, YES, NO = {"say": "go"}, {"continue": True}, {"type": "approve"}, {"type": "reject"}
+
+
+def decide(*decisions: dict) -> dict:
+    return {"resume": {"decisions": list(decisions)}}
+
+
+"""Conversations that stop and go on: the settings, the steps of each process, and the replies. The thread is in a file when
+there are several processes or the settings say so."""
+THREAD_CASES = {
+    "approved": (ASK, [[GO, decide(YES)]], [DELETE]),
+    "rejected": (ASK, [[GO, decide(NO)]], [DELETE]),
+    "rejected with a reason": (ASK, [[GO, decide({**NO, "message": "it's \"mine\" é"})]], [DELETE]),
+    "answered in place of the tool": (ASK, [[GO, decide({"type": "respond", "message": "done by hand"})]], [DELETE]),
+    "edited": (ASK, [[GO, decide({"type": "edit", "edited_action": {"name": "delete", "args": {"file_path": "/big.txt"}}})]], [DELETE]),
+    "edited to another tool": (ASK, [[GO, decide({"type": "edit", "edited_action": {"name": "ls", "args": {"path": "/"}}})]], [DELETE]),
+    "edited to a missing tool": (ASK, [[GO, decide({"type": "edit", "edited_action": {"name": "fly", "args": {}}})]], [DELETE]),
+    "some approved": (ASK, [[GO, decide(YES, NO)]], [DELETES]),
+    "too few decisions": (ASK, [[GO, decide(YES)]], [DELETES]),
+    "no decisions": (ASK, [[GO, {"resume": {}}]], [DELETE]),
+    "an answer of the wrong shape": (ASK, [[GO, {"resume": "yes"}]], [DELETE]),
+    "a null answer": (ASK, [[GO, {"resume": None}]], [DELETE]),
+    "a decision that is not allowed": ({"INTERRUPT_ON": '{"delete": {"allowed_decisions": ["approve"], "description": "Sure?"}}'}, [[GO, decide(NO)]], [DELETE]),
+    "a tool that does not ask": ({"INTERRUPT_ON": '{"delete": false, "ls": true}'}, [[GO]], [DELETE]),
+    "a rule that allows nothing": ({"INTERRUPT_ON": '{"delete": {"allowed_decisions": []}}'}, [[GO]], [DELETE]),
+    "asked twice": (ASK, [[GO, decide(YES), decide(NO)]], [DELETE, calls(call("delete", {"file_path": "/big.txt"}))]),
+    "talked past a question": (ASK, [[GO, {"say": "never mind"}]], [DELETE]),
+    "an answer to nothing": (ASK, [[GO, decide(YES)]], [{"content": "one"}]),
+    "an answer to an empty thread": (ASK, [[decide(YES)]], []),
+    "going on past a question": (ASK, [[GO, ON]], [DELETE]),
+    "going on from the end": (ASK, [[GO, ON, {"say": "more"}]], [{"content": "one"}]),
+    "going on from nothing": (ASK, [[ON]], []),
+    "asked in a subagent": (ASK, [[GO, decide(YES)]], [DELEGATE, DELETE, {"content": "seen"}]),
+    "rejected in a subagent": (ASK, [[GO, decide(NO)]], [DELEGATE, DELETE, {"content": "seen"}]),
+    "a command": ({"INTERRUPT_ON": '{"execute": true}', "EXECUTE": "1"}, [[GO, decide(YES)]], [run("echo hi > ran.txt")]),
+    "asked with planning, memory and skills": ({**ASK, "TODOS": "1", "MEMORY": "/notes.md", "SKILLS": "/skills/"}, [[GO, decide(YES)]], [DELETE]),
+    "asked in one process, approved in another": (ASK, [[GO], [decide(YES)], [{"say": "more"}]], [DELETE]),
+    "asked in a subagent, approved in another process": (ASK, [[GO], [decide(YES)]], [DELEGATE, DELETE, {"content": "seen"}]),
+    "a conversation over processes": ({}, [[GO], [{"say": "more"}, {"say": "and more"}], [ON]], [{"content": "one"}, calls(call("ls", {"path": "/"}))]),
+    "a full window over processes": ({**SMALL, "MEMORY": "/notes.md"}, [[GO], [{"say": "more"}]], [*READS, {"content": "a summary"}, {"content": "one"}]),
+    "plans over processes": ({"TODOS": "1"}, [[GO], [{"say": "more"}]], [PLAN]),
+    "a failed turn, taken up again": ({}, [[GO], [ON]], [calls(call("ls", {"path": "/"})), (400, {"error": {"message": "bad"}}), {"content": "one"}]),
+    "a failed turn, talked past": ({}, [[GO], [{"say": "more"}]], [calls(call("ls", {"path": "/"})), (400, {"error": {"message": "bad"}}), {"content": "one"}]),
+    "a failed tool, taken up again": ({}, [[GO], [ON]], [calls(call("read_file", {"file_path": "/out/secret.txt"}))]),
+}
+THREAD_CASES["questions of two subagents"] = (ASK, [[GO, {"resume_each": [{"decisions": [YES]}, {"decisions": [NO]}]}]], [TWO_TASKS, DELETE, DELETE])
+
+
+def steps_of(env: dict) -> list[list[dict]]:
+    return json.loads(env["STEPS"])
+
+
+def python_thread(root: Path, url: str, env: dict) -> list:
+    """Upstream's side of a conversation that stops and goes on."""
+    settings = {"model": "gpt-4.1-mini", "url": url, "root": str(root), "shell": env.get("EXECUTE") == "1", "todos": env.get("TODOS") == "1", "threads": True}
+    settings |= {key.lower(): env[key].split(":") for key in ("MEMORY", "SKILLS") if key in env}
+    settings |= {key.lower(): json.loads(env[key]) for key in ("INTERRUPT_ON", "CONTEXT_WINDOW") if key in env}
+    if "CHECKPOINTS" in env:
+        settings["checkpoints"] = env["CHECKPOINTS"]
+    out = []
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as file:
+        file.write(json.dumps(settings))
+        file.flush()
+        for steps in steps_of(env):
+            done = subprocess.run([sides.PYTHON, REPO / "conformance/scripted/python_agent.py", file.name], input="".join(json.dumps(step) + "\n" for step in steps),
+                                  capture_output=True, text=True, timeout=120)
+            lines = [json.loads(line) for line in done.stdout.splitlines() if line != "READY"]
+            out.append([*({"answer": line["answer"], "questions": line["questions"]} for line in lines), *([] if done.returncode == 0 else [None])])
+    return out
+
+
+def blood_thread(root: Path, url: str, env: dict) -> list:
+    out = []
+    for steps in steps_of(env):
+        program = subprocess.Popen([str(REPO / "deepagents"), "run"], env={**os.environ, "ROOT": str(root), "URL": f"{url}/chat/completions", "THREAD": "1", **env},
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        said, asked = [], []
+        for step in steps:
+            if "resume_each" in step:
+                step = {"resume": {question["id"]: value for question, value in zip(asked, step["resume_each"], strict=True)}}
+            program.stdin.write(json.dumps(step) + "\n")
+            program.stdin.flush()
+            line = program.stdout.readline()
+            if not line:
+                break
+            reply = json.loads(line)
+            asked = reply.get("interrupts", [])
+            said.append({"answer": reply["answer"], "questions": [question["value"] for question in asked]})
+        _, error = program.communicate(timeout=60)
+        assert program.returncode == 0 or (program.returncode == 1 and error.startswith("deepagents: ")), (program.returncode, error)
+        out.append([*said, *([] if program.returncode == 0 else [None])])
+    return out
+
+
+def check_thread_cases() -> int:
+    sides.ensure_python()
+    bad = 0
+    for name, (env, processes, replies) in THREAD_CASES.items():
+        seen = []
+        for side in (python_thread, blood_thread):
+            with tempfile.TemporaryDirectory() as tmp:
+                kept = {"CHECKPOINTS": f"{tmp}/threads.db"} if len(processes) > 1 else {}
+                seen.append(observe(side, {**env, **kept, "STEPS": json.dumps(processes)}, replies))
+        want, got = seen
+        where = report.divergence(want["requests"], got["requests"])
+        for key in ("answer", "files"):
+            if want[key] != got[key]:
+                where = where or f"{key}: Python {want[key]!r}, Blood {got[key]!r}"
+        if where:
+            bad += 1
+            print(f"FAIL {name}: {where}")
+    print(f"run with threads: {len(THREAD_CASES) - bad} of {len(THREAD_CASES)} conversations are the same")
+    return bad
+
+
 def python_with_mcp(root: Path, url: str, env: dict) -> list[str | None]:
     """Upstream's side of the end-to-end tasks: its MCP client is only in that environment."""
     settings = {"model": env.get("MODEL", "gpt-4.1-mini"), "url": url, "root": str(root), "shell": env.get("EXECUTE") == "1", "todos": env.get("TODOS") == "1",
@@ -428,6 +547,43 @@ def python_with_mcp(root: Path, url: str, env: dict) -> list[str | None]:
                               capture_output=True, text=True, timeout=120)
     lines = done.stdout.splitlines()[1:]
     return [json.loads(line)["answer"] for line in lines] or [None]
+
+
+def check_thread_settings() -> None:
+    """Settings that cannot work stop the program before a request, one file keeps threads apart, and one process at a time runs one."""
+    model = serve([{"content": "one"}, {"content": "two"}, {"content": "three"}, run("echo > started; sleep 20")])
+    with tempfile.TemporaryDirectory() as root:
+        kept = f"{root}/deep/threads.db"
+        env = {**os.environ, "ROOT": root, "URL": f"{model.url}/chat/completions"}
+
+        def program(steps: str = "", **more: str) -> subprocess.CompletedProcess:
+            return subprocess.run([str(REPO / "deepagents"), "run"], env={**env, **more}, input=steps, capture_output=True, text=True, timeout=60)
+
+        Path(root, "text").write_text("not a database, but long enough to be looked at " * 40)
+        for more, steps, code in (({"INTERRUPT_ON": "{", "THREAD": "1"}, "", 2), ({"INTERRUPT_ON": '["delete"]', "THREAD": "1"}, "", 2), (ASK, "", 2),
+                                  ({"CHECKPOINTS": f"{root}/text"}, "", 1), ({"CHECKPOINTS": root}, "", 1),
+                                  ({"THREAD": "1"}, '{"continue": true}\n', 1), ({"THREAD": "1"}, '{"resume": 1}\n', 1)):
+            done = program(steps, **more)
+            assert done.returncode == code and done.stderr.startswith("deepagents: ") and not done.stdout, (more, done)
+        assert not model.log, "a request after a bad setting"
+
+        for prompt, thread, seen in (("a", "x", 1), ("b", "y", 1), ("c", "x", 3)):
+            done = program(CHECKPOINTS=kept, THREAD_ID=thread, PROMPT=prompt)
+            said = [m for m in model.log[-1]["request"]["messages"] if m["role"] != "system"]
+            assert done.returncode == 0 and len(said) == seen, (done, said)
+        busy = subprocess.Popen([str(REPO / "deepagents"), "run"], env={**env, "CHECKPOINTS": kept, "THREAD_ID": "x", "EXECUTE": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        until = time.monotonic() + 10
+        while not Path(root, "started").exists():
+            assert time.monotonic() < until, "the command never started"
+            time.sleep(0.01)
+        done = program(CHECKPOINTS=kept, THREAD_ID="x")
+        assert done.returncode == 1 and "another process" in done.stderr, done
+        assert program(CHECKPOINTS=kept, THREAD_ID="y").returncode == 0, "another thread is free"
+        busy.kill()
+        busy.wait()
+        assert program(CHECKPOINTS=kept, THREAD_ID="x").returncode == 0, "a dead process holds nothing"
+    model.shutdown()
+    model.server_close()
 
 
 def check_mcp_cases() -> int:
@@ -591,7 +747,8 @@ def main() -> int:
     check_windows()
     check_mcp_servers()
     check_mcp_signals()
-    bad = check_mcp_cases()
+    check_thread_settings()
+    bad = check_mcp_cases() + check_thread_cases()
     different = bad
     for name, (env, replies) in CASES.items():
         for stream in ({}, {"STREAM": "1"}):

@@ -117,7 +117,7 @@ pub fn new_stamp(parent: Option<str>) -> (str, str) needs { std.sys.Clock, std.s
     (move text, std.time.format_rfc3339(std.sys.Clock.wall()))
 }
 
-fn interrupts_value(interrupts: Vec<Interrupt>) -> std.json.Value {
+pub fn interrupts_value(interrupts: Vec<Interrupt>) -> std.json.Value {
     let out: Vec<std.json.Value> = []
     for i in interrupts {
         let o = std.json.object()

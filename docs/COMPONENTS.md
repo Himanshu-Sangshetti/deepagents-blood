@@ -261,8 +261,8 @@ Gaps:
 - `HumanInTheLoopMiddleware` in `per_call` mode runs only as the caller's own Python object.
 - The SQLite file is Blood's own format, not that of LangGraph's `SqliteSaver`, and refuses values that only Python can
   hold.
-- `Checkpoints.Memory` has no caller but its tests until `deepagents run` is wired to it; Python callers bring their own
-  `InMemorySaver`.
+- `deepagents run` keeps threads with `CHECKPOINTS`, or in memory when only `INTERRUPT_ON` is set. It cannot start from
+  an older checkpoint, and `when` and callable descriptions in `interrupt_on` need Python.
 - A client's checkpointer gets the whole conversation with each change of it. Upstream's `DeltaChannel` stores only what
   was added: 129 KB against 1.6 MB after 40 tool turns. `test_files_not_in_channel_values` fails for this.
 - The shim's agent has no `stream`, `astream`, `with_config`, `config` or `nodes`.
