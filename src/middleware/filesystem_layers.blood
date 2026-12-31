@@ -1,0 +1,109 @@
+/// `FilesystemMiddleware` in an agent that runs in Blood: a layer for its hooks and one for its tools. They work on the
+/// `BackendProtocol` in place, or on the agent's own state when the configuration says the files live there.
+///
+///     provide { DiskBackend(disk), PermissionPaths.Disk(disk), FsRunner.Native(false), Tools.Filesystem(config),
+///         Middleware.None, Middleware.Filesystem(config) } { deepagents.langchain.invoke(agent, input, run)? }
+namespace deepagents.middleware
+
+/// The middleware `create_deep_agent` makes by itself: files in the agent's state.
+pub fn FsConfig.in_state() -> FsConfig { FsConfig { traits: BackendTraits { in_state: true } } }
+
+/// Links on this machine's disk.
+pub layer PermissionPaths.Disk(move disk: deepagents.backends.Disk): PermissionPaths needs { std.sys.Fs } {
+    fn resolve(path: str) -> str fails { deepagents.py.Raise } { deepagents.backends.validate_path(disk.real_path(path)?, .None)? }
+}
+
+/// A backend without links.
+pub layer PermissionPaths.Plain: PermissionPaths {
+    fn resolve(path: str) -> str fails { deepagents.py.Raise } { path.clone() }
+}
+
+/// Backend warnings as log lines.
+pub layer deepagents.backends.SandboxLog.Logged: deepagents.backends.SandboxLog needs { std.Log } {
+    fn warning(message: str) fails { deepagents.py.Raise } { std.Log.warn(message) }
+    fn debug(message: str) fails { deepagents.py.Raise } { std.Log.debug(message) }
+}
+
+fn step_of(state: deepagents.langchain.State) -> std.sync.Shared<std.sync.Mutex<deepagents.backends.StateStep>> {
+    let files: std.json.Value = match state.get(deepagents.backends.FILES_CHANNEL) { .Some(v) => v.to_owned(), .None => .Null }
+    std.sync.Shared.new_mutex(deepagents.backends.StateStep { files: deepagents.backends.stored_files(files), sent: [] })
+}
+
+/// What was written in a step, as a write to the state.
+fn sent_files(step: std.sync.Shared<std.sync.Mutex<deepagents.backends.StateStep>>) -> Option<(str, std.json.Value)> {
+    let sent = std.sync.Shared.with_mutex(step) { mut s => s.sent.clone() }
+    if sent.is_empty() { .None } else { .Some((deepagents.backends.FILES_CHANNEL.clone(), deepagents.backends.update_to_value(sent))) }
+}
+
+fn with_files(move reply: deepagents.langchain.ToolReply, files: Option<(str, std.json.Value)>) -> deepagents.langchain.ToolReply {
+    let .Some(write) = files else { return reply }
+    let update = deepagents.langchain.Update { values: [write.clone()] }
+    match reply {
+        .Message { message } => {
+            update.messages = [message.clone()]
+            .Command(deepagents.langchain.Command { update: move update })
+        },
+        .Command { command } => {
+            let out = command.clone()
+            out.update.values.push(write.clone())
+            .Command(out)
+        },
+        _ => .Many([reply.clone(), .Command(deepagents.langchain.Command { update: move update })]),
+    }
+}
+
+fn is_filesystem_tool(request: deepagents.langchain.ToolRequest) -> bool {
+    request.tool is .Some(t) && t.tag.is_null() && FS_TOOLS.contains(t.name)
+}
+
+pub layer deepagents.langchain.Tools.Filesystem(move config: FsConfig): deepagents.langchain.Tools
+    needs { deepagents.langchain.Tools, deepagents.backends.BackendProtocol, FsRunner, PermissionPaths, deepagents.backends.SandboxBackendProtocol,
+        deepagents.backends.SandboxLog, std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State) -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        if !is_filesystem_tool(request) { return deepagents.langchain.Tools.call(request, state)? }
+        let call = request.call
+        if !config.traits.in_state { return .Message(run_fs_tool(config, call.name, call.args, call.id)?) }
+        let step = step_of(state)
+        defer std.sync.Shared.release_mutex(move step)
+        let message = provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.StateBackend, FsRunner.Native(false), PermissionPaths.Plain } {
+            run_fs_tool(config, call.name, call.args, call.id)?
+        }
+        with_files(.Message(message), sent_files(step))
+    }
+}
+
+pub layer deepagents.langchain.Middleware.Filesystem(move config: FsConfig): deepagents.langchain.Middleware
+    needs { deepagents.langchain.Middleware, deepagents.backends.BackendProtocol, std.sys.Clock, std.sys.Random } {
+    fn wrap_model_call(name: str, request: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+        next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>)
+        -> deepagents.langchain.ChatResponse fails { deepagents.py.Raise } {
+        if name != FILESYSTEM { return deepagents.langchain.Middleware.wrap_model_call(name, request, state, next)? }
+        if !config.traits.in_state { return filesystem_model_call(config, request, state, next)? }
+        let step = step_of(state)
+        defer std.sync.Shared.release_mutex(move step)
+        let response = provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.StateBackend } {
+            filesystem_model_call(config, request, state, next)?
+        }
+        if sent_files(step) is .Some(write) {
+            response.commands.push(deepagents.langchain.Command { update: deepagents.langchain.Update { values: [write] } })
+        }
+        response
+    }
+    fn wrap_tool_call(name: str, request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State,
+        next: deepagents.langchain.ToolRequest -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise>)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        if name != FILESYSTEM { return deepagents.langchain.Middleware.wrap_tool_call(name, request, state, next)? }
+        if !config.traits.in_state { return filesystem_tool_call(config, request, state.messages, next)? }
+        let step = step_of(state)
+        defer std.sync.Shared.release_mutex(move step)
+        let reply = provide { deepagents.backends.StateFiles.Memory(step.share()), deepagents.backends.StateBackend } {
+            filesystem_tool_call(config, request, state.messages, next)?
+        }
+        with_files(reply, sent_files(step))
+    }
+    fn reduce(channel: str, old: Option<std.json.Value>, write: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+        if channel != deepagents.backends.FILES_CHANNEL { return deepagents.langchain.Middleware.reduce(channel, old, write)? }
+        merge_files(old, write)
+    }
+    ..
+}

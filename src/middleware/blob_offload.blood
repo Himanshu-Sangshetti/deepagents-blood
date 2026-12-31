@@ -1,0 +1,205 @@
+/// `deepagents/middleware/_blob_offload.py`: keeps images, audio and files that messages carry inline in files named by
+/// their SHA-256, with a reference in the message, and puts them back for the model.
+namespace deepagents.middleware
+
+const BLOB_REF: str = "deepagents_blob"
+const BLOB_PAYLOADS: str = "_blob_payloads"
+
+/// Base64 payloads by digest.
+struct Payloads { found: std.OrderedMap<str, str> = std.OrderedMap.new() }
+
+fn Payloads.of(v: Option<view std.json.Value>) -> Payloads {
+    let p = Payloads {}
+    if v is .Some(x) && x.to_owned() is .Object { keys, values } {
+        for i in 0..keys.len() { if values[i].as_str() is .Some(s) { p.found.insert(keys[i].clone(), s.clone()) } }
+    }
+    p
+}
+
+fn Payloads.to_value(p: Payloads) -> std.json.Value {
+    let o = std.json.object()
+    p.found.for_each { k, v => o.push(k, deepagents.py.text(v)) }
+    o.finish()
+}
+
+fn is_mime_part(s: str) -> bool {
+    for c in s.chars() {
+        if !std.text.is_alphanumeric(c) && c != '_' && c != '.' && c != '+' && c != '-' { return false }
+    }
+    s != ""
+}
+
+fn is_mime(s: str) -> bool {
+    let .Some((a, b)) = deepagents.py.partition(s, "/") else { return false }
+    is_mime_part(a) && is_mime_part(b)
+}
+
+fn is_digest(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') { return false }
+    }
+    s.len() == 64
+}
+
+/// A block's inline payload, and its media type when it came from a `data:` address.
+struct Inline { payload: str, mime: Option<str> }
+
+fn inline_payload(block: std.json.Value) -> Option<Inline> {
+    if deepagents.py.opt_str(block, "base64") is .Some(payload) { return .Some(Inline { payload, mime: .None }) }
+    let image = deepagents.py.field(block, "image_url")
+    let holder = if deepagents.py.str_or(block, "type", "") == "image_url" && image.is_object() { image } else { block.clone() }
+    let .Some((head, payload)) = deepagents.py.partition(deepagents.py.str_or(holder, "url", ""), ";base64,") else { return .None }
+    let mime: Option<str> = try std.text.strip_prefix(head, "data:")
+    match mime { .Some(m) if is_mime(m) => .Some(Inline { payload, mime: .Some(m) }), _ => .None }
+}
+
+fn without(v: std.json.Value, skip: Vec<str>) -> std.json.Value { deepagents.langchain.copied(v, skip).finish() }
+
+fn stub_block(block: std.json.Value, digest: str, mime: Option<str>) -> std.json.Value {
+    let base = without(block, ["base64"])
+    if mime is .Some(m) {
+        if deepagents.py.str_or(block, "type", "") == "image_url" {
+            let o = std.json.object()
+            o.push("type", .Str("image"))
+            o.push("mime_type", deepagents.py.text(m))
+            let detail = deepagents.py.field(deepagents.py.field(block, "image_url"), "detail")
+            if deepagents.py.truthy(detail) { o.push("extras", with_field(.Null, "detail", detail)) }
+            base = o.finish()
+        } else {
+            base = without(block, ["url"])
+            if base.get_view("mime_type").is_none() { base = with_field(base, "mime_type", deepagents.py.text(m)) }
+        }
+    }
+    with_field(base, "extras", with_field(deepagents.py.field(base, "extras"), BLOB_REF, deepagents.py.text(digest)))
+}
+
+/// Where a block's reference is: in its `extras`, or in the block itself, where older stubs have it.
+fn blob_ref(block: std.json.Value) -> Option<std.json.Value> {
+    let extras = deepagents.py.field(block, "extras")
+    if extras.get_view(BLOB_REF) is .Some(v) { return .Some(v.to_owned()) }
+    match block.get_view(BLOB_REF) { .Some(v) => .Some(v.to_owned()), .None => .None }
+}
+
+fn blocks_of(m: deepagents.langchain.Message) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if m.content is .List(items) { for i in 0..items.len() { out.push(items[i].clone()) } }
+    out
+}
+
+/// Python's strict decoder: nothing but whole groups of the alphabet, padded.
+fn strict_base64(payload: str) -> Option<Vec<u8>> { try std.enc.base64_decode_vec(payload, .Standard) }
+
+/// The messages with their inline payloads stored and referred to. One that cannot be stored stays inline.
+fn offloaded(messages: Vec<deepagents.langchain.Message>, folder: str, mut known: Payloads) -> Vec<deepagents.langchain.Message>
+    needs { deepagents.backends.BackendProtocol } fails { deepagents.py.Raise } {
+    let digests: std.OrderedMap<str, str> = std.OrderedMap.new()
+    let payloads: Vec<str> = []
+    let files: Vec<(str, Vec<u8>)> = []
+    for m in messages {
+        for b in blocks_of(m) {
+            let .Some(inline) = inline_payload(b) else { continue }
+            if payloads.contains(inline.payload) { continue }
+            let .Some(raw) = strict_base64(inline.payload) else { continue }
+            let digest = std.enc.hex_str(std.crypto.sha256(raw))
+            files.push(("$folder/$digest", raw))
+            payloads.push(inline.payload.clone())
+        }
+    }
+    if files.is_empty() { return messages.clone() }
+    let stored = match try deepagents.backends.BackendProtocol.upload_files(files) {
+        .Ok(r) => r.clone(),
+        .Err(e) => {
+            if e.kind == "NotPortedError" { fail e.clone() }
+            return messages.clone()
+        },
+    }
+    if stored.len() != files.len() { fail deepagents.py.Raise.value_error("zip() argument 2 is ${if stored.len() < files.len() { "shorter" } else { "longer" }} than argument 1") }
+    for i in 0..files.len() {
+        if stored[i].error.is_some() { continue }
+        let digest = deepagents.py.path_name(files[i].0)
+        known.found.insert(digest.clone(), payloads[i].clone())
+        digests.insert(payloads[i].clone(), digest)
+    }
+    let out: Vec<deepagents.langchain.Message> = []
+    for m in messages {
+        let copy = m.clone()
+        let blocks = blocks_of(m)
+        let changed = false
+        for i in 0..blocks.len() {
+            let .Some(inline) = inline_payload(blocks[i]) else { continue }
+            let .Some(digest) = digests.get_cloned(inline.payload) else { continue }
+            blocks[i] = stub_block(blocks[i], digest, inline.mime)
+            changed = true
+        }
+        if changed { copy.content = deepagents.py.list(move blocks) }
+        out.push(copy)
+    }
+    out
+}
+
+/// `pending`, the messages about to be written to the state, and the state's own human and tool messages that change.
+fn offload_history(state: Vec<deepagents.langchain.Message>, pending: Vec<deepagents.langchain.Message>, folder: str, mut known: Payloads)
+    -> Vec<deepagents.langchain.Message> needs { deepagents.backends.BackendProtocol } fails { deepagents.py.Raise } {
+    let candidates: Vec<deepagents.langchain.Message> = []
+    for m in state {
+        if m.id.is_none() { continue }
+        let newest = pending.find({ p => p.id == m.id }) ?? m.clone()
+        if newest.kind == .Human || newest.kind == .Tool { candidates.push(newest) }
+    }
+    let after = offloaded(candidates, folder, mut known)?
+    let replaced: Vec<deepagents.langchain.Message> = []
+    for i in 0..after.len() { if after[i].content != candidates[i].content { replaced.push(after[i].clone()) } }
+    let out = pending.clone().filter({ p => !replaced.any({ r => r.id == p.id }) })
+    for r in replaced { out.push(r.clone()) }
+    out
+}
+
+/// The messages with their payloads back in place. A payload that is gone, or a file somebody changed, becomes a notice.
+fn hydrated(messages: Vec<deepagents.langchain.Message>, folder: str, mut known: Payloads) -> Vec<deepagents.langchain.Message>
+    needs { deepagents.backends.BackendProtocol } fails { deepagents.py.Raise } {
+    let missing: Vec<str> = []
+    for m in messages {
+        for b in blocks_of(m) {
+            let .Some(ref) = blob_ref(b) else { continue }
+            let digest = ref.as_str() ?? ""
+            if is_digest(digest) && known.found.get_view(digest).is_none() && !missing.contains(digest) { missing.push(digest) }
+        }
+    }
+    if !missing.is_empty() {
+        let paths: Vec<str> = []
+        for d in missing { paths.push("$folder/$d") }
+        let files: Vec<deepagents.backends.FileDownloadResponse> = match try deepagents.backends.BackendProtocol.download_files(paths) {
+            .Ok(r) => r.clone(),
+            .Err(e) => { if e.kind == "NotPortedError" { fail e.clone() }; [] },
+        }
+        for i in 0..std.num.min(files.len(), missing.len()) {
+            if files[i].error.is_some() { continue }
+            let .Some(bytes) = files[i].content else { continue }
+            if std.enc.hex_str(std.crypto.sha256(bytes)) != missing[i] { continue }
+            known.found.insert(missing[i].clone(), std.enc.base64_str(bytes, .Standard))
+        }
+    }
+    let out: Vec<deepagents.langchain.Message> = []
+    for m in messages {
+        let copy = m.clone()
+        let blocks = blocks_of(m)
+        let changed = false
+        for i in 0..blocks.len() {
+            let .Some(ref) = blob_ref(blocks[i]) else { continue }
+            changed = true
+            blocks[i] = match known.found.get_cloned(ref.as_str() ?? "") {
+                .Some(payload) => {
+                    let extras = without(deepagents.py.field(blocks[i], "extras"), [BLOB_REF])
+                    let bare = without(blocks[i], [BLOB_REF, "extras"])
+                    if extras.len() > 0 { bare = with_field(bare, "extras", extras) }
+                    with_field(bare, "base64", deepagents.py.text(payload))
+                },
+                .None => text_block(MISSING_BLOB_TEXT),
+            }
+        }
+        if changed { copy.content = deepagents.py.list(move blocks) }
+        out.push(copy)
+    }
+    out
+}

@@ -1,0 +1,51 @@
+/// What the filesystem tools do with answers that upstream's tests do not give them.
+namespace deepagents.middleware
+
+layer deepagents.backends.BackendProtocol.HalfListed(entries: u64): deepagents.backends.BackendProtocol {
+    fn ls(path: str) -> deepagents.backends.LsResult fails { deepagents.py.Raise } {
+        let found: Vec<deepagents.backends.FileInfo> = []
+        for i in 0..entries { found.push(deepagents.backends.FileInfo { path: "/f$i", is_dir: false, size: .None, modified_at: .None }) }
+        deepagents.backends.LsResult { error: .Some("1 name is not UTF-8"), entries: .Some(found) }
+    }
+}
+
+layer deepagents.backends.BackendProtocol.SlowGlob: deepagents.backends.BackendProtocol needs { std.sys.Clock } {
+    fn glob(pattern: str, path: Option<str>) -> deepagents.backends.GlobResult fails { deepagents.py.Raise } {
+        std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000_000 })
+        deepagents.backends.GlobResult { error: .None, matches: .None, truncation: .None }
+    }
+}
+
+fn result_text(r: Result<str, str>) -> str { match r { .Ok(s) => s.clone(), .Err(s) => "failed: $s" } }
+
+test "a name that cannot be listed does not hide the rest of its directory" {
+    provide { PermissionPaths.Plain } {
+        let config = FsConfig.in_state()
+        provide { deepagents.backends.BackendProtocol.HalfListed(2) } {
+            assert result_text(ls_tool(config, "/")?) == "['/f0', '/f1']\n\nError: 1 name is not UTF-8"
+        }
+        provide { deepagents.backends.BackendProtocol.HalfListed(0) } {
+            assert result_text(ls_tool(config, "/")?) == "failed: Error: 1 name is not UTF-8"
+        }
+    }
+}
+
+test "a glob that takes too long is given up" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.Log.Null, PermissionPaths.Plain, deepagents.backends.BackendProtocol.SlowGlob,
+        deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged, FsRunner.Native(false) } {
+        let config = FsConfig.in_state()
+        config.glob_seconds = 0.05
+        config.glob_shown = "0.05"
+        assert result_text(glob_tool(config, "**", .None)?) == "failed: Error: glob timed out after 0.05s. Try a more specific pattern or a narrower path."
+    }
+}
+
+test "a cut line keeps its match in sight, and a page never skips a line" {
+    let line = "${std.text.repeat("a", 3000)}é!${std.text.repeat("b", 3000)}"
+    let shown = clipped_line(line, "é!", false)
+    assert shown.starts_with("[2001 chars clipped] ") && shown.contains("é!") && shown.ends_with(" [2001 chars clipped]")
+    let page = deepagents.backends.Page { total_lines: .Some(9), start_line: 1, end_line: 3, next_offset: .Some(3) }
+    let text = show_page("/f", std.text.repeat("${std.text.repeat("x", 300)}\n", 3), .Some(page), 0, .Some(200))
+    // 800 characters hold the notice, the header and one line of 300, not two.
+    assert text.contains("\n@@ lines 1-1 of 9 | next offset 1 | truncated due to size @@\nxxx") && deepagents.py.char_len(text) <= 800
+}

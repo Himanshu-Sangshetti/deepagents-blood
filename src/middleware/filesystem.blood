@@ -1,0 +1,383 @@
+/// `deepagents/middleware/filesystem.py`: what `FilesystemMiddleware` does around the model and around every tool. It
+/// offers the tools the backend can serve, and keeps messages too long for the model in files.
+namespace deepagents.middleware
+
+pub const FILESYSTEM: str = "FilesystemMiddleware"
+
+const EVICTED_TO: str = "lc_evicted_to"
+const MEDIA_RESULT: str = "read_file_media_result"
+
+/// Their results are cut by the tools themselves or are always short.
+const NEVER_EVICTED: Vec<str> = ["ls", "glob", "grep", "read_file", "edit_file", "write_file", "delete"]
+const MUTATING_TOOLS: Vec<str> = ["write_file", "edit_file", "delete"]
+
+fn grep_description(can_execute: bool) -> str {
+    GREP_TOOL_TEMPLATE.replace("{execute_fallback}", if can_execute { GREP_REGEX_FALLBACK } else { "" })
+}
+
+/// `visible` are the tools offered next to it.
+fn execute_description(visible: Vec<str>) -> str {
+    let guidance = "${if visible.contains("grep") { EXECUTE_GREP_GUIDANCE } else { "" }}${if visible.contains("glob") { EXECUTE_GLOB_GUIDANCE } else { "" }}"
+    EXECUTE_TOOL_TEMPLATE.replace("{search_guidance}", guidance)
+}
+
+fn FsConfig.custom_description(c: FsConfig, tool: str) -> Option<str> {
+    match c.descriptions.lookup(tool) { .Some(d) if d != "" => .Some(d), _ => .None }
+}
+
+/// The description a tool is made with, before LangChain strips it. `grep` and `execute` get theirs again for each request.
+fn FsConfig.description(c: FsConfig, tool: str) -> str {
+    c.custom_description(tool) ?? match tool {
+        "ls" => LIST_FILES_TOOL_DESCRIPTION,
+        "read_file" => READ_FILE_TOOL_DESCRIPTION,
+        "write_file" => WRITE_FILE_TOOL_DESCRIPTION,
+        "edit_file" => EDIT_FILE_TOOL_DESCRIPTION,
+        "delete" => DELETE_TOOL_DESCRIPTION,
+        "glob" => GLOB_TOOL_DESCRIPTION,
+        "grep" => grep_description(true),
+        _ => execute_description(c.tool_names()),
+    }
+}
+
+fn FsConfig.tool_names(c: FsConfig) -> Vec<str> {
+    match c.enabled {
+        .Some(names) => FS_TOOLS.clone().filter({ t => names.contains(t) }),
+        .None => FS_TOOLS.clone(),
+    }
+}
+
+fn FsConfig.tools(c: FsConfig) -> Vec<deepagents.langchain.ToolSpec> {
+    let out: Vec<deepagents.langchain.ToolSpec> = []
+    for name in c.tool_names() {
+        let description = deepagents.py.strip_space(c.description(name))
+        let definition = tool_definition(name, description, tool_args(name, c.traits.ignores_case)).encode()
+        out.push(deepagents.langchain.ToolSpec { name: name.clone(), description, definition })
+    }
+    out
+}
+
+/// The files of an agent whose backend keeps them in its state.
+fn files_channel() -> deepagents.langchain.Channel {
+    deepagents.langchain.Channel { key: deepagents.backends.FILES_CHANNEL, kind: .Delta, initial: .Some(std.json.object().finish()) }
+}
+
+/// Binary content loaded in this run. It is never saved with the state.
+fn payloads_channel() -> deepagents.langchain.Channel {
+    deepagents.langchain.Channel { key: BLOB_PAYLOADS, kind: .Untracked, input: false, output: false }
+}
+
+/// The middleware over Blood's own backends.
+pub fn filesystem(c: FsConfig) -> deepagents.langchain.MiddlewareSpec {
+    let channels: Vec<deepagents.langchain.Channel> = [payloads_channel()]
+    if c.traits.uses_state() { channels.push(files_channel()) }
+    deepagents.langchain.MiddlewareSpec {
+        name: FILESYSTEM, hooks: [.WrapModelCall, .WrapToolCall], tools: c.tools(), channels,
+    }
+}
+
+/// `_file_data_delta_reducer`: the files after a step's writes. A null deletes a file.
+fn merge_files(old: Option<std.json.Value>, writes: std.json.Value) -> std.json.Value {
+    let files: std.OrderedMap<str, std.json.Value> = std.OrderedMap.new()
+    if old is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() { files.insert(keys[i].clone(), values[i].clone()) }
+    }
+    for at in 0..writes.len() {
+        let .Some(write) = writes.at_view(at) else { continue }
+        if write.to_owned() is .Object { keys, values } {
+            for i in 0..keys.len() {
+                if values[i].is_null() { let _ = files.remove(keys[i]) } else { files.insert(keys[i].clone(), values[i].clone()) }
+            }
+        }
+    }
+    let o = std.json.object()
+    files.for_each { k, v => o.push(k, v) }
+    o.finish()
+}
+
+/// What a request changes about its tools and its system prompt. `.None` keeps the tools.
+struct Offer { tools: Option<Vec<deepagents.langchain.ToolSpec>>, prompt: str }
+
+/// Gives the tool called `name` the description `now` where it has another of `defaults`. One that somebody else wrote
+/// is kept. Answers whether anything changed.
+fn FsConfig.reword(c: FsConfig, mut tools: Vec<deepagents.langchain.ToolSpec>, name: str, now: str, defaults: Vec<str>) -> bool {
+    if c.custom_description(name).is_some() { return false }
+    let changed = false
+    for i in 0..tools.len() {
+        if tools[i].name != name || tools[i].description == now || !defaults.contains(tools[i].description) { continue }
+        if tools[i].definition != "" { tools[i].definition = tool_definition(name, now, tool_args(name, c.traits.ignores_case)).encode() }
+        tools[i].description = now.clone()
+        changed = true
+    }
+    changed
+}
+
+fn FsConfig.reword_grep(c: FsConfig, mut tools: Vec<deepagents.langchain.ToolSpec>, executing: bool) -> bool {
+    c.reword(mut tools, "grep", grep_description(executing), [grep_description(true), grep_description(false)])
+}
+
+fn FsConfig.reword_execute(c: FsConfig, mut tools: Vec<deepagents.langchain.ToolSpec>, visible: Vec<str>) -> bool {
+    c.reword(mut tools, "execute", execute_description(visible), [
+        execute_description(["grep", "glob"]), execute_description(["grep"]), execute_description(["glob"]), execute_description([]),
+    ])
+}
+
+/// Hides the tools the backend cannot serve, words `grep` and `execute` for the ones that are left, and tells the model
+/// about paths its shell sees elsewhere.
+fn FsConfig.offer(c: FsConfig, tools: Vec<deepagents.langchain.ToolSpec>) -> Offer {
+    let executing = c.traits.can_execute() && tools.any({ t => t.name == "execute" })
+    let kept = tools.clone().filter({ t => (t.name != "execute" || executing) && (t.name != "delete" || c.traits.deletes) })
+    let visible: Vec<str> = []
+    for t in kept { visible.push(t.name.clone()) }
+    let changed = kept.len() != tools.len()
+    if c.reword_grep(mut kept, executing) { changed = true }
+    if c.reword_execute(mut kept, visible) { changed = true }
+    let parts: Vec<str> = []
+    if c.system_prompt != "" { parts.push(c.system_prompt.clone()) }
+    let routes = if executing { route_prompt(c.traits) } else { "" }
+    if routes != "" { parts.push(routes) }
+    Offer { tools: if changed { .Some(kept) } else { .None }, prompt: deepagents.py.strip_space(std.text.join(parts, "\n\n")) }
+}
+
+/// `append_to_system_message`: a new system message, whose text goes on after a blank line.
+pub fn append_to_system_message(system: Option<deepagents.langchain.Message>, text: str) -> deepagents.langchain.Message needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let blocks: Vec<std.json.Value> = match system { .Some(m) => m.content_blocks()?, .None => [] }
+    blocks.push(text_block(if blocks.is_empty() { text.clone() } else { "\n\n$text" }))
+    deepagents.langchain.Message { kind: .System, content: deepagents.py.list(move blocks) }
+}
+
+fn kwarg(m: deepagents.langchain.Message, key: str) -> std.json.Value {
+    deepagents.py.field(deepagents.py.field(m.rest, "additional_kwargs"), key)
+}
+
+/// `v` with `key` set, in the place it had.
+fn with_field(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let o = std.json.object()
+    let found = false
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key { found = true }
+            o.push(keys[i], if keys[i] == key { value } else { values[i] })
+        }
+    }
+    if !found { o.push(key, value) }
+    o.finish()
+}
+
+fn is_media_result(m: deepagents.langchain.Message) -> bool { m.kind == .Human && kwarg(m, MEDIA_RESULT).as_bool() == .Some(true) }
+
+/// Media that `read_file` attached goes after all the tool results of its turn, since a provider takes no other message
+/// between those.
+fn media_after_results(messages: Vec<deepagents.langchain.Message>) -> Vec<deepagents.langchain.Message> {
+    let out: Vec<deepagents.langchain.Message> = []
+    let i: u64 = 0
+    while i < messages.len() {
+        let m = messages[i]
+        out.push(m.clone())
+        i += 1
+        if m.kind != .Ai || m.tool_calls.is_empty() { continue }
+        let media: Vec<deepagents.langchain.Message> = []
+        while i < messages.len() && (messages[i].kind == .Tool || is_media_result(messages[i])) {
+            if messages[i].kind == .Tool { out.push(messages[i].clone()) } else { media.push(messages[i].clone()) }
+            i += 1
+        }
+        for x in move media { out.push(move x) }
+    }
+    out
+}
+
+/// The human messages to look at for one too long: whether one was stored before, and which ones to store now. Those
+/// are at the end; notifications may follow the user's prompt, and the prompt must be found behind them.
+fn eviction_needed(c: FsConfig, messages: Vec<deepagents.langchain.Message>) -> (bool, Vec<u64>) {
+    let found: Vec<u64> = []
+    let .Some(limit) = c.human_token_limit else { return (false, found) }
+    let tagged = messages.any({ m => m.kind == .Human && deepagents.py.truthy(kwarg(m, EVICTED_TO)) })
+    let i = messages.len()
+    while i > 0 {
+        i -= 1
+        let m = messages[i]
+        if m.kind != .Human { break }
+        let long = deepagents.py.char_len(message_text(m)).to_i64() > limit * CHARS_PER_TOKEN
+        if long && !deepagents.py.truthy(kwarg(m, EVICTED_TO)) { found.push(i) }
+        if !kwarg(m, "lc_source").is_str() { break }
+    }
+    found.reverse()
+    (tagged, found)
+}
+
+/// What the model sees of a stored human message. The state keeps the whole text.
+fn truncated_human(m: deepagents.langchain.Message, path: str) -> deepagents.langchain.Message needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let out = m.clone()
+    let preview = content_preview(message_text(m), PREVIEW_LINES, PREVIEW_LINES)
+    out.content = evicted_content(m, preview_stub(TOO_LARGE_HUMAN_MSG, preview, "content", path, ""))?
+    out
+}
+
+/// Tags the messages stored just now with their paths, and shortens every tagged one. The second list is the tagged
+/// messages for the state.
+fn shorten_evicted(messages: Vec<deepagents.langchain.Message>, stored: Vec<(u64, str)>)
+    -> (Vec<deepagents.langchain.Message>, Vec<deepagents.langchain.Message>) needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let all = messages.clone()
+    let tagged: Vec<deepagents.langchain.Message> = []
+    for s in stored {
+        let m = all[s.0].clone()
+        if m.id.is_none() { m.id = .Some(deepagents.langchain.new_id()?) }
+        let kwargs = with_field(deepagents.py.field(m.rest, "additional_kwargs"), EVICTED_TO, deepagents.py.text(s.1))
+        m.rest = with_field(m.rest, "additional_kwargs", kwargs)
+        all[s.0] = m.clone()
+        tagged.push(m)
+    }
+    for i in 0..all.len() {
+        if all[i].kind != .Human { continue }
+        let path = kwarg(all[i], EVICTED_TO)
+        if deepagents.py.truthy(path) { all[i] = truncated_human(all[i], deepagents.py.display(path))? }
+    }
+    (all, tagged)
+}
+
+/// Stores human messages that are too long. A message that cannot be written stays whole.
+fn evict_human(c: FsConfig, messages: Vec<deepagents.langchain.Message>) -> (Vec<deepagents.langchain.Message>, Vec<deepagents.langchain.Message>)
+    needs { deepagents.backends.BackendProtocol, std.sys.Random } fails { deepagents.py.Raise } {
+    let (tagged, long) = eviction_needed(c, messages)
+    if !tagged && long.is_empty() { return (messages.clone(), []) }
+    let stored: Vec<(u64, str)> = []
+    for i in long {
+        let path = "${c.folder("conversation_history")}/${deepagents.langchain.new_id()?}.md"
+        let r = deepagents.backends.BackendProtocol.write(path, message_text(messages[i]))?
+        if failure_text(r.error).is_none() { stored.push((i, path)) }
+    }
+    shorten_evicted(messages, stored)?
+}
+
+fn is_media(block: std.json.Value) -> bool {
+    let kind = deepagents.py.str_or(block, "type", "")
+    deepagents.backends.extension_to_file_type().any({ pair => pair.1 == kind })
+}
+
+/// The messages since the last answer whose media the provider may have refused, by place, each with a notice instead.
+fn without_media(messages: Vec<deepagents.langchain.Message>) -> Vec<(u64, deepagents.langchain.Message)>
+    needs { std.sys.Random } fails { deepagents.py.Raise } {
+    let out: Vec<(u64, deepagents.langchain.Message)> = []
+    let i = messages.len()
+    while i > 0 {
+        i -= 1
+        let m = messages[i]
+        if m.kind == .Ai { break }
+        if m.kind != .Tool && !is_media_result(m) { continue }
+        if !m.blocks_without_ids().any({ b => is_media(b) }) { continue }
+        let kept = if m.kind == .Tool { m.content_blocks()?.filter({ b => !is_media(b) }) } else { [] }
+        let clean = m.clone()
+        if kept.is_empty() {
+            clean.content = .Str(UNSUPPORTED_CONTENT)
+        } else {
+            kept.push(text_block(UNSUPPORTED_CONTENT))
+            clean.content = deepagents.py.list(move kept)
+        }
+        out.push((i, clean))
+    }
+    out.reverse()
+    out
+}
+
+/// `wrap_model_call`.
+fn filesystem_model_call(c: FsConfig, given: deepagents.langchain.ChatRequest, state: deepagents.langchain.State,
+    next: deepagents.langchain.ChatRequest -> Result<deepagents.langchain.ChatResponse, deepagents.py.Raise>) -> deepagents.langchain.ChatResponse
+    needs { deepagents.backends.BackendProtocol, std.sys.Random } fails { deepagents.py.Raise } {
+    let request = given.clone()
+    let offer = c.offer(request.tools)
+    if offer.tools is .Some(tools) { request.tools = tools.clone() }
+    if offer.prompt != "" { request.system = .Some(append_to_system_message(request.system, offer.prompt)?) }
+    let (messages, changed) = evict_human(c, media_after_results(request.messages))?
+    request.messages = messages
+    let update = deepagents.langchain.Update.messages(changed)
+    if c.offload_binary {
+        let payloads = Payloads.of(state.get(BLOB_PAYLOADS))
+        let known = payloads.found.len()
+        update.messages = offload_history(state.messages, update.messages, c.folder("blobs"), mut payloads)?
+        request.messages = hydrated(request.messages, c.folder("blobs"), mut payloads)?
+        if payloads.found.len() != known { update.values.push((BLOB_PAYLOADS, payloads.to_value())) }
+    }
+    let response = match next(request) {
+        .Ok(r) => r.clone(),
+        .Err(e) => {
+            if e.kind != "ModelInvalidRequestError" { fail e.clone() }
+            let clean = without_media(request.messages)?
+            if clean.is_empty() { fail e.clone() }
+            for x in clean {
+                request.messages[x.0] = x.1.clone()
+                update.messages.push(x.1.clone())
+            }
+            match next(request) { .Ok(r) => r.clone(), .Err(again) => fail again.clone() }
+        },
+    }
+    if !update.messages.is_empty() || !update.values.is_empty() { response.commands.push(deepagents.langchain.Command { update: move update }) }
+    response
+}
+
+fn mutated_path(call: deepagents.langchain.ToolCall) -> Option<str> {
+    if !MUTATING_TOOLS.contains(call.name) { return .None }
+    let .Some(path) = deepagents.py.opt_str(call.args, "file_path") else { return .None }
+    try deepagents.backends.validate_path(path, .None)
+}
+
+/// Calls of one turn run at the same time, so of several that change one file only the first may run.
+fn parallel_mutation(call: deepagents.langchain.ToolCall, messages: Vec<deepagents.langchain.Message>) -> Option<deepagents.langchain.Message> {
+    let .Some(path) = mutated_path(call) else { return .None }
+    let i = messages.len()
+    while i > 0 && messages[i - 1].kind != .Ai { i -= 1 }
+    if i == 0 { return .None }
+    for other in messages[i - 1].tool_calls {
+        if other.id == call.id { return .None }
+        if mutated_path(other) == .Some(path.clone()) {
+            return .Some(deepagents.langchain.Message.tool_error(
+                "Error: parallel file mutations to the same path are not allowed.", call.name, call.id))
+        }
+    }
+    .None
+}
+
+/// The reply with its messages changed. A reply that is neither a message nor a command stays as it is.
+fn with_messages(reply: deepagents.langchain.ToolReply,
+    change: Vec<deepagents.langchain.Message> -> Result<Vec<deepagents.langchain.Message>, deepagents.py.Raise>)
+    -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+    match reply {
+        .Message { message } => match change([message.clone()]) { .Ok(ms) => .Message(ms[0].clone()), .Err(e) => fail e.clone() },
+        .Command { command } => {
+            let out = command.clone()
+            out.update.messages = match change(command.update.messages) { .Ok(ms) => ms.clone(), .Err(e) => fail e.clone() }
+            .Command(out)
+        },
+        _ => reply.clone(),
+    }
+}
+
+/// `_intercept_large_tool_result`. Upstream does not expect a tool that answers with a list.
+fn evict_reply(c: FsConfig, reply: deepagents.langchain.ToolReply) -> deepagents.langchain.ToolReply
+    needs { deepagents.backends.BackendProtocol, std.sys.Random } fails { deepagents.py.Raise } {
+    let odd = match reply { .Many { .. } => "list", .Unexpected { type_name } => type_name.clone(), _ => "" }
+    if odd != "" {
+        fail deepagents.py.Raise.of("AssertionError", "Unreachable code reached in _intercept_large_tool_result: for tool_result of type <class '$odd'>")
+    }
+    with_messages(reply, |ms| try evict_results(c, ms))?
+}
+
+/// Messages with every tool message that is too long stored and shortened.
+fn evict_results(c: FsConfig, messages: Vec<deepagents.langchain.Message>) -> Vec<deepagents.langchain.Message>
+    needs { deepagents.backends.BackendProtocol, std.sys.Random } fails { deepagents.py.Raise } {
+    let out: Vec<deepagents.langchain.Message> = []
+    for m in messages {
+        let short: Option<deepagents.langchain.Message> = if m.kind == .Tool { evicted_tool_message(m, c.token_limit, c.folder("large_tool_results"))? } else { .None }
+        out.push(short ?? m.clone())
+    }
+    out
+}
+
+/// `wrap_tool_call`.
+fn filesystem_tool_call(c: FsConfig, request: deepagents.langchain.ToolRequest, messages: Vec<deepagents.langchain.Message>,
+    next: deepagents.langchain.ToolRequest -> Result<deepagents.langchain.ToolReply, deepagents.py.Raise>) -> deepagents.langchain.ToolReply
+    needs { deepagents.backends.BackendProtocol, std.sys.Random } fails { deepagents.py.Raise } {
+    if parallel_mutation(request.call, messages) is .Some(refusal) { return .Message(refusal) }
+    let reply = match next(request) { .Ok(r) => r.clone(), .Err(e) => fail e.clone() }
+    let kept = if c.offload_binary { with_messages(reply, |ms| try offloaded(ms, c.folder("blobs"), mut Payloads {}))? } else { reply }
+    if c.token_limit.is_none() || NEVER_EVICTED.contains(request.call.name) { return kept }
+    evict_reply(c, kept)?
+}
