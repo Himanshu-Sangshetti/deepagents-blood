@@ -5,7 +5,8 @@
     gate.py --only NAME...  run some steps alone, taking what they need as already built
     gate.py --list          print the step names
 
-Each step writes to build/gate/NAME.log, which is printed when it fails. GATE_JOBS sets how many processors to fill.
+Each step writes to build/gate/NAME.log, which is printed when it fails. GATE_JOBS sets how many processors to fill; by
+default it is those the process may run on, or fewer when a cgroup CPU quota allows less.
 """
 
 from __future__ import annotations
@@ -23,7 +24,29 @@ REPO = Path(__file__).resolve().parent.parent
 LOGS = REPO / "build/gate"
 PROBES = ("mcp", "chat", "async")
 PY = ".venv/bin/python"
-JOBS = int(os.environ.get("GATE_JOBS") or len(getattr(os, "sched_getaffinity", lambda _: range(os.cpu_count() or 1))(0)))
+
+
+def quota(root: Path = Path("/sys/fs/cgroup"), member: Path = Path("/proc/self/cgroup")) -> int | None:
+    """The whole processors the tightest `cpu.max` above this process allows, at least 1, or None without a limit."""
+    try:
+        own = next(line[3:] for line in member.read_text().splitlines() if line.startswith("0::"))
+    except (OSError, StopIteration):
+        return None
+    folder, limits = root / own.strip("/"), []
+    for at in (folder, *folder.parents):
+        try:
+            most, period = (at / "cpu.max").read_text().split()
+        except OSError:
+            most = "max"
+        if most != "max":
+            limits.append(max(1, int(most) // int(period)))
+        if at == root:
+            break
+    return min(limits, default=None)
+
+
+CPUS = len(getattr(os, "sched_getaffinity", lambda _: range(os.cpu_count() or 1))(0))
+JOBS = int(os.environ.get("GATE_JOBS") or min(CPUS, quota() or CPUS))
 RUN_SHARDS = 4
 
 
@@ -63,7 +86,9 @@ STEPS = [
     Step("build", ["blood", "build"], needs=(), weight=2, compiles=True),
     Step("probes", ["sh", "-c", " && ".join(f"blood build deepagents.{n}_probe.main -o '{probe(n)}'" for n in PROBES)],
          needs=("build",), compiles=True),
-    Step("conformance", ["python3", "conformance/run.py"], weight=max(1, JOBS // 2), show=True),
+    # pytest's own count of processors does not see a quota.
+    Step("conformance", ["python3", "conformance/run.py"], weight=max(1, JOBS // 2), show=True,
+         env={"CONFORMANCE_JOBS": os.environ.get("CONFORMANCE_JOBS") or str(JOBS)} if JOBS < CPUS else None),
     *(Step(f"check_run-{i}", [PY, "conformance/check_run.py", "--shard", f"{i}/{RUN_SHARDS}"]) for i in range(1, RUN_SHARDS + 1)),
     Step("blood-check", ["blood", "check"], needs=(), weight=2, compiles=True),
     Step("blood-lint", ["blood", "lint"], needs=(), compiles=True),
