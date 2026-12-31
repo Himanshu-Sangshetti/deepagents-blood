@@ -7,6 +7,7 @@ Nothing here names the shim, so the file also runs against upstream, which is wh
 """
 
 import asyncio
+import datetime
 import math
 import operator
 import threading
@@ -529,3 +530,42 @@ def test_another_channel_of_messages(annotation):
     assert seen == [["h0", "h1"]]
     assert [m.content for m in result["messages"]] == ["hello", "done"]
     assert made.invoke(HELLO)["history"][0].content == "h1"
+
+
+# Messages holding what JSON cannot carry
+
+
+class Odd:
+    pass
+
+
+WHEN = datetime.datetime(2026, 1, 1)
+
+
+def test_message_fields_come_back_as_they_were():
+    odd = Odd()
+    asked = HumanMessage("hi", additional_kwargs={"when": WHEN, "pair": (1, 2)})
+    plain = {"role": "user", "content": "more", "additional_kwargs": {"o": odd}}
+    result = agent().invoke({"messages": [asked, plain]})
+    first, second, _ = result["messages"]
+    assert first.additional_kwargs == {"when": WHEN, "pair": (1, 2)}
+    assert second.additional_kwargs["o"] is odd
+
+
+def test_tool_arguments_and_artifacts_json_cannot_carry():
+    odd = Odd()
+
+    @tool
+    def show(x: Any, call_id: Annotated[str, InjectedToolCallId]) -> ToolMessage:
+        """Show `x`."""
+        return ToolMessage(repr(x), tool_call_id=call_id, artifact={"o": odd})
+
+    class Watch(AgentMiddleware):
+        def wrap_tool_call(self, request, handler):
+            assert request.tool_call["args"] == {"x": WHEN}
+            return handler(request)
+
+    result = agent(calls("show", {"x": WHEN}), middleware=[Watch()], tools=[show]).invoke(HELLO)
+    assert tool_texts(result) == [repr(WHEN)]
+    assert result["messages"][2].artifact["o"] is odd
+    assert result["messages"][1].tool_calls[0]["args"] == {"x": WHEN}

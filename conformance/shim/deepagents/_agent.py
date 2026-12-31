@@ -62,12 +62,6 @@ def _is_utf8(text: str) -> bool:
         return False
 
 
-def dump_message(message: BaseMessage) -> dict[str, Any]:
-    if isinstance(message, BaseMessageChunk):
-        message = message_chunk_to_message(message)
-    return {**message.model_dump(), "type": message.type}
-
-
 def load_message(raw: dict[str, Any]) -> BaseMessage:
     data = {k: v for k, v in raw.items() if not (raw.get("type") == "remove" and k == "content")}
     return messages_from_dict([{"type": raw["type"], "data": data}])[0]
@@ -99,12 +93,25 @@ class Wire:
             return {k: self.encode(v) for k, v in value.items()}
         return self.host.keep(value)
 
+    def field(self, value: Any) -> Any:
+        """A field of a message: text stays text, and everything else crosses as a state value does."""
+        return value if isinstance(value, str) else self.encode(value)
+
+    def dump(self, message: BaseMessage) -> dict[str, Any]:
+        if isinstance(message, BaseMessageChunk):
+            message = message_chunk_to_message(message)
+        return {**{k: self.field(v) for k, v in dict(message).items()}, "type": message.type}
+
+    def load(self, raw: dict[str, Any]) -> BaseMessage:
+        return load_message(self.decode(raw))
+
     def encode_messages(self, value: Any) -> Any:
         """Whatever `add_messages` takes. Blood reads these and answers with messages, so they need not come back."""
         if isinstance(value, BaseMessage):
-            return dump_message(value)
+            return self.dump(value)
         if isinstance(value, dict):
-            return {str(k): self.encode_messages(v) for k, v in value.items()}
+            nested = {"__overwrite__", "kwargs"} | ({"value"} if value.get("type") == "__overwrite__" else set())
+            return {str(k): self.encode_messages(v) if k in nested else self.field(v) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
             return [self.encode_messages(v) for v in value]
         if value is None or isinstance(value, (str, int, float, bool)):
@@ -128,7 +135,7 @@ class Wire:
         return value
 
     def messages(self, raw: list[dict[str, Any]] | None) -> list[BaseMessage]:
-        return [load_message(m) for m in raw or []]
+        return [self.load(m) for m in raw or []]
 
     def state(self, raw: dict[str, Any]) -> dict[str, Any]:
         return {k: self.channel_messages(v) if k in self.message_keys else self.decode(v) for k, v in raw.items()}
@@ -138,7 +145,7 @@ class Wire:
         if isinstance(raw, list):
             return [self.channel_messages(v) for v in raw]
         if isinstance(raw, dict) and "type" in raw:
-            return load_message(raw)
+            return self.load(raw)
         return self.decode(raw)
 
     def update(self, value: Any) -> Any:
@@ -304,18 +311,18 @@ class Session:
     def model_invoke(self, params: dict[str, Any], _next: Callable[..., Any]) -> Any:
         model, messages = self._bound(params)
         if self.is_async:
-            return self._then(model.ainvoke(messages), dump_message)
-        return dump_message(model.invoke(messages))
+            return self._then(model.ainvoke(messages), self.wire.dump)
+        return self.wire.dump(model.invoke(messages))
 
     def _bound(self, params: dict[str, Any]) -> tuple[Any, list[BaseMessage]]:
         model = self.wire.decode(params["model"])
         messages = self.wire.messages(params["messages"])
         if params.get("system"):
-            messages = [load_message(params["system"]), *messages]
-        settings = params.get("settings") or {}
+            messages = [self.wire.load(params["system"]), *messages]
+        settings = self.wire.decode(params.get("settings") or {})
         tools = [self.wire.decode(t["tag"]) for t in params.get("tools") or []]
         if params.get("bind") == "tools":
-            model = model.bind_tools(tools, tool_choice=params.get("tool_choice"), **settings)
+            model = model.bind_tools(tools, tool_choice=self.wire.decode(params.get("tool_choice")), **settings)
         elif params.get("bind") == "settings":
             model = model.bind(**settings)
         return model, messages
@@ -324,7 +331,7 @@ class Session:
         request = params["request"]
         tool = self.wire.decode(request["tool"]["tag"])
         state = self.wire.state(params["state"])
-        call = request["call"]
+        call = self.wire.decode(request["call"])
         args = dict(call.get("args") or {})
         for param in params["fill"]:
             if param["state"]:
@@ -353,7 +360,7 @@ class Session:
 
     def reply(self, value: Any) -> dict[str, Any]:
         if isinstance(value, BaseMessage):
-            return {"message": dump_message(value)}
+            return {"message": self.wire.dump(value)}
         if isinstance(value, Command):
             return {"command": self.command(value)}
         if isinstance(value, list) and all(isinstance(v, (BaseMessage, Command)) for v in value):
@@ -415,10 +422,10 @@ class Session:
         return ModelRequest(
             model=self.wire.decode(raw["model"]),
             messages=self.wire.messages(raw["messages"]),
-            system_message=load_message(raw["system"]) if raw.get("system") else None,
+            system_message=self.wire.load(raw["system"]) if raw.get("system") else None,
             tools=[self.wire.decode(t["tag"]) for t in raw.get("tools") or []],
-            tool_choice=raw.get("tool_choice"),
-            model_settings=raw.get("settings") or {},
+            tool_choice=self.wire.decode(raw.get("tool_choice")),
+            model_settings=self.wire.decode(raw.get("settings") or {}),
             state=state,
             runtime=self.runtime(),
         )
@@ -433,11 +440,11 @@ class Session:
     def model_request_value(self, request: ModelRequest) -> dict[str, Any]:
         return {
             "model": self.wire.encode(request.model),
-            "system": dump_message(request.system_message) if request.system_message is not None else None,
-            "messages": [dump_message(m) for m in request.messages],
+            "system": self.wire.dump(request.system_message) if request.system_message is not None else None,
+            "messages": [self.wire.dump(m) for m in request.messages],
             "tools": [self.wire.tool(t) for t in request.tools],
-            "tool_choice": request.tool_choice,
-            "settings": request.model_settings or None,
+            "tool_choice": self.wire.encode(request.tool_choice),
+            "settings": self.wire.encode(request.model_settings) if request.model_settings else None,
         }
 
     def model_response(self, raw: dict[str, Any]) -> ModelResponse:
@@ -445,13 +452,13 @@ class Session:
 
     def model_response_value(self, response: Any) -> dict[str, Any]:
         if isinstance(response, AIMessage):
-            return {"result": [dump_message(response)]}
+            return {"result": [self.wire.dump(response)]}
         commands = []
         if hasattr(response, "model_response") and hasattr(response, "command"):
             if response.command is not None:
                 commands.append(self.command(response.command))
             response = response.model_response
-        return {"result": [dump_message(m) for m in response.result], "commands": commands}
+        return {"result": [self.wire.dump(m) for m in response.result], "commands": commands}
 
     def wrap_model_call(self, params: dict[str, Any], next_: Callable[..., Any]) -> Any:
         middleware = self.wire.decode(params["middleware"])
@@ -476,7 +483,7 @@ class Session:
 
     def tool_request(self, raw: dict[str, Any], state: dict[str, Any]) -> ToolCallRequest:
         tool = raw.get("tool")
-        call = {**raw["call"], "type": "tool_call"}
+        call = {**self.wire.decode(raw["call"]), "type": "tool_call"}
         return ToolCallRequest(
             tool_call=call,
             tool=self.wire.decode(tool["tag"]) if tool else None,
@@ -485,7 +492,7 @@ class Session:
         )
 
     def tool_request_value(self, request: Any) -> dict[str, Any]:
-        call = dict(request.tool_call)
+        call = {**request.tool_call, "args": self.wire.encode(request.tool_call.get("args"))}
         return {"call": call, "tool": self.wire.tool(request.tool) if request.tool is not None else None}
 
     def wrap_tool_call(self, params: dict[str, Any], next_: Callable[..., Any]) -> Any:
@@ -511,7 +518,7 @@ class Session:
 
     def tool_result(self, raw: dict[str, Any]) -> Any:
         if "message" in raw:
-            return load_message(raw["message"])
+            return self.wire.load(raw["message"])
         if "command" in raw:
             return self.load_command(raw["command"])
         if "many" in raw:

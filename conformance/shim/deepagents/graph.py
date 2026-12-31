@@ -81,7 +81,7 @@ def create_deep_agent(
         host=wire.host,
         model=wire.host.keep(model),
         tools=[wire.tool(t) for t in tools or []],
-        system_prompt=_agent.dump_message(system_prompt) if isinstance(system_prompt, SystemMessage) else system_prompt,
+        system_prompt=wire.dump(system_prompt) if isinstance(system_prompt, SystemMessage) else system_prompt,
         middleware=[wire.middleware(m) for m in middleware],
         channels=wire.channels(state_schema if state_schema is not None else DeepAgentState),
         name=name,
