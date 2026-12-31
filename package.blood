@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     src: "src"
     entry: "deepagents.main"
-    ffi: Ffi { symbols: ["kill"] }
+    ffi: Ffi { symbols: ["kill", "deepagents_video_*"], common: Link { c_sources: ["native/video.c"] } }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }

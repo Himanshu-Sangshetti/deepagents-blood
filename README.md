@@ -27,7 +27,7 @@ Not ported yet:
 ## Run it
 
 ```sh
-scripts/setup.sh                                   # Blood, Clang and uv; once
+scripts/setup.sh                                   # Blood, Clang, uv, and FFmpeg headers for video; once
 blood build
 python3 conformance/fake_model/server.py &         # a scripted model on port 8765; no key, no cost
 mkdir -p /tmp/work
@@ -48,6 +48,7 @@ ROOT=/tmp/work PROMPT="do the task" ./deepagents run
 | `CONTEXT_WINDOW` | what `langchain-openai` knows of the model | the tokens the model reads; near the limit older messages are summarized and kept in `/conversation_history` |
 | `TODOS=1` | off | add the `write_todos` tool |
 | `RUBRIC` | none | grade each finished answer against this text and send the agent back to work while criteria fail, as upstream's `RubricMiddleware` with the same model as grader, at most 3 gradings |
+| `VIDEO=1` | off | let `read_file` show frames of videos, as upstream's `[video]` extra does. It needs FFmpeg and libjpeg, see [SECURITY](docs/SECURITY.md) |
 | `EXECUTE=1` | off | add the `execute` tool. **There is no sandbox:** commands run with your permissions and environment, so they can read `API_KEY` |
 | `THREAD=1` | off | one conversation: each stdin line `{"say": TEXT}` (or `{"say": [BLOCK, ...]}`, a message content such as text and image blocks) is answered by a line `{"answer": TEXT}`; `PROMPT` is not used |
 | `CHECKPOINTS` | none | an SQLite file that keeps the conversation after every step, messages and file contents included. A later process goes on with it, also after a crash; the line `{"continue": true}` takes up a turn that was cut off |

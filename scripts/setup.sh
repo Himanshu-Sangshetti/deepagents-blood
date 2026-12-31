@@ -1,5 +1,6 @@
 #!/bin/sh
-# Install the pinned toolchain: Blood (.blood-version, .blood-checksums), Clang >= 16, uv. Safe to re-run.
+# Install the pinned toolchain: Blood (.blood-version, .blood-checksums), Clang >= 16, uv, and on Linux the headers of
+# FFmpeg and libjpeg. Safe to re-run.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -28,8 +29,18 @@ if [ "$(uname -s)" = Linux ]; then
     command -v python3 >/dev/null 2>&1 || need="$need python3"
     command -v rg >/dev/null 2>&1 || need="$need ripgrep"
     [ -x /usr/bin/time ] || need="$need time"
+    # Headers to build video reading in, and with them the libraries it loads. Without them the build leaves it out.
+    for header in libavformat/avformat.h libavcodec/avcodec.h libswscale/swscale.h jpeglib.h; do
+        echo "#include <stdio.h>
+#include <$header>" | cc -E -x c - >/dev/null 2>&1 || video=1
+    done
+    [ -z "${video:-}" ] || need="$need libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libjpeg-dev"
     # shellcheck disable=SC2086
     [ -z "$need" ] || apt_install $need
+    # The sanitizers `fuzz_video.py` runs the decoder under come with a package of their own.
+    if ! echo "int main(void) { return 0; }" | clang -fsanitize=address,undefined -x c - -o /dev/null 2>/dev/null; then
+        apt_install "libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev"
+    fi
 fi
 
 if [ "$(blood --version 2>/dev/null | grep -o '[0-9][0-9.]*' | head -1)" != "$want" ]; then

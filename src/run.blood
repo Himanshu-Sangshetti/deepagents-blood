@@ -24,6 +24,8 @@ pub struct Settings {
     /// What a finished answer is graded against, as the `rubric` of an invocation under `RubricMiddleware`. The grader is
     /// the same model.
     pub rubric: Option<str> = .None
+    /// Show frames of the videos `read_file` reads, as upstream does with its `[video]` extra installed.
+    pub video: bool = false
     /// Files whose text goes into the system prompt, as `create_deep_agent(memory=...)`.
     pub memory: Vec<str> = []
     /// Directories of skills, as `create_deep_agent(skills=...)`.
@@ -182,7 +184,7 @@ pub enum Reply {
 
 /// Take turns until `next` has no step, and hand each reply to `said`. The turns are one conversation.
 pub fn converse(s: Settings, next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
-    needs { Stops, deepagents.langchain.ChatModel, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { deepagents.middleware.VideoFrames, Stops, deepagents.langchain.ChatModel, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let done: Result<(), deepagents.py.Raise> = .Ok(())
     if s.config.store_path is .Some(path) {
@@ -198,9 +200,10 @@ pub fn converse(s: Settings, next: () -> Result<Option<Step>, deepagents.py.Rais
 }
 
 fn on_thread(s: Settings, next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
-    needs { deepagents.backends.NativeItems, Stops, deepagents.langchain.ChatModel, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { deepagents.middleware.VideoFrames, deepagents.backends.NativeItems, Stops, deepagents.langchain.ChatModel, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let mounted = s.config.mounted(s.root, s.execute)?
+    mounted.files.video = s.video && deepagents.middleware.VideoFrames.available()
     let asks = deepagents.middleware.with_permission_questions(mounted.files.rules, s.interrupt_on).len() > 0
     let threads: Option<deepagents.langchain.SqliteThreads> = match s.checkpoints {
         .Some(path) => .Some(deepagents.langchain.SqliteThreads.open(path)?),
@@ -222,7 +225,7 @@ fn on_thread(s: Settings, next: () -> Result<Option<Step>, deepagents.py.Raise>,
 
 fn with_shell(s: Settings, mounted: Mounted, threads: Option<deepagents.langchain.SqliteThreads>,
     next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
-    needs { deepagents.backends.NativeItems, deepagents.langchain.Checkpoints, deepagents.langchain.Stream, Stops, deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { deepagents.middleware.VideoFrames, deepagents.backends.NativeItems, deepagents.langchain.Checkpoints, deepagents.langchain.Stream, Stops, deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let deep = build(s, mounted.files)?
     if !s.execute {
@@ -237,7 +240,7 @@ fn with_shell(s: Settings, mounted: Mounted, threads: Option<deepagents.langchai
 /// Runs the turns with the configured `BackendProtocol`. Outside a tool call or a hook there is no state to read.
 fn with_backend(s: Settings, mounted: Mounted, deep: Deep, threads: Option<deepagents.langchain.SqliteThreads>,
     next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
-    needs { deepagents.backends.NativeItems, deepagents.backends.SandboxBackendProtocol, deepagents.langchain.Checkpoints, deepagents.langchain.Stream, Stops, deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
+    needs { deepagents.middleware.VideoFrames, deepagents.backends.NativeItems, deepagents.backends.SandboxBackendProtocol, deepagents.langchain.Checkpoints, deepagents.langchain.Stream, Stops, deepagents.langchain.ChatModel, deepagents.langchain.Tools, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     if s.config.composite {
         provide { deepagents.backends.StateFiles.Detached, deepagents.backends.BackendProtocol.Bare,
@@ -258,7 +261,7 @@ fn with_backend(s: Settings, mounted: Mounted, deep: Deep, threads: Option<deepa
 
 fn take_turns(s: Settings, mounted: Mounted, deep: Deep, threads: Option<deepagents.langchain.SqliteThreads>,
     next: () -> Result<Option<Step>, deepagents.py.Raise>, said: Reply -> Result<(), deepagents.py.Raise>)
-    needs { deepagents.backends.BackendProtocol, deepagents.backends.NativeItems, deepagents.backends.SandboxBackendProtocol, deepagents.langchain.ChatModel,
+    needs { deepagents.middleware.VideoFrames, deepagents.backends.BackendProtocol, deepagents.backends.NativeItems, deepagents.backends.SandboxBackendProtocol, deepagents.langchain.ChatModel,
         deepagents.langchain.Checkpoints, deepagents.langchain.Stream, deepagents.langchain.Tools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
     fails { deepagents.py.Raise } {
     let asks = deepagents.middleware.with_permission_questions(deep.files.rules, s.interrupt_on).len() > 0
@@ -272,7 +275,6 @@ fn take_turns(s: Settings, mounted: Mounted, deep: Deep, threads: Option<deepage
     provide {
         // Before `OwnTools`: the grader is offered its own tool, not the agent's.
         deepagents.middleware.Grader.Agent(deepagents.py.text(name), facts.clone(), s.stream), deepagents.middleware.RubricSink.Logged,
-        deepagents.middleware.VideoFrames.None,
         deepagents.langchain.ChatModel.OwnTools(s.tools, s.todos, s.stream),
         deepagents.middleware.PermissionPaths.Mounted(mounted.mounts.clone()),
         deepagents.backends.SandboxLog.Logged, deepagents.middleware.FsRunner.Native(false),

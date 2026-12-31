@@ -11,7 +11,7 @@ fn talking(settings: Settings, prompts: Vec<str>, replies: Vec<deepagents.langch
     defer std.sync.Shared.release_mutex(move script)
     let answers: Vec<str> = []
     let taken: u64 = 0
-    let ended: Result<(), deepagents.py.Raise> = provide { deepagents.langchain.ChatModel.Turns(script.share()), deepagents.langchain.Tools.Unhandled, deepagents.langchain.Stream.None, Stops.None } {
+    let ended: Result<(), deepagents.py.Raise> = provide { deepagents.langchain.ChatModel.Turns(script.share()), deepagents.langchain.Tools.Unhandled, deepagents.langchain.Stream.None, Stops.None, deepagents.middleware.VideoFrames.None } {
         try converse(settings, || {
             taken += 1
             .Ok(if taken > prompts.len() { .None } else { .Some(.Say { prompt: prompts[taken - 1].clone() }) })
@@ -193,7 +193,7 @@ test "events of a subagent carry its namespace and its name" {
             let hub = open_hub(modes)
             let asked = false
             let ended: Result<(), deepagents.py.Raise> = provide {
-                deepagents.langchain.ChatModel.Turns(script.share()), deepagents.langchain.Tools.Unhandled, Stops.None, EventLines.Kept(kept), deepagents.langchain.Stream.Lines(hub),
+                deepagents.langchain.ChatModel.Turns(script.share()), deepagents.langchain.Tools.Unhandled, Stops.None, EventLines.Kept(kept), deepagents.langchain.Stream.Lines(hub), deepagents.middleware.VideoFrames.None,
             } {
                 try converse(settings_at(dir), || {
                     if asked { return .Ok(.None) }
@@ -261,7 +261,7 @@ test "a step may say a list of texts and blocks" {
 }
 
 test "content that is neither text nor a list of texts and blocks is refused before any request" {
-    provide { std.sys.Host, std.sys.ProcSys, std.tasks.Tasks.Deterministic, std.Log.Null } {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.Tasks.Deterministic, std.Log.Null, deepagents.middleware.VideoFrames.None } {
         std.test.with_temp_dir("run-content", |dir| {
             let script = std.sync.Shared.new_mutex(deepagents.middleware.Script { turns: [], seen: [] })
             let asked = false

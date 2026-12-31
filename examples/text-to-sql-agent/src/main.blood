@@ -23,7 +23,7 @@ fn answer(question: str, model: deepagents.model.OpenAIConfig, db: std.sync.Shar
     let asked = false
     let out = ""
     provide {
-        deepagents.run.Stops.None, deepagents.langchain.Stream.None, deepagents.langchain.ChatModel.OpenAI(model),
+        deepagents.run.Stops.None, deepagents.middleware.VideoFrames.None, deepagents.langchain.Stream.None, deepagents.langchain.ChatModel.OpenAI(model),
         deepagents.langchain.ChatModel.Retry(deepagents.model.RetryConfig {}), deepagents.langchain.Tools.Unhandled,
     } {
         provide { deepagents.langchain.Tools.Sql(db, name) } {

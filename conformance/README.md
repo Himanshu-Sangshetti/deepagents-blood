@@ -61,4 +61,5 @@ for that package), scoreboard and shim. See [`libs/README.md`](../libs/README.md
 - `scripted/run.py` replays recorded upstream agent runs and compares requests, files and results. It also runs the
   end-to-end tasks, and `--compare` runs them head to head against upstream Python: see [`docs/E2E.md`](../docs/E2E.md).
 - `fuzz_glob.py` compares the glob matcher with `wcmatch` on random patterns.
+- `fuzz_video.py` gives damaged videos to the decoder under AddressSanitizer and to the Blood program.
 - `fake_model/server.py` is the scripted model server behind both the checks and the benchmarks.

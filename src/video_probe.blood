@@ -1,0 +1,50 @@
+/// The entry of the video probe: what `read_file` gets from a clip on this machine's FFmpeg.
+///
+///     video-probe                              `available` or `missing`
+///     video-probe FILE [OFFSET DURATION RATE]  one line of JSON: the content blocks, or `{"error": ...}`
+namespace deepagents.video_probe
+
+fn number(at: u64, fallback: f64) -> f64 needs { std.sys.Env } {
+    let given = std.sys.Env.arg(at) ?? ""
+    let read: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(given)
+    match read { .Ok(v) => v.as_f64() ?? fallback, .Err(_) => fallback }
+}
+
+fn line(found: deepagents.middleware.Extraction) -> str {
+    let o = std.json.object()
+    match found {
+        .Blocks { blocks } => o.push("blocks", deepagents.py.list(blocks.clone())),
+        .Failed { message } => o.push("error", deepagents.py.text(message)),
+    }
+    o.finish().encode()
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let .Some(path) = std.sys.Env.arg(0) else {
+        let available = provide { deepagents.middleware.Libav } { deepagents.middleware.video_available() }
+        let _ = try std.sys.Stdio.write_out(if available { "available\n" } else { "missing\n" })
+        return 0
+    }
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(data) = bytes else {
+        std.sys.Stdio.eprintln("video-probe: cannot read $path")
+        return 2
+    }
+    let content = std.enc.base64_str(data[..], .Standard)
+    let offset = number(1, 0.0)
+    let duration = number(2, 1000.0)
+    let rate = number(3, 0.5)
+    let found: Result<deepagents.middleware.Extraction, deepagents.py.Raise> = provide {
+        deepagents.middleware.Libav, deepagents.middleware.VideoFrames.Native,
+    } {
+        try { deepagents.middleware.VideoFrames.extract(content, offset, duration, rate)? }
+    }
+    match found {
+        .Ok(f) => { let _ = try std.sys.Stdio.write_out("${line(f)}\n") },
+        .Err(e) => {
+            std.sys.Stdio.eprintln("video-probe: ${e.kind}: ${e.message}")
+            return 1
+        },
+    }
+    0
+}

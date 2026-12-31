@@ -129,7 +129,7 @@ fn context_window() -> Option<i64> needs { std.sys.Env } fails { py.Raise } {
     fail py.Raise.value_error("CONTEXT_WINDOW is not a number of tokens: $given")
 }
 
-fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u8 needs { http.Client, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
+fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u8 needs { deepagents.middleware.VideoFrames, http.Client, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
     let tools = match try own_tools() {
         .Ok(t) => t,
         .Err(e) => {
@@ -185,6 +185,7 @@ fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u
         stream: env_flag("STREAM") || events.contains(.Messages),
         todos: env_flag("TODOS"),
         rubric: given("RUBRIC"),
+        video: env_flag("VIDEO"),
         memory: paths_in("MEMORY"),
         skills: paths_in("SKILLS"),
         window,
@@ -223,7 +224,7 @@ fn run_command(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>) -> u
 
 /// `run_command`, with commands that end before the program does when it is told to stop.
 fn run_stoppable(servers: Vec<mcp.ServerConfig>, agents: Vec<std.json.Value>, signals: Vec<std.sys.Signal>) -> u8
-    needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.Log, std.tasks.Tasks } {
+    needs { deepagents.middleware.VideoFrames, http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.Log, std.tasks.Tasks } {
     if signals.len() == 0 { return provide { run.Stops.None } { run_command(servers, agents) } }
     let state = std.sync.Shared.new(run.StopState.new())
     let code: u8 = 0
@@ -248,7 +249,7 @@ fn first_of_each(tools: Vec<langchain.ToolSpec>) -> Vec<langchain.ToolSpec> {
 /// Runs with the tools of the MCP servers beside the agent's own, named after their server when there are several, as
 /// `MCPAdapter` names them. The servers live as long as the run.
 fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings, events: Vec<langchain.StreamMode>)
-    needs { http.Client, langchain.ChatModel, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    needs { deepagents.middleware.VideoFrames, http.Client, langchain.ChatModel, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
     fails { py.Raise } {
     let client = mcp.Client.connect(servers.clone(), servers.len() > 1)?
     settings.given = client.with(|c| c.tool_specs())
@@ -273,7 +274,7 @@ fn run_with(servers: Vec<mcp.ServerConfig>, move settings: run.Settings, events:
 }
 
 fn run_once(settings: run.Settings, prompt: str)
-    needs { langchain.ChatModel, langchain.Stream, langchain.Tools, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    needs { deepagents.middleware.VideoFrames, langchain.ChatModel, langchain.Stream, langchain.Tools, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
     fails { py.Raise } {
     let asked = false
     run.converse(settings, || {
@@ -288,7 +289,7 @@ fn run_once(settings: run.Settings, prompt: str)
 
 /// One conversation over stdin and stdout, a JSON line for each step and each answer.
 fn run_thread(settings: run.Settings)
-    needs { langchain.ChatModel, langchain.Stream, langchain.Tools, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
+    needs { deepagents.middleware.VideoFrames, langchain.ChatModel, langchain.Stream, langchain.Tools, run.Stops, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks }
     fails { py.Raise } {
     let steps = std.io.StdinLineReader.new(std.io.Options { max_line_bytes: rpc.MAX_LINE })
     run.converse(settings, || {
@@ -345,12 +346,14 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 || agents.any({ a => is_https(py.str_or(a, "url", "")) })
             let code = if remote || is_https(std.sys.Env.var("URL") ?? "") {
                 provide { tls.awslc.Sys } {
-                    provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.awslc.Live, http.Client.Reactor(client), std.tasks.PoolTasks } {
+                    provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.awslc.Live, http.Client.Reactor(client), std.tasks.PoolTasks,
+                        deepagents.middleware.Libav, deepagents.middleware.VideoFrames.Native } {
                         run_stoppable(servers, agents, signals)
                     }
                 }
             } else {
-                provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client), std.tasks.PoolTasks } {
+                provide { std.sys.ProcSys, std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client), std.tasks.PoolTasks,
+                        deepagents.middleware.Libav, deepagents.middleware.VideoFrames.Native } {
                     run_stoppable(servers, agents, signals)
                 }
             }

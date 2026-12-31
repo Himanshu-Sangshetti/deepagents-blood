@@ -149,7 +149,7 @@ Gaps:
 | `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer; gaps below |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | ported | `src/middleware/message_eviction.blood`, `overflow_clip.blood`, `blob_offload.blood` |
 | `middleware/unsupported_content.py` | 215 | partial | `src/middleware/unsupported_content.blood` and `block_translators.blood`: LangChain's v0, OpenAI, Anthropic, Google GenAI and Bedrock input translators, profile and tool-message gates, OpenAI Responses inline-document MIME allowlist and placeholder text; `conformance/check_small_middleware.py` compares the normalized blocks and OpenAI request payload with upstream. Remaining end-to-end tests wait for profile wiring and subagents |
-| `middleware/_video.py` | 404 | ported | `src/middleware/video.blood`: the sampling window, frame choice, caps, error text and what `read_file` answers. PyAV and Pillow decode and encode in the shim |
+| `middleware/_video.py` | 404 | ported | `src/middleware/video.blood`: the sampling window, frame choice, caps, error text and what `read_file` answers. PyAV and Pillow decode and encode in the shim; a Blood program uses FFmpeg and libjpeg through `native/video.c` |
 | `middleware/subagents.py` | 1191 | partial | specs, the `task` tool, isolated, forked and compiled subagents, parallel calls and the state that crosses are in `src/middleware/subagents.blood`; `Tools.Task` in `task_tool.blood` runs them with no host, as `deepagents run` does. Gaps below |
 | `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `src/middleware/async_subagents.blood`, `async_notify.blood`, `agent_protocol.blood`: the five tools, the pull hooks, notifications, the parent notifier and an HTTP Agent Protocol client; `create_deep_agent` routes `graph_id` specs under the shim. `conformance/check_async_subagents.py` compares 25 steps with upstream over HTTP and attacks the client. Gaps below |
 | `middleware/summarization.py` | 2715 | ported | in the stack. Not translated: the OpenAI Responses and Anthropic MCP server-tool blocks, citations. `Middleware.Summarization` keeps the history in the state, `Middleware.SummarizationOnBackend` in the agent's backend, as `deepagents run` does |
@@ -262,9 +262,16 @@ a private Python helper that Blood's store does not have.
 
 Gaps:
 
-- A Blood program has no video decoder, so `deepagents run` reads a video as upstream does without its `[video]` extra.
-  Under the shim, `conformance/check_video.py` compares frames, errors and whole runs with upstream on real clips.
-- A video crosses between the client and Blood as base64 text, and Blood asks the client for each decoded frame, so a
+- A Blood program (`deepagents run` with `VIDEO=1`) decodes with `native/video.c`, which makes PyAV's and Pillow's calls on the machine's FFmpeg and
+  libjpeg. It loads them when it first needs them: a build without their headers, a machine without the libraries and
+  macOS read a video as upstream does without its `[video]` extra. `conformance/check_video.py` compares both the shim
+  and this decoder with upstream on real clips, and `fuzz_video.py` attacks the decoder.
+- That decoder runs the machine's FFmpeg, where PyAV brings its own, so pictures can differ a little between versions.
+  With FFmpeg 6.1 beside PyAV's 8, 8 bit H.264, H.265, VP9, AV1, MPEG-2, MJPEG, GIF and FFV1 clips gave the same bytes,
+  and 10 bit H.264 pictures differed by about 4 levels in 256.
+- A video that names another file or address, such as a playlist, does not get it opened. PyAV may open it.
+- Containers outside the list in `native/video.c` are refused as invalid data. PyAV opens more.
+- Under the shim, a video crosses between the client and Blood as base64 text, and Blood asks the client for each decoded frame, so a
   read takes more memory and time than upstream's.
 - A long message's media in the input formats of OpenAI's Responses API, Google or Bedrock comes back as LangChain's
   `non_standard` block, where upstream converts it.

@@ -1,7 +1,9 @@
 """Compare video reads with upstream on real clips.
 
 The child process runs once against upstream and once against the Blood shim; the parent asserts they answer
-identically, JPEG bytes and decoder errors included. No network calls.
+identically, JPEG bytes and decoder errors included. Where the machine has FFmpeg, the decoder of a Blood program reads
+the same clips and windows too: the same frames and errors, and pictures that look the same, since its FFmpeg is not the
+one PyAV brings. No network calls.
 
     .venv/bin/python conformance/check_video.py
 """
@@ -30,11 +32,11 @@ WINDOWS = [
 ]
 
 
-def clip(path: Path, codec: str, frames: int, rate: int, size: tuple[int, int], fmt: str | None = None) -> None:
+def clip(path: Path, codec: str, frames: int, rate: int, size: tuple[int, int], fmt: str | None = None, options: dict[str, str] | None = None) -> None:
     import av
     from PIL import Image
 
-    container = av.open(str(path), mode="w", format=fmt)
+    container = av.open(str(path), mode="w", format=fmt, options=options or {})
     stream = container.add_stream(codec, rate=rate)
     stream.width, stream.height, stream.pix_fmt = *size, "yuv420p"
     for i in range(frames):
@@ -124,6 +126,83 @@ def agent_runs(root: Path) -> list[Any]:
     return out
 
 
+def video_probe() -> str | None:
+    """The program that reads videos as `deepagents run` does, or None where there is no FFmpeg for it."""
+    built = os.environ.get("DEEPAGENTS_VIDEO_PROBE")
+    if not built:
+        built = str(HERE.parent / "build/video-probe")
+        subprocess.run(["blood", "build", "deepagents.video_probe.main", "-o", built], cwd=HERE.parent, check=True, capture_output=True)
+    said = subprocess.run([built], capture_output=True, text=True, check=True).stdout.strip()
+    return built if said == "available" else None
+
+
+def picture(block: dict[str, Any]) -> Any:
+    from PIL import Image
+
+    return Image.open(io.BytesIO(base64.b64decode(block["base64"]))).convert("RGB")
+
+
+def same_picture(want: dict[str, Any], got: dict[str, Any]) -> bool:
+    from PIL import ImageChops, ImageStat
+
+    a, b = picture(want), picture(got)
+    return a.size == b.size and max(ImageStat.Stat(ImageChops.difference(a, b)).mean) <= 2.0
+
+
+def program(root: Path) -> None:
+    """`deepagents run` with `VIDEO=1` sends what upstream with its video packages sends."""
+    import check_run as run
+    from deepagents.middleware import filesystem
+
+    filesystem.video_dependencies_available = lambda: True
+    for name in ["small.mp4", "clip.mkv", "broken.mp4", "audio.mp4"]:
+        for args in [{}, {"offset": 2, "limit": 3}, {"limit": 0}]:
+            replies = [run.calls(run.call("read_file", {"file_path": f"/{name}", **args}))]
+            seen = []
+            for side in (run.python, run.blood):
+
+                def with_clip(folder: Path, url: str, env: dict, side: Any = side) -> Any:
+                    (folder / name).write_bytes((root / name).read_bytes())
+                    return side(folder, url, env)
+
+                seen.append(run.observe(with_clip, {"VIDEO": "1"}, replies))
+            want, got = seen
+            where = run.report.divergence(want["requests"], got["requests"])
+            if where or want["answer"] != got["answer"]:
+                raise SystemExit(f"deepagents run reading {name} {args}: {where or (want['answer'], got['answer'])}")
+            if name == "small.mp4" and not args:
+                assert "data:image/jpeg" in json.dumps(got["requests"][-1]), "the model got no frames"
+
+
+def native(root: Path, probe: str) -> int:
+    """Every clip and window a read can ask for, on PyAV and Pillow and on the Blood program."""
+    from deepagents.middleware._video import extract_video_frames
+
+    bad = reads = 0
+    for path in sorted(root.iterdir()):
+        for window in WINDOWS:
+            offset, duration, rate = window
+            if offset < 0 or duration <= 0 or rate <= 0:
+                continue
+            reads += 1
+            try:
+                want: Any = {"blocks": extract_video_frames(path.read_bytes(), offset_seconds=offset, duration_seconds=duration, sampling_rate=rate)}
+            except Exception as error:  # noqa: BLE001  # The error is what is compared.
+                want = {"error": str(error)}
+            done = subprocess.run([probe, str(path), *map(str, window)], capture_output=True, text=True, check=False, timeout=60)
+            got = json.loads(done.stdout) if done.returncode == 0 else {"error": done.stderr}
+            same = want == got or (
+                "blocks" in want and "blocks" in got and len(want["blocks"]) == len(got["blocks"])
+                and all(w == g or (w["type"] == g["type"] == "image" and same_picture(w, g)) for w, g in zip(want["blocks"], got["blocks"]))
+            )
+            if not same:
+                bad += 1
+                print(f"native {path.name} {window}: upstream {str(digest(want))[:400]}\n  blood {str(digest(got))[:400]}")
+    if bad:
+        raise SystemExit(f"{bad} of {reads} native video reads differ")
+    return reads
+
+
 def outputs(root: Path) -> list[Any]:
     return extracted(root) + agent_runs(root)
 
@@ -140,10 +219,20 @@ def main() -> None:
     if sys.argv[1:2] == ["--child"]:
         print(json.dumps(outputs(Path(sys.argv[2])), default=repr))
         return
+    if sys.argv[1:2] == ["--native"]:
+        print(f"video: {native(Path(sys.argv[2]), sys.argv[3])} reads of the Blood program match upstream")
+        program(Path(sys.argv[2]))
+        return
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         make_clips(root)
         upstream, blood = child(UPSTREAM, root), child(SHIM, root)
+        probe = video_probe()
+        if probe:
+            (root / "empty.mp4").write_bytes(b"")
+            done = subprocess.run([sys.executable, __file__, "--native", str(root), probe], env={**os.environ, "PYTHONPATH": str(UPSTREAM)}, check=False)
+            if done.returncode:
+                raise SystemExit(done.returncode)
     differ = [(u, b) for u, b in zip(upstream, blood, strict=True) if u != b]
     for u, b in differ[:6]:
         print("upstream:", json.dumps(u)[:900], "\nblood:   ", json.dumps(b)[:900])

@@ -1,6 +1,7 @@
 /// `deepagents/middleware/_video.py` and the video branch of `read_file`: which frames of a video a read shows and how
-/// they are worded. Decoding and JPEG encoding are the client's, behind `VideoDecoder`; a program without one of its
-/// own has no video support, as upstream without its `[video]` extra.
+/// they are worded. Decoding and JPEG encoding are behind `VideoDecoder`: the client's over RPC, FFmpeg in a Blood
+/// program (`video_native.blood`). A program that provides neither has no video support, as upstream without its
+/// `[video]` extra.
 namespace deepagents.middleware
 
 const MISSING_VIDEO_HINT: str = "Reading video files requires the optional video dependencies. Install them with `uv add 'deepagents[video]'`."
@@ -23,8 +24,10 @@ pub enum Extraction {
     Failed { message: str }
 }
 
-/// The client's whole frame extraction, which `read_file` calls.
+/// The whole frame extraction, which `read_file` calls.
 pub shareable service VideoFrames default VideoFrames.None {
+    /// Whether videos can be read at all, which `read_file`'s description says.
+    fn available() -> bool { false }
     fn extract(content: str, offset_seconds: f64, duration_seconds: f64, sampling_rate: f64) -> Extraction fails { deepagents.py.Raise }
 }
 
@@ -167,6 +170,13 @@ fn sample_frames(window: VideoWindow, limits: VideoLimits, time_base: f64, strea
     .Ok(blocks)
 }
 
+/// `start + int(ahead)`, if it fits.
+fn seek_target(start: i64, ahead: f64) -> Option<i64> {
+    // The first float past the largest integer.
+    if !(ahead > -9223372036854775808.0 && ahead < 9223372036854775808.0) { return .None }
+    try { .Some(start.checked_add(ahead.to_i64())?) } catch { std.Overflow { .. } => .None }
+}
+
 /// `extract_video_frames`, once the window is known to be good.
 fn extract_frames(window: VideoWindow, limits: VideoLimits) -> Result<Vec<std.json.Value>, str>
     needs { VideoDecoder } fails { deepagents.py.Raise } {
@@ -181,7 +191,11 @@ fn extract_frames(window: VideoWindow, limits: VideoLimits) -> Result<Vec<std.js
     if time_base == 0.0 { return .Err("Video stream time_base is zero; cannot determine frame timestamps") }
     let start_pts = deepagents.py.field(stream, "start_time").as_i64() ?? 0
     if window.offset_seconds > 0.0 {
-        let reply = VideoDecoder.seek(start_pts + (window.offset_seconds / time_base).to_i64())?
+        // Upstream's integers do not end at 64 bits, and it fails on the way into FFmpeg instead.
+        let .Some(pts) = seek_target(start_pts, window.offset_seconds / time_base) else {
+            return .Err(decode_failure("Python int too large to convert to C long"))
+        }
+        let reply = VideoDecoder.seek(pts)?
         if failed_reply(reply, "failed") is .Some(e) { return .Err(decode_failure(e)) }
     }
     let deadline = VideoDecoder.now()? + limits.decode_seconds
@@ -269,4 +283,11 @@ test "video windows and frame sizes are refused" {
     assert dimension_error(0, 9999).is_none()
     assert needs_downscale(2218, 1440)
     assert !needs_downscale(1920, 1080)
+}
+
+test "a seek past the last integer is refused, not a trap" {
+    assert seek_target(5, 2.9) == .Some(7)
+    assert seek_target(0, 9000000000000000000000.0) == .None
+    assert seek_target(9000000000000000000, 9000000000000000000.0) == .None
+    assert seek_target(-9000000000000000000, -9000000000000000000.0) == .None
 }

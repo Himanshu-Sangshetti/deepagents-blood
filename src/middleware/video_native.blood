@@ -1,0 +1,139 @@
+/// The video decoder of a Blood program: `native/video.c`, which loads FFmpeg and libjpeg when the machine has them.
+namespace deepagents.middleware
+
+shareable extern service Libav {
+    fn available() -> i32 = "deepagents_video_available"
+    fn open(data: [u8]) -> u64 = "deepagents_video_open"
+    fn status(handle: u64) -> i32 = "deepagents_video_status"
+    fn error(handle: u64, mut out: [u8]) -> u64 = "deepagents_video_error"
+    fn info(handle: u64, mut num: i64, mut den: i64, mut start: i64) = "deepagents_video_info"
+    fn seek(handle: u64, pts: i64) -> i32 = "deepagents_video_seek"
+    fn next(handle: u64, mut pts: i64, mut width: i64, mut height: i64) -> i32 = "deepagents_video_next"
+    fn size(handle: u64, mut width: i64, mut height: i64) = "deepagents_video_size"
+    fn encode(handle: u64, to_width: i64, to_height: i64) -> i64 = "deepagents_video_encode"
+    fn jpeg(handle: u64, mut out: [u8]) -> u64 = "deepagents_video_jpeg"
+    fn close(handle: u64) = "deepagents_video_close"
+}
+
+/// Whether this machine can decode videos: what upstream asks of its `[video]` extra.
+pub fn video_available() -> bool needs { Libav } { Libav.available() == 1 }
+
+/// What the C side answers for a time it does not have.
+const NO_TIME: i64 = std.i64.MIN
+
+/// `min(floor, ceil, key=key)`, at least 1.
+fn round_aspect(number: f64, key: i64 -> f64) -> i64 {
+    let low = std.f64.floor(number).to_i64()
+    let high = std.f64.ceil(number).to_i64()
+    std.num.max(if key(high) < key(low) { high } else { low }, 1)
+}
+
+/// The size `Image.thumbnail` gives a frame that is made smaller.
+fn thumbnail_size(width: i64, height: i64) -> (i64, i64) {
+    let x = MAX_VIDEO_OUTPUT_WIDTH
+    let y = MAX_VIDEO_OUTPUT_HEIGHT
+    if x >= width && y >= height { return (width, height) }
+    let aspect = width.to_f64() / height.to_f64()
+    if x.to_f64() / y.to_f64() >= aspect {
+        return (round_aspect(y.to_f64() * aspect, |n| std.f64.abs(aspect - n.to_f64() / y.to_f64())), y)
+    }
+    (x, round_aspect(x.to_f64() / aspect, |n| if n == 0 { 0.0 } else { std.f64.abs(aspect - x.to_f64() / n.to_f64()) }))
+}
+
+fn last_error(handle: u64) -> str needs { Libav } {
+    let buffer: Vec<u8> = Vec.filled(256, 0u8)
+    let n = Libav.error(handle, mut buffer[..])
+    buffer.truncate(n)
+    std.text.from_utf8_lossy(buffer[..])
+}
+
+fn reply_text(key: str, text: str) -> std.json.Value {
+    let o = std.json.object()
+    o.push(key.clone(), deepagents.py.text(text))
+    o.finish()
+}
+
+/// The decoder of one open video.
+layer VideoDecoder.Libav(handle: u64): VideoDecoder needs { Libav, std.sys.Clock } {
+    fn stream() -> std.json.Value fails { deepagents.py.Raise } {
+        match Libav.status(handle) {
+            0 => {
+                let num = 0i64
+                let den = 0i64
+                let start = 0i64
+                Libav.info(handle, mut num, mut den, mut start)
+                let o = std.json.object()
+                o.push("time_base", if den == 0 { .Null } else { std.json.Value.from_f64(num.to_f64() / den.to_f64()) })
+                o.push("start_time", if start == NO_TIME { .Null } else { deepagents.py.int(start) })
+                o.finish()
+            },
+            2 => {
+                let o = std.json.object()
+                o.push("no_stream", .Bool(true))
+                o.finish()
+            },
+            _ => reply_text("open_failed", last_error(handle)),
+        }
+    }
+    fn seek(pts: i64) -> std.json.Value fails { deepagents.py.Raise } {
+        if Libav.seek(handle, pts) < 0 { return reply_text("failed", last_error(handle)) }
+        .Null
+    }
+    fn next_frame() -> std.json.Value fails { deepagents.py.Raise } {
+        let pts = 0i64
+        let width = 0i64
+        let height = 0i64
+        let got = Libav.next(handle, mut pts, mut width, mut height)
+        if got == 0 { return .Null }
+        if got < 0 { return reply_text("failed", last_error(handle)) }
+        let o = std.json.object()
+        o.push("pts", if pts == NO_TIME { .Null } else { deepagents.py.int(pts) })
+        o.push("now", std.json.Value.from_f64(seconds_now()))
+        o.finish()
+    }
+    fn encode() -> std.json.Value fails { deepagents.py.Raise } {
+        let width = 0i64
+        let height = 0i64
+        Libav.size(handle, mut width, mut height)
+        if dimension_error(width, height) is .Some(why) { fail deepagents.py.Raise.of("VideoExtractionError", why) }
+        let to = if needs_downscale(width, height) { thumbnail_size(width, height) } else { (width, height) }
+        let length = Libav.encode(handle, to.0, to.1)
+        if length < 0 { return reply_text("failed", last_error(handle)) }
+        let bytes: Vec<u8> = Vec.filled(length.to_u64(), 0u8)
+        let _ = Libav.jpeg(handle, mut bytes[..])
+        reply_text("jpeg", std.enc.base64_str(bytes[..], .Standard))
+    }
+    fn now() -> f64 fails { deepagents.py.Raise } { seconds_now() }
+}
+
+fn seconds_now() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1000000000.0 }
+
+/// `extract_video_frames` on the machine's own FFmpeg.
+pub layer VideoFrames.Native: VideoFrames needs { Libav, std.sys.Clock } {
+    fn available() -> bool { video_available() }
+    fn extract(content: str, offset_seconds: f64, duration_seconds: f64, sampling_rate: f64) -> Extraction fails { deepagents.py.Raise } {
+        if !video_available() { return .Failed(MISSING_VIDEO_HINT.clone()) }
+        let data = deepagents.py.b64decode(content)?
+        let handle = Libav.open(data[..])
+        if handle == 0 { fail deepagents.py.Raise.of("MemoryError", "cannot open the video decoder") }
+        let window = VideoWindow { offset_seconds, duration_seconds, sampling_rate }
+        let found: Result<Result<Vec<std.json.Value>, str>, deepagents.py.Raise> = provide { VideoDecoder.Libav(handle) } {
+            try { extract_frames(window, VideoLimits {})? }
+        }
+        Libav.close(handle)
+        match found {
+            .Ok(.Ok(blocks)) => .Blocks { blocks: blocks.clone() },
+            .Ok(.Err(message)) => .Failed { message: message.clone() },
+            .Err(e) => if e.kind == "VideoExtractionError" { .Failed { message: e.message.clone() } } else { fail e.clone() },
+        }
+    }
+}
+
+test "a frame that is made smaller keeps its shape, as Pillow keeps it" {
+    assert thumbnail_size(2218, 1440) == (1664, 1080)
+    assert thumbnail_size(1440, 2218) == (701, 1080)
+    assert thumbnail_size(4096, 16) == (1920, 8)
+    assert thumbnail_size(3840, 2160) == (1920, 1080)
+    assert thumbnail_size(4096, 1) == (1920, 1)
+    assert thumbnail_size(1920, 1080) == (1920, 1080)
+}

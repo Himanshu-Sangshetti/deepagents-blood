@@ -22,7 +22,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 LOGS = REPO / "build/gate"
-PROBES = ("mcp", "chat", "async")
+PROBES = ("mcp", "chat", "async", "video")
 PY = ".venv/bin/python"
 
 
@@ -129,7 +129,8 @@ STEPS = [
     check("check_permissions"),
     check("check_filesystem"),
     check("check_builtin_profiles"),
-    check("check_video"),
+    check("check_video", ("build", "probes", "setup"), env={"DEEPAGENTS_VIDEO_PROBE": probe("video")}),
+    check("fuzz_video", ("build", "probes", "setup"), env={"DEEPAGENTS_VIDEO_PROBE": probe("video")}),
     check("check_memory"),
     check("check_composite"),
     Step("scripted", ["python3", "conformance/scripted/run.py"]),

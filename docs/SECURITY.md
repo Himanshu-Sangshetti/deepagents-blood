@@ -13,6 +13,7 @@ give the process only what you would give that input.
 | --- | --- |
 | Paths | With virtual mode (always on in `run`), `..`, links that leave `ROOT`, dangling ones included, links whose target cannot be read, and links reached only past `PATH_MAX` are refused. A dangling link that stays inside `ROOT` is followed: writing through it creates its target. `glob` and `ls` do not follow directory links. |
 | Search | ripgrep does not follow links. The built-in search opens a file only after checking it is in `ROOT`, and reads no more than the size limit, or 10 MiB when that is more. |
+| Videos | Only with `VIDEO=1`. `read_file` gives a video to FFmpeg as bytes in memory: only demuxers of self-contained formats are tried, so a playlist or a manifest (HLS, DASH, ffconcat) is refused, and a reference inside a container opens no file or address. Frames over 4096 px are refused, our decoder and those for the streams a header names take none over 8192×8192, and no single FFmpeg allocation is over 512 MiB. Several such frames can still be held at once. A crash in FFmpeg itself would still end the program: keep its packages up to date. |
 | Special files | A pipe or device in `ROOT` is not read, searched or downloaded. |
 | Commands | `execute` runs only with `EXECUTE=1`. Otherwise the model gets an error, also from subagents. |
 | Command output | Each pipe keeps only what can be shown. A timeout kills the process group, and so does the death of the agent. |
