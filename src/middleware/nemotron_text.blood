@@ -1,0 +1,103 @@
+/// The patterns and texts of the Nemotron 3 Ultra profile, upstream's.
+namespace deepagents.middleware
+
+const NEMOTRON_EMPTY_TOOL_PLACEHOLDER: str = "(empty tool result)"
+
+const NEMOTRON_READ_STATUS_HEADER_RE: str = "^@@ lines (\\d+)-(\\d+)(?: of \\d+)?(?: \\| .*)? @@$$"
+
+const NEMOTRON_FUNCTION_BLOCK_RE: str = "(?s)<function=([^>\\s]+)\\s*>(.*?)</function>"
+
+const NEMOTRON_PARAMETER_RE: str = "(?s)<parameter\\s+name=([^>\\s]+)\\s*>(.*?)</parameter>"
+
+const NEMOTRON_ALT_FUNCTION_BLOCK_RE: str = "(?is)<function>\\s*(.*?)</function>\\s*(?:</tool_call>)?"
+
+const NEMOTRON_ALT_NAME_RE: str = "(?is)<name\\s*>(.*?)</name>|<name=([^<>\\s]+)</name>"
+
+const NEMOTRON_ALT_PARAMETER_RE: str = "(?is)<parameter(?:\\s+name=([^>\\s]+))?\\s*>(.*?)</parameter>"
+
+const NEMOTRON_ALT_INLINE_ARG_RE: str = "(?s)^\\s*<?([A-Za-z_][\\w-]*)>?\\s*:\\s*(.*?)\\s*$$"
+
+const NEMOTRON_THINK_BLOCK_RE: str = "(?is)<think\\b[^>]*>(.*?)</think>\\s*"
+
+const NEMOTRON_HARNESS_PROFILE_SUFFIX_MARKER: str = "<state_changes>"
+
+const NEMOTRON_FINAL_GUARD_SOURCE: str = "nemotron_final_answer_guard"
+
+const NEMOTRON_TRANSITION_NUDGE_SOURCE: str = "nemotron_transition_nudge"
+
+const NEMOTRON_FOLLOWUP_GUARD_SOURCE: str = "nemotron_followup_guard"
+
+const NEMOTRON_ENTITY_GUARD_SOURCE: str = "nemotron_entity_guard"
+
+const NEMOTRON_ACTION_COMMIT_NUDGE_SOURCE: str = "nemotron_action_commit_nudge"
+
+const NEMOTRON_TOOL_CHAIN_NUDGE_SOURCE: str = "nemotron_tool_chain_nudge"
+
+const NEMOTRON_FILESYSTEM_REQUEST_NUDGE_SOURCE: str = "nemotron_filesystem_request_nudge"
+
+const NEMOTRON_DOMAIN_TOOL_PREFERENCE_SOURCE: str = "nemotron_domain_tool_preference"
+
+const NEMOTRON_DOMAIN_TOOL_NUDGE_SOURCE: str = "nemotron_domain_tool_nudge"
+
+const NEMOTRON_BUDGET_GUARD_SOURCE: str = "nemotron_progress_budget"
+
+const NEMOTRON_VERSION_LITERAL_RE: str = "\\bv\\d+(?:\\.\\d+)+(?:[-._A-Za-z0-9]*)?\\b"
+
+const NEMOTRON_RECURRENCE_RE: str = "(?i)\\b(daily|weekly|monthly|nightly|morning|evening|every\\s+(?:day|week|month|morning|night)|each\\s+(?:day|week|month)|at\\s+\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)?)\\b"
+
+const NEMOTRON_SCHEDULE_QUESTION_RE: str = "(?i)\\b(day/time|timezone|time\\s*zone|cadence|frequency|schedule|what time|which day|what day|how often|when should|when do you)\\b"
+
+const NEMOTRON_SOURCE_SCOPE_QUESTION_RE: str = "(?i)\\b(which|what)\\s+(?:data\\s+source|source|sources|scope|folders?|inboxes|labels|senders|projects?|repositories?|systems?|services?)\\b"
+
+const NEMOTRON_SOURCE_SCOPE_SUPPLIED_RE: str = "(?i)\\b(?:my|our|the|this|these|current|all)\\s+(?:sources?|folders?|inboxes|labels|senders|projects?|repositories?|repos?|systems?|services?|workspaces?|accounts?)\\b|\\b(?:from|in|under|inside|within)\\s+(?:/[\\w./-]+|[\\w.-]+\\.[A-Za-z0-9]{1,8}|(?:the\\s+)?[\\w -]{2,80}?(?:source|folder|inbox|label|sender|project|repository|repo|system|service|workspace|account))\\b"
+
+const NEMOTRON_ANALYSIS_REQUEST_RE: str = "(?i)\\b(?:analy[sz]e|analysis|insight|report|dashboard)\\b"
+
+const NEMOTRON_ANALYSIS_GOAL_RE: str = "(?i)\\b(?:goal|objective|question|metric|measure|compare|trend|segment|outcome|trying to learn)\\b"
+
+const NEMOTRON_SUPPORT_REQUEST_RE: str = "(?i)\\b(?:customer|support|ticket|question|respond|response)\\b"
+
+const NEMOTRON_SUPPORT_DOMAIN_RE: str = "(?i)\\b(?:domain|product|service|business|industry|customers?|users?)\\b"
+
+const NEMOTRON_DELIVERY_CONTEXT_RE: str = "(?i)\\b(?:brief|summary|summaries|report|digest|recurring|daily|weekly|calendar|monitoring)\\b"
+
+const NEMOTRON_DELIVERY_QUESTION_RE: str = "(?i)\\b(?:how|where|which|what)\\b.{0,80}\\b(?:receive|send|deliver|delivery|channel|email|slack|sms|notify|notification)\\b"
+
+const NEMOTRON_QUESTION_START_RE: str = "(?im)^\\s*(?:[-*]\\s*)?(?:what|which|how|where|when|who)\\b"
+
+const NEMOTRON_VAGUE_COMPLETION_RE: str = "(?i)^\\s*(?:done|completed|all set|handled|taken care of|finished)[.!]*\\s*$$"
+
+const NEMOTRON_EXACT_SINGLE_WORD_REPLY_RE: str = "(?i)\\b(?:reply|respond|return|answer)\\s+with\\s+(?:the\\s+)?(?:single\\s+word|one\\s+word)\\s+([A-Za-z0-9_\\-\\[\\]\\{\\}]+)\\b"
+
+const NEMOTRON_EXACT_PHRASE_REPLY_RE: str = "(?i)\\b(?:reply|respond|return|answer)\\s+with\\s+exactly\\s*:?\\s*[\\\"']?([^\\\"'.?!\\n]{1,80})"
+
+const NEMOTRON_EXACT_ONLY_REPLY_RE: str = "(?i)\\b(?:reply|respond|return|answer)\\s+with\\s+([A-Za-z0-9_\\-\\[\\]\\{\\}]+)\\s+only\\b"
+
+const NEMOTRON_ACTION_REQUEST_RE: str = "(?i)\\b(proceed|go ahead|make it happen|do it|now|please\\s+(?:cancel|book|update|upgrade|send|display|show|retrieve|start|fill|lock|charge)|i want to\\s+(?:cancel|book|update|upgrade|send)|can you please\\s+(?:cancel|book|update|upgrade|send))\\b"
+
+const NEMOTRON_CHAINED_ACTION_RE: str = "(?i)\\b(?:then|and|after(?:ward)?|after that|once)\\b.{0,160}\\b(?:email|send|notify|post|message|dm|create|schedule|book|cancel|update)\\b"
+
+const NEMOTRON_FILE_TASK_RE: str = "(?i)\\b(file|files|folder|folders|directory|directories|path|paths|read_file|write_file|edit_file|grep|glob|ls|filesystem|codebase|source code)\\b"
+
+const NEMOTRON_FILESYSTEM_ACCESS_REQUEST_RE: str = "(?i)\\b(?:read|open|inspect|review|summari[sz]e|analy[sz]e|process|edit)\\b.{0,160}\\b(?:file|files|document|transcript|log|repository|repo|codebase|source|/[\\w./-]+|[\\w.-]+\\.[A-Za-z0-9]{1,8})\\b"
+
+const NEMOTRON_COMPACT_NEW_TASK_RE: str = "(?i)\\b(?:move on|switch(?:ing)? to|new task|different task|unrelated task|separate task|new topic|different topic|unrelated topic)\\b"
+
+const NEMOTRON_COMPACT_LARGE_READ_RE: str = "(?i)\\b(?:read|summari[sz]e|inspect|analy[sz]e|review|process)\\b.{0,120}\\b(?:file|document|transcript|log|repository|codebase|source|/[\\w./-]+|[\\w.-]+\\.[A-Za-z0-9]{1,8})\\b"
+
+const NEMOTRON_COMPACT_FILE_REFERENCE_RE: str = "(?:/[\\w./-]+|\\b[\\w.-]+\\.[A-Za-z0-9]{1,8}\\b)"
+
+const NEMOTRON_FOLLOW_ON_WORK_RE: str = "(?i)\\b(?:do the same|same thing|another|next|also|continue|again)\\b.{0,120}\\b(?:file|document|transcript|log|repository|repo|codebase|source|/[\\w./-]+|[\\w.-]+\\.[A-Za-z0-9]{1,8})\\b"
+
+const NEMOTRON_DOMAIN_PREFERENCE_TEXT: str = "This is not a file or repository-content request. Start with the task-specific non-filesystem tools instead of ls, glob, grep, or read_file. For ranking, counting, 'which', or 'most' questions, enumerate or search for candidate entities with the available domain tools, fetch the relevant details or counts, compare those observed results, and then answer. Relevant task tools include: "
+
+const NEMOTRON_FILESYSTEM_REQUEST_TEXT: str = "The user is asking for file or path content, and filesystem tools are available. Do not answer that you lack access before trying the tools. If the user named a file or path, first call read_file with that path and the requested pagination/limit. If that fails or the location is ambiguous, use ls or glob to locate the file, then continue reading until the request is satisfied."
+
+const NEMOTRON_TRANSITION_TEXT: str = "This is a long conversation and the latest user request appears to start a new task or substantial follow-on file work. If compact_conversation is available, call it before starting the new work so prior context is compressed instead of carried forward verbatim."
+
+const NEMOTRON_ACTION_COMMIT_TEXT: str = "The user is asking you to perform an action now. If the conversation or previous tool results already provide the required identifiers, payment/source details, recipients, or parameters, call the relevant state-changing/API tool instead of replying only with policy explanation or another confirmation request. Ask exactly one missing-field question only if a required argument is still unavailable."
+
+const NEMOTRON_TOOL_CHAIN_TEXT: str = "The user's request has a chained action after the information lookup. Use the tool results already gathered as the summary source, then call the requested state-changing tool such as email, send, notify, post, create, schedule, book, cancel, or update. Do not repeat the same lookup unless a required argument for the action is still missing."
+
+const NEMOTRON_DOMAIN_COMPLETION_TEXT: str = "The filesystem search did not find useful files. Continue with the available non-filesystem API/domain tools instead of grepping or listing more files. For lookup, ranking, counting, or 'most' questions, enumerate or search for candidate entities with domain tools, fetch details or counts with the matching domain tools, compare the observed results, and answer from those results."
+

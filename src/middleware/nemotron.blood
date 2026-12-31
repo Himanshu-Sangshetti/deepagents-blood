@@ -1,0 +1,447 @@
+/// `_nvidia_nemotron_3_ultra.py`: what the Nemotron 3 Ultra profile's middleware decides. The client makes the changes
+/// to LangChain's objects.
+namespace deepagents.middleware
+
+pub const NEMOTRON_EMPTY_TOOL: str = "(empty tool result)"
+pub const NEMOTRON_READ_LIMIT: i64 = 500
+
+const FILESYSTEM_TOOL_NAMES: Vec<str> = ["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep"]
+const NON_DOMAIN_TOOLS: Vec<str> = ["ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "compact_conversation", "execute", "task", "write_todos"]
+const INTERNAL_NAMES: Vec<str> = [
+    "nemotron_final_answer_guard", "nemotron_transition_nudge", "nemotron_followup_guard", "nemotron_entity_guard",
+    "nemotron_action_commit_nudge", "nemotron_tool_chain_nudge", "nemotron_filesystem_request_nudge",
+    "nemotron_domain_tool_preference", "nemotron_domain_tool_nudge", "nemotron_progress_budget",
+]
+const MUTATION_VERBS: Vec<str> = [
+    "approve", "archive", "assign", "activate", "book", "cancel", "charge", "close", "create", "deactivate", "delete",
+    "disable", "enable", "escalate", "grant", "invite", "notify", "pay", "post", "publish", "reject", "refund", "remove",
+    "reserve", "revoke", "schedule", "send", "submit", "terminate", "transfer", "update", "upgrade", "write",
+]
+const READ_ONLY_PREFIXES: Vec<str> = ["count", "describe", "fetch", "find", "get", "list", "lookup", "read", "retrieve", "search"]
+const UNINFORMATIVE_PREFIXES: Vec<str> = ["no files found", "no matches found", "error:"]
+
+fn compiled(pattern: str) -> regex.Matcher fails { deepagents.py.Raise } {
+    let options = regex.CompileOptions { ucp: true, budget: .Runtime }
+    match try regex.Matcher.compile(pattern, options) {
+        .Ok(m) => m,
+        .Err(_) => fail deepagents.py.Raise.of("RuntimeError", "pattern refused: $pattern"),
+    }
+}
+
+fn found(pattern: str, text: str) -> bool fails { deepagents.py.Raise } {
+    let m = compiled(pattern)?
+    regex.is_match(m, text)
+}
+
+/// The text of group `group` in each match.
+fn groups(pattern: str, text: str, group: u64) -> Vec<str> fails { deepagents.py.Raise } {
+    let m = compiled(pattern)?
+    let out: Vec<str> = []
+    for c in m.captures_all(text) { if c.text(text, group) is .Some(s) { out.push(s) } }
+    out
+}
+
+fn substituted(pattern: str, text: str, replacement: str) -> str fails { deepagents.py.Raise } {
+    let m = compiled(pattern)?
+    let out: str = ""
+    let at = 0u64
+    let spans = regex.find_all(m, text)
+    for i in 0..spans.len() {
+        let span = spans[i]
+        out.push(deepagents.py.cut(text, at, span.lo))
+        out.push(replacement)
+        at = span.hi
+    }
+    out.push(deepagents.py.cut(text, at, text.len()))
+    out
+}
+
+fn nem_has_byte(set: [u8], b: u8) -> bool {
+    for i in 0..set.len() { if set[i] == b { return true } }
+    false
+}
+
+fn strip_chars(text: str, chars: str) -> str {
+    let bytes: [u8] = text
+    let set: [u8] = chars
+    let lo = 0u64
+    let hi = bytes.len()
+    while lo < hi && nem_has_byte(set, bytes[lo]) { lo += 1 }
+    while hi > lo && nem_has_byte(set, bytes[hi - 1]) { hi -= 1 }
+    deepagents.py.cut(text, lo, hi)
+}
+
+fn lowered(s: str) -> str { std.text.lower(s) }
+
+/// `_message_text`: the content, or the `text` of the blocks that have one.
+fn nem_message_text(m: deepagents.langchain.Message) -> str {
+    if m.content.as_str() is .Some(s) { return s.clone() }
+    let out: str = ""
+    for i in 0..m.content.len() {
+        if m.content.at_view(i) is .Some(part) { out.push(deepagents.py.str_or(part.to_owned(), "text", "")) }
+    }
+    out
+}
+
+fn internal(m: deepagents.langchain.Message) -> bool {
+    match m.name { .Some(n) => INTERNAL_NAMES.contains(n), .None => false }
+}
+
+fn external_human(m: deepagents.langchain.Message) -> bool { m.kind == .Human && !internal(m) }
+
+fn external_human_indexes(messages: Vec<deepagents.langchain.Message>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..messages.len() { if external_human(messages[i]) { out.push(i) } }
+    out
+}
+
+/// The text of the last message the user wrote among the first `end`.
+fn last_user_text(messages: Vec<deepagents.langchain.Message>, end: u64) -> str {
+    let i = end
+    while i > 0 {
+        i -= 1
+        if external_human(messages[i]) { return nem_message_text(messages[i]) }
+    }
+    ""
+}
+
+/// Where the current turn begins.
+fn turn_start(messages: Vec<deepagents.langchain.Message>) -> u64 {
+    let i = messages.len()
+    while i > 0 {
+        i -= 1
+        if external_human(messages[i]) { return i }
+    }
+    0
+}
+
+fn current_turn(messages: Vec<deepagents.langchain.Message>) -> Vec<deepagents.langchain.Message> {
+    let out: Vec<deepagents.langchain.Message> = []
+    for i in turn_start(messages)..messages.len() { out.push(messages[i].clone()) }
+    out
+}
+
+fn tool_calls(messages: Vec<deepagents.langchain.Message>, from: u64, to: u64) -> Vec<deepagents.langchain.ToolCall> {
+    let out: Vec<deepagents.langchain.ToolCall> = []
+    for i in from..to {
+        if messages[i].kind != .Ai { continue }
+        for call in messages[i].tool_calls { out.push(call.clone()) }
+    }
+    out
+}
+
+/// `re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?=[A-Z]|$)|\d+", ...)`, lowercased.
+fn name_tokens(name: str) -> Vec<str> {
+    let b: [u8] = name
+    let out: Vec<str> = []
+    let i = 0u64
+    let n = b.len()
+    while i < n {
+        let upper = b[i] >= 'A' && b[i] <= 'Z'
+        let start = i
+        if upper && i + 1 < n && b[i + 1] >= 'a' && b[i + 1] <= 'z' || b[i] >= 'a' && b[i] <= 'z' {
+            i += 1
+            while i < n && b[i] >= 'a' && b[i] <= 'z' { i += 1 }
+        } else if upper {
+            let end = i
+            while end < n && b[end] >= 'A' && b[end] <= 'Z' { end += 1 }
+            if end == n {
+                i = end
+            } else if end - i >= 2 {
+                i = end - 1
+            } else {
+                i += 1
+                continue
+            }
+        } else if b[i] >= '0' && b[i] <= '9' {
+            while i < n && b[i] >= '0' && b[i] <= '9' { i += 1 }
+        } else {
+            i += 1
+            continue
+        }
+        out.push(lowered(deepagents.py.cut(name, start, i)))
+    }
+    out
+}
+
+pub fn nemotron_is_domain_tool(name: str) -> bool {
+    !name.is_empty() && !NON_DOMAIN_TOOLS.contains(name) && !name.starts_with("__")
+}
+
+pub fn nemotron_is_mutation_tool(name: str) -> bool {
+    if !nemotron_is_domain_tool(name) { return false }
+    let tokens = name_tokens(name.replace("_", " "))
+    if tokens.is_empty() || READ_ONLY_PREFIXES.contains(tokens[0]) { return false }
+    tokens.any({ t => MUTATION_VERBS.contains(t) })
+}
+
+/// A message the middleware adds, the state it sets and where it jumps.
+pub struct Nudge {
+    pub content: str
+    pub source: str
+    pub updates: Vec<(str, std.json.Value)> = []
+}
+
+fn flag_set(key: str) -> (str, std.json.Value) { (key.clone(), .Bool(true)) }
+
+fn jump() -> (str, std.json.Value) { ("jump_to", .Str("model")) }
+
+// --- the tool call shim ---
+
+/// The arguments to run a file tool with, or `.None` to leave them.
+pub fn nemotron_fix_args(name: str, args: std.json.Value) -> Option<std.json.Value> {
+    if name != "read_file" && name != "write_file" && name != "edit_file" && name != "delete" { return .None }
+    let .Object { keys, values } = args else {
+        if name != "read_file" { return .None }
+        let out = std.json.object()
+        out.push("limit", deepagents.py.int(NEMOTRON_READ_LIMIT))
+        return .Some(out.finish())
+    }
+    let rename = args.get_view("path").is_some() && args.get_view("file_path").is_none()
+    let limit = name == "read_file" && args.get_view("limit").is_none()
+    if !rename && !limit { return .None }
+    let out = std.json.object()
+    let moved: std.json.Value = .Null
+    for i in 0..keys.len() {
+        if rename && keys[i] == "path" {
+            moved = values[i].clone()
+        } else {
+            out.push(keys[i], values[i].clone())
+        }
+    }
+    if rename { out.push("file_path", moved) }
+    if limit { out.push("limit", deepagents.py.int(NEMOTRON_READ_LIMIT)) }
+    .Some(out.finish())
+}
+
+pub fn nemotron_empty_content(content: std.json.Value) -> bool {
+    match content {
+        .Null => true,
+        .Str(s) => s.is_empty(),
+        .List(_) => {
+            for i in 0..content.len() {
+                let .Some(block) = content.at_view(i) else { continue }
+                let owned = block.to_owned()
+                if deepagents.py.str_or(owned, "type", "") != "text" { return false }
+                if deepagents.py.truthy(deepagents.py.field(owned, "text")) { return false }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+// --- the read notice ---
+
+/// A signed decimal integer of at most eighteen digits.
+fn nem_parsed_int(text: str) -> Option<i64> {
+    let b: [u8] = text
+    let negative = b.len() > 0 && b[0] == '-'
+    let at = if b.len() > 0 && (b[0] == '-' || b[0] == '+') { 1u64 } else { 0u64 }
+    if at == b.len() || b.len() - at > 18 { return .None }
+    let out: i64 = 0
+    for i in at..b.len() {
+        if b[i] < '0' || b[i] > '9' { return .None }
+        out = out * 10 + (b[i] - '0').to_i64()
+    }
+    .Some(if negative { -out } else { out })
+}
+
+/// `int(value or fallback)`, or `fallback` where `int` would refuse the value.
+fn int_or(value: std.json.Value, fallback: i64) -> i64 {
+    if !deepagents.py.truthy(value) { return fallback }
+    match value {
+        .Bool(_) => 1,
+        .Number(_) => match value.as_i64() {
+            .Some(n) => n,
+            .None => match value.as_f64() { .Some(f) => f.to_i64(), .None => fallback },
+        },
+        .Str(s) => nem_parsed_int(deepagents.py.strip_space(s).replace("_", "")) ?? fallback,
+        _ => fallback,
+    }
+}
+
+pub fn nemotron_numbered_row(row: str) -> bool fails { deepagents.py.Raise } { found("^ *\\d+(?:  |\\t)", row)? }
+
+pub fn nemotron_status_header(line: str) -> bool fails { deepagents.py.Raise } { found(NEMOTRON_READ_STATUS_HEADER_RE, line)? }
+
+/// The notice a `read_file` result that filled its window gets.
+pub fn nemotron_read_notice(name: str, content: str, args: std.json.Value) -> Option<str> fails { deepagents.py.Raise } {
+    if name != "read_file" || content.is_empty() || content.starts_with("Error") { return .None }
+    let offset = int_or(deepagents.py.field(args, "offset"), 0)
+    let limit = int_or(deepagents.py.field(args, "limit"), NEMOTRON_READ_LIMIT)
+    let header = compiled(NEMOTRON_READ_STATUS_HEADER_RE)?
+    let row = compiled("^ *\\d+(?:  |\\t)")?
+    let lines = content.split("\n")
+    let shown: Option<i64> = .None
+    let at = 0u64
+    for line in lines.clone() {
+        if at > 2 { break }
+        at += 1
+        if header.captures(line) is .Some(c) && c.text(line, 1) is .Some(a) && c.text(line, 2) is .Some(b) {
+            shown = .Some(int_or(.Str(b), 0) - int_or(.Str(a), 0) + 1)
+            break
+        }
+    }
+    let count: i64 = 0
+    if shown is .Some(n) {
+        count = n
+    } else {
+        for line in lines { if regex.is_match(row, line) { count += 1 } }
+    }
+    if count < limit { return .None }
+    .Some("\n\n[read_file returned $limit lines starting at offset $offset, the per-read limit. The file likely continues past this window. To read further, call read_file again with offset=${offset + limit}. Do not assume you have seen the end of the file.]")
+}
+
+// --- rate limits ---
+
+pub fn nemotron_is_rate_limit(type_name: str, status: Option<i64>, message: str) -> bool {
+    let name = lowered(type_name)
+    if name.contains("ratelimit") || name.contains("rate_limit") { return true }
+    if status == .Some(429) { return true }
+    let text = lowered(message)
+    text.contains("rate limit") || text.contains("rate-limit")
+}
+
+// --- reasoning tags and text tool calls ---
+
+pub struct Cleaned {
+    pub content: str
+    pub reasoning: Option<str>
+}
+
+/// `_strip_reasoning_tags`: the content without its `<think>` blocks, or `.None` to keep the message.
+pub fn nemotron_strip_reasoning(content: str, has_reasoning: bool) -> Option<Cleaned> fails { deepagents.py.Raise } {
+    if !lowered(content).contains("</think>") { return .None }
+    let parts: Vec<str> = []
+    for part in groups(NEMOTRON_THINK_BLOCK_RE, content, 1)? {
+        let stripped = deepagents.py.strip_space(part)
+        if !stripped.is_empty() { parts.push(stripped) }
+    }
+    let clean = deepagents.py.strip_space(substituted(NEMOTRON_THINK_BLOCK_RE, content, "")?)
+    if clean == content { return .None }
+    let reasoning: Option<str> = if !parts.is_empty() && !has_reasoning { .Some(std.text.join(parts, "\n\n")) } else { .None }
+    .Some(Cleaned { content: clean, reasoning: move reasoning })
+}
+
+struct ParsedCall {
+    name: str
+    args: std.json.Value
+}
+
+/// Arguments by name: a repeated name keeps its place and takes the last value.
+fn put(mut args: Vec<(str, str)>, key: str, value: str) {
+    match args.find_index({ e => e.0 == key }) {
+        .Some(i) => args[i] = (key.clone(), value.clone()),
+        .None => args.push((key.clone(), value.clone())),
+    }
+}
+
+fn arguments(args: Vec<(str, str)>) -> std.json.Value {
+    let out = std.json.object()
+    for (key, value) in args { out.push(key, deepagents.py.text(value)) }
+    out.finish()
+}
+
+fn leftover_of(pattern: str, content: str) -> str fails { deepagents.py.Raise } {
+    deepagents.py.strip_space(substituted(pattern, content, "")?.replace("</tool_call>", ""))
+}
+
+fn function_blocks(content: str, valid: Option<Vec<str>>) -> Vec<ParsedCall> fails { deepagents.py.Raise } {
+    let block = compiled(NEMOTRON_FUNCTION_BLOCK_RE)?
+    let parameter = compiled(NEMOTRON_PARAMETER_RE)?
+    let out: Vec<ParsedCall> = []
+    for c in block.captures_all(content) {
+        let name = strip_chars(c.text(content, 1) ?? "", "\"'")
+        if valid is .Some(names) && !names.contains(name) { continue }
+        let body = c.text(content, 2) ?? ""
+        let args: Vec<(str, str)> = []
+        for p in parameter.captures_all(body) {
+            put(mut args, strip_chars(p.text(body, 1) ?? "", "\"'"), deepagents.py.strip_space(p.text(body, 2) ?? ""))
+        }
+        out.push(ParsedCall { name: move name, args: arguments(args) })
+    }
+    out
+}
+
+/// The `<function><name>..</name>` spelling, only for tools on offer.
+fn alternate_blocks(content: str, valid: Vec<str>) -> Vec<ParsedCall> fails { deepagents.py.Raise } {
+    let block = compiled(NEMOTRON_ALT_FUNCTION_BLOCK_RE)?
+    let named = compiled(NEMOTRON_ALT_NAME_RE)?
+    let parameter = compiled(NEMOTRON_ALT_PARAMETER_RE)?
+    let inline = compiled(NEMOTRON_ALT_INLINE_ARG_RE)?
+    let out: Vec<ParsedCall> = []
+    for c in block.captures_all(content) {
+        let body = c.text(content, 1) ?? ""
+        let .Some(n) = named.captures(body) else { continue }
+        let first = n.text(body, 1) ?? ""
+        let raw_name = if first.is_empty() { n.text(body, 2) ?? "" } else { first }
+        let name = strip_chars(deepagents.py.strip_space(raw_name), "\"'")
+        if name.is_empty() || !valid.contains(name) { continue }
+        let args: Vec<(str, str)> = []
+        for p in parameter.captures_all(body) {
+            let key = strip_chars(deepagents.py.strip_space(p.text(body, 1) ?? ""), "\"'")
+            let raw = deepagents.py.strip_space(p.text(body, 2) ?? "")
+            if !key.is_empty() {
+                put(mut args, key, raw)
+            } else if inline.captures(raw) is .Some(found) {
+                put(mut args, found.text(raw, 1) ?? "", deepagents.py.strip_space(found.text(raw, 2) ?? ""))
+            }
+        }
+        out.push(ParsedCall { name: move name, args: arguments(args) })
+    }
+    out
+}
+
+/// A call written as `{"tool": ..., "args": ...}` somewhere in the text.
+fn json_call(content: str, valid: Option<Vec<str>>) -> Option<ParsedCall> {
+    let start: Option<u64> = try content.find("{")
+    let bytes: [u8] = content
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] != '}' { end -= 1 }
+    let .Some(from) = start else { return .None }
+    if end <= from + 1 { return .None }
+    let .Ok(obj) = try std.json.Value.parse(deepagents.py.cut(content, from, end)) else { return .None }
+    let given = deepagents.py.opt_str(obj, "tool")?
+    let name = deepagents.py.strip_space(given)
+    if name.is_empty() { return .None }
+    let alias = lowered(name)
+    if alias == "bash" || alias == "sh" || alias == "shell" { name = "execute" }
+    if valid is .Some(names) && !names.contains(name) { return .None }
+    let raw = deepagents.py.field(obj, "args")
+    if raw.is_object() { return .Some(ParsedCall { name: move name, args: raw }) }
+    let command = deepagents.py.field(obj, "cmd")
+    if !deepagents.py.truthy(command) { command = deepagents.py.field(obj, "command") }
+    let args = std.json.object()
+    if command.is_str() { args.push("command", command) }
+    .Some(ParsedCall { name: move name, args: args.finish() })
+}
+
+pub struct Repaired {
+    pub calls: std.json.Value
+    pub content: str
+}
+
+/// The tool calls written into a message's text, and what is left of the text.
+pub fn nemotron_text_calls(content: str, valid: Option<Vec<str>>) -> Option<Repaired> fails { deepagents.py.Raise } {
+    let calls = function_blocks(content, valid)?
+    let leftover: str = ""
+    if !calls.is_empty() {
+        leftover = leftover_of(NEMOTRON_FUNCTION_BLOCK_RE, content)?
+    } else if valid is .Some(names) {
+        calls = alternate_blocks(content, names)?
+        if !calls.is_empty() { leftover = leftover_of(NEMOTRON_ALT_FUNCTION_BLOCK_RE, content)? }
+    }
+    if calls.is_empty() {
+        if json_call(content, valid) is .Some(call) { calls.push(move call) }
+    }
+    if calls.is_empty() { return .None }
+    let out: Vec<std.json.Value> = []
+    for call in calls {
+        let o = std.json.object()
+        o.push("name", deepagents.py.text(call.name))
+        o.push("args", call.args.clone())
+        out.push(o.finish())
+    }
+    .Some(Repaired { calls: deepagents.py.list(move out), content: move leftover })
+}

@@ -1,0 +1,518 @@
+/// The progress budget, the policy nudges and the guards of the Nemotron 3 Ultra profile.
+namespace deepagents.middleware
+
+fn count_kind(messages: Vec<deepagents.langchain.Message>, kind: deepagents.langchain.MessageKind) -> u64 {
+    let n = 0u64
+    for m in messages { if m.kind == kind { n += 1 } }
+    n
+}
+
+fn sorted_value(v: std.json.Value) -> std.json.Value {
+    match v {
+        .List(_) => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(sorted_value(x.to_owned())) } }
+            deepagents.py.list(move out)
+        },
+        .Object { keys, values } => {
+            let order: Vec<str> = []
+            for i in 0..keys.len() { order.push(keys[i].clone()) }
+            order.sort()
+            let out = std.json.object()
+            for k in order { out.push(k, sorted_value(deepagents.py.field(v, k))) }
+            out.finish()
+        },
+        _ => v.clone(),
+    }
+}
+
+fn longest_repeat(messages: Vec<deepagents.langchain.Message>) -> u64 {
+    let longest = 0u64
+    let last: str = ""
+    let current = 0u64
+    for call in tool_calls(messages, 0, messages.len()) {
+        let signature = "${call.name}:${deepagents.py.dumps(sorted_value(call.args))}"
+        if signature == last {
+            current += 1
+        } else {
+            last = move signature
+            current = 1
+        }
+        if current > longest { longest = current }
+    }
+    longest
+}
+
+fn repair_loop_risk(messages: Vec<deepagents.langchain.Message>) -> bool {
+    count_kind(messages, .Ai) >= 8 || count_kind(messages, .Tool) >= 28
+}
+
+/// A tool result with the call that asked for it.
+struct NemToolResult {
+    call: deepagents.langchain.ToolCall
+    value: std.json.Value
+}
+
+/// The JSON the text holds, the stripped text when it is not JSON, or null when there is none.
+fn tool_value(text: str) -> std.json.Value {
+    let stripped = deepagents.py.strip_space(text)
+    if stripped.is_empty() { return .Null }
+    match try std.json.Value.parse(stripped) { .Ok(v) => v, .Err(_) => .Str(move stripped) }
+}
+
+fn call_with_id(messages: Vec<deepagents.langchain.Message>, id: str, end: u64) -> Option<deepagents.langchain.ToolCall> {
+    let found: Option<deepagents.langchain.ToolCall> = .None
+    for i in 0..end {
+        if messages[i].kind != .Ai { continue }
+        for call in messages[i].tool_calls { if call.id == .Some(id.clone()) { found = .Some(call.clone()) } }
+    }
+    found
+}
+
+fn tool_results(messages: Vec<deepagents.langchain.Message>, end: u64) -> Vec<NemToolResult> {
+    let out: Vec<NemToolResult> = []
+    for i in 0..end {
+        if messages[i].kind != .Tool { continue }
+        let .Some(id) = messages[i].tool_call_id.clone() else { continue }
+        if call_with_id(messages, id, end) is .Some(call) {
+            out.push(NemToolResult { call: move call, value: tool_value(nem_message_text(messages[i])) })
+        }
+    }
+    out
+}
+
+/// A result as one line of at most 500 characters.
+fn shown_value(value: std.json.Value) -> str fails { deepagents.py.Raise } {
+    let text = match value {
+        .Null => "",
+        .List(_) => deepagents.py.dumps(sorted_value(value)),
+        .Object { .. } => deepagents.py.dumps(sorted_value(value)),
+        _ => deepagents.py.display(value),
+    }
+    let line = deepagents.py.strip_space(substituted("\\s+", text, " ")?)
+    if deepagents.py.char_len(line) <= 500 { return line }
+    "${deepagents.py.rstrip_space(deepagents.py.char_prefix(line, 497))}..."
+}
+
+fn informative(value: std.json.Value) -> bool fails { deepagents.py.Raise } {
+    let text = lowered(shown_value(value)?)
+    !text.is_empty() && !UNINFORMATIVE_PREFIXES.any({ p => text.starts_with(p) })
+}
+
+fn budget_text(messages: Vec<deepagents.langchain.Message>, reason: str) -> str fails { deepagents.py.Raise } {
+    let results = tool_results(messages, messages.len())
+    if results.is_empty() { return "I could not complete this reliably within the harness step budget ($reason)." }
+    let order: Vec<u64> = []
+    for i in 0..results.len() { if informative(results[i].value)? { order.push(i) } }
+    if order.len() < 12 {
+        for i in 0..results.len() { if !order.contains(i) { order.push(i) } }
+    }
+    let rows: Vec<str> = []
+    let taken = 0u64
+    for i in order {
+        if taken == 12 { break }
+        taken += 1
+        let name = if results[i].call.name.is_empty() { "tool" } else { results[i].call.name.clone() }
+        let row = "- $name: ${shown_value(results[i].value)?}"
+        if !rows.contains(row) { rows.push(move row) }
+    }
+    "Using the tool results gathered so far:\n${std.text.join(rows, "\n")}"
+}
+
+pub struct NemotronBudget {
+    pub model_calls: i64 = 16
+    pub tool_results: i64 = 48
+    pub repeated_calls: i64 = 3
+}
+
+pub struct Stop {
+    pub content: str
+    pub reason: str
+}
+
+/// The answer to give in place of another model call, once the current turn has used up its budget.
+pub fn nemotron_budget(all: Vec<deepagents.langchain.Message>, limits: NemotronBudget) -> Option<Stop> fails { deepagents.py.Raise } {
+    let messages = current_turn(all)
+    let asked = count_kind(messages, .Ai).to_i64()
+    let answered = count_kind(messages, .Tool).to_i64()
+    let repeats = longest_repeat(messages).to_i64()
+    let reason = if asked >= limits.model_calls {
+        "$asked model turns"
+    } else if answered >= limits.tool_results {
+        "$answered tool results"
+    } else if repeats >= limits.repeated_calls {
+        "$repeats repeated identical tool calls"
+    } else {
+        return .None
+    }
+    .Some(Stop { content: budget_text(messages, reason)?, reason: move reason })
+}
+
+// --- policy nudges ---
+
+/// The single user message of a turn that has only begun.
+fn opening_request(messages: Vec<deepagents.langchain.Message>) -> Option<str> {
+    let window = current_turn(messages)
+    if window.len() != 1 || window[0].kind != .Human { return .None }
+    .Some(nem_message_text(window[0]))
+}
+
+/// The nudge toward the task's own tools on a first request that is not about files.
+pub fn nemotron_domain_preference(messages: Vec<deepagents.langchain.Message>, names: Vec<str>) -> Option<str>
+    fails { deepagents.py.Raise } {
+    let .Some(text) = opening_request(messages) else { return .None }
+    if found(NEMOTRON_FILE_TASK_RE, text)? { return .None }
+    let domain: Vec<str> = []
+    for n in names { if nemotron_is_domain_tool(n) { domain.push(n.clone()) } }
+    if domain.is_empty() || !names.any({ n => FILESYSTEM_TOOL_NAMES.contains(n) }) { return .None }
+    let hint: Vec<str> = []
+    for n in domain { if hint.len() < 12 { hint.push(n.clone()) } }
+    .Some("$NEMOTRON_DOMAIN_PREFERENCE_TEXT${std.text.join(hint, ", ")}.")
+}
+
+/// The nudge to read a file the first request names.
+pub fn nemotron_filesystem_preference(messages: Vec<deepagents.langchain.Message>, names: Vec<str>) -> Option<str>
+    fails { deepagents.py.Raise } {
+    let .Some(text) = opening_request(messages) else { return .None }
+    if !found(NEMOTRON_FILESYSTEM_ACCESS_REQUEST_RE, text)? || !names.contains("read_file") { return .None }
+    .Some(NEMOTRON_FILESYSTEM_REQUEST_TEXT.clone())
+}
+
+pub fn nemotron_should_compact(messages: Vec<deepagents.langchain.Message>) -> bool fails { deepagents.py.Raise } {
+    if messages.len() < 6 { return false }
+    let humans = external_human_indexes(messages)
+    if humans.len() < 2 { return false }
+    let latest = humans[humans.len() - 1]
+    let text = nem_message_text(messages[latest])
+    if tool_calls(messages, latest, messages.len()).any({ c => c.name == "compact_conversation" }) { return false }
+    let file_work = tool_calls(messages, 0, latest).any({ c => FILESYSTEM_TOOL_NAMES.contains(c.name) })
+    let new_task = found(NEMOTRON_COMPACT_NEW_TASK_RE, text)?
+    let follow_on = found(NEMOTRON_FOLLOW_ON_WORK_RE, text)?
+    let large = found(NEMOTRON_COMPACT_LARGE_READ_RE, text)?
+    let references = found(NEMOTRON_COMPACT_FILE_REFERENCE_RE, text)?
+    new_task || (file_work && (follow_on || large || references))
+}
+
+/// What the state already records of the nudges given.
+pub struct Nudged {
+    pub transition: bool = false
+    pub actions: Vec<str> = []
+    pub tool_chain: bool = false
+    pub domain_tool: bool = false
+}
+
+pub fn nemotron_policy_nudges(messages: Vec<deepagents.langchain.Message>, given: Nudged) -> Vec<Nudge>
+    fails { deepagents.py.Raise } {
+    let out: Vec<Nudge> = []
+    let n = messages.len()
+    if !given.transition && nemotron_should_compact(messages)? {
+        out.push(Nudge { content: NEMOTRON_TRANSITION_TEXT.clone(), source: "nemotron_transition_nudge", updates: [flag_set("nemotron_transition_nudged")] })
+    }
+    if n > 0 && external_human(messages[n - 1]) {
+        let text = nem_message_text(messages[n - 1])
+        if found(NEMOTRON_ACTION_REQUEST_RE, text)? && !tool_calls(messages, 0, n - 1).is_empty() {
+            let key = "$n:${deepagents.py.char_prefix(text, 200)}"
+            if !given.actions.contains(key) {
+                let all = given.actions.clone()
+                all.push(move key)
+                out.push(Nudge { content: NEMOTRON_ACTION_COMMIT_TEXT.clone(), source: "nemotron_action_commit_nudge", updates: [("nemotron_action_nudged", deepagents.py.texts(all))] })
+            }
+        }
+    }
+    if !given.tool_chain && n > 0 && messages[n - 1].kind == .Tool {
+        let start = turn_start(messages)
+        let text = last_user_text(messages, n)
+        let calls = tool_calls(messages, start, n)
+        if found(NEMOTRON_CHAINED_ACTION_RE, text)? && !calls.is_empty() && !calls.any({ c => nemotron_is_mutation_tool(c.name) }) {
+            out.push(Nudge { content: NEMOTRON_TOOL_CHAIN_TEXT.clone(), source: "nemotron_tool_chain_nudge", updates: [flag_set("nemotron_tool_chain_nudged")] })
+        }
+    }
+    if !given.domain_tool && n > 0 && messages[n - 1].kind == .Tool {
+        let text = lowered(nem_message_text(messages[n - 1]))
+        if UNINFORMATIVE_PREFIXES.any({ p => text.starts_with(p) }) {
+            let window = current_turn(messages)
+            let calls = tool_calls(window, 0, window.len())
+            let asked: Option<str> = .None
+            for c in calls { if c.id == messages[n - 1].tool_call_id { asked = .Some(c.name.clone()) } }
+            if asked is .Some(name) && FILESYSTEM_TOOL_NAMES.contains(name) && calls.any({ c => nemotron_is_domain_tool(c.name) }) {
+                out.push(Nudge { content: NEMOTRON_DOMAIN_COMPLETION_TEXT.clone(), source: "nemotron_domain_tool_nudge", updates: [flag_set("nemotron_domain_tool_nudged")] })
+            }
+        }
+    }
+    out
+}
+
+// --- guards on the final answer ---
+
+fn normalized_final(text: str) -> str fails { deepagents.py.Raise } {
+    let inner = strip_chars(strip_chars(deepagents.py.strip_space(text), "\"'`"), " .!?")
+    deepagents.py.strip_space(substituted("\\s+", inner, " ")?)
+}
+
+/// Whether the user asked for exactly these words.
+fn exact_answer(user: str, answer: str) -> bool fails { deepagents.py.Raise } {
+    let requested: Vec<str> = []
+    for pattern in [NEMOTRON_EXACT_SINGLE_WORD_REPLY_RE, NEMOTRON_EXACT_PHRASE_REPLY_RE, NEMOTRON_EXACT_ONLY_REPLY_RE] {
+        for match_text in groups(pattern, user, 1)? {
+            let wanted = normalized_final(match_text)?
+            if !wanted.is_empty() { requested.push(move wanted) }
+        }
+    }
+    if requested.is_empty() { return false }
+    requested.contains(normalized_final(answer)?)
+}
+
+/// The last message when it is an answer to judge.
+fn final_answer(messages: Vec<deepagents.langchain.Message>) -> Option<str> {
+    if messages.is_empty() { return .None }
+    let last = messages[messages.len() - 1].clone()
+    if last.kind != .Ai || last.name == .Some("nemotron_progress_budget") || !last.tool_calls.is_empty() { return .None }
+    let text = nem_message_text(last)
+    if deepagents.py.strip_space(text).is_empty() { return .None }
+    .Some(move text)
+}
+
+fn needs_rewrite(user: str, answer: str) -> bool fails { deepagents.py.Raise } {
+    let recurring = found(NEMOTRON_RECURRENCE_RE, user)?
+    let questions = {
+        let marks = 0u64
+        for i in 0..answer.len() { if answer.byte(i) == '?' { marks += 1 } }
+        let starts = compiled(NEMOTRON_QUESTION_START_RE)?
+        let words = regex.find_all(starts, answer).len()
+        if marks > words { marks } else { words }
+    }
+    let source_scope = found(NEMOTRON_SOURCE_SCOPE_QUESTION_RE, answer)?
+    let analysis = found(NEMOTRON_ANALYSIS_REQUEST_RE, user)? && lowered(user).contains("data") && !found(NEMOTRON_ANALYSIS_GOAL_RE, answer)?
+    let support = found(NEMOTRON_SUPPORT_REQUEST_RE, user)? && !found(NEMOTRON_SUPPORT_DOMAIN_RE, answer)?
+    let delivery = found(NEMOTRON_DELIVERY_CONTEXT_RE, user)? && recurring && !(found(NEMOTRON_DELIVERY_QUESTION_RE, answer)? || source_scope)
+    (recurring && found(NEMOTRON_SCHEDULE_QUESTION_RE, answer)?)
+        || (recurring && questions > 2)
+        || (source_scope && found(NEMOTRON_SOURCE_SCOPE_SUPPLIED_RE, user)?)
+        || analysis || support || delivery
+}
+
+const FOLLOWUP_TEXT: str = "Rewrite your follow-up so it asks for the smallest useful missing information. Do not re-ask about schedule, cadence, source, or scope when those are already supplied. For vague analysis requests, ask for both the data source and the analysis goal. For support or customer-response improvement requests, ask about the product/domain and the current support surface. For recurring briefs, reports, or monitoring requests with a stated cadence, ask for the missing delivery channel or content/source detail, not the day/time again."
+
+pub fn nemotron_followup_nudge(messages: Vec<deepagents.langchain.Message>, fired: bool) -> Option<Nudge>
+    fails { deepagents.py.Raise } {
+    if fired || repair_loop_risk(messages) { return .None }
+    let .Some(answer) = final_answer(messages) else { return .None }
+    let user = last_user_text(messages, messages.len() - 1)
+    if exact_answer(user, answer)? || !needs_rewrite(user, answer)? { return .None }
+    .Some(Nudge { content: FOLLOWUP_TEXT.clone(), source: "nemotron_followup_guard", updates: [jump(), flag_set("nemotron_followup_guard_fired")] })
+}
+
+fn nemotron_whole_number(v: std.json.Value) -> Option<str> {
+    let text = match v {
+        .Number(n) => {
+            if n.text.contains(".") || n.text.contains("e") || n.text.contains("E") { return .None }
+            n.text.clone()
+        },
+        .Str(s) => {
+            let stripped = deepagents.py.strip_space(s)
+            if stripped.is_empty() { return .None }
+            for i in 0..stripped.len() { if stripped.byte(i) < '0' || stripped.byte(i) > '9' { return .None } }
+            stripped
+        },
+        _ => return .None,
+    }
+    let negative = text.starts_with("-")
+    let digits = if negative { deepagents.py.cut(text, 1, text.len()) } else { text }
+    let kept = deepagents.py.lstrip(digits, '0')
+    if kept.is_empty() { return .Some("0") }
+    .Some(if negative { "-$kept" } else { kept })
+}
+
+fn full(pattern: str, text: str) -> Option<Vec<str>> fails { deepagents.py.Raise } {
+    let m = compiled("^(?:$pattern)$$")?
+    let .Some(c) = m.captures(text) else { return .None }
+    let out: Vec<str> = []
+    for i in 1..c.len() { out.push(c.text(text, i) ?? "") }
+    .Some(move out)
+}
+
+fn display_call(name: str) -> bool fails { deepagents.py.Raise } { full("get_[a-z_]+_(?:name|title)", name)?.is_some() }
+
+/// Ids the run has already looked up a name or title for, as `entity id`.
+fn resolved_ids(messages: Vec<deepagents.langchain.Message>, end: u64) -> Vec<str> fails { deepagents.py.Raise } {
+    let out: Vec<str> = []
+    for call in tool_calls(messages, 0, end) {
+        let .Some(parts) = full("get_([a-z_]+)_(?:name|title)", call.name)? else { continue }
+        if nemotron_whole_number(deepagents.py.field(call.args, "${parts[0]}_id")) is .Some(id) { out.push("${parts[0]} $id") }
+    }
+    out
+}
+
+/// `source`, its id and the target a lookup from it named, with the id it gave.
+struct Binding { source: str, source_id: str, target: str, target_id: str }
+
+fn bindings_of(results: Vec<NemToolResult>) -> Vec<Binding> fails { deepagents.py.Raise } {
+    let out: Vec<Binding> = []
+    for r in results {
+        if display_call(r.call.name)? { continue }
+        let .Some(parts) = full("get_([a-z_]+)_([a-z_]+)", r.call.name)? else { continue }
+        let .Some(source_id) = nemotron_whole_number(deepagents.py.field(r.call.args, "${parts[0]}_id")) else { continue }
+        let .Some(target_id) = nemotron_whole_number(r.value) else { continue }
+        match out.find_index({ b => b.source == parts[0] && b.source_id == source_id && b.target == parts[1] }) {
+            .Some(i) => out[i] = Binding { source: parts[0].clone(), source_id: move source_id, target: parts[1].clone(), target_id: move target_id },
+            .None => out.push(Binding { source: parts[0].clone(), source_id: move source_id, target: parts[1].clone(), target_id: move target_id }),
+        }
+    }
+    out
+}
+
+/// The numbers of four digits or more that the answer shows.
+fn shown_numbers(answer: str) -> Vec<str> fails { deepagents.py.Raise } { groups("\\b(\\d{4,})\\b", answer, 1)? }
+
+fn add(mut missing: Vec<str>, item: str) { if !missing.contains(item) { missing.push(item.clone()) } }
+
+/// What must still be looked up before the ids in play mean anything to the user.
+fn missing_resolutions(messages: Vec<deepagents.langchain.Message>, end: u64, user: str, answer: str) -> Vec<str>
+    fails { deepagents.py.Raise } {
+    let missing: Vec<str> = []
+    let user_lower = lowered(user)
+    let results = tool_results(messages, end)
+    let current: Vec<(str, str)> = []
+    for r in results {
+        let .Some(parts) = full("get_current_([a-z_]+)_id", r.call.name)? else { continue }
+        if nemotron_whole_number(r.value) is .Some(id) { put(mut current, parts[0], id) }
+    }
+    let resolved = resolved_ids(messages, end)?
+    let numbers = shown_numbers(answer)?
+    if !current.is_empty() {
+        let bindings = bindings_of(results)?
+        for (source, source_id) in current {
+            if !user_lower.contains("current $source") { continue }
+            let targets: Vec<str> = []
+            for b in bindings {
+                if b.source == source && !targets.contains(b.target) && found("\\b${b.target}\\b", user_lower)? {
+                    targets.push(b.target.clone())
+                }
+            }
+            targets.sort()
+            for target in targets {
+                match bindings.find_index({ b => b.source == source && b.source_id == source_id && b.target == target }) {
+                    .None => add(mut missing, "$target lookup for current $source $source_id"),
+                    .Some(i) => if !resolved.contains("$target ${bindings[i].target_id}") {
+                        add(mut missing, "${target}_id ${bindings[i].target_id} from current $source $source_id")
+                    },
+                }
+            }
+        }
+        for b in bindings {
+            if numbers.contains(b.target_id) && !resolved.contains("${b.target} ${b.target_id}") {
+                add(mut missing, "${b.target}_id ${b.target_id} from ${b.source} ${b.source_id}")
+            }
+        }
+    }
+    for call in tool_calls(messages, 0, end) {
+        let .Some(parts) = full("get_([a-z_]+)_[a-z_]+", call.name)? else { continue }
+        if display_call(call.name)? { continue }
+        let entity = parts[0].clone()
+        let asked = found("\\b(?:which|what)\\s+(?:\\w+\\s+){0,4}$entity\\b", user_lower)?
+        let referred = user_lower.contains("that $entity") || user_lower.contains("$entity with")
+            || user_lower.contains("$entity whose") || user_lower.contains("selected $entity")
+        if !asked && !referred { continue }
+        let .Some(id) = nemotron_whole_number(deepagents.py.field(call.args, "${entity}_id")) else { continue }
+        if (numbers.contains(id) || referred) && !resolved.contains("$entity $id") {
+            add(mut missing, "${entity}_id $id title/name")
+        }
+    }
+    missing
+}
+
+fn resolution_steps(missing: Vec<str>) -> str fails { deepagents.py.Raise } {
+    let steps: Vec<str> = []
+    for item in missing {
+        if full("([a-z_]+) lookup for current ([a-z_]+) (\\d+)", item)? is .Some(p) {
+            add(mut steps, "call get_${p[1]}_${p[0]} with ${p[1]}_id=${p[2]}")
+        } else if full("([a-z_]+)_id (\\d+) from (?:current )?([a-z_]+) (\\d+)", item)? is .Some(p) {
+            add(mut steps, "call get_${p[0]}_title or get_${p[0]}_name with ${p[0]}_id=${p[1]}, whichever tool exists")
+        } else if full("([a-z_]+)_id (\\d+) title/name", item)? is .Some(p) {
+            add(mut steps, "call get_${p[0]}_title or get_${p[0]}_name with ${p[0]}_id=${p[1]}, whichever tool exists")
+        }
+    }
+    std.text.join(steps, "; ")
+}
+
+pub fn nemotron_entity_before(messages: Vec<deepagents.langchain.Message>, nudged: bool) -> Option<Nudge>
+    fails { deepagents.py.Raise } {
+    let n = messages.len()
+    if nudged || n == 0 || messages[n - 1].kind != .Tool { return .None }
+    let missing = missing_resolutions(messages, n, last_user_text(messages, n), "")?
+    if missing.is_empty() { return .None }
+    .Some(Nudge {
+        content: "Before answering, resolve each current-entity or ID branch with its own lookup result instead of reusing another branch's entity. Missing resolution(s): ${std.text.join(missing, ", ")}. Required next lookup(s): ${resolution_steps(missing)?}.",
+        source: "nemotron_entity_guard",
+        updates: [flag_set("nemotron_entity_pre_nudged")],
+    })
+}
+
+pub fn nemotron_entity_after(messages: Vec<deepagents.langchain.Message>, fired: bool) -> Option<Nudge>
+    fails { deepagents.py.Raise } {
+    if fired || repair_loop_risk(messages) { return .None }
+    let .Some(answer) = final_answer(messages) else { return .None }
+    let end = messages.len() - 1
+    let missing = missing_resolutions(messages, end, last_user_text(messages, end), answer)?
+    if missing.is_empty() { return .None }
+    .Some(Nudge {
+        content: "Your final answer is using or mixing opaque entity IDs before resolving them to user-facing details. Keep each branch bound to the ID that produced it. Resolve these before answering: ${std.text.join(missing, ", ")}. If a matching name/details lookup tool is available, call it now, then answer from that result. Required next lookup(s): ${resolution_steps(missing)?}. Do not reuse a name or details from a different entity or question branch.",
+        source: "nemotron_entity_guard",
+        updates: [jump(), flag_set("nemotron_entity_guard_fired")],
+    })
+}
+
+/// The version numbers, titles and subjects the mutations were given.
+fn mutation_literals(calls: Vec<deepagents.langchain.ToolCall>) -> Vec<str> fails { deepagents.py.Raise } {
+    let out: Vec<str> = []
+    for call in calls {
+        if !nemotron_is_mutation_tool(call.name) { continue }
+        if call.args is .Object { keys, values } {
+            for i in 0..keys.len() {
+                if values[i].as_str() is .Some(s) { for v in groups("(\\bv\\d+(?:\\.\\d+)+(?:[-._A-Za-z0-9]*)?\\b)", s, 1)? { add(mut out, v) } }
+            }
+        }
+        for key in ["subject", "title"] {
+            if deepagents.py.opt_str(call.args, key) is .Some(s) {
+                let length = deepagents.py.char_len(s)
+                if length >= 3 && length <= 80 { add(mut out, s) }
+            }
+        }
+    }
+    out
+}
+
+pub fn nemotron_final_nudge(messages: Vec<deepagents.langchain.Message>, fired: bool) -> Option<Nudge>
+    fails { deepagents.py.Raise } {
+    if fired || repair_loop_risk(messages) { return .None }
+    let .Some(answer) = final_answer(messages) else { return .None }
+    let end = messages.len() - 1
+    if exact_answer(last_user_text(messages, end), answer)? { return .None }
+    let lower = lowered(answer)
+    let missing: Vec<str> = []
+    for literal in mutation_literals(tool_calls(messages, 0, end))? {
+        if !lower.contains(lowered(literal)) { missing.push(literal.clone()) }
+    }
+    let updates: Vec<(str, std.json.Value)> = [jump(), flag_set("nemotron_final_guard_fired")]
+    if !missing.is_empty() {
+        return .Some(Nudge {
+            content: "Your final answer omitted exact literal value(s) from the completed tool action: ${std.text.join(missing, ", ")}. Answer again and include each literal exactly, along with the concrete result.",
+            source: "nemotron_final_answer_guard",
+            updates: updates.clone(),
+        })
+    }
+    let results = tool_results(messages, end)
+    let i = results.len()
+    while i > 0 {
+        i -= 1
+        if !nemotron_is_mutation_tool(results[i].call.name) { continue }
+        let summary = shown_value(results[i].value)?
+        if summary.is_empty() || !found(NEMOTRON_VAGUE_COMPLETION_RE, deepagents.py.strip_space(answer))? { return .None }
+        return .Some(Nudge {
+            content: "Your final answer should communicate the concrete outcome of the completed state-changing tool call. Latest mutation tool: ${results[i].call.name}. Observed result: $summary. Answer again from that result, including what changed and any important status, amount, date/time, identifier, or remaining caveat present in the tool result.",
+            source: "nemotron_final_answer_guard",
+            updates: updates.clone(),
+        })
+    }
+    .None
+}

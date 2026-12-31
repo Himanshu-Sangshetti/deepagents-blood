@@ -1,0 +1,49 @@
+namespace deepagents.middleware
+
+fn nem_args(text: str) -> std.json.Value {
+    match try std.json.Value.parse(text) {
+        .Ok(v) => v,
+        .Err(_) => { assert false; .Null },
+    }
+}
+
+test "a status header has nothing outside its delimiters" {
+    assert nemotron_status_header("@@ lines 1-2 of 9 | next offset 2 @@")?
+    assert !nemotron_status_header("@@ lines 1-9999 @@ trailing")?
+    assert !nemotron_status_header("  1  @@ lines 1-9999 @@")?
+    assert !nemotron_status_header("@@ lines 1 @@")?
+}
+
+test "file tool arguments are renamed and read_file gets a limit" {
+    let read = nemotron_fix_args("read_file", nem_args(r#"{"path":"/a"}"#))
+    assert read is .Some(v) && v.encode() == nem_args(r#"{"file_path":"/a","limit":500}"#).encode()
+    assert nemotron_fix_args("read_file", nem_args(r#"{"file_path":"/a","limit":2}"#)) is .None
+    assert nemotron_fix_args("delete", nem_args(r#"{"file_path":"/a","path":"/b"}"#)) is .None
+    assert nemotron_fix_args("ls", nem_args(r#"{"path":"/a"}"#)) is .None
+}
+
+test "a mutation is a domain tool with a verb that does not only read" {
+    assert nemotron_is_mutation_tool("cancel_booking")
+    assert !nemotron_is_mutation_tool("get_cancel_policy")
+    assert !nemotron_is_mutation_tool("write_file")
+    assert !nemotron_is_mutation_tool("__delete")
+}
+
+test "a rate limit is known by type, status or message" {
+    assert nemotron_is_rate_limit("RateLimitError", .None, "")
+    assert nemotron_is_rate_limit("HTTPError", .Some(429), "")
+    assert nemotron_is_rate_limit("Exception", .None, "Rate-Limit reached")
+    assert !nemotron_is_rate_limit("HTTPError", .Some(500), "server error")
+}
+
+test "reasoning tags leave the content and keep what they held" {
+    let cleaned = nemotron_strip_reasoning("<think> a </think>\n<think>b</think> answer", false)?
+    assert cleaned is .Some(c) && c.content == "answer" && c.reasoning == .Some("a\n\nb")
+    assert nemotron_strip_reasoning("no tags", false)? is .None
+}
+
+test "a call to a tool that was not offered stays text" {
+    let text = "<function=read_file><parameter=file_path>/a</parameter></function>"
+    assert nemotron_text_calls(text, .Some(["ls"]))? is .None
+    assert nemotron_text_calls(text, .Some(["read_file"]))? is .Some(_)
+}
