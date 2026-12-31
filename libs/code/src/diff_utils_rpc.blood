@@ -3,6 +3,21 @@ namespace deepagents_code
 
 pub fn diff_utils_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     match name {
+        "split_diff_lines" => deepagents.py.texts(split_diff_lines(p.text("diff"))),
+        "is_truncation_marker" => deepagents.py.flag(is_truncation_marker(p.text("line"))),
+        "file_header_indexes" => {
+            let out: Vec<std.json.Value> = []
+            for at in file_header_indexes(p.texts("lines")) { out.push(deepagents.py.uint(at)) }
+            deepagents.py.list(out)
+        },
+        "count_diff_change_lines" => {
+            let (additions, deletions) = count_diff_change_lines(p.texts("lines"))
+            deepagents.py.list([deepagents.py.uint(additions), deepagents.py.uint(deletions)])
+        },
+        "check_diff_stats" => {
+            check_diff_stats(p.int("additions", 0), p.int("deletions", 0))?
+            .Null
+        },
         _ => fail deepagents.py.Raise.not_ported("deepagents_code.diff_utils:$name"),
     }
 }

@@ -1,0 +1,119 @@
+/// `deepagents_code.diff_utils`: reading the unified diffs the app shows.
+namespace deepagents_code
+
+/// The lines a diff was joined from. Only `\n` splits, since the lines it came from may hold `\r` or U+2028.
+pub fn split_diff_lines(diff: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    for line in diff.split("\n") { lines.push(line.clone()) }
+    if lines.len() > 0 && lines[lines.len() - 1].is_empty() { lines.truncate(lines.len() - 1) }
+    lines
+}
+
+pub fn is_truncation_marker(line: str) -> bool { line == "..." }
+
+/// The number at `at` and where it ends, or `None` without a digit there. A number past `i64` is `i64`'s largest.
+fn hunk_number(line: str, at: u64) -> Option<(i64, u64)> {
+    let end = at
+    let n: i64 = 0
+    while end < line.len() && std.text.is_ascii_digit(line.byte(end)) {
+        let digit = (line.byte(end) - '0').to_i64()
+        n = if n > (9223372036854775807 - digit) / 10 { 9223372036854775807 } else { n * 10 + digit }
+        end += 1
+    }
+    if end == at { .None } else { .Some((n, end)) }
+}
+
+fn has_at(line: str, at: u64, text: str) -> bool {
+    if at + text.len() > line.len() { return false }
+    for i in 0..text.len() { if line.byte(at + i) != text.byte(i) { return false } }
+    true
+}
+
+/// A range such as `3` or `3,4`: the line count, 1 when it is left out, and where the range ends.
+fn hunk_range(line: str, at: u64) -> Option<(i64, u64)> {
+    let .Some((_, end)) = hunk_number(line, at) else { return .None }
+    if has_at(line, end, ",") && hunk_number(line, end + 1) is .Some((count, after)) { return .Some((count, after)) }
+    .Some((1, end))
+}
+
+/// The old and new line counts of a hunk header, `@@ -a,b +c,d`.
+fn hunk_counts(line: str) -> Option<(i64, i64)> {
+    if !line.starts_with("@@ -") { return .None }
+    let .Some((old, at)) = hunk_range(line, 4) else { return .None }
+    if !has_at(line, at, " +") { return .None }
+    let .Some((new, _)) = hunk_range(line, at + 2) else { return .None }
+    .Some((old, new))
+}
+
+/// Whether `---`, `+++` and a hunk header start at `index`.
+fn opens_file_header(lines: Vec<str>, index: u64) -> bool {
+    index + 2 < lines.len() && lines[index].starts_with("--- ") && lines[index + 1].starts_with("+++ ") &&
+        hunk_counts(lines[index + 2]) is .Some(_)
+}
+
+/// Indexes of the `---`/`+++` lines that are file headers. A hunk's declared line counts tell them from content.
+pub fn file_header_indexes(lines: Vec<str>) -> Vec<u64> {
+    let headers: Vec<u64> = []
+    let old: i64 = 0
+    let new: i64 = 0
+    let inside = false
+    for index in 0..lines.len() {
+        if hunk_counts(lines[index]) is .Some((old_count, new_count)) {
+            old = old_count
+            new = new_count
+            inside = old > 0 || new > 0
+            continue
+        }
+        if inside {
+            if opens_file_header(lines, index) { inside = false }
+            else if lines[index].starts_with("\\") { continue }
+            else if lines[index].starts_with("-") { old -= 1 }
+            else if lines[index].starts_with("+") { new -= 1 }
+            else if lines[index].starts_with(" ") {
+                old -= 1
+                new -= 1
+            } else { inside = false }
+            if inside {
+                inside = old > 0 || new > 0
+                continue
+            }
+        }
+        if opens_file_header(lines, index) {
+            for at in [index, index + 1] { if !headers.contains(at) { headers.push(at) } }
+        }
+    }
+    headers
+}
+
+/// Added and removed lines, without the file headers.
+pub fn count_diff_change_lines(lines: Vec<str>) -> (u64, u64) {
+    let headers: Set<u64> = []
+    for at in file_header_indexes(lines) { headers.insert(at) }
+    let additions: u64 = 0
+    let deletions: u64 = 0
+    for index in 0..lines.len() {
+        if headers.contains(index) { continue }
+        if lines[index].starts_with("+") { additions += 1 } else if lines[index].starts_with("-") { deletions += 1 }
+    }
+    (additions, deletions)
+}
+
+pub fn check_diff_stats(additions: i64, deletions: i64) fails { deepagents.py.Raise } {
+    if additions >= 0 && deletions >= 0 { return }
+    fail deepagents.py.Raise.value_error("DiffStats counts cannot be negative, got additions=$additions, deletions=$deletions")
+}
+
+test "a removed line that reads like a header stays content, and an over-declared hunk ends at the next file" {
+    let lines = split_diff_lines("--- a/x\n+++ b/x\n@@ -1,9 +1 @@\n---- a\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-b\n+c\n")
+    let headers = file_header_indexes(lines)
+    assert headers.len() == 4 && headers.contains(4) && headers.contains(5)
+    let (additions, deletions) = count_diff_change_lines(lines)
+    assert additions == 1 && deletions == 2
+}
+
+test "hunk headers need a digit on both sides" {
+    assert hunk_counts("@@ -3 +4,0 @@") == .Some((1, 0))
+    assert hunk_counts("@@ -3, +4 @@") == .None
+    assert hunk_counts("@@ -3é") == .None
+    assert hunk_counts("@@ -99999999999999999999,99999999999999999999 +1 @@") == .Some((9223372036854775807, 1))
+}
