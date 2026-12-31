@@ -257,6 +257,9 @@ def definitions():
 
 
 def child(rounds):
+    # Unset, `FILES` is the current directory, and `clear` deletes it.
+    if not os.environ.get("CHECK_FILES"):
+        sys.exit("check_filesystem: --child needs CHECK_FILES, a folder it may delete")
     # ripgrep lists files in the order its threads finish. With one processor it uses one thread.
     os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
     out = [("definitions", definitions())]
