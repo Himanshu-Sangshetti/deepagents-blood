@@ -313,7 +313,7 @@ def compare(blood: Blood, upstream: Upstream, server: Server) -> int:
     return len(theirs)
 
 
-def attack(blood: Blood, server: Server) -> None:
+def attack(blood: Blood, upstream: Upstream, server: Server) -> None:
     spec = {"name": "helper", "description": "Helps.", "graph_id": "graph", "url": server.url}
     task = {"task_id": "t", "agent_name": "helper", "thread_id": "t", "run_id": "r", "status": "running", "last_updated_at": "old"}
     start = {"name": "start", "params": {"specs": [spec], "description": "x", "subagent_type": "helper", "runtime": runtime({})}}
@@ -326,6 +326,19 @@ def attack(blood: Blood, server: Server) -> None:
             server.hostile = (status, body)
             out = blood.raw(call, server.url)
             check(f"hostile {status} {body[:12]!r} {call['name']}", "crash" not in out, out)
+    cancel = {"name": "cancel", "params": {"specs": [spec], "task_id": "t", "runtime": runtime({"t": task})}}
+    for body in (b"not json", b"<html><body>Sign in</body></html>"):
+        for side_name, side in (("upstream", upstream), ("blood", blood)):
+            server.reset()
+            server.hostile = (200, body)
+            out = side(cancel, server.url)
+            # The parser's own wording follows the prefix and differs.
+            check(f"{side_name}: a cancel reply {body[:12]!r} leaves the task running",
+                  list(out) == ["text"] and out["text"].startswith("Failed to cancel run: "), out)
+    server.reset()
+    server.hostile = (401, b'{"detail": "no such key fake-key"}')
+    out = json.dumps(blood.raw(start, server.url))
+    check("an error body cannot repeat the key", "no such key ***" in out and "fake-key" not in out, out)
     server.reset()
     server.delay = 2.0
     began = time.monotonic()
@@ -346,8 +359,9 @@ def main() -> int:
     server = Server()
     with tempfile.TemporaryDirectory() as scratch:
         blood = Blood(Path(scratch), env)
-        steps = compare(blood, Upstream(Path(scratch), env), server)
-        attack(blood, server)
+        upstream = Upstream(Path(scratch), env)
+        steps = compare(blood, upstream, server)
+        attack(blood, upstream, server)
     print(f"async subagents: {steps} steps compared with upstream, {len(failures)} failures")
     return 1 if failures else 0
 

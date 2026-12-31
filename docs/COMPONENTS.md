@@ -419,3 +419,7 @@ Deep Agents Code (`libs/code`), the terminal agent of about 255,000 lines, start
 - `AgentProtocol.Http` has no ASGI transport. A spec without a `url` means the `deployment` address the program gives the
   layer, and is refused without one. It does not retry a failed connection (the SDK retries connecting five times).
 - The wording of a failed request follows the SDK's status errors; a transport failure says `Connection error.`.
+- A reply that is not JSON fails as the SDK's does, but says `The Agent Protocol server's reply to runs.cancel is not
+  JSON.` where upstream repeats its parser's message.
+- The API key is replaced with `***` in the message of an error status. A run record's own `error` text, from a
+  successful reply, is passed on as upstream passes it.

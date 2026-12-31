@@ -114,8 +114,14 @@ fn route(op: str, args: std.json.Value) -> Route fails { deepagents.py.Raise } {
     }
 }
 
+/// `text` without the API key, which a server can echo back.
+fn without_key(key: Option<str>, text: str) -> str {
+    if key is .Some(found) && found.len() >= 4 { return std.text.replace(text, found, "***") }
+    text.clone()
+}
+
 /// The message of the SDK's status error: the body's own, else the status line.
-fn status_failure(status: u16, body: str) -> deepagents.py.Raise {
+fn status_failure(status: u16, body: str, key: Option<str>) -> deepagents.py.Raise {
     let message = ""
     match try std.json.Value.parse(body) {
         .Ok(v) => {
@@ -139,7 +145,21 @@ fn status_failure(status: u16, body: str) -> deepagents.py.Raise {
     }
     let cause = std.json.object()
     cause.push("status_code", deepagents.py.int(status.to_i64()))
-    deepagents.py.Raise { kind: "HTTPStatusError", message, cause: cause.finish() }
+    deepagents.py.Raise { kind: "HTTPStatusError", message: without_key(key, message), cause: cause.finish() }
+}
+
+/// What the SDK makes of a reply: a status outside 2xx fails, an empty body is null, and any other body must be JSON.
+fn read_reply(op: str, status: u16, body: str, key: Option<str>) -> std.json.Value fails { deepagents.py.Raise } {
+    if status < 200 || status >= 300 { fail status_failure(status, body, key) }
+    if body.is_empty() { return .Null }
+    let parsed = match try std.json.Value.parse(body) {
+        .Ok(v) => v.clone(),
+        .Err(_) => fail deepagents.py.Raise.of("JSONDecodeError", "The Agent Protocol server's reply to $op is not JSON."),
+    }
+    if op == "threads.search" || op == "runs.list" {
+        if !(parsed is .List(_)) { fail deepagents.py.Raise.type_error("The Agent Protocol server's reply to $op is not a list.") }
+    }
+    parsed
 }
 
 fn http_call(server: std.json.Value, op: str, args: std.json.Value, budget_ms: Option<u64>, key: Option<str>, deployment: Option<str>)
@@ -184,17 +204,7 @@ fn http_call(server: std.json.Value, op: str, args: std.json.Value, budget_ms: O
         },
     }
     let body = std.text.from_utf8_lossy(reply.bytes().to_vec())
-    if reply.status < 200 || reply.status >= 300 { fail status_failure(reply.status, body) }
-    if op == "runs.cancel" { return .Null }
-    if body.is_empty() { return .Null }
-    let parsed = match try std.json.Value.parse(body) {
-        .Ok(v) => v.clone(),
-        .Err(_) => fail deepagents.py.Raise.of("JSONDecodeError", "The Agent Protocol server's reply to $op is not JSON."),
-    }
-    if op == "threads.search" || op == "runs.list" {
-        if !(parsed is .List(_)) { fail deepagents.py.Raise.type_error("The Agent Protocol server's reply to $op is not a list.") }
-    }
-    parsed
+    read_reply(op, reply.status, body, key)?
 }
 
 /// The servers over HTTP, under `http.Client`. `key` is `agent_protocol_key()`. `deployment` is the server a spec
@@ -217,8 +227,24 @@ test "a key is only sent in the clear to this machine" {
 }
 
 test "a status error reads the body's message" {
-    assert status_failure(404, "{\"detail\": \"Thread not found\"}").message == "Thread not found"
-    assert status_failure(500, "{\"error\": {\"message\": \"boom\"}}").message == "boom"
-    assert status_failure(409, "<html>").message == "409 Conflict"
-    assert status_failure(418, "").message == "418 HTTP Error"
+    assert status_failure(404, "{\"detail\": \"Thread not found\"}", .None).message == "Thread not found"
+    assert status_failure(500, "{\"error\": {\"message\": \"boom\"}}", .None).message == "boom"
+    assert status_failure(409, "<html>", .None).message == "409 Conflict"
+    assert status_failure(418, "", .None).message == "418 HTTP Error"
+}
+
+test "an error body never repeats the key" {
+    let key: Option<str> = .Some("sk-secret")
+    for body in ["{\"detail\": \"bad key sk-secret\"}", "{\"error\": {\"message\": \"bad key sk\\u002dsecret\"}}"] {
+        assert status_failure(401, body, key).message == "bad key ***"
+    }
+}
+
+test "a cancel reply that is not JSON is a failure" {
+    for body in ["not json", "<html>proxy</html>"] {
+        let got: Result<std.json.Value, deepagents.py.Raise> = try read_reply("runs.cancel", 200, body, .None)
+        assert got is .Err(e) && e.kind == "JSONDecodeError"
+    }
+    let empty: Result<std.json.Value, deepagents.py.Raise> = try read_reply("runs.cancel", 200, "", .None)
+    assert empty is .Ok(_)
 }
