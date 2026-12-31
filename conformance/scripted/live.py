@@ -131,7 +131,8 @@ class Proxy(server.Model):
         headers = {"Authorization": f"Bearer {provider.key}", "Content-Type": "application/json"}
         call = urllib.request.Request(f"{provider.url}/chat/completions", body, headers)
         try:
-            with urllib.request.build_opener(NoRedirect).open(call, timeout=TIMEOUT) as reply:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+            with opener.open(call, timeout=TIMEOUT) as reply:
                 completion = json.load(reply)
             used = max(0, int(completion["usage"]["total_tokens"]))
         except urllib.error.HTTPError as error:
