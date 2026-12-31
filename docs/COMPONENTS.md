@@ -83,7 +83,7 @@ Gaps:
 
 | upstream module | lines | status | notes |
 |---|---|---|---|
-| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), and refuses async subagents, subagent `skills` and `permissions`, `skills`, `permissions`, `backend`, `interrupt_on`, `response_format`, `checkpointer` and model names. No `stream`, `get_state` or graph introspection |
+| `graph.py`, `_tools.py`, `_excluded_middleware.py` | 1450 | partial | `src/graph.blood` merges the caller's middleware by name. The main stack fills the four prompt-caching slots and the `UnsupportedContentMiddleware` and `ModelRefusalMiddleware` slots, and appends `_ToolExclusionMiddleware` when `Options.excluded_tools` is set; `graph_tests.blood` checks the stack. `invoke` and `ainvoke` raise `NotPortedError` before running any hooks if an unported default remains. `conformance/test_runtime.py` exercises the runtime with explicit replacements, including concurrent calls and typed context, and `conformance/test_agent_semantics.py` runs the same checks on upstream and on Blood. `create_deep_agent` fills the `MemoryMiddleware` slot when `memory` is passed (after prompt caching, before `UnsupportedContentMiddleware`, and in forked subagent stacks), fills the `SkillsMiddleware` slot for `skills`, and refuses async subagents, subagent `permissions`, `permissions`, `memory` with a `backend`, `interrupt_on`, `response_format`, `checkpointer` and model names. No `stream`, `get_state` or graph introspection |
 | `_models.py` | 212 | to do | |
 | `middleware/filesystem.py`, `_fs_interrupt.py`, `permissions.py` | 4312 | ported | `src/middleware/filesystem*.blood`, `fs_*.blood`, `permissions*.blood`: the eight tools, the prompt, tool filtering, permission rules and eviction, over any `BackendProtocol` layer. `deepagents run` still uses the simpler tools of `src/agent/tools.blood`. No videos; gaps below |
 | `middleware/_message_eviction.py`, `_overflow_clip.py`, `_blob_offload.py` | 858 | ported | `src/middleware/message_eviction.blood`, `overflow_clip.blood`, `blob_offload.blood` |
@@ -92,7 +92,7 @@ Gaps:
 | `middleware/subagents.py` | 1191 | partial | specs, the `task` tool, isolated, forked and compiled subagents, parallel calls and the state that crosses are in `src/middleware/subagents.blood`; `Tools.Task` in `task_tool.blood` runs them with no host, and no program wires it yet. Gaps below |
 | `middleware/async_subagents.py`, `_parent_notifier.py` | 1912 | partial | `_parent_notifier.py` is in the stack and passes through; it only reports on the async path of an Agent Server run |
 | `middleware/summarization.py` | 2715 | ported | in the stack. Not translated: the OpenAI Responses and Anthropic MCP server-tool blocks, citations. "deepagents run" does not use it yet |
-| `middleware/skills.py`, `_skill_tools.py` | 1790 | to do | |
+| `middleware/skills.py`, `_skill_tools.py` | 1790 | ported | `src/middleware/skills*.blood`, `skill_tools.blood`, `skill_yaml.blood`, `skill_chars.blood`: loading, `yaml.safe_load` as PyYAML reads it, the prompt, pinning, permission checks and skill tools, over any `BackendProtocol` layer. `create_deep_agent(skills=...)` fills the slot for the main, general-purpose, forked and declarative agents. Gaps below |
 | `middleware/memory.py` | 434 | ported | `src/middleware/memory.blood`, `memory_rpc.blood`: prompt, validation, HTML-comment stripping that keeps Markdown code, loading from a backend or state files, Anthropic cache breakpoint on the memory block, and the `create_deep_agent` memory slot (including forked subagent stacks). `memory_tests.blood` covers edge cases; the four `create_deep_agent` tests wait for `backend` and `checkpointer`, and invoking the main stack waits for summarization |
 | `middleware/rubric.py` | 1439 | to do | |
 | `middleware/patch_tool_calls.py` | 52 | ported | `src/middleware/patch_tool_calls.blood` |
@@ -102,11 +102,29 @@ Gaps:
 | `middleware/_utils.py` | 85 | ported | `src/middleware/utils.blood`: `append_to_system_message` |
 | `middleware/_state.py` | 49 | to do | |
 
+### `middleware/skills.py`
+
+`conformance/check_skills.py` gives upstream and Blood the same frontmatter (1,500 random scalars among it), skill names,
+source paths and prompt templates, and finds no difference in the metadata, the warnings or the system prompt.
+
+The tests that still fail stop outside this module: the default `SummarizationMiddleware`, `checkpointer`, `permissions`
+and `interrupt_on` of `create_deep_agent`, and `CompositeBackend`. With the summarization slot left out, 151 of the 220
+tests in `test_skill_tools*.py`, `test_skill_tool_resolver.py` and `test_pinned_skills.py` pass.
+
+Gaps:
+
+- A YAML syntax error is logged in the words of Blood's parser. Where the two parsers disagree on what is YAML, other
+  than about tabs, the skill is loaded by one and skipped by the other.
+- `create_deep_agent(backend=...)` puts the shim's `FilesystemMiddleware` and `SkillsMiddleware` over that backend. A
+  Blood caller's `Options.skills` reads the files in the state.
+- A Blood caller's skill tools are resolved by exact name only; a resolver function is the RPC client's.
+- `system_prompt` templates take named fields, `{{` and `}}`. A conversion or format spec raises `NotPortedError`.
+
 Gaps in the small middleware:
 
 - Fireworks prompt caching is intentionally a no-op. Upstream sets a prompt-cache affinity from the run's thread id; Blood's runtime does not carry a thread id yet. Anthropic, Bedrock and OpenAI caching are applied by `src/middleware/prompt_caching.blood`; the Fireworks slot stays in the stack so a caller can replace it by name.
 - `ModelRefusalMiddleware` is ported in `src/middleware/model_refusal.blood` and in the default stack. It catches Anthropic refusal blocks and `stop_details`, OpenAI refusal blocks and `additional_kwargs.refusal`, and Google GenAI finish/block metadata, with the exact upstream error text and the refusing message attached as `ModelRefusalError.raw_message`. Structured-output refusal handling is unchecked while `create_agent` structured output is unported.
-- Tool disclosure schema conversion uses the host's provider converters in the shim; Blood decides placement, binding, rejected root combinators and inline block shape. Skills never drive disclosure yet because `SkillsMiddleware` is unported.
+- Tool disclosure schema conversion uses the host's provider converters in the shim; Blood decides placement, binding, rejected root combinators and inline block shape. 
 - The shim's `create_deep_agent` does not yet resolve harness profiles, so profile `excluded_tools` reaches Blood only through its `Options` and the `TestToolExclusionMiddleware` tests that call the middleware directly pass. `TestToolExclusionWiring` and `middleware/test_tool_exclusion.py` wait for model-name/profile resolution.
 
 ### `backends/composite.py`
@@ -232,7 +250,7 @@ checked by a Blood test instead, or named here as unchecked.
 | `middleware/test_tool_exclusion.py`, `TestToolExclusionWiring`, profile-exclusion graph tests | `resolve_model`, harness-profile registration and `create_deep_agent` model names | `tool_exclusion_tests.blood` and the three `TestToolExclusionMiddleware` tests cover filtering, refusal and hooks |
 | `test_subagent_refusal.py` | `SubAgentMiddleware`, declarative subagents and structured output | `model_refusal_tests.blood` covers refusal detection and the exact `ModelRefusalError` text |
 | `TestMultimodalProfileScrub*` and other binary/image tests in `test_end_to_end.py` | profile-to-middleware wiring and subagents | `unsupported_content_tests.blood` covers block normalization, profile gates, OpenAI file MIME gates and placeholders |
-| `middleware/test_skill_tools_payload.py` | `SkillsMiddleware`, the skill tool resolver and skill tools | `tool_disclosure_tests.blood` covers anchors, insertion, binding, rejected schemas and inline blocks; skill wiring is unchecked until `SkillsMiddleware` is ported |
+| `middleware/test_skill_tools_payload.py` | `SkillsMiddleware`, the skill tool resolver and skill tools | `tool_disclosure_tests.blood` and `skills_tests.blood`; upstream's end-to-end ones wait for summarization |
 
 ### Shell gaps
 
