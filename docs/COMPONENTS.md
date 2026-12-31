@@ -59,6 +59,8 @@ Gaps:
 - A model profile only supplies Anthropic's default `max_tokens`.
 - `parse_partial_json` gives up after 1000 trimmed characters, and JSON nested past 200 levels is refused.
 - `NaN` and `Infinity` in a reply are refused; Python reads them.
+- Token counts that do not fit in 64 bits after adding stop at the largest number; Python keeps counting.
+- A streamed reply with tens of thousands of distinct tool call indexes adds up in quadratic time.
 
 ## Backends
 
