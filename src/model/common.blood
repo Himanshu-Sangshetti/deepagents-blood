@@ -61,10 +61,17 @@ fn model_name(request: deepagents.langchain.ChatRequest, prefix: str, fallback: 
 }
 
 /// The messages a model is sent: `create_agent` puts the system message first.
-fn conversation(request: deepagents.langchain.ChatRequest) -> Vec<deepagents.langchain.Message> {
+fn conversation(request: deepagents.langchain.ChatRequest) -> Vec<deepagents.langchain.Message>
+    fails { deepagents.py.Raise } {
     let out: Vec<deepagents.langchain.Message> = []
-    if request.system is .Some(system) { out.push(system.clone()) }
-    for m in request.messages { out.push(m.clone()) }
+    if request.system is .Some(system) { out.push(normalized(system)?) }
+    for m in request.messages { out.push(normalized(m)?) }
+    out
+}
+
+fn normalized(m: deepagents.langchain.Message) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+    let out = m.clone()
+    out.content = deepagents.middleware.normalized_content(m.content)?
     out
 }
 
@@ -97,9 +104,38 @@ fn chunk(move content: std.json.Value, move calls: Vec<std.json.Value>, move met
     ])
 }
 
-fn call_chunk(index: i64, move id: std.json.Value, move name: std.json.Value, move args: std.json.Value) -> std.json.Value {
+fn call_chunk(index: Option<i64>, move id: std.json.Value, move name: std.json.Value, move args: std.json.Value) -> std.json.Value {
     obj([
-        ("name", move name), ("args", move args), ("id", move id), ("index", deepagents.py.int(index)),
+        ("name", move name), ("args", move args), ("id", move id), ("index", match index { .Some(i) => deepagents.py.int(i), .None => std.json.Value.Null }),
         ("type", .Str("tool_call_chunk")),
     ])
+}
+
+/// One entry of a pydantic `ValidationError`, for a value of the wrong type at `place`. `wanted` is `dict` or `string`.
+fn wrong_type(place: str, wanted: str, value: std.json.Value) -> str {
+    let shown = deepagents.py.repr_value(value)
+    if shown.len() > 50 { shown = shortened(shown) }
+    let what = if wanted == "dict" { "dictionary" } else { wanted.clone() }
+    "$place\n  Input should be a valid $what [type=${wanted}_type, input_value=$shown, input_type=${deepagents.py.type_name(value)}]\n    For further information visit https://errors.pydantic.dev/2.12/v/${wanted}_type"
+}
+
+/// The first 25 and last 24 bytes, as pydantic cuts a long value, without splitting a character.
+fn shortened(text: str) -> str {
+    let head = std.text.Builder.with_capacity(32)
+    let tail = std.text.Builder.with_capacity(32)
+    let at = 0u64
+    for c in text.chars() {
+        let one = std.text.Builder.with_capacity(4)
+        one.push_char(c)
+        let piece = one.finish()
+        if at + piece.len() <= 25 { head.push_str(piece) }
+        if at >= text.len() - 24 { tail.push_str(piece) }
+        at += piece.len()
+    }
+    "${head.finish()}...${tail.finish()}"
+}
+
+fn validation_error(model: str, entries: Vec<str>) -> deepagents.py.Raise {
+    let plural = if entries.len() == 1 { "" } else { "s" }
+    deepagents.py.Raise.of("ValidationError", "${entries.len()} validation error$plural for $model\n${std.text.join(entries, "\n")}")
 }

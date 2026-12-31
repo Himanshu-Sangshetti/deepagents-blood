@@ -62,7 +62,7 @@ fn replayed(cassette: std.sync.Shared<std.sync.Mutex<Cassette>>, request: deepag
         let calls: Vec<std.json.Value> = []
         for i in 0..message.tool_calls.len() {
             let c = message.tool_calls[i].clone()
-            calls.push(call_chunk(i.to_i64(), deepagents.py.opt_text(c.id), deepagents.py.text(c.name), deepagents.py.text(deepagents.py.dumps(c.args))))
+            calls.push(call_chunk(.Some(i.to_i64()), deepagents.py.opt_text(c.id), deepagents.py.text(c.name), deepagents.py.text(deepagents.py.dumps(c.args))))
         }
         let _ = on_chunk(chunk(message.content.clone(), move calls, obj([]), .Null))
     }

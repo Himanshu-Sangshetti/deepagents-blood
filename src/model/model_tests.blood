@@ -197,3 +197,14 @@ test "events are read across any split, line ending and length" {
     let events = events_of("data: $long\n\n", 65_536)
     assert events.len() == 1 && events[0].len() == 5_000_008
 }
+
+test "a legacy block without its source raises the missing key" {
+    for (source_type, key) in [("url", "'url'"), ("base64", "'data'"), ("id", "'id'")] {
+        let block = obj([("type", .Str("image")), ("source_type", deepagents.py.text(source_type))])
+        let outcome = try deepagents.middleware.normalized_content(deepagents.py.list([block]))
+        match outcome {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message == key,
+        }
+    }
+}

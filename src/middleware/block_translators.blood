@@ -25,7 +25,7 @@ fn non_standard(raw: std.json.Value) -> std.json.Value {
     o.finish()
 }
 
-fn unwrap_block(block: std.json.Value) -> std.json.Value {
+pub fn unwrap_block(block: std.json.Value) -> std.json.Value {
     if block_kind(block) == "non_standard" { deepagents.py.field(block, "value") } else { block }
 }
 
@@ -334,6 +334,34 @@ fn v0_pass(blocks: Vec<std.json.Value>) -> Vec<std.json.Value> fails { deepagent
         }
     }
     out
+}
+
+/// `_normalize_messages`, which every chat model runs on a message's content before its provider formats it.
+pub fn normalized_content(content: std.json.Value) -> std.json.Value fails { deepagents.py.Raise } {
+    let .List(blocks) = content else { return content.clone() }
+    let out: Vec<std.json.Value> = []
+    for i in 0..blocks.len() {
+        let block = blocks[i].clone()
+        let kind = block_kind(block)
+        let source_type = deepagents.py.str_or(block, "source_type", "")
+        if (kind == "input_audio" || kind == "file") && openai_is_data_block(block) {
+            out.push(openai_convert(block)? ?? block.clone())
+        } else if (kind == "image" || kind == "audio" || kind == "file")
+            && (source_type == "url" || source_type == "base64" || source_type == "id" || source_type == "text") {
+            let key = match source_type {
+                "url" => "url",
+                "base64" => "data",
+                "id" => "id",
+                _ => if block.get_view("text").is_some() { "text" } else { "url" },
+            }
+            let converts = source_type != "text" || kind == "file"
+            if converts && block.get_view(key).is_none() { fail deepagents.py.Raise.of("KeyError", deepagents.py.repr(key)) }
+            out.push(v0_convert(block)?)
+        } else {
+            out.push(block.clone())
+        }
+    }
+    deepagents.py.list(move out)
 }
 
 // OpenAI Chat Completions / Responses input blocks
