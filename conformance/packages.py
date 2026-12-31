@@ -194,7 +194,7 @@ def setup(pkg: Package) -> None:
               "--no-emit-project", "--no-emit-local", "--no-hashes", "-o", str(requirements)]
     subprocess.run(export, cwd=pkg.upstream, check=True)
     subprocess.run(["uv", "venv", "-q", "--python", pkg.python, str(pkg.venv)], check=True)
-    subprocess.run(["uv", "pip", "install", "-q", "--python", str(pkg.venv / "bin/python"), "-r", str(requirements)], check=True)
+    subprocess.run(["uv", "pip", "install", "-q", "--no-deps", "--python", str(pkg.venv / "bin/python"), "-r", str(requirements)], check=True)
     ready.write_text(fingerprint(pkg))
 
 
