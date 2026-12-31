@@ -9,6 +9,13 @@ _stubs.install()
 from deepagents.graph import create_deep_agent
 from deepagents.middleware.filesystem import FilesystemPermission, FsToolName
 from deepagents.middleware.rubric import RubricMiddleware
-from deepagents.profiles import GeneralPurposeSubagentProfile, HarnessProfile, HarnessProfileConfig, register_harness_profile
+from deepagents.profiles import (
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    HarnessProfileConfig,
+    ProviderProfile,
+    register_harness_profile,
+    register_provider_profile,
+)
 
 __getattr__ = _stubs.attribute(__name__, {"__version__": "_version.__version__"})

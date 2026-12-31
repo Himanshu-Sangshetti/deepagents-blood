@@ -1,0 +1,153 @@
+/// Provider profiles: which registered ones a model spec gets, how two are layered, and the built-in ones.
+namespace deepagents.profiles
+
+/// What a lookup needs from the registry before it can go on.
+struct Checked {
+    wanted: bool
+    log: Option<str>
+}
+
+fn check_spec(spec: str) -> Checked {
+    if spec.is_empty() {
+        return Checked { wanted: false, log: .Some("Empty model spec; no ProviderProfile lookup performed.") }
+    }
+    if deepagents.py.partition(spec, ":") is .Some((provider, model)) && (provider.is_empty() || model.is_empty()) {
+        return Checked {
+            wanted: false,
+            log: .Some("Model spec ${deepagents.py.repr(spec)} has an empty provider or model half; no ProviderProfile lookup performed."),
+        }
+    }
+    Checked { wanted: true, log: .None }
+}
+
+/// The registry keys to layer, lowest first.
+struct Layers {
+    keys: Vec<str>
+    log: Option<str>
+}
+
+fn provider_layers(spec: str, registered: Vec<str>) -> Layers {
+    let exact = registered.contains(spec)
+    let base: Option<str> = match deepagents.py.partition(spec, ":") {
+        .Some((provider, _)) => if registered.contains(provider) { .Some(provider.clone()) } else { .None },
+        .None => .None,
+    }
+    let keys: Vec<str> = []
+    if base is .Some(b) { keys.push(b.clone()) }
+    if exact { keys.push(spec.clone()) }
+    let log: Option<str> = .None
+    if !exact && base is .Some(b) {
+        log = .Some("No exact ProviderProfile for ${deepagents.py.repr(spec)}; using provider ${deepagents.py.repr(b)} profile.")
+    }
+    Layers { keys: move keys, log: move log }
+}
+
+/// Which of two callables a merged profile runs: one side, both in order, or neither.
+priv fn merged_callable(base: bool, patch: bool) -> std.json.Value {
+    if base && patch { return deepagents.py.text("chain") }
+    if patch { return deepagents.py.text("patch") }
+    if base { return deepagents.py.text("base") }
+    .Null
+}
+
+/// `{**a, **b}` over mappings as the client sends them; null stands for an empty one.
+fn layered(layers: Vec<std.json.Value>) -> std.json.Value {
+    let acc: std.json.Value = mapping([])
+    for layer in layers { if !layer.is_null() { acc = merge_tools(acc, layer) } }
+    acc
+}
+
+fn nvidia_kwargs() -> std.json.Value {
+    let header = std.json.object()
+    header.push("X-BILLING-INVOKE-ORIGIN", deepagents.py.text("DeepAgents"))
+    let out = std.json.object()
+    out.push("default_headers", header.finish())
+    out.finish()
+}
+
+fn openai_kwargs() -> std.json.Value {
+    let out = std.json.object()
+    out.push("use_responses_api", .Bool(true))
+    out.finish()
+}
+
+const OPENROUTER_APP_URL: str = "https://github.com/langchain-ai/deepagents"
+const OPENROUTER_APP_TITLE: str = "Deep Agents"
+const OPENROUTER_MIN_VERSION: str = "0.2.0"
+
+fn opted_in(value: str) -> bool {
+    let v = std.text.lower(deepagents.py.strip_space(value))
+    v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+/// OpenRouter's defaults, leaving alone what the environment already sets.
+fn openrouter_kwargs(env: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    if env.get_view("OPENROUTER_APP_URL").is_none() { out.push("app_url", deepagents.py.text(OPENROUTER_APP_URL)) }
+    if env.get_view("OPENROUTER_APP_TITLE").is_none() { out.push("app_title", deepagents.py.text(OPENROUTER_APP_TITLE)) }
+    if !opted_in(deepagents.py.str_or(env, OPENROUTER_ALLOW_AZURE_ENV, "")) {
+        let ignore = std.json.object()
+        ignore.push("ignore", deepagents.py.texts(["azure"]))
+        out.push("openrouter_provider", ignore.finish())
+    }
+    out.finish()
+}
+
+/// Whether `version` is below `0.2.0`, or `.None` when it is not a PEP 440 version.
+fn openrouter_too_old(version: str) -> Option<bool> {
+    let parsed = deepagents.PackagingVersion.parse(version)?
+    let public = parsed.public.clone()
+    let bang: Option<u64> = try public.find("!")
+    if bang.is_some() { return .Some(false) }
+    let release: Vec<u64> = []
+    let at = 0u64
+    let bytes: [u8] = public
+    let number = 0u64
+    while at < bytes.len() && (bytes[at] >= '0' && bytes[at] <= '9' || bytes[at] == '.' && at + 1 < bytes.len() && bytes[at + 1] >= '0' && bytes[at + 1] <= '9') {
+        if bytes[at] == '.' {
+            release.push(number)
+            number = 0
+        } else if number < 1_000_000 {
+            number = number * 10 + (bytes[at] - '0').to_u64()
+        }
+        at += 1
+    }
+    release.push(number)
+    while release.len() < 3 { release.push(0) }
+    let floor: [u64; 3] = [0, 2, 0]
+    for i in 0..release.len() {
+        let want = if i < 3 { floor[i] } else { 0 }
+        if release[i] != want { return .Some(release[i] < want) }
+    }
+    let suffix = deepagents.py.cut(public, at, public.len())
+    if suffix.is_empty() || suffix.starts_with(".post") { return .Some(false) }
+    .Some(true)
+}
+
+/// The text of `check_openrouter_version`: a warning to log, or nothing, or an `ImportError`.
+fn check_openrouter(installed: str) -> Option<str> fails { deepagents.py.Raise } {
+    let .Some(old) = openrouter_too_old(installed) else {
+        return .Some("Skipping langchain-openrouter version check: installed version ${deepagents.py.repr(installed)} is not PEP 440. Minimum required is $OPENROUTER_MIN_VERSION.")
+    }
+    if old {
+        fail deepagents.py.Raise.of("ImportError", "deepagents requires langchain-openrouter>=$OPENROUTER_MIN_VERSION, but $installed is installed. Run: pip install 'langchain-openrouter>=$OPENROUTER_MIN_VERSION'")
+    }
+    .None
+}
+
+test "openrouter versions below the floor" {
+    for old in ["0.1.9", "0.0.1", "0.2.0rc1", "0.2.0.dev1", "0.2", "0.1.99.post1"] {
+        assert(openrouter_too_old(old) == .Some(old != "0.2"))
+    }
+    for ok in ["0.2.0", "0.2.0.post1", "0.2.0+local", "0.2.1", "1!0.1", "99.0.0", "v0.3"] {
+        assert(openrouter_too_old(ok) == .Some(false))
+    }
+    assert(openrouter_too_old("not-a-version") == .None)
+}
+
+test "a spec with an empty half is not looked up" {
+    for spec in ["", "acme:", ":thing"] { assert(!check_spec(spec).wanted) }
+    assert(check_spec("acme").wanted && check_spec("a:b:c").wanted)
+    assert(provider_layers("acme:x", ["acme", "acme:x"]).keys == ["acme", "acme:x"])
+    assert(provider_layers("acme", ["acme"]).keys == ["acme"])
+}

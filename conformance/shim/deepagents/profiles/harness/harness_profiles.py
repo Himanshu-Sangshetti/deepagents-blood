@@ -3,66 +3,19 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Mapping, Sequence, Set
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from types import MappingProxyType
 from typing import Any
 
 from deepagents._blood import call
-from deepagents.profiles import _builtin_profiles
+from deepagents.profiles._wire import _unwire, _wire
 
 logger = logging.getLogger(__name__)
 
 
 def _rpc(method, **params):
     return call("profiles.harness." + method, **params)
-
-
-def _text(value):
-    return value if isinstance(value, str) else None
-
-
-def _host(value, refs):
-    refs[id(value)] = value
-    about = {"__host__": id(value), "type": type(value).__name__, "repr": repr(value), "class": isinstance(value, type),
-             "name": _text(getattr(value, "__name__", None)), "alias": _text(getattr(value, "serialized_name", None))}
-    match value:
-        case type():
-            pass
-        case GeneralPurposeSubagentProfile():
-            about["fields"] = {f.name: _wire(getattr(value, f.name), refs) for f in fields(GeneralPurposeSubagentProfile)}
-        case Mapping():
-            about["pairs"] = [[_wire(k, refs), _wire(v, refs)] for k, v in value.items()]
-        case Collection():
-            about["items"] = [_wire(v, refs) for v in value]
-            about["set"] = isinstance(value, Set)
-            about["listed"] = isinstance(value, (tuple, set, frozenset))
-    return about
-
-
-def _wire(value, refs):
-    """JSON for Blood. What JSON cannot carry stays in `refs` and crosses as a handle."""
-    match value:
-        case None | str() | int():
-            return value
-        case list():
-            return [_wire(v, refs) for v in value]
-        case _:
-            return _host(value, refs)
-
-
-def _unwire(value, refs):
-    match value:
-        case {"__host__": None, "pairs": pairs}:
-            return {_unwire(k, refs): _unwire(v, refs) for k, v in pairs}
-        case {"__host__": ref}:
-            return refs[ref]
-        case dict():
-            return {k: _unwire(v, refs) for k, v in value.items()}
-        case list():
-            return [_unwire(v, refs) for v in value]
-        case _:
-            return value
 
 
 def _extra(extra, refs):
@@ -222,7 +175,9 @@ def _registry(refs):
 
 
 def _ensure_harness_profiles_loaded():
-    _builtin_profiles._ensure_builtin_profiles_loaded()
+    from deepagents.profiles._builtin_profiles import _ensure_builtin_profiles_loaded
+
+    _ensure_builtin_profiles_loaded()
 
 
 def _register_harness_profile_impl(key, profile):
@@ -240,6 +195,8 @@ def register_harness_profile(key, profile):
 
 def _has_any_harness_profile():
     _ensure_harness_profiles_loaded()
+    from deepagents.profiles import _builtin_profiles
+
     return _rpc("has_any", registry=_registry({}), bootstrap=list(_builtin_profiles._BOOTSTRAP_HARNESS_KEYS))
 
 

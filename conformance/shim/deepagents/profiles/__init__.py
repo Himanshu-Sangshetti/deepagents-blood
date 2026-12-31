@@ -1,4 +1,10 @@
 from deepagents import _stubs
-from deepagents.profiles.harness import GeneralPurposeSubagentProfile, HarnessProfile, HarnessProfileConfig, register_harness_profile
+from deepagents.profiles.harness.harness_profiles import (
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    HarnessProfileConfig,
+    register_harness_profile,
+)
+from deepagents.profiles.provider.provider_profiles import ProviderProfile, register_provider_profile
 
 __getattr__ = _stubs.attribute(__name__)

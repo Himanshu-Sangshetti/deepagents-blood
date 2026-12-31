@@ -1,0 +1,86 @@
+/// `deepagents/_models.py`: what a chat model says about itself, and when two names mean the same provider.
+namespace deepagents
+
+fn is_bedrock_provider(provider: str) -> bool {
+    let p = normalize_provider(provider)
+    p == "amazon_bedrock" || p == "anthropic_bedrock" || p == "aws" || p == "bedrock" || p == "bedrock_converse"
+}
+
+fn is_bedrock_class(name: str) -> bool {
+    name == "ChatAnthropicBedrock" || name == "ChatBedrock" || name == "ChatBedrockConverse" || name == "ChatBedrockNovaSonic"
+}
+
+/// `provider.lower().replace("-", "_")`, with the known aliases folded.
+pub fn normalize_provider(provider: str) -> str {
+    let lowered = std.text.lower(provider).replace("-", "_")
+    if lowered == "azure_openai" { return "azure" }
+    if lowered == "mistralai" { return "mistral" }
+    lowered
+}
+
+fn is_bedrock_nova_model_id(model: str) -> bool {
+    let identifier = model.clone()
+    for prefix in ["apac.", "amer.", "au.", "eu.", "global.", "jp.", "sa.", "us.", "us-gov."] {
+        if identifier.starts_with(prefix) {
+            identifier = deepagents.py.cut(identifier, prefix.len(), identifier.len())
+            break
+        }
+    }
+    identifier.starts_with("amazon.nova-")
+}
+
+/// Whether a model spec targets AWS Bedrock.
+pub fn is_bedrock_spec(model: str) -> bool {
+    if is_bedrock_nova_model_id(model) { return true }
+    match deepagents.py.partition(model, ":") {
+        .Some((provider, _)) => is_bedrock_provider(provider),
+        .None => false,
+    }
+}
+
+/// Whether a built model targets AWS Bedrock.
+pub fn is_bedrock_built(provider: Option<str>, class_name: str) -> bool {
+    if provider is .Some(p) && is_bedrock_provider(p) { return true }
+    is_bedrock_class(class_name)
+}
+
+/// How far `spec` agrees with a model's identifier: settled, or waiting to hear the model's provider.
+pub enum SpecMatch {
+    Settled { matches: bool }
+    NeedsProvider { provider: str }
+}
+
+pub fn match_identifier(current: Option<str>, spec: str) -> SpecMatch {
+    let .Some(id) = current else { return .Settled { matches: false } }
+    if spec == id { return .Settled { matches: true } }
+    let .Some((provider, name)) = deepagents.py.partition(spec, ":") else { return .Settled { matches: false } }
+    if name != id { return .Settled { matches: false } }
+    .NeedsProvider { provider: provider }
+}
+
+/// Whether the spec's provider is the model's. A provider that cannot be inspected is taken on trust.
+pub fn provider_agrees(wanted: str, current: Option<str>) -> bool {
+    let .Some(p) = current else { return true }
+    normalize_provider(wanted) == normalize_provider(p)
+}
+
+test "a spec matches by identifier, and by provider when both are known" {
+    assert(match_identifier(.Some("gpt-5"), "gpt-5") is .Settled { matches } && matches)
+    assert(match_identifier(.Some("gpt-5"), "openai:gpt-6") is .Settled { matches } && !matches)
+    assert(match_identifier(.None, "openai:gpt-5") is .Settled { matches } && !matches)
+    assert(match_identifier(.Some("a:b"), "ollama:a:b") is .NeedsProvider { .. })
+    assert(provider_agrees("mistralai", .Some("Mistral")))
+    assert(provider_agrees("azure_openai", .Some("azure")))
+    assert(provider_agrees("anything", .None))
+    assert(!provider_agrees("openai", .Some("anthropic")))
+}
+
+test "bedrock specs and classes" {
+    assert(is_bedrock_spec("us.amazon.nova-pro-v1:0"))
+    assert(is_bedrock_spec("us-gov.amazon.nova-lite"))
+    assert(is_bedrock_spec("Bedrock-Converse:x"))
+    assert(!is_bedrock_spec("bedrock"))
+    assert(!is_bedrock_spec("openai:gpt-5"))
+    assert(is_bedrock_built(.None, "ChatBedrock"))
+    assert(!is_bedrock_built(.Some("openai"), "ChatOpenAI"))
+}

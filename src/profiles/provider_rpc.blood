@@ -4,9 +4,61 @@ namespace deepagents.profiles
 /// Lets OpenRouter route to Azure again, which the SDK turns off by default.
 const OPENROUTER_ALLOW_AZURE_ENV: str = "DEEPAGENTS_OPENROUTER_ALLOW_AZURE"
 
-pub fn provider_rpc(name: str) -> std.json.Value fails { deepagents.py.Raise } {
+fn constant(name: str) -> Option<str> {
     match name {
-        "openrouter_allow_azure_env" => deepagents.py.text(OPENROUTER_ALLOW_AZURE_ENV),
+        "openrouter_allow_azure_env" => .Some(OPENROUTER_ALLOW_AZURE_ENV),
+        "openrouter_app_url" => .Some(OPENROUTER_APP_URL),
+        "openrouter_app_title" => .Some(OPENROUTER_APP_TITLE),
+        "openrouter_min_version" => .Some(OPENROUTER_MIN_VERSION),
+        "nvidia_header" => .Some("X-BILLING-INVOKE-ORIGIN"),
+        "nvidia_origin" => .Some("DeepAgents"),
+        _ => .None,
+    }
+}
+
+fn with_log(move out: std.json.ObjectBuilder, log: Option<str>) -> std.json.Value {
+    out.push("log", deepagents.py.opt_text(log))
+    out.finish()
+}
+
+pub fn provider_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    if constant(name) is .Some(value) { return deepagents.py.text(value) }
+    match name {
+        "check_spec" => {
+            let checked = check_spec(p.text("spec"))
+            let out = std.json.object()
+            out.push("wanted", deepagents.py.flag(checked.wanted))
+            with_log(move out, checked.log)
+        },
+        "lookup" => {
+            let layers = provider_layers(p.text("spec"), p.texts("registered"))
+            let out = std.json.object()
+            out.push("keys", deepagents.py.texts(layers.keys))
+            with_log(move out, layers.log)
+        },
+        "miss" => deepagents.py.text("No provider profile matched spec ${deepagents.py.repr(p.text("spec"))}; building the model with caller kwargs only. Registry keys are matched exactly, so check the provider and model identifier."),
+        "register" => {
+            let key = p.text("key")
+            validate_profile_key(key)?
+            if p.flag("exists") {
+                deepagents.py.text("Merging ProviderProfile under ${deepagents.py.repr(key)} on top of existing registration; init_kwargs and factory outputs merge with the new profile winning on shared keys, and pre_init callables chain.")
+            } else { .Null }
+        },
+        "merge" => {
+            let base = p.raw("base")
+            let patch = p.raw("patch")
+            let out = std.json.object()
+            out.push("init_kwargs", layered([deepagents.py.field(base, "init_kwargs"), deepagents.py.field(patch, "init_kwargs")]))
+            for key in ["pre_init", "factory"] {
+                out.push(key, merged_callable(deepagents.py.bool_or(base, key, false), deepagents.py.bool_or(patch, key, false)))
+            }
+            out.finish()
+        },
+        "compose" => layered([p.raw("init_kwargs"), p.raw("factory"), p.raw("kwargs")]),
+        "nvidia_kwargs" => nvidia_kwargs(),
+        "openai_kwargs" => openai_kwargs(),
+        "openrouter_kwargs" => openrouter_kwargs(p.raw("env")),
+        "check_openrouter_version" => deepagents.py.opt_text(check_openrouter(p.text("installed"))?),
         _ => fail deepagents.py.Raise.not_ported("profiles.provider.$name"),
     }
 }

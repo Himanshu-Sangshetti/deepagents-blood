@@ -1,0 +1,58 @@
+/// `_models.*` over RPC.
+namespace deepagents
+
+fn log_entry(level: str, message: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push("level", deepagents.py.text(level))
+    out.push("message", deepagents.py.text(message))
+    out.finish()
+}
+
+fn provider_reply(p: deepagents.py.Params) -> std.json.Value {
+    let out = std.json.object()
+    let logs: Vec<std.json.Value> = []
+    let where = "${p.text("module")}.${p.text("class_name")}"
+    let provider: Option<str> = .None
+    if p.opt_text("error") is .Some(error) {
+        logs.push(log_entry("info", "Could not extract provider from $where via _get_ls_params: $error"))
+    } else if p.opt_text("not_mapping") is .Some(kind) {
+        logs.push(log_entry("info", "Could not extract provider from $where: _get_ls_params returned $kind, not a mapping"))
+    } else if p.opt_text("ls_provider") is .Some(found) && !found.is_empty() {
+        provider = .Some(found.clone())
+    }
+    out.push("provider", deepagents.py.opt_text(provider))
+    out.push("logs", deepagents.py.list(move logs))
+    out.finish()
+}
+
+fn matches_reply(p: deepagents.py.Params) -> std.json.Value {
+    let out = std.json.object()
+    match match_identifier(p.opt_text("identifier"), p.text("spec")) {
+        .Settled { matches } => out.push("matches", deepagents.py.flag(matches)),
+        .NeedsProvider { provider } => if !p.flag("inspected") {
+            out.push("inspect", .Bool(true))
+        } else {
+            let current = p.opt_text("provider")
+            out.push("matches", deepagents.py.flag(provider_agrees(provider, current)))
+            if current.is_none() {
+                out.push("debug", deepagents.py.text("Matched spec ${deepagents.py.repr(p.text("spec"))} on identifier alone; provider for ${p.text("module")}.${p.text("class_name")} is uninspectable, so the spec's ${deepagents.py.repr(provider)} provider was not verified"))
+            }
+        },
+    }
+    out.finish()
+}
+
+pub fn models_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        "identifier" => {
+            let first = p.opt_text("model_name") ?? ""
+            let second = p.opt_text("model") ?? ""
+            if !first.is_empty() { deepagents.py.text(first) } else if !second.is_empty() { deepagents.py.text(second) } else { .Null }
+        },
+        "provider" => provider_reply(p),
+        "is_bedrock_spec" => deepagents.py.flag(is_bedrock_spec(p.text("spec"))),
+        "is_bedrock_built" => deepagents.py.flag(is_bedrock_built(p.opt_text("provider"), p.text("class_name"))),
+        "matches" => matches_reply(p),
+        _ => fail deepagents.py.Raise.not_ported("_models.$name"),
+    }
+}

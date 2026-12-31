@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.abc
 import importlib.machinery
+import os
 import sys
 import types
 
@@ -47,9 +48,19 @@ def attribute(module: str, answered: dict[str, str] | None = None):
             return call(answered[name])
         if name.startswith("__"):
             raise AttributeError(name)
+        if _is_submodule(module, name):
+            return importlib.import_module(f"{module}.{name}")
         return missing(module, name)
 
     return __getattr__
+
+
+def _is_submodule(module: str, name: str) -> bool:
+    """Whether `from module import name` should load a file of this package instead of getting a stub."""
+    return any(
+        os.path.isfile(os.path.join(root, f"{name}.py")) or os.path.isdir(os.path.join(root, name))
+        for root in getattr(sys.modules.get(module), "__path__", ())
+    )
 
 
 class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):

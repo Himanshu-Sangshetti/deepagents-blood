@@ -1,0 +1,69 @@
+/// The harness profiles the SDK registers for particular models. The texts are upstream's.
+namespace deepagents.profiles
+
+const CLAUDE_GUIDANCE: str = "<use_parallel_tool_calls>\nIf you intend to call multiple tools and there are no dependencies between the tool calls, make all of the independent tool calls in parallel. Prioritize calling tools simultaneously whenever the actions can be done in parallel rather than sequentially. For example, when reading 3 files, run 3 tool calls in parallel to read all 3 files into context at the same time. Maximize use of parallel tool calls where possible to increase speed and efficiency. However, if some tool calls depend on previous calls to inform dependent values like the parameters, do NOT call these tools in parallel and instead call them sequentially. Never use placeholders or guess missing parameters in tool calls.\n</use_parallel_tool_calls>\n\n<investigate_before_answering>\nNever speculate about code you have not opened. If the user references a specific file, you MUST read the file before answering. Make sure to investigate and read relevant files BEFORE answering questions about the codebase. Never make any claims about code before investigating unless you are certain of the correct answer - give grounded and hallucination-free answers.\n</investigate_before_answering>\n\n<tool_result_reflection>\nAfter receiving tool results, carefully reflect on their quality and determine optimal next steps before proceeding. Use your thinking to plan and iterate based on this new information, and then take the best next action.\n</tool_result_reflection>"
+
+const OPUS_OVERLAY: str = "\n\n<tool_usage>\nWhen a task depends on the state of files, tests, or system output, use tools to observe that state directly rather than reasoning from memory about what it probably contains. Read files before describing them. Run tests before claiming they pass. Search the codebase before asserting a symbol does or does not exist. Active investigation with tools is the default mode of working, not a fallback.\n</tool_usage>\n\n<subagent_usage>\nDo not spawn a subagent for work you can complete directly in a single response (e.g. refactoring a function you can already see).\n\nSpawn multiple subagents in the same turn when fanning out across items or reading multiple files.\n</subagent_usage>"
+
+const CODEX_SUFFIX: str = "## Codex-Specific Behavior\n\n- You are an autonomous senior engineer. Once given a direction, proactively gather context, plan, implement, and verify without waiting for additional prompts at each step.\n- Persist until the task is fully handled end-to-end within the current turn whenever feasible. Do not stop at analysis or partial fixes; carry changes through implementation, verification, and a clear explanation of outcomes.\n- Bias to action: default to implementing with reasonable assumptions. Do not end your turn with clarifications unless truly blocked.\n- Do not communicate an upfront plan or status preamble before acting. Just act.\n\n## Parallel Tool Use\n\n- Before any tool call, decide ALL files and resources you will need.\n- Batch reads, searches, and other independent operations into parallel tool calls instead of issuing them one at a time.\n- Only make sequential calls when you truly cannot determine the next step without seeing a prior result.\n\n## Plan Hygiene\n\n- Before finishing, reconcile every TODO or plan item created via write_todos. Mark each as done, blocked (with a one-sentence reason), or cancelled. Do not finish with pending items."
+
+const SELECTIVE_TASK_DESCRIPTION: str = "Launch an ephemeral subagent to handle a well-scoped task.\n\nAvailable agent types and the tools they have access to:\n{available_agents}\n\nSpecify subagent_type to select the agent. Usage notes:\n- Select an agent according to its description and the user's explicit requirements.\n- Launch multiple agents concurrently when their tasks are independent and their write scopes do not conflict, using a single message with multiple tool calls.\n- Each invocation is stateless by default: the agent sees only the prompt you give it and returns a single final report. Put sufficient context in the prompt — unless an agent type below says it inherits your conversation instead. State a bounded deliverable, relevant constraints, and the expected result.\n- The agent's report is not shown to the user; relay a summary yourself.\n- Tell the agent whether to create content, analyze, or only research, since it can't necessarily see the user's intent unless it inherits your conversation, as noted per agent type below.\n- If an agent's description says to use it proactively, do so without waiting to be asked."
+
+const SELECTIVE_SUBAGENT_DESCRIPTION: str = "General-purpose agent for substantial, independent work with its own deliverable, such as a separate part of the solution that can proceed in parallel with yours. Do not delegate reviews, audits, re-derivations, or verification of work you are doing or have done; check it yourself with direct tools. Do not hand off a phase (research, implementation, testing) of a task you own. Prefer direct tools for searches, reading code, small edits, and tightly coupled next steps. Complexity or uncertainty is not sufficient reason to delegate. This agent has the same capabilities as the main agent."
+
+fn suffixed(suffix: str) -> std.json.ObjectBuilder {
+    let out = std.json.object()
+    out.push("system_prompt_suffix", deepagents.py.text(suffix))
+    out
+}
+
+fn selective() -> std.json.ObjectBuilder {
+    let tools = std.json.object()
+    tools.push("task", deepagents.py.text(SELECTIVE_TASK_DESCRIPTION))
+    let subagent = std.json.object()
+    subagent.push("description", deepagents.py.text(SELECTIVE_SUBAGENT_DESCRIPTION))
+    let out = std.json.object()
+    out.push("tool_description_overrides", tools.finish())
+    out.push("general_purpose_subagent", subagent.finish())
+    out
+}
+
+fn registration(keys: Vec<str>, move profile: std.json.ObjectBuilder, extra: Option<str>) -> std.json.Value {
+    let out = std.json.object()
+    out.push("keys", deepagents.py.texts(keys))
+    out.push("profile", profile.finish())
+    out.push("extra_middleware", deepagents.py.opt_text(extra))
+    out.finish()
+}
+
+/// What the built-in module \`name\` registers: the keys, the profile's fields, and which middleware it adds.
+fn builtin(name: str) -> std.json.Value fails { deepagents.py.Raise } {
+    match name {
+        "_anthropic_opus_4_7" => registration(["anthropic:claude-opus-4-7"], suffixed("$CLAUDE_GUIDANCE$OPUS_OVERLAY"), .None),
+        "_anthropic_sonnet_4_6" => registration(["anthropic:claude-sonnet-4-6"], suffixed(CLAUDE_GUIDANCE), .None),
+        "_anthropic_haiku_4_5" => registration(["anthropic:claude-haiku-4-5"], suffixed(CLAUDE_GUIDANCE), .None),
+        "_openai_codex" => registration(["openai:gpt-5.1-codex", "openai:gpt-5.2-codex", "openai:gpt-5.3-codex"],
+            suffixed(CODEX_SUFFIX), .Some("todo")),
+        "_openai_gpt_6_1_sol" => registration(["openai:gpt-6.1-sol"], selective(), .None),
+        "_fireworks_kimi_k3p1_pro" => registration(["fireworks:accounts/fireworks/models/kimi-k3p1-pro"], selective(), .None),
+        _ => fail deepagents.py.Raise.not_ported("profiles.harness.builtin $name"),
+    }
+}
+
+/// The text logged and warned about a profile plugin that could not be loaded.
+fn plugin_message(p: deepagents.py.Params) -> str {
+    let group = p.text("group")
+    let label = p.text("name_repr")
+    let shown = match p.opt_text("dist") {
+        .Some(dist) if !dist.is_empty() => "$label (dist=${deepagents.py.repr(dist)})",
+        _ => label,
+    }
+    let value = p.text("value_repr")
+    let kind = p.text("kind")
+    match kind {
+        "load" => "Skipping $group plugin $shown: failed to load entry point $value: ${p.text("error_type")}: ${p.text("error")}",
+        "not_callable" => "Skipping $group plugin $shown: entry point $value did not resolve to a callable.",
+        "raised" => "Skipping $group plugin $shown: registration callable $value raised: ${p.text("error_type")}: ${p.text("error")}",
+        _ => "Failed to enumerate entry points; no third-party profile plugins will load: ${p.text("error_type")}: ${p.text("error")}",
+    }
+}

@@ -41,6 +41,8 @@ fn registry_param(p: deepagents.py.Params) -> Map<str, std.json.Value> {
 
 pub fn harness_rpc(name: str, p: deepagents.py.Params) -> std.json.Value fails { deepagents.py.Raise } {
     match name {
+        "builtin" => builtin(p.text("name"))?,
+        "plugin_message" => deepagents.py.text(plugin_message(p)),
         "validate_key" => { validate_profile_key(p.text("key"))?; .Null },
         "check_exclusions" => { check_exclusions(p.items("entries"), p.flag("runtime"))?; .Null },
         "subagent_parse" => parse_subagent(p.raw("data"))?,
