@@ -21,6 +21,7 @@ The SDK stands on LangChain and LangGraph. Only the part it uses is rebuilt here
 | State, reducers, message merging | ported | `src/langchain/state.blood`, `reducers.blood`: LangGraph's channels, `add_messages` and the delta reducer; checkpoints are not kept. A fractional `recursion_limit` is ignored |
 | Checkpoints and resume | to do | `bsqlite` for the durable one |
 | Interrupts for human approval | to do | |
+| MCP client | partial | `src/mcp`: tools over stdio and streamable HTTP as `langchain-mcp-adapters` 0.3.2 offers them, as a `Tools.Mcp` layer; `deepagents run` does not wire it yet. See "MCP" |
 | Streaming of steps and tokens | to do | |
 | Middleware hooks | ported | the six hooks, `jump_to`, middleware tools and state; Blood middleware is a `Middleware` layer. A hook may return one `Command` with an update; a list of them, `goto`, `resume` and `graph` raise `NotPortedError`. The `config` hooks and tools get lacks LangGraph's own `metadata` and `configurable` entries |
 | Host callbacks over RPC | ported | `src/rpc/host.blood`, `host_layers.blood`: Python models, tools, middleware and reducers answer the runtime's services. `src/rpc/lanes.blood` gives each concurrent tool call its own lane; `conformance/shim/deepagents/_agent.py` marshals |
@@ -62,6 +63,42 @@ Gaps:
 - `NaN` and `Infinity` in a reply are refused; Python reads them.
 - Token counts that do not fit in 64 bits after adding stop at the largest number; Python keeps counting.
 - A streamed reply with tens of thousands of distinct tool call indexes adds up in quadratic time.
+
+### MCP
+
+`src/mcp` is what upstream gets from `MultiServerMCPClient.get_tools`: the same tool names and definitions, the same
+content blocks, `artifact` and error status, and the same failures. `conformance/check_mcp.py`, run by
+`scripts/check.sh`, compares both on local servers, then attacks the Blood side; `src/mcp_probe.blood` is a working
+example of the wiring. A program plugs it in like this:
+
+```blood
+let client = deepagents.mcp.Client.connect(deepagents.mcp.parse_servers(settings)?)?   // {"name": {"command", "args"} or {"url"}}
+let tools = client.with(|c| c.tool_specs())                                            // add to the agent's tools
+provide { ...model layers, base Tools layer... } {
+    provide { deepagents.langchain.Tools.Mcp(client) } {                               // Filesystem and Task go inside this
+        ...run...
+    }
+}
+deepagents.mcp.Client.close(move client)                                               // on every path
+```
+
+It needs an `http.Client` (with `allow_http` and `allow_private_ips` for a local server), even for stdio servers only.
+With `create_deep_agent_with`, put the specs in `Options.tools`, so subagents get them, and provide `Tools.Task` inside
+`Tools.Mcp`, as the probe does. A program with no other tools can use `Tools.Unhandled` as the base.
+
+Gaps:
+
+- Tools only: no resources, prompts, elicitation, sampling, callbacks, interceptors, or SSE and WebSocket transports.
+- `structuredContent` is not validated against a tool's `outputSchema`; only its presence is checked.
+- No standalone `GET` stream, so a server cannot speak outside a request, and a cut reply stream is not resumed with
+  `Last-Event-ID`. A server's notifications are ignored, `tools/list_changed` included.
+- A redirect is followed only as a 307 or 308 on the same server. No OAuth, proxies or client certificates.
+- `resource_link` addresses get `AnyUrl`'s lower-case scheme and host and trailing slash, not its percent-encoding or
+  default-port removal.
+- The text of a transport failure differs from `httpx`'s. A JSON-RPC error, a lost connection and a timeout read as
+  upstream's.
+- A stdio server that does not exit when its stdin closes is killed after 2 s, without a `SIGTERM` first.
+- An MCP tool named `task` is shadowed by `Tools.Task` when there are subagents.
 
 ## Backends
 
