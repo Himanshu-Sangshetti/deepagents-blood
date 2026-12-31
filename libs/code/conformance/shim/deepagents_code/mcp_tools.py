@@ -25,6 +25,11 @@ _MCP_TOOL_NAME_MAX_LENGTH = 64
 _MCP_ORIGINAL_TOOL_NAME_KEY = "_deepagents_code_mcp_tool"
 
 
+def _absolute(path: str | Path) -> str:
+    """For Blood, whose working directory is not the caller's. `..` stays: after a symlink it cannot be folded."""
+    return os.path.join(os.getcwd(), path)
+
+
 def _warned(function: str, /, **params: Any) -> Any:
     reply = rpc(function, **params)
     for message in reply["warnings"]:
@@ -78,22 +83,22 @@ def _json_error_snippet(doc: str, lineno: int, colno: int, *, pos: int | None = 
 
 
 def load_mcp_config(config_path: str) -> dict[str, Any]:
-    reply = rpc("load_mcp_config", path=os.path.abspath(config_path), shown=str(config_path))
+    reply = rpc("load_mcp_config", path=_absolute(config_path), shown=str(config_path))
     if "json_error" in reply:
         raise json.JSONDecodeError(**{"msg" if k == "message" else k: v for k, v in reply["json_error"].items()})
     return reply["config"]
 
 
 def load_mcp_config_with_error(config_path: Path) -> tuple[dict[str, Any] | None, str | None]:
-    return tuple(_warned("load_mcp_config_with_error", path=os.path.abspath(config_path)))
+    return tuple(_warned("load_mcp_config_with_error", path=_absolute(config_path)))
 
 
 def _load_mcp_config_top_level_with_error(config_path: Path) -> tuple[dict[str, Any] | None, str | None]:
-    return tuple(_warned("load_top_level_with_error", path=os.path.abspath(config_path)))
+    return tuple(_warned("load_top_level_with_error", path=_absolute(config_path)))
 
 
 def load_mcp_config_lenient(config_path: Path, *, disabled_servers: Collection[str] = ()) -> dict[str, Any] | None:
-    return _warned("load_mcp_config_lenient", path=os.path.abspath(config_path), disabled=list(disabled_servers))
+    return _warned("load_mcp_config_lenient", path=_absolute(config_path), disabled=list(disabled_servers))
 
 
 def load_merged_mcp_configs_lenient(
@@ -101,7 +106,7 @@ def load_merged_mcp_configs_lenient(
 ) -> dict[str, Any] | None:
     return _warned(
         "load_merged_mcp_configs_lenient",
-        paths=[os.path.abspath(path) for path in config_paths],
+        paths=[_absolute(path) for path in config_paths],
         disabled=list(disabled_servers),
     )
 
@@ -119,7 +124,7 @@ def _merge_mcp_configs_with_sources(
 
 def resolve_mcp_server_sources(config_paths: Collection[Path]) -> dict[str, Path]:
     paths = list(config_paths)
-    sources = _warned("resolve_mcp_server_sources", paths=[os.path.abspath(path) for path in paths])
+    sources = _warned("resolve_mcp_server_sources", paths=[_absolute(path) for path in paths])
     return {name: paths[index] for name, index in sources.items()}
 
 
@@ -167,7 +172,7 @@ class MCPConfigIdentity(StrEnum):
 
 def _same_config_location(first: Path, second: Path) -> MCPConfigIdentity:
     return MCPConfigIdentity(
-        _warned("same_config_location", first=os.path.abspath(first), second=os.path.abspath(second))
+        _warned("same_config_location", first=_absolute(first), second=_absolute(second))
     )
 
 
