@@ -78,6 +78,29 @@ fn rows(mut db: bsqlite.Database, sql: str, values: Vec<str>, width: u64) -> Vec
     out
 }
 
+fn create_error(e: std.sys.IoError) -> deepagents.py.Raise { deepagents.py.Raise.of("OSError", "checkpoint database: $e") }
+
+/// Create the folders above `path` that are missing, for this user alone.
+fn private_parents(path: str) needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    let .Some(parent) = std.path.parent_view(path) else { return }
+    if parent == "" || (try std.sys.Fs.exists(parent)) is .Ok(true) { return }
+    private_parents(parent)?
+    let made: Result<(), std.sys.IoError> = try std.sys.Fs.create_dir_mode(parent, 0o700)
+    match made {
+        .Ok(_) => (),
+        .Err(e) if e.kind == .Exists => (),
+        .Err(e) => fail create_error(e),
+    }
+}
+
+/// Create a file for this user alone, unless it is there. Threads hold what the agent read and wrote.
+fn private_file(path: str) needs { std.sys.Fs } fails { deepagents.py.Raise } {
+    match try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600) {
+        .Ok(fd) => { let _ = try std.sys.Fs.close(fd) },
+        .Err(e) => fail create_error(e),
+    }
+}
+
 /// Open the database and give it its tables.
 fn open_ready(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw_trusted(path)?
@@ -102,6 +125,8 @@ fn open_ready(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlit
 /// The busy timeout covers neither the open nor the switch to WAL, which fail at once while another process does the same
 /// to a new file. So all of it is tried again.
 pub fn SqliteThreads.open(path: str) -> SqliteThreads needs { std.sys.Clock, std.sys.Fs } fails { deepagents.py.Raise } {
+    private_parents(path)?
+    private_file(path)?
     let until = std.sys.Clock.now() + PATIENCE_MS * 1_000_000
     while true {
         match try open_ready(path) {
@@ -140,7 +165,7 @@ pub fn SqliteThreads.claim(s: SqliteThreads, thread: Thread, answers: bool) -> C
     let at: u64 = 0
     for i in 0..7 { at = at * 256 + digest[i].to_u64() }
     let how: std.os.FlockMode = .RangeExclusive { start: at, len: 1 }
-    let fd = match try std.sys.Fs.open("${s.path}-runs", .ReadWriteCreate) {
+    let fd = match try std.sys.Fs.open_mode_os(std.path.OsPath.from_str("${s.path}-runs"), .ReadWriteCreate, 0o600) {
         .Ok(f) => f,
         .Err(e) => fail lock_error(e),
     }

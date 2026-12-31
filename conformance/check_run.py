@@ -705,9 +705,21 @@ def check_mcp_signals() -> None:
 
 
 def check_checkpoint_files() -> None:
-    """Programs that start on one new file wait for each other."""
-    model = serve([{"content": "x"}] * 200)
+    """Only the user can read a kept thread, whatever the umask, and programs that start on one new file wait for each other."""
+    look = "stat -c '%a %n' new new/deep new/deep/* > modes"
+    model = serve([calls(call("write_file", {"file_path": "/a", "content": "TOPSECRET"})), run(look)] + [{"content": "x"}] * 200)
     env = {**os.environ, "URL": f"{model.url}/chat/completions"}
+    with tempfile.TemporaryDirectory() as root:
+        done = subprocess.run([str(REPO / "deepagents"), "run"], env={**env, "ROOT": root, "EXECUTE": "1", "CHECKPOINTS": f"{root}/new/deep/t.db"},
+                              capture_output=True, text=True, timeout=60, umask=0o022)
+        assert done.returncode == 0, done
+        modes = dict(reversed(line.split()) for line in Path(root, "modes").read_text().splitlines())
+        kept = {f"new/deep/t.db{end}": "600" for end in ("", "-runs", "-shm", "-wal")}
+        assert modes == {"new": "700", "new/deep": "700", **kept}, modes
+        assert all(file.stat().st_mode & 0o77 == 0 for file in Path(root, "new/deep").iterdir()), "private after the run"
+        os.chmod(f"{root}/new", 0o755)
+        done = subprocess.run([str(REPO / "deepagents"), "run"], env={**env, "ROOT": root, "CHECKPOINTS": "t.db"}, cwd=f"{root}/new", capture_output=True, text=True, timeout=60)
+        assert done.returncode == 0 and Path(root, "new").stat().st_mode & 0o777 == 0o755, "a folder that was there is left as it is"
     for made in (False, True):
         for _ in range(8):
             with tempfile.TemporaryDirectory() as root:
