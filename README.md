@@ -24,6 +24,36 @@ Not ported yet:
 
 [docs/COMPONENTS.md](docs/COMPONENTS.md) has the full list.
 
+## Install a release
+
+The standalone binary needs no Blood compiler, Python or checkout. Releases are packaged as one tarball per platform with
+`SHA256SUMS`; there is no GitHub release or hosted download yet, so the artifact is built or taken from CI's private
+`platforms` artifacts.
+
+| Platform | File | Needs |
+|---|---|---|
+| Linux x86-64 | `deepagents-VERSION-linux-x86_64.tar.gz` | glibc 2.38+ (Ubuntu 24.04 or newer), an x86-64-v3 CPU (AVX2) |
+| Linux arm64 | `deepagents-VERSION-linux-arm64.tar.gz` | glibc 2.38+ |
+| macOS, Apple Silicon | `deepagents-VERSION-macos-arm64.tar.gz` | macOS 15 or newer; ad-hoc signed, not notarized |
+
+Build the tarball for this machine and install it from the local artifact directory:
+
+```sh
+scripts/build_release.sh --out dist            # needs scripts/setup.sh once
+sh install.sh --release-dir dist               # verifies SHA256SUMS; installs to ~/.local/bin/deepagents
+export PATH="$HOME/.local/bin:$PATH"
+deepagents run
+```
+
+`--prefix DIR` changes where it installs (`DIR/bin/deepagents`). From a private URL or artifact server,
+`sh install.sh --release-url https://host/path --version VER`. A tarball whose checksum does not match is refused before
+anything is installed. The clean-container test installs and runs the tarball in a bare `ubuntu:24.04` Docker image:
+
+```sh
+python3 conformance/test_install.py --dist dist        # Docker, on Linux
+python3 conformance/test_install.py --dist dist --local # this machine, also for macOS
+```
+
 ## Run it
 
 ```sh
