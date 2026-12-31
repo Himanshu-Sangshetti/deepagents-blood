@@ -104,9 +104,10 @@ The complete list, with each place, is `conformance/api_gaps.json`.
 A package root or ported module answers any name upstream does not have with a stand-in that raises `NotPortedError` when
 used: `hasattr(deepagents, "typo")` is `True` and `getattr` returns a class, where upstream raises `AttributeError`.
 Code that detects a feature by `hasattr`/`getattr(..., None)` will take the stand-in for the real thing and then fail at the
-call, not at the probe. Importing an unknown module still raises `ImportError` as upstream does, and the private modules
-upstream has but Blood does not (`_excluded_middleware`, `middleware._overflow_clip`, `middleware._skill_tools`,
-`middleware._state`) raise `ImportError` too.
+call, not at the probe. Importing a module that does not exist raises `ModuleNotFoundError` as upstream does. The private
+modules upstream has that Blood has no file for (`_excluded_middleware`, `middleware._overflow_clip`,
+`middleware._skill_tools`, `middleware._state`, `backends._posix_process`, `backends._windows_process`) import as empty
+modules whose every name is such a stand-in.
 
 ### 5. `durability` is ignored
 
