@@ -3468,7 +3468,7 @@
   },
   "test_middleware.py": {
    "TestAddMiddleware::test_filesystem_middleware": "pass",
-   "TestAddMiddleware::test_multiple_middleware": "fail",
+   "TestAddMiddleware::test_multiple_middleware": "pass",
    "TestAddMiddleware::test_subagent_middleware": "vacuous",
    "TestBuildEvictedContent::test_multiple_non_text_blocks_preserved": "pass",
    "TestBuildEvictedContent::test_string_content_returns_string": "pass",
