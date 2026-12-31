@@ -1,7 +1,7 @@
 """The two real setups the end-to-end tasks compare, and one measured run of a task on either.
 
     .e2e/python    upstream deepagents, installed from the pinned commit into its own venv
-    .e2e/blood     the built binary and its tool file
+    .e2e/blood     the built binary
     .e2e/bin       the machine's commands without Python: the PATH of both agents
 
 Every run gets a new directory with its own files, HOME, checkpoints and model server.
@@ -252,7 +252,6 @@ def python_version() -> str:
 def install_blood(target: Path) -> Path:
     target.mkdir(parents=True)
     shutil.copy2(REPO / "deepagents", target / "deepagents")
-    shutil.copy2(REPO / "assets/tools_default.json", target / "tools.json")
     return target / "deepagents"
 
 
@@ -380,7 +379,6 @@ class Blood:
             "ROOT": str(run.root),
             "URL": f"{url}/chat/completions",
             "MODEL": model,
-            "TOOLS_FILE": str(self.binary.parent / "tools.json"),
             "PROMPT": step["say"],
         }
         return Process(run, [str(self.binary), "run"], env, kind=self.name)

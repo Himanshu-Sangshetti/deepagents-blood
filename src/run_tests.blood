@@ -1,0 +1,102 @@
+/// The program's agent against a scripted model, on a real directory.
+namespace deepagents.run
+
+/// What a run answered, or its error, and the requests it made.
+struct Ran { answer: Result<str, deepagents.py.Raise>, seen: Vec<deepagents.langchain.ChatRequest> }
+
+fn asking(root: str, name: str, args: str) -> Ran
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks } fails { std.json.Bad } {
+    let call = deepagents.middleware.calls_for("1", name, args)?
+    let script = std.sync.Shared.new_mutex(deepagents.middleware.Script { turns: [deepagents.middleware.turn("", [call])], seen: [] })
+    defer std.sync.Shared.release_mutex(move script)
+    let answer: Result<str, deepagents.py.Raise> = provide { deepagents.langchain.ChatModel.Turns(script.share()) } {
+        try answer(Settings { root: root.clone(), url: "http://localhost/v1", model: "m" }, "go")
+    }
+    Ran { answer, seen: std.sync.Shared.with_mutex(script) { mut s => s.seen.clone() } }
+}
+
+/// The tool's answer as the model got it.
+fn told(ran: Ran) -> str {
+    if ran.seen.len() < 2 { return "" }
+    let messages = ran.seen[1].messages
+    deepagents.middleware.message_text(messages[messages.len() - 1])
+}
+
+test "file tools stay under their root" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, std.Log.Null } {
+        std.test.with_temp_dir("run-root", |dir| {
+            let root = "$dir/root"
+            std.sys.Fs.make_dir_all(root)?
+            std.sys.write_text("$dir/secret", "marker")?
+            std.sys.write_text("$root/ok", "fine")?
+            for name in ["read_file", "write_file", "edit_file", "delete"] {
+                let ran = asking(root, name, "{\"file_path\": \"/../secret\", \"content\": \"x\", \"old_string\": \"marker\", \"new_string\": \"x\"}")?
+                assert told(ran) == "Error: Path traversal not allowed: /../secret"
+            }
+            for name in ["ls", "grep", "glob"] {
+                assert told(asking(root, name, "{\"path\": \"/../secret\", \"pattern\": \"marker\"}")?) == "Error: Path traversal not allowed: /../secret"
+            }
+            std.sys.Fs.symlink(dir.clone(), "$root/out")?
+            std.sys.Fs.symlink("$dir/made", "$root/dangling")?
+            // A link that leaves the root ends the run, as upstream.
+            for (name, args) in [
+                ("read_file", "{\"file_path\": \"/out/secret\"}"),
+                ("edit_file", "{\"file_path\": \"/out/secret\", \"old_string\": \"marker\", \"new_string\": \"x\"}"),
+                ("delete", "{\"file_path\": \"/out/secret\"}"),
+                ("write_file", "{\"file_path\": \"/dangling\", \"content\": \"x\"}"),
+                ("write_file", "{\"file_path\": \"/out/made\", \"content\": \"x\"}"),
+                ("ls", "{\"path\": \"/out\"}"),
+            ] {
+                let ran = asking(root, name, args)?
+                assert ran.answer is .Err(e) && e.kind == "ValueError" && e.message.contains("outside root directory")
+                assert ran.seen.len() == 1
+            }
+            assert told(asking(root, "grep", "{\"pattern\": \"marker\"}")?) == "No matches found"
+            assert told(asking(root, "glob", "{\"pattern\": \"**/secret\"}")?) == "No files found"
+            assert told(asking(root, "ls", "{\"path\": \"/\"}")?) == "['/ok']"
+            // Where a link leads is unknown when part of its target cannot be examined, so `..` after it proves nothing.
+            std.sys.Fs.symlink(std.text.repeat("a", 300), "$root/long")?
+            std.sys.Fs.symlink("long/..", "$root/round")?
+            assert asking(root, "read_file", "{\"file_path\": \"/round/ok\"}")?.answer is .Err(e) && e.kind == "ValueError"
+            let made: Option<str> = try std.sys.Fs.read_text("$dir/made")
+            assert made == .None
+            assert std.sys.Fs.read_text("$dir/secret")? == "marker"
+        })?
+    }
+}
+
+test "a relative or empty root starts at the working directory" {
+    provide { std.sys.Host, std.tasks.Tasks.Deterministic, std.Log.Null } {
+        std.test.with_temp_dir("run-relative", |dir| {
+            std.sys.Fs.make_dir_all("$dir/root")?
+            std.sys.write_text("$dir/root/ok", "fine")?
+            std.sys.write_text("$dir/secret", "marker")?
+            std.sys.Fs.symlink(dir.clone(), "$dir/root/out")?
+            let ups: Vec<str> = []
+            for _ in std.text.split(std.path.resolve(".") ?? "/", "/") { ups.push("..") }
+            let relative = "${std.text.join(ups, "/")}$dir/root"
+            assert told(asking(relative, "read_file", "{\"file_path\": \"/ok\"}")?).contains("fine")
+            assert asking(relative, "read_file", "{\"file_path\": \"/out/secret\"}")?.answer.is_err()
+            assert told(asking("", "read_file", "{\"file_path\": \"$dir/secret\"}")?) == "Error: File '$dir/secret' not found"
+        })?
+    }
+}
+
+/// Answers with the names of the tools it was offered.
+layer deepagents.langchain.ChatModel.Offered: deepagents.langchain.ChatModel {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        let names: Vec<str> = []
+        for t in request.tools { names.push(t.name.clone()) }
+        deepagents.langchain.Message { kind: .Ai, content: .Str(std.text.join(names, " ")) }
+    }
+}
+
+test "a caller's tool definitions replace the agent's own" {
+    let own = std.json.Value.parse("[{\"function\":{\"name\":\"ls\"}},{\"function\":{\"name\":\"write_todos\"}},{\"function\":{\"name\":\"task\"}}]")?
+    for (todos, lane, want) in [(false, "", "ls task"), (true, "", "ls write_todos task"), (false, "call_1", "ls")] {
+        provide { deepagents.langchain.ChatModel.Offered, deepagents.langchain.ChatModel.OwnTools(.Some(own.clone()), todos, false) } {
+            let said = deepagents.langchain.ChatModel.invoke(deepagents.langchain.ChatRequest { model: .Null, lane: lane.clone() }, |_| true)?
+            assert deepagents.middleware.message_text(said) == want
+        }
+    }
+}

@@ -29,6 +29,8 @@ pub struct Options {
     pub no_subagents: bool = false
     /// The general-purpose subagent is added, so its stack counts toward what the exclusions matched.
     pub general_purpose: bool = false
+    /// Upstream's `backend`, as what the filesystem middleware is told about it.
+    pub files: deepagents.middleware.FsConfig = deepagents.middleware.FsConfig.in_state()
 }
 
 /// One place in the stack.
@@ -131,9 +133,8 @@ fn skills_slot(mut stack: Vec<Slot>, skills: Option<Vec<str>>, custom: Vec<deepa
 }
 
 /// The stack's filesystem middleware, with the tool descriptions a profile rewords.
-fn filesystem_slot(harness: Harness) -> Slot {
-    let config = deepagents.middleware.FsConfig.in_state().described(harness.descriptions)
-    built(deepagents.middleware.filesystem(config))
+fn filesystem_slot(files: deepagents.middleware.FsConfig, harness: Harness) -> Slot {
+    built(deepagents.middleware.filesystem(files.described(harness.descriptions)))
 }
 
 fn push_prompt_caching(mut stack: Vec<Slot>) {
@@ -149,10 +150,10 @@ fn push_extras(mut stack: Vec<Slot>, harness: Harness) {
 
 /// The main agent's stack, before the caller's middleware: the core, then the tail.
 fn main_stack(
-    task: Option<deepagents.langchain.MiddlewareSpec>, memory: Option<Vec<str>>, skills: Option<Vec<str>>,
+    task: Option<deepagents.langchain.MiddlewareSpec>, files: deepagents.middleware.FsConfig, memory: Option<Vec<str>>, skills: Option<Vec<str>>,
     custom: Vec<deepagents.langchain.MiddlewareSpec>, harness: Harness,
 ) -> (Vec<Slot>, Vec<str>) {
-    let stack: Vec<Slot> = [filesystem_slot(harness)]
+    let stack: Vec<Slot> = [filesystem_slot(files, harness)]
     if task is .Some(t) { stack.push(built(t)) }
     stack.push(built(deepagents.middleware.parent_notifier()))
     stack.push(built(deepagents.middleware.summarization_spec()))
@@ -172,6 +173,7 @@ fn main_stack(
 struct SubagentStack {
     custom: Vec<deepagents.langchain.MiddlewareSpec> = []
     classes: Vec<str> = []
+    files: deepagents.middleware.FsConfig = deepagents.middleware.FsConfig.in_state()
     memory: Option<Vec<str>> = .None
     skills: Option<Vec<str>> = .None
     harness: Harness = Harness {}
@@ -181,10 +183,10 @@ struct SubagentStack {
 
 /// A stack before the caller's middleware, and the names of its core.
 fn subagent_base(
-    memory: Option<Vec<str>>, skills: Option<Vec<str>>, custom: Vec<deepagents.langchain.MiddlewareSpec>, harness: Harness,
+    files: deepagents.middleware.FsConfig, memory: Option<Vec<str>>, skills: Option<Vec<str>>, custom: Vec<deepagents.langchain.MiddlewareSpec>, harness: Harness,
 ) -> (Vec<Slot>, Vec<str>) {
     let stack: Vec<Slot> = [
-        filesystem_slot(harness),
+        filesystem_slot(files, harness),
         built(deepagents.middleware.summarization_spec()),
         built(deepagents.middleware.patch_tool_calls()),
     ]
@@ -211,7 +213,7 @@ fn subagent_stack(input: SubagentStack, mut matched: Matched) -> Vec<Slot> fails
             classes.push(hosted(input.custom[i], input.classes, i).class())
         }
     }
-    let (stack, core) = subagent_base(input.memory, input.skills, own, input.harness)
+    let (stack, core) = subagent_base(input.files, input.memory, input.skills, own, input.harness)
     let kept = without_excluded(move stack, input.harness.excluded, mut matched)?
     let splice: Option<Vec<str>> = if input.general { .None } else { .Some(core.clone()) }
     let merged = without_excluded(merge(move kept, own, classes, splice), input.harness.excluded, mut matched)?
@@ -240,7 +242,7 @@ fn filled(move slots: Vec<Slot>) -> (Vec<deepagents.langchain.MiddlewareSpec>, O
 
 /// The middleware a declarative subagent's stack has: the general-purpose subagent takes a caller's middleware of these.
 pub fn subagent_slot_names(extra: Vec<str>) -> Vec<str> {
-    let (stack, _) = subagent_base(.None, .Some([]), [], Harness {})
+    let (stack, _) = subagent_base(deepagents.middleware.FsConfig.in_state(), .None, .Some([]), [], Harness {})
     let out: Vec<str> = []
     for s in stack { out.push(s.name()) }
     for name in extra { out.push(name.clone()) }
@@ -267,6 +269,7 @@ pub struct SubAgentOptions {
     pub interrupt_on: bool = false
     /// Built with the stack `create_deep_agent` gives its subagents.
     pub deep: bool = false
+    pub files: deepagents.middleware.FsConfig = deepagents.middleware.FsConfig.in_state()
     pub has_store: bool = false
     /// A forked subagent mirrors its parent's memory sources.
     pub memory: Option<Vec<str>> = .None
@@ -288,6 +291,7 @@ pub fn create_sub_agent(options: SubAgentOptions) -> deepagents.langchain.Agent 
         slots = subagent_stack(SubagentStack {
             custom: options.middleware.clone(),
             classes: options.middleware_classes.clone(),
+            files: options.files.clone(),
             memory: options.memory.clone(),
             skills: options.skills.clone(),
             harness: options.harness.clone(),
@@ -406,6 +410,7 @@ fn build_subagent(s: SubAgent, options: Options, task: deepagents.langchain.Tool
         middleware: move custom,
         channels: options.channels.clone(),
         deep: true,
+        files: options.files.clone(),
         has_store: options.has_store,
         harness: move harness,
         general: general,
@@ -452,11 +457,11 @@ pub fn create_deep_agent_with(move options: Options, subagents: Vec<SubAgent>)
             classes.push(hosted(options.middleware[i], options.middleware_classes, i).class())
         }
         let _ = subagent_stack(SubagentStack {
-            custom: move inherited, classes: move classes, skills: options.skills.clone(), harness: options.harness.clone(), general: true,
+            custom: move inherited, classes: move classes, files: options.files.clone(), skills: options.skills.clone(), harness: options.harness.clone(), general: true,
         }, mut matched)?
     }
     let slot: Option<deepagents.langchain.MiddlewareSpec> = if options.no_subagents { .None } else { .Some(task) }
-    let (stack, core) = main_stack(slot, options.memory, options.skills, options.middleware, options.harness)
+    let (stack, core) = main_stack(slot, options.files, options.memory, options.skills, options.middleware, options.harness)
     let kept = without_excluded(move stack, options.harness.excluded, mut matched)?
     // The caller's `task` middleware takes the slot the client built it for.
     let custom: Vec<deepagents.langchain.MiddlewareSpec> = []

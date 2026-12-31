@@ -1,0 +1,97 @@
+/// `deepagents run`: one deep agent on this machine's files, set by environment variables, with nothing but Blood.
+namespace deepagents.run
+
+pub struct Settings {
+    /// The directory the file tools see as `/`. Empty means the working directory.
+    pub root: str
+    /// Where the model is, without `/chat/completions`.
+    pub url: str
+    pub model: str
+    pub stream: bool = false
+    pub todos: bool = false
+    /// The tool definitions to send instead of the built-in ones.
+    pub tools: Option<std.json.Value> = .None
+}
+
+/// The facts the agent reads from a `ChatOpenAI`.
+fn openai_facts(url: str, model: str) -> std.json.Value {
+    let o = std.json.object()
+    for key in ["is_openai", "is_chat_openai", "openai_file_model"] { o.push(key, .Bool(true)) }
+    o.push("model_name", deepagents.py.text(model))
+    o.push("root_urls", deepagents.py.texts([url.clone()]))
+    o.finish()
+}
+
+/// Streams every call when asked to, a subagent's too, and sends a caller's tool definitions in place of the agent's
+/// own. A subagent is not offered `task`.
+layer deepagents.langchain.ChatModel.OwnTools(tools: Option<std.json.Value>, todos: bool, stream: bool): deepagents.langchain.ChatModel
+    needs { deepagents.langchain.ChatModel } {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        let r = request.clone()
+        r.stream = stream
+        let .Some(own) = tools else { return deepagents.langchain.ChatModel.invoke(r, on_chunk)? }
+        r.tools = []
+        for i in 0..own.len() {
+            let .Some(t) = own.at_view(i) else { continue }
+            let name = deepagents.py.str_or(deepagents.py.field(t, "function"), "name", "")
+            if (name == "task" && request.lane != "") || (name == "write_todos" && !todos) { continue }
+            r.tools.push(deepagents.langchain.ToolSpec { name, definition: t.encode() })
+        }
+        deepagents.langchain.ChatModel.invoke(r, on_chunk)?
+    }
+}
+
+/// The end of the tool layers. The runtime only passes on calls to tools the agent has, so none gets here.
+layer deepagents.langchain.Tools.Unknown: deepagents.langchain.Tools {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State) -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.value_error("no layer runs the tool '${request.call.name}'")
+    }
+}
+
+/// Lets an agent run while summarization is not ported. Once its slot in the stack is filled this changes nothing.
+fn without_summarization(mut agent: deepagents.langchain.Agent) {
+    if agent.missing_middleware == .Some("SummarizationMiddleware") { agent.missing_middleware = .None }
+}
+
+struct Deep {
+    agent: deepagents.langchain.Agent
+    subagents: deepagents.middleware.Subagents
+    files: deepagents.middleware.FsConfig
+}
+
+fn build(s: Settings, disk: deepagents.backends.Disk) -> Deep fails { deepagents.py.Raise } {
+    let files = deepagents.middleware.FsConfig { traits: deepagents.middleware.BackendTraits { disk_root: .Some(disk.root.clone()) } }
+    let middleware: Vec<deepagents.langchain.MiddlewareSpec> = if s.todos { [deepagents.middleware.todo_list()] } else { [] }
+    let (agent, subagents) = deepagents.graph.create_deep_agent_with(deepagents.graph.Options {
+        model: deepagents.py.text(s.model),
+        model_facts: openai_facts(s.url, s.model),
+        middleware,
+        channels: [deepagents.langchain.Channel { key: "messages", kind: .MessagesDelta }],
+        files: files.clone(),
+    }, [])?
+    without_summarization(mut agent)
+    for i in 0..subagents.list.len() { without_summarization(mut subagents.list[i].agent) }
+    Deep { agent, subagents, files }
+}
+
+/// Answer one prompt.
+pub fn answer(s: Settings, prompt: str) -> str
+    needs { deepagents.langchain.ChatModel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.Log, std.tasks.Tasks }
+    fails { deepagents.py.Raise } {
+    let disk = deepagents.backends.Disk.at(s.root, std.sys.which("rg", .BinaryOnly))?
+    let deep = build(s, disk)?
+    provide {
+        deepagents.langchain.ChatModel.OwnTools(s.tools, s.todos, s.stream),
+        deepagents.backends.DiskBackend(disk.clone()), deepagents.middleware.PermissionPaths.Disk(disk.clone()),
+        deepagents.backends.SandboxBackendProtocol.Bare, deepagents.backends.SandboxLog.Logged, deepagents.middleware.FsRunner.Native(false),
+        deepagents.langchain.Tools.Unknown, deepagents.langchain.Tools.Todos, deepagents.langchain.Tools.Filesystem(deep.files.clone()),
+        deepagents.langchain.Pace.Free, deepagents.langchain.Middleware.None, deepagents.langchain.Middleware.Todos,
+        deepagents.langchain.Middleware.DeepConfigured(deep.agent.middleware.clone()), deepagents.langchain.Middleware.Filesystem(deep.files.clone()),
+        deepagents.langchain.Tools.Task(deep.subagents.clone()),
+    } {
+        let input = deepagents.langchain.Update.messages([deepagents.langchain.Message { kind: .Human, content: deepagents.py.text(prompt) }])
+        let end = deepagents.langchain.invoke(deep.agent, move input, deepagents.langchain.Run {})?
+        let n = end.messages.len()
+        if n == 0 { "" } else { deepagents.middleware.ai_text(end.messages[n - 1].content) }
+    }
+}

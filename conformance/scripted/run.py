@@ -45,7 +45,6 @@ def run_blood(root: str, url: str, stream: bool) -> None:
         "ROOT": root,
         "URL": f"{url}/chat/completions",
         "STREAM": "1" if stream else "0",
-        "TOOLS_FILE": str(REPO / "assets/tools_default.json"),
         "PROMPT": "do the task",
     }
     subprocess.run([str(REPO / "deepagents"), "run"], env=env, check=True, stdout=subprocess.DEVNULL, timeout=60)

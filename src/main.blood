@@ -6,26 +6,47 @@ fn env_flag(name: str) -> bool needs { std.sys.Env } {
     (std.sys.Env.var(name) ?? "0") == "1"
 }
 
-fn run_command() -> u8 needs { http.Client, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
-    let tools_file = std.sys.Env.var("TOOLS_FILE") ?? "assets/tools_default.json"
-    let tools_text: Option<str> = try std.sys.Fs.read_text(tools_file)
-    let tools = match tools_text {
-        .Some(t) => std.text.trim(t),
-        .None => {
-            std.sys.Stdio.eprintln("deepagents: cannot read TOOLS_FILE $tools_file")
+/// The tool definitions in `TOOLS_FILE`, if it is set.
+fn own_tools() -> Option<std.json.Value> needs { std.sys.Env, std.sys.Fs } fails { py.Raise } {
+    let .Some(path) = std.sys.Env.var("TOOLS_FILE") else { return .None }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(json) = text else { fail py.Raise.value_error("cannot read TOOLS_FILE $path") }
+    match try std.json.Value.parse(json) {
+        .Ok(v) if v is .List(_) => .Some(v),
+        .Ok(_) => fail py.Raise.value_error("TOOLS_FILE $path is not a JSON list"),
+        .Err(e) => fail py.Raise.value_error("TOOLS_FILE $path is not JSON: $e"),
+    }
+}
+
+fn run_command() -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.Log, std.tasks.Tasks } {
+    let tools = match try own_tools() {
+        .Ok(t) => t,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("deepagents: ${e.message}")
             return 2
         },
     }
-    let cfg = agent.Cfg {
+    let url = std.sys.Env.var("URL") ?? "http://127.0.0.1:8765/v1/chat/completions"
+    let base = std.text.strip_suffix(url, "/chat/completions") ?? url
+    let settings = run.Settings {
         root: std.sys.Env.var("ROOT") ?? ".",
-        url: std.sys.Env.var("URL") ?? "http://127.0.0.1:8765/v1/chat/completions",
+        url: base.clone(),
         model: std.sys.Env.var("MODEL") ?? "gpt-4.1-mini",
         stream: env_flag("STREAM"),
         todos: env_flag("TODOS"),
         tools: tools,
     }
-    let out = agent.run_agent(cfg, std.sys.Env.var("PROMPT") ?? "do the task", false)
-    try { std.sys.Stdio.write_out("RESULT $out\n")?; 0 } catch { e => { std.sys.Stdio.eprintln("deepagents: $e"); 1 } }
+    let openai = model.OpenAIConfig {
+        endpoint: model.Endpoint { base_url: base.clone(), api_key: "fake" },
+        model: settings.model.clone(),
+    }
+    let done: Result<str, py.Raise> = provide { langchain.ChatModel.OpenAI(openai), langchain.ChatModel.Retry(model.RetryConfig {}) } {
+        try run.answer(settings, std.sys.Env.var("PROMPT") ?? "do the task")
+    }
+    match done {
+        .Ok(text) => try { std.sys.Stdio.write_out("RESULT $text\n")?; 0 } catch { e => { std.sys.Stdio.eprintln("deepagents: $e"); 1 } },
+        .Err(e) => { std.sys.Stdio.eprintln("deepagents: ${e.kind}: ${e.message}"); 1 },
+    }
 }
 
 fn rpc_command() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.Log, std.sys.Stdio, std.tasks.Tasks } {
@@ -36,7 +57,7 @@ fn rpc_command() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
 
 pub fn main() -> u8 needs { std.sys.Host } {
     match std.sys.Env.arg(0) ?? "" {
-        "run" => provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), tls.Disabled, std.tasks.PoolTasks } {
+        "run" => provide { std.Log.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }), std.tasks.PoolTasks } {
             run_command()
         },
         "rpc" => provide { std.sys.ProcSys, std.Log.Null, std.tasks.PoolTasks } { rpc_command() },
