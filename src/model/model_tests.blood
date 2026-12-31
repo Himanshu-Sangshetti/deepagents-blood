@@ -307,3 +307,15 @@ test "Authorization goes along to the same origin and to the same host's https" 
     assert !keeps_authorization(at("http://a.example/v1"), at("https://b.example/v1"))
     assert !keeps_authorization(at("https://a.example/v1"), at("http://a.example/v1"))
 }
+
+test "many output items and deltas add up in time that grows with them" {
+    let config = OpenAIConfig { endpoint: Endpoint { base_url: "http://x", api_key: "" }, model: "m" }
+    let s = ResponsesStream { structured: false }
+    for i in 0..4000 {
+        let head = "\"output_index\": $i, \"item_id\": \"f$i\""
+        let _ = responses_add(config, mut s,
+            "{\"type\": \"response.output_item.added\", $head, \"item\": {\"type\": \"function_call\", \"id\": \"f$i\", \"call_id\": \"c$i\", \"name\": \"n\", \"arguments\": \"\"}}")
+        let _ = responses_add(config, mut s, "{\"type\": \"response.function_call_arguments.delta\", $head, \"delta\": \"{}\"}")
+    }
+    assert (try responses_streamed(s)) is .Ok(m) && m.tool_calls.len() == 4000 && m.content.len() == 4000
+}

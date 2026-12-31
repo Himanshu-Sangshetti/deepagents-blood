@@ -509,8 +509,11 @@ fn responses_reply(config: OpenAIConfig, text: str, structured: bool) -> deepage
 /// A streamed reply, adding up as `AIMessageChunk`s do, and where the stream is in the response's output.
 struct ResponsesStream {
     structured: bool
-    content: ContentSum = ContentSum {}
+    content: Vec<StreamBlock> = []
+    /// Where the content block and the call with an `index` are.
+    placed: std.Map<i64, u64> = std.Map.new<i64, u64>()
     calls: Vec<PartialCall> = []
+    called: std.Map<i64, u64> = std.Map.new<i64, u64>()
     metadata: std.json.Value = .Null
     usage: std.json.Value = .Null
     parsed: std.json.Value = .Null
@@ -520,21 +523,86 @@ struct ResponsesStream {
     index: i64 = -1
     output: i64 = -1
     part: i64 = -1
-    /// By item id: the `output_index` it was first seen at, its block, and the arguments so far.
-    outputs: std.json.Value = .Null
-    blocks: std.json.Value = .Null
-    arguments: std.json.Value = .Null
+    /// By item id: the `output_index` it was first seen at, its block, and where its arguments are.
+    outputs: std.Map<str, i64> = std.Map.new<str, i64>()
+    blocks: std.Map<str, i64> = std.Map.new<str, i64>()
+    written: std.Map<str, u64> = std.Map.new<str, u64>()
+    arguments: Vec<Pieces> = []
     failure: Option<deepagents.py.Raise> = .None
 }
 
-fn remember(mut table: std.json.Value, key: str, move value: std.json.Value) {
-    let base = if table.is_null() { obj([]) } else { table.clone() }
-    table = update(base, obj([(key.clone(), move value)]))
+/// One content block of a streamed reply, and the parts of its reasoning summary.
+struct StreamBlock {
+    fields: PartialBlock
+    summary: Vec<PartialBlock> = []
+    parts: std.Map<i64, u64> = std.Map.new<i64, u64>()
+    summarized: bool = false
+}
+
+fn StreamBlock.merge(mut b: StreamBlock, block: std.json.Value) {
+    let summary = deepagents.py.field(block, "summary")
+    if !(summary is .List(_)) {
+        b.fields.merge(block)
+        return
+    }
+    b.fields.merge(deepagents.middleware.without_field(block, "summary"))
+    b.summarized = true
+    for part in list_items(summary) {
+        let index = deepagents.py.i64_or(part, "index", -1)
+        let at = b.parts.lookup(index) ?? b.summary.len()
+        if at == b.summary.len() {
+            b.summary.push(PartialBlock { index })
+            b.parts.insert(index, at)
+        }
+        b.summary[at].merge(part)
+    }
+}
+
+fn StreamBlock.value(b: StreamBlock) -> std.json.Value {
+    let out = b.fields.value()
+    if !b.summarized { return out }
+    let parts: Vec<std.json.Value> = []
+    for part in b.summary { parts.push(part.value()) }
+    update(out, obj([("summary", deepagents.py.list(move parts))]))
+}
+
+/// Adds a block to the reply: to the one with its `index`, or as a new one.
+fn ResponsesStream.add_content(mut s: ResponsesStream, block: std.json.Value) {
+    let index = deepagents.py.field(block, "index").as_i64()
+    let at = s.content.len()
+    if index is .Some(i) {
+        at = s.placed.lookup(i) ?? at
+        if at == s.content.len() { s.placed.insert(i, at) }
+    }
+    if at == s.content.len() { s.content.push(StreamBlock { fields: PartialBlock { index: index ?? -1 } }) }
+    s.content[at].merge(block)
+}
+
+/// Adds a piece of the call in the block at `index`.
+fn ResponsesStream.add_call(mut s: ResponsesStream, index: i64, id: std.json.Value, name: std.json.Value, args: std.json.Value) {
+    let at = s.called.lookup(index) ?? s.calls.len()
+    if at == s.calls.len() {
+        s.calls.push(PartialCall { index: .Some(index) })
+        s.called.insert(index, at)
+    }
+    if s.calls[at].id is .None && id is .Str(text) { s.calls[at].id = .Some(text.clone()) }
+    s.calls[at].name.add(name)
+    s.calls[at].args.add(args)
+}
+
+/// Where the arguments streamed for an item are kept.
+fn ResponsesStream.arguments_of(mut s: ResponsesStream, item: str) -> u64 {
+    let at = s.written.lookup_str(item) ?? s.arguments.len()
+    if at == s.arguments.len() {
+        s.arguments.push(Pieces {})
+        s.written.insert(item.clone(), at)
+    }
+    at
 }
 
 /// Moves to the block of `output`, or of one part of it.
 fn ResponsesStream.advance(mut s: ResponsesStream, item: str, output: i64, part: Option<i64>) {
-    let at = deepagents.py.i64_or(s.outputs, item, output)
+    let at = s.outputs.lookup_str(item) ?? output
     if part is .Some(p) {
         if s.output != at || s.part != p { s.index += 1 }
         s.part = p
@@ -546,27 +614,27 @@ fn ResponsesStream.advance(mut s: ResponsesStream, item: str, output: i64, part:
 
 /// Adds one chunk to the reply and returns it as reported.
 fn ResponsesStream.emit(mut s: ResponsesStream, content: Vec<std.json.Value>, move calls: Vec<std.json.Value>, move metadata: std.json.Value,
-    move usage: std.json.Value) -> Option<std.json.Value> fails { deepagents.py.Raise } {
+    move usage: std.json.Value) -> Option<std.json.Value> {
     let tagged = update(obj([("model_provider", .Str("openai"))]), metadata)
     s.metadata = if s.metadata.is_null() { tagged.clone() } else { update(s.metadata, tagged) }
     s.chunks += 1
-    let list = deepagents.py.list(content.clone())
-    s.content.add(list)?
-    .Some(chunk(move list, move calls, move tagged, move usage))
+    for block in content { s.add_content(block) }
+    .Some(chunk(deepagents.py.list(content.clone()), move calls, move tagged, move usage))
 }
 
 /// The piece of a call's arguments that arrived, in the block at `index`.
-fn ResponsesStream.arguments_piece(mut s: ResponsesStream, index: i64, piece: str) -> Option<std.json.Value> fails { deepagents.py.Raise } {
-    add_piece(mut s.calls, .Some(index), .Null, .Null, deepagents.py.text(piece))
+fn ResponsesStream.arguments_piece(mut s: ResponsesStream, index: i64, piece: str) -> Option<std.json.Value> {
+    s.add_call(index, .Null, .Null, deepagents.py.text(piece))
     s.emit([obj([("type", .Str("function_call")), ("arguments", deepagents.py.text(piece)), ("index", deepagents.py.int(index))])],
-        [call_chunk(.Some(index), .Null, .Null, deepagents.py.text(piece))], obj([]), .Null)?
+        [call_chunk(.Some(index), .Null, .Null, deepagents.py.text(piece))], obj([]), .Null)
 }
 
 /// What of the finished arguments was not streamed.
 fn ResponsesStream.remaining(mut s: ResponsesStream, item: str, whole: str) -> str {
-    let so_far = str_of(s.arguments, item)
+    let at = s.arguments_of(item)
+    let so_far = s.arguments[at].whole() ?? ""
     if !whole.starts_with(so_far) { return "" }
-    remember(mut s.arguments, item, deepagents.py.text(whole))
+    s.arguments[at] = Pieces { parts: [whole.clone()], heard: true }
     whole[so_far.len()..whole.len()].clone()
 }
 
@@ -591,8 +659,8 @@ fn responses_event(config: OpenAIConfig, mut s: ResponsesStream, data: str) -> O
     let item_kind = str_of(item, "type")
     let item_id = if str_of(item, "id").is_empty() { str_of(event, "item_id") } else { str_of(item, "id") }
     let output = deepagents.py.i64_or(event, "output_index", 0)
-    if !item_id.is_empty() && has(event, "output_index") && !has(s.outputs, item_id) {
-        remember(mut s.outputs, item_id, deepagents.py.int(output))
+    if !item_id.is_empty() && has(event, "output_index") && !s.outputs.contains_str(item_id) {
+        s.outputs.insert(item_id.clone(), output)
     }
     if kind == "response.output_text.delta" || kind == "response.output_text.done" || kind == "response.output_text.annotation.added" {
         s.advance(item_id, output, .Some(deepagents.py.i64_or(event, "content_index", 0)))
@@ -604,12 +672,12 @@ fn responses_event(config: OpenAIConfig, mut s: ResponsesStream, data: str) -> O
             obj([("type", .Str("text")), ("annotations", deepagents.py.list([lc_annotation(deepagents.py.field(event, "annotation"))])),
                 ("index", deepagents.py.int(s.index))])
         }
-        return s.emit([move block], [], obj([]), .Null)?
+        return s.emit([move block], [], obj([]), .Null)
     }
     let response = deepagents.py.field(event, "response")
     if kind == "response.created" {
         s.id = deepagents.py.opt_str(response, "id")
-        return s.emit([], [], obj([("id", deepagents.py.field(response, "id"))]), .Null)?
+        return s.emit([], [], obj([("id", deepagents.py.field(response, "id"))]), .Null)
     }
     if kind == "response.failed" {
         let failed = deepagents.py.field(response, "error")
@@ -626,11 +694,11 @@ fn responses_event(config: OpenAIConfig, mut s: ResponsesStream, data: str) -> O
         let pieces: Vec<std.json.Value> = []
         for done in list_items(deepagents.py.field(response, "output")) {
             let id = str_of(done, "id")
-            if str_of(done, "type") != "function_call" || !has(s.blocks, id) { continue }
+            if str_of(done, "type") != "function_call" || !s.blocks.contains_str(id) { continue }
             let rest = s.remaining(id, str_of(done, "arguments"))
             if rest.is_empty() { continue }
-            let at = deepagents.py.i64_or(s.blocks, id, 0)
-            add_piece(mut s.calls, .Some(at), .Null, .Null, deepagents.py.text(rest))
+            let at = s.blocks.lookup_str(id) ?? 0
+            s.add_call(at, .Null, .Null, deepagents.py.text(rest))
             pieces.push(call_chunk(.Some(at), .Null, .Null, deepagents.py.text(rest)))
             left.push(obj([("type", .Str("function_call")), ("arguments", deepagents.py.text(rest)), ("index", deepagents.py.int(at))]))
         }
@@ -639,53 +707,54 @@ fn responses_event(config: OpenAIConfig, mut s: ResponsesStream, data: str) -> O
         if deepagents.py.truthy(deepagents.py.field(extra, "parsed")) { s.parsed = deepagents.py.field(extra, "parsed") }
         s.usage = deepagents.py.field(whole.rest, "usage_metadata")
         let about = deepagents.middleware.without_field(deepagents.py.field(whole.rest, "response_metadata"), "id")
-        return s.emit(left, move pieces, move about, s.usage.clone())?
+        return s.emit(left, move pieces, move about, s.usage.clone())
     }
     if kind == "response.output_item.added" {
         if item_kind == "message" {
             let phase = deepagents.py.field(item, "phase")
-            if !deepagents.py.truthy(phase) { return s.emit([], [], obj([]), .Null)? }
+            if !deepagents.py.truthy(phase) { return s.emit([], [], obj([]), .Null) }
             s.advance(item_id, output, .Some(0))
             return s.emit([obj([("type", .Str("text")), ("text", .Str("")), ("phase", move phase), ("index", deepagents.py.int(s.index))])],
-                [], obj([]), .Null)?
+                [], obj([]), .Null)
         }
         if item_kind == "function_call" {
             s.advance(item_id, output, .None)
             let args = deepagents.py.field(item, "arguments")
-            remember(mut s.arguments, item_id, deepagents.py.text(str_of(item, "arguments")))
-            remember(mut s.blocks, item_id, deepagents.py.int(s.index))
+            let kept = s.arguments_of(item_id)
+            s.arguments[kept] = Pieces { parts: [str_of(item, "arguments")], heard: true }
+            s.blocks.insert(item_id.clone(), s.index)
             let call_id = deepagents.py.field(item, "call_id")
             let name = deepagents.py.field(item, "name")
-            add_piece(mut s.calls, .Some(s.index), call_id, name, args)
+            s.add_call(s.index, call_id, name, args)
             let block = obj([("type", .Str("function_call")), ("name", name.clone()), ("arguments", args.clone()),
                 ("call_id", call_id.clone()), ("id", deepagents.py.field(item, "id")), ("index", deepagents.py.int(s.index))])
             for key in ["namespace", "async"] {
                 let value = deepagents.py.field(item, key)
                 if !value.is_null() { block = update(block, obj([(key.clone(), move value)])) }
             }
-            return s.emit([move block], [call_chunk(.Some(s.index), move call_id, move name, move args)], obj([]), .Null)?
+            return s.emit([move block], [call_chunk(.Some(s.index), move call_id, move name, move args)], obj([]), .Null)
         }
         if item_kind == "reasoning" {
             s.advance(item_id, output, .None)
             s.part = 0
             let block = update(deepagents.middleware.without_field(without_null_fields(item), "encrypted_content"),
                 obj([("index", deepagents.py.int(s.index))]))
-            return s.emit([move block], [], obj([]), .Null)?
+            return s.emit([move block], [], obj([]), .Null)
         }
         return .None
     }
     if kind == "response.output_item.done" {
-        if item_kind == "function_call" && has(s.blocks, item_id) {
+        if item_kind == "function_call" && s.blocks.contains_str(item_id) {
             let rest = s.remaining(item_id, str_of(item, "arguments"))
             if rest.is_empty() { return .None }
-            return s.arguments_piece(deepagents.py.i64_or(s.blocks, item_id, 0), rest)?
+            return s.arguments_piece(s.blocks.lookup_str(item_id) ?? 0, rest)
         }
         if item_kind == "reasoning" {
             let secret = deepagents.py.field(item, "encrypted_content")
             if !deepagents.py.truthy(secret) { return .None }
             s.advance(item_id, output, .None)
             return s.emit([obj([("type", .Str("reasoning")), ("id", deepagents.py.field(item, "id")), ("summary", deepagents.py.list([])),
-                ("encrypted_content", move secret), ("index", deepagents.py.int(s.index))])], [], obj([]), .Null)?
+                ("encrypted_content", move secret), ("index", deepagents.py.int(s.index))])], [], obj([]), .Null)
         }
         if item_kind == "custom_tool_call" {
             s.advance(item_id, output, .None)
@@ -693,17 +762,17 @@ fn responses_event(config: OpenAIConfig, mut s: ResponsesStream, data: str) -> O
             let written = deepagents.py.text(deepagents.py.dumps(args))
             let call_id = deepagents.py.field(item, "call_id")
             let name = deepagents.py.field(item, "name")
-            add_piece(mut s.calls, .Some(s.index), call_id, name, written)
+            s.add_call(s.index, call_id, name, written)
             return s.emit([update(without_null_fields(item), obj([("index", deepagents.py.int(s.index))]))],
-                [call_chunk(.Some(s.index), move call_id, move name, move written)], obj([]), .Null)?
+                [call_chunk(.Some(s.index), move call_id, move name, move written)], obj([]), .Null)
         }
         if item_kind == "message" || !KEPT_ITEMS.contains(item_kind) { return .None }
         s.advance(item_id, output, .None)
-        return s.emit([update(without_null_fields(item), obj([("index", deepagents.py.int(s.index))]))], [], obj([]), .Null)?
+        return s.emit([update(without_null_fields(item), obj([("index", deepagents.py.int(s.index))]))], [], obj([]), .Null)
     }
     if kind == "response.function_call_arguments.delta" || kind == "response.function_call_arguments.done" {
-        let at = if has(s.blocks, item_id) {
-            deepagents.py.i64_or(s.blocks, item_id, 0)
+        let at = if s.blocks.lookup_str(item_id) is .Some(found) {
+            found
         } else {
             s.advance(item_id, output, .None)
             s.index
@@ -711,14 +780,15 @@ fn responses_event(config: OpenAIConfig, mut s: ResponsesStream, data: str) -> O
         if kind == "response.function_call_arguments.done" {
             let rest = s.remaining(item_id, str_of(event, "arguments"))
             if rest.is_empty() { return .None }
-            return s.arguments_piece(at, rest)?
+            return s.arguments_piece(at, rest)
         }
         let delta = str_of(event, "delta")
-        remember(mut s.arguments, item_id, .Str("${str_of(s.arguments, item_id)}$delta"))
-        return s.arguments_piece(at, delta)?
+        let kept = s.arguments_of(item_id)
+        s.arguments[kept].add(.Str(delta.clone()))
+        return s.arguments_piece(at, delta)
     }
     if kind == "response.refusal.done" {
-        return s.emit([obj([("type", .Str("refusal")), ("refusal", deepagents.py.field(event, "refusal"))])], [], obj([]), .Null)?
+        return s.emit([obj([("type", .Str("refusal")), ("refusal", deepagents.py.field(event, "refusal"))])], [], obj([]), .Null)
     }
     if kind == "response.reasoning_summary_part.added" || kind == "response.reasoning_summary_text.delta" {
         s.advance(item_id, output, .None)
@@ -727,7 +797,7 @@ fn responses_event(config: OpenAIConfig, mut s: ResponsesStream, data: str) -> O
             ("text", if added { std.json.Value.Str("") } else { deepagents.py.field(event, "delta") })])
         let block = obj([("summary", deepagents.py.list([move part])), ("index", deepagents.py.int(s.index)), ("type", .Str("reasoning"))])
         if added { block = update(block, obj([("id", deepagents.py.field(event, "item_id"))])) }
-        return s.emit([move block], [], obj([]), .Null)?
+        return s.emit([move block], [], obj([]), .Null)
     }
     .None
 }
@@ -744,7 +814,9 @@ fn responses_add(config: OpenAIConfig, mut s: ResponsesStream, data: str) -> Opt
 
 fn responses_streamed(s: ResponsesStream) -> deepagents.langchain.Message fails { deepagents.py.Raise } {
     if s.chunks == 0 { fail deepagents.py.Raise.value_error("No generation chunks were returned") }
-    let message = deepagents.langchain.Message { kind: .Ai, content: s.content.settled(), id: s.id.clone() }
+    let blocks: Vec<std.json.Value> = []
+    for b in s.content { blocks.push(b.value()) }
+    let message = deepagents.langchain.Message { kind: .Ai, content: deepagents.py.list(move blocks), id: s.id.clone() }
     for c in s.calls { finish_call(mut message, c.id, c.name.whole(), c.args.whole()) }
     let rest = std.json.object()
     if !s.parsed.is_null() { rest.push("additional_kwargs", obj([("parsed", s.parsed.clone())])) }

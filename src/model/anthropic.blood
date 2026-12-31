@@ -803,7 +803,7 @@ fn PartialBlock.merge(mut b: PartialBlock, more: std.json.Value) {
             b.texts.push(move pieces)
         } else if b.texts[at].heard {
             b.texts[at].add(value)
-        } else if key == "citations" && b.values[at] is .List(_) && value is .List(_) {
+        } else if (key == "citations" || key == "annotations") && b.values[at] is .List(_) && value is .List(_) {
             let all = list_items(b.values[at])
             for c in list_items(value) { all.push(c.clone()) }
             b.values[at] = deepagents.py.list(move all)
