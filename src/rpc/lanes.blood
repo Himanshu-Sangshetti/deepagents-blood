@@ -87,6 +87,15 @@ fn my_lane(board: std.sync.Shared<std.sync.Mutex<Switch>>) -> Option<(u64, std.s
     }
 }
 
+/// The next frame, waiting even when the calling job's scope is cancelled: a `recv` in a `defer` does.
+fn receive_anyway(inbox: std.sync.Shared<std.sync.Channel<Frame>>) -> Option<Frame> {
+    let got: Option<Frame> = .None
+    {
+        defer { std.sync.Shared.with(inbox) { ch => match try std.sync.Channel.recv(ch) { .Ok(frame) => got = .Some(frame), .Err(_) => {} } } }
+    }
+    got
+}
+
 fn given_up() -> deepagents.py.Raise { deepagents.py.Raise.of("CancelledError", "") }
 
 fn on_lane(frame: std.json.Value, lane: u64) -> std.json.Value {
@@ -137,9 +146,13 @@ pub layer Lanes.Switched(board: std.sync.Shared<std.sync.Mutex<Switch>>): Lanes 
     fn announce(frame: std.json.Value) fails { deepagents.py.Raise } { Pipe.write(frame.encode())? }
     fn receive() -> Option<Frame> fails { deepagents.py.Raise } {
         let .Some((id, inbox)) = my_lane(board) else { fail given_up() }
-        let got = std.sync.Shared.with(inbox) { ch => try std.sync.Channel.recv(ch) }
+        let got: Option<Frame> = .None
+        std.sync.Shared.with(inbox) { ch => match try std.sync.Channel.recv(ch) { .Ok(frame) => got = .Some(frame), .Err(_) => {} } }
+        // Lane 0 is never given up: the client answers it however its job's scope stands, and an answer left unread
+        // would be taken for the next request.
+        if id == 0 && got.is_none() { got = receive_anyway(inbox) }
         release_inbox(move inbox)
-        if got is .Ok(frame) { return .Some(frame) }
+        if got is .Some(frame) { return .Some(frame) }
         if id != 0 && std.tasks.scope_cancelled() { give_up(board, id)? }
         .None
     }

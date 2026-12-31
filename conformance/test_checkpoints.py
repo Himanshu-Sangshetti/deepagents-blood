@@ -764,3 +764,30 @@ def test_stop_points_assigned_to_the_agent(go, name, kept, waiting):
     assert texts(go(graph, "invoke", HELLO, T1)) == kept
     assert go(graph, "get_state", T1).next == waiting
     assert bench.ran == []
+
+
+def test_a_tool_that_fails_beside_others_leaves_the_connection_in_step() -> None:
+    """The finished calls are recorded after `ainvoke` has cancelled the step, and each record's answer is read."""
+
+    def explode(value: int) -> str:
+        """Fail on an odd value."""
+        if value % 2:
+            msg = f"{value} is odd"
+            raise RuntimeError(msg)
+        return str(value)
+
+    saver = InMemorySaver()
+    failing = create_deep_agent(
+        model=model(calls(("explode", {"value": 3}), ("explode", {"value": 4}), ("ls", {"path": "/"}))), tools=[explode], checkpointer=saver
+    )
+
+    async def run() -> None:
+        with pytest.raises(RuntimeError, match="3 is odd"):
+            await failing.ainvoke({"messages": "go"}, T1)
+        errors = [task.error for task in (await failing.aget_state(T1)).tasks if task.error]
+        assert errors == ["RuntimeError('3 is odd')"]
+        for thread in ("t2", "t3"):
+            answer = await create_deep_agent(model=model()).ainvoke({"messages": "hi"}, {"configurable": {"thread_id": thread}})
+            assert answer["messages"][-1].text == "done 0"
+
+    asyncio.run(run())
