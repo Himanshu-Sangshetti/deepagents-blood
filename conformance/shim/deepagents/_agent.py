@@ -310,6 +310,7 @@ class Session:
             stream_writer=lambda _chunk: None,
             tool_call_id=call_id,
             store=self.agent.store,
+            tools=[self.wire.decode(t["tag"]) for t in self.agent.agent["node_tools"]],
         )
 
     # Callbacks. Each takes Blood's params and `next`.

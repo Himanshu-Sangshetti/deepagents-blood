@@ -605,3 +605,18 @@ def test_an_unguarded_channel_keeps_the_last_write(channel):
     made = agent(calls("write", {"value": 1}, {"value": 2}), middleware=[watch], tools=[write], state_schema=schema)
     made.invoke(HELLO)
     assert seen == [None, 2]
+
+
+def test_the_runtime_lists_the_tools():
+    @tool
+    def names(runtime: ToolRuntime) -> str:
+        """Name the tools."""
+        return ",".join(sorted(t.name for t in runtime.tools))
+
+    class Watch(AgentMiddleware):
+        def wrap_tool_call(self, request, handler):
+            assert names in request.runtime.tools
+            return handler(request)
+
+    result = agent(calls("names", {}), middleware=[Watch()], tools=[names, write]).invoke(HELLO)
+    assert tool_texts(result) == ["names,write"]
