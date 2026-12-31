@@ -153,6 +153,8 @@ class Model(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     server: Model
     protocol_version = "HTTP/1.1"
+    # Without this a reply on a reused connection waits 40 ms for a delayed ACK. Real servers set it.
+    disable_nagle_algorithm = True
 
     def log_message(self, *args: object) -> None:
         pass
