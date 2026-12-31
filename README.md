@@ -25,6 +25,19 @@ mkdir -p /tmp/work
 `scripts/build_release.sh` packages a tarball with `SHA256SUMS`, and `sh install.sh --release-dir dist` installs it.
 Linux arm64 and macOS are not verified for this release.
 
+A real model costs money and needs its address and key:
+
+```sh
+URL=https://api.openai.com/v1/chat/completions API_KEY="$OPENAI_API_KEY" ./deepagents "do the task"
+URL=https://api.anthropic.com API_KEY="$ANTHROPIC_API_KEY" ./deepagents -m anthropic:claude-sonnet-5-6 "do the task"
+```
+
+`https` needs CA certificates, which a bare container such as `ubuntu:24.04` lacks (`apt-get install ca-certificates`).
+
+`scripts/check.sh` runs every check CI runs. Run it as an ordinary user: as `root`, the tests of unreadable files and
+directories fail. In a container, also give it an init process (`docker run --init`), or the signal checks see processes
+nobody reaped.
+
 ## What it does
 
 `create_deep_agent` with file tools, subagents, summarization, planning, memory, skills, MCP tools, shell commands,
