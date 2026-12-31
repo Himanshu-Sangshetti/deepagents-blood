@@ -1,0 +1,9 @@
+// The library and its examples. The toolchain pin and the grants are the workspace's.
+Workspace {
+    members: ["."]
+    toolchain: "0.0.28"
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}
