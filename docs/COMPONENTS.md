@@ -181,6 +181,9 @@ is the RPC client's: `langsmith`'s `Client` or `Sandbox` object. Gaps:
 `skill_yaml_scan.blood` and `skill_yaml_parse.blood` are PyYAML's scanner, parser and composer, so what is YAML is
 decided as upstream decides it.
 
+`deepagents.middleware.yaml_safe_load` gives the same reading to Blood callers as JSON; `check_skills.py` compares it with
+PyYAML.
+
 `conformance/check_skills.py` gives upstream and Blood the same frontmatter (1,500 random scalars among it), skill names,
 source paths and prompt templates, and finds no difference in the metadata, the warnings or the system prompt.
 

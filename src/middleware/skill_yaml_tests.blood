@@ -1,0 +1,23 @@
+namespace deepagents.middleware
+
+fn loaded(text: str) -> str {
+    match yaml_safe_load(text) { .Ok(v) => v.encode(), .Err(why) => "error: $why" }
+}
+
+test "yaml_safe_load keeps what is not a string from looking like one" {
+    assert loaded("a: 1\nb: -1.5\nc: yes\nd: ~\ne: '1'\nf: [x, 2]") == "{\"a\":1,\"b\":-1.5,\"c\":true,\"d\":null,\"e\":\"1\",\"f\":[\"x\",2]}"
+    assert loaded("a: 2024-01-31\nb: 2024-01-31 10:20:30Z") == "{\"a\":{\"$$date\":\"2024-01-31\"},\"b\":{\"$$datetime\":\"2024-01-31 10:20:30+00:00\"}}"
+    assert loaded("[.inf, -.inf, .nan]") == "[{\"$$float\":\"inf\"},{\"$$float\":\"-inf\"},{\"$$float\":\"nan\"}]"
+    assert loaded("123456789012345678901234567890") == "123456789012345678901234567890"
+    assert loaded("") == "null"
+    assert loaded("plain") == "\"plain\""
+}
+
+test "yaml_safe_load spells keys as json.dumps does, and True, 1 and '1' merge as they can" {
+    assert loaded("{true: a, ~: b, 1: c, '1': d, 1.5: e}") == "{\"true\":\"c\",\"null\":\"b\",\"1\":\"d\",\"1.5\":\"e\"}"
+}
+
+test "yaml_safe_load gives an error for bad YAML and for what PyYAML raises otherwise" {
+    assert loaded("a: 'unclosed").starts_with("error: ")
+    assert loaded("2023-02-29") == "error: day is out of range for month"
+}

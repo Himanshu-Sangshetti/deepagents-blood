@@ -643,3 +643,69 @@ fn safe_load(text: str) -> PyVal fails { YamlFailure } {
     let budget = Budget { values: YAML_MAX_VALUES, text: YAML_MAX_TEXT }
     construct(nodes, root, 0, mut budget)?
 }
+
+/// A value JSON has no type for, as an object so that it is not mistaken for a string.
+fn marked(kind: str, text: str) -> std.json.Value { deepagents.py.object("$$$kind", deepagents.py.text(text)) }
+
+fn PyVal.to_json(v: PyVal) -> std.json.Value {
+    match v {
+        .None => .Null,
+        .Bool(b) => .Bool(b),
+        .Int(t) => match try std.json.Value.parse(t) { .Ok(n) => n.clone(), .Err(_) => marked("int", t) },
+        .Float(t) => match try std.json.Value.parse(t) { .Ok(n) => n.clone(), .Err(_) => marked("float", t) },
+        .Str(s) => deepagents.py.text(s),
+        .Stamp { kind, text, shown: _ } => marked(kind, text),
+        .List(items) => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(items[i].to_json()) }
+            deepagents.py.list(move out)
+        },
+        .Dict(pairs) => {
+            let keys: Vec<str> = []
+            let values: Vec<std.json.Value> = []
+            let at: Map<str, u64> = Map.new()
+            for i in 0..pairs.len() {
+                let key = pairs[i].0.json_key()
+                let value = pairs[i].1.to_json()
+                if at.lookup(key) is .Some(j) {
+                    values[j] = move value
+                } else {
+                    at.insert(key.clone(), keys.len())
+                    keys.push(move key)
+                    values.push(move value)
+                }
+            }
+            let out = std.json.object()
+            for i in 0..keys.len() { out.push(keys[i], values[i].clone()) }
+            out.finish()
+        },
+    }
+}
+
+/// A key as `json.dumps` spells it.
+fn PyVal.json_key(v: PyVal) -> str {
+    match v {
+        .None => "null",
+        .Bool(b) => if b { "true" } else { "false" },
+        .Float(t) => if t == "inf" { "Infinity" } else if t == "-inf" { "-Infinity" } else if t == "nan" { "NaN" } else { t.clone() },
+        _ => v.display(),
+    }
+}
+
+/// `yaml.safe_load(text)` as JSON, for YAML that is not a skill's frontmatter.
+///
+/// What JSON cannot hold is an object of one key: `{"$$date": "2024-01-31"}`, `{"$$datetime": "2024-01-31 10:20:30"}`,
+/// `{"$$float": "inf"}` (also `-inf` and `nan`), and `{"$$int": ...}` should a number not parse. Keys are spelled as
+/// `json.dumps` spells them, and of two that spell alike the later wins. An empty document is null.
+///
+/// The error says why there is no value. It covers what PyYAML raises that is not a `YAMLError`, such as a date that
+/// does not exist, and the limits on what aliases build. It is this parser's wording, without PyYAML's line marks.
+pub fn yaml_safe_load(text: str) -> Result<std.json.Value, str> {
+    match try safe_load(text) {
+        .Ok(v) => .Ok(v.to_json()),
+        .Err(e) => match e {
+            .Invalid(why) => .Err(why.clone()),
+            .Raised(raise) => .Err(raise.message.clone()),
+        },
+    }
+}

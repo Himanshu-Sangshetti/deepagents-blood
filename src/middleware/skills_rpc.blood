@@ -225,6 +225,10 @@ pub fn skills_rpc(name: str, p: deepagents.py.Params) -> std.json.Value
             deepagents.py.list([.Bool(valid), deepagents.py.text(why)])
         },
         "validate_metadata" => metadata_param(p),
+        "safe_load" => match yaml_safe_load(p.text("text")) {
+            .Ok(v) => deepagents.py.object("value", v),
+            .Err(why) => deepagents.py.object("error", deepagents.py.text(why)),
+        },
         "parse" => {
             let logs: Vec<SkillLog> = []
             let skill = parse_skill(p.text("content"), p.text("path"), p.text("directory"), mut logs)?

@@ -8,8 +8,10 @@ identically. YAML error texts are the parsers' own, so only that a skill was ref
 
 from __future__ import annotations
 
+import datetime
 import json
 import logging
+import math
 import os
 import random
 import subprocess
@@ -18,10 +20,14 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 UPSTREAM = REPO / ".upstream/repo/libs/deepagents"
 SHIM = HERE / "shim"
+
+RAISED = ("year ", "month ", "day ", "hour ", "minute ", "second ", "offset ", "invalid literal")
 
 SCALARS = [
     "", "~", "null", "Null", "NULL", "nULL", "true", "True", "TRUE", "tRue", "yes", "No", "on", "OFF", "y", "n",
@@ -172,6 +178,50 @@ def frontmatters() -> list[str]:
     return out
 
 
+def documents() -> list[str]:
+    """Whole documents for `yaml_safe_load`, which reads any YAML and not only a skill's mapping."""
+    out = [*SCALARS, *FRONTMATTERS, *(f"k: {s}" for s in SCALARS), *(f"- {s}\n- {{{s}: 1}}" for s in SCALARS)]
+    out += ["{true: a, 1: b, 1.0: c, '1': d, ~: e, 'null': f}", "[1.5, 100000000000000000.0, 1.0e-7, -0.0]", "\ufeffa: 1"]
+    return out + [front.split("k: ", 1)[1] for front in frontmatters()[-1500:]]
+
+
+def as_json(value: Any) -> Any:
+    """What `yaml_safe_load` gives for a value of `yaml.safe_load`."""
+    if isinstance(value, datetime.datetime):
+        return {"$datetime": str(value)}
+    if isinstance(value, datetime.date):
+        return {"$date": str(value)}
+    if isinstance(value, float) and not math.isfinite(value):
+        return {"$float": str(value)}
+    if isinstance(value, list):
+        return [as_json(item) for item in value]
+    if isinstance(value, dict):
+        return {json_key(key): as_json(item) for key, item in value.items()}
+    return value
+
+
+def json_key(key: Any) -> str:
+    if isinstance(key, datetime.date):
+        return str(key)
+    return key if isinstance(key, str) else json.dumps(key)
+
+
+def loaded(module: Any, text: str) -> Any:
+    """Parser messages differ, so of a `YAMLError` only that there was one is compared."""
+    call = getattr(module, "_call", None)
+    if call is not None:
+        reply = call("safe_load", text=text)
+        if "error" in reply:
+            return {"error": reply["error"] if reply["error"].startswith(RAISED) else "yaml"}
+        return reply
+    try:
+        return {"value": as_json(yaml.safe_load(text))}
+    except yaml.YAMLError:
+        return {"error": "yaml"}
+    except Exception as error:  # noqa: BLE001
+        return {"error": str(error) if str(error).startswith(RAISED) else "yaml"}
+
+
 def offloaded() -> list[str]:
     from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
     from langchain_core.messages import AIMessage
@@ -210,6 +260,8 @@ def child() -> None:
         return [outcome(call), handler.lines]
 
     results: dict[str, Any] = {}
+    for at, text in enumerate(documents()):
+        results[f"load {at} {text[:80]!r}"] = loaded(module, text)
     for at, front in enumerate(frontmatters()):
         results[f"front {at} {front[:80]!r}"] = logged(lambda: module._parse_skill_metadata(f"---\n{front}\n---\n", "/s/s/SKILL.md", "s"))
     for at, wrapper in enumerate(WRAPPERS):
