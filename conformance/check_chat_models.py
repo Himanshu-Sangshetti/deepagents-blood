@@ -923,6 +923,19 @@ def responses(server: Server, probe: Probe) -> None:
     openai.compare("json mode", {"messages": [HumanMessage("go")], "settings": {"response_format": {"type": "json_object"}}},
                    response([said("{}")]), built=forced)
 
+    hosted = {"file_search": {"vector_store_ids": ["v"]}, "web_search_preview": {}, "web_search": {},
+              "computer_use_preview": {"display_width": 1, "display_height": 1, "environment": "browser"},
+              "code_interpreter": {"container": {"type": "auto"}}, "mcp": {"server_label": "s", "server_url": "https://x"},
+              "image_generation": {}, "tool_search": {}, "apply_patch": {}}
+    codex = Pair("openai", "gpt-5-codex", server, probe)
+    for kind, fields in hosted.items():
+        forced_case = {"messages": [HumanMessage("x")], "tools": [{"type": kind, **fields}, tool("ls")], "tool_choice": kind}
+        codex.compare(f"forced hosted tool {kind}", forced_case, text)
+        openai.compare(f"forced hosted tool {kind} on chat", forced_case, openai_reply({"content": "ok"}),
+                       built={"use_responses_api": False})
+    codex.compare("forced function beside a hosted tool",
+                  {"messages": [HumanMessage("x")], "tools": [{"type": "web_search"}, tool("ls")], "tool_choice": "ls"}, text)
+
     stop = {"messages": [HumanMessage("x")]}
     for pair, reply in ((openai, openai_reply({"content": "ok"})), (anthropic, anthropic_reply([{"type": "text", "text": "ok"}]))):
         key = "stop" if pair.provider == "openai" else "stop_sequences"

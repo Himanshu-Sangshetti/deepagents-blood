@@ -204,21 +204,34 @@ fn openai_message(m: deepagents.langchain.Message) -> std.json.Value fails { dee
     o.finish()
 }
 
+/// The tool types `convert_to_openai_tool` passes as they are.
+const OPENAI_TOOL_TYPES: Vec<str> = ["function", "file_search", "computer", "computer_use_preview", "code_interpreter", "mcp",
+    "image_generation", "web_search_preview", "web_search", "tool_search", "apply_patch", "namespace"]
+
+/// The names `tool_choice` may name a tool the provider runs by.
+const WELL_KNOWN_CHOICES: Vec<str> = ["file_search", "web_search_preview", "web_search", "computer_use_preview",
+    "code_interpreter", "mcp", "image_generation", "tool_search", "apply_patch"]
+
 /// `convert_to_openai_tool`: a tool the provider runs goes as it is.
 fn openai_tool(tool: deepagents.langchain.ToolSpec) -> std.json.Value {
     let parsed = match try std.json.Value.parse(tool.definition) {
         .Ok(v) => v,
         .Err(_) => std.json.Value.Null,
     }
-    if parsed is .Object { .. } && (tool.hosted || (has(parsed, "type") && has(parsed, "function"))) { return parsed }
+    let kind = str_of(parsed, "type")
+    let provided = OPENAI_TOOL_TYPES.contains(kind) && (kind != "function" || has(parsed, "function") || has(parsed, "name"))
+    if parsed is .Object { .. } && (tool.hosted || provided || kind.starts_with("web_search_preview")) { return parsed }
     obj([("type", .Str("function")), ("function", deepagents.middleware.function_definition(tool))])
 }
 
-fn openai_tool_choice(choice: std.json.Value, tools: Vec<deepagents.langchain.ToolSpec>) -> std.json.Value {
+/// `bind_tools`' reading of `tool_choice`. `tools` are as they are sent: one the provider runs often has no name.
+fn openai_tool_choice(choice: std.json.Value, tools: Vec<std.json.Value>) -> std.json.Value {
     match choice {
-        .Str(name) => if tools.any({ t => t.name == name }) {
+        .Str(name) => if tools.any({ t =>
+            str_of(if has(t, "function") { deepagents.py.field(t, "function") } else { t }, "name") == name
+        }) {
             obj([("type", .Str("function")), ("function", obj([("name", deepagents.py.text(name))]))])
-        } else if name == "file_search" || name == "web_search_preview" || name == "computer_use_preview" {
+        } else if WELL_KNOWN_CHOICES.contains(name) {
             obj([("type", deepagents.py.text(name))])
         } else if name == "any" {
             .Str("required")
@@ -276,8 +289,8 @@ fn openai_payload(config: OpenAIConfig, request: deepagents.langchain.ChatReques
             }
             tools.push(move made)
         }
+        let choice = openai_tool_choice(request.tool_choice, tools)
         o.push("tools", deepagents.py.list(move tools))
-        let choice = openai_tool_choice(request.tool_choice, request.tools)
         if deepagents.py.truthy(choice) { o.push("tool_choice", choice) }
     }
     if request.stream && config.stream_usage { o.push("stream_options", obj([("include_usage", .Bool(true))])) }
@@ -309,6 +322,10 @@ fn completions_payload(payload: std.json.Value, request: deepagents.langchain.Ch
     let format = deepagents.py.field(out, "response_format")
     if str_of(request.response_format, "kind") != "provider" || !deepagents.py.truthy(format) { return out }
     for t in list_items(deepagents.py.field(out, "tools")) {
+        if str_of(t, "type") != "function" {
+            fail deepagents.py.Raise.value_error(
+                "Currently only `function` tool types support auto-parsing; Received `${str_of(t, "type")}`")
+        }
         let function = deepagents.py.field(t, "function")
         if deepagents.py.field(function, "strict") != .Bool(true) {
             fail deepagents.py.Raise.value_error(
