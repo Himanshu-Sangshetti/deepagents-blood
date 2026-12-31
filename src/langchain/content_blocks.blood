@@ -151,6 +151,7 @@ fn standard_block(item: std.json.Value) -> std.json.Value {
             "input_audio" => audio_block(item),
             "file" => file_block(item),
             "image" | "document" => anthropic_block(item),
+            "thinking" => .Some(thinking_block(item)),
             _ => .None,
         }
     }
@@ -182,6 +183,7 @@ fn Message.blocks_without_ids(m: Message) -> Vec<std.json.Value> {
             out.push(standard_block(item))
         }
     }
+    if m.kind == .Ai { return m.ai_blocks(out) }
     out
 }
 

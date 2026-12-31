@@ -1,0 +1,245 @@
+/// What `AIMessage.content_blocks` adds to the input translators: a provider's own reading, and the tool calls.
+namespace deepagents.langchain
+
+fn text_block(text: str) -> std.json.Value {
+    let o = typed("text")
+    o.push("text", deepagents.py.text(text))
+    o.finish()
+}
+
+fn others(v: std.json.Value, used: Vec<str>) -> std.json.ObjectBuilder { copied(v, used) }
+
+fn non_standard(block: std.json.Value) -> std.json.Value {
+    let o = typed("non_standard")
+    o.push("value", block)
+    o.finish()
+}
+
+fn push_others(mut o: std.json.ObjectBuilder, v: std.json.Value, used: Vec<str>, prefix: str) {
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !used.contains(keys[i]) && !values[i].is_null() { o.push("$prefix${keys[i]}", values[i]) }
+        }
+    }
+}
+
+/// Anthropic's `thinking`, which upstream reads as reasoning wherever it is.
+fn thinking_block(block: std.json.Value) -> std.json.Value {
+    let o = typed("reasoning")
+    o.push("reasoning", deepagents.py.field(block, "thinking"))
+    with_extras(move o, block, ["type", "thinking"])
+}
+
+/// The keys of `v` besides `used`, as `extras` on a new block of `kind`.
+fn with_extras(move o: std.json.ObjectBuilder, v: std.json.Value, used: Vec<str>) -> std.json.Value {
+    let out = move o
+    let extras = others(v, used).finish()
+    if extras.len() > 0 { out.push("extras", extras) }
+    out.finish()
+}
+
+fn typed(kind: str) -> std.json.ObjectBuilder {
+    let o = std.json.object()
+    o.push("type", deepagents.py.text(kind))
+    o
+}
+
+fn copy_key(mut o: std.json.ObjectBuilder, from: std.json.Value, key: str) {
+    if from.get_view(key).is_some() { o.push(key, deepagents.py.field(from, key)) }
+}
+
+/// The call of `m` with this id, as a block.
+fn call_block(m: Message, id: str) -> Option<std.json.Value> {
+    for c in m.tool_calls { if (c.id.clone() ?? "") == id { return .Some(c.to_value()) } }
+    .None
+}
+
+fn refusal_block(block: std.json.Value) -> std.json.Value {
+    let o = typed("refusal")
+    o.push("refusal", deepagents.py.text(deepagents.py.str_or(block, "refusal", "")))
+    copy_key(mut o, block, "index")
+    o.finish()
+}
+
+/// `block_translators.anthropic`: what an AI message from Anthropic holds.
+fn from_anthropic(m: Message, block: std.json.Value) -> std.json.Value {
+    let kind = deepagents.py.str_or(block, "type", "")
+    match kind {
+        "text" => {
+            let o = typed("text")
+            o.push("text", deepagents.py.field(block, "text"))
+            copy_key(mut o, block, "index")
+            o.finish()
+        },
+        "refusal" => refusal_block(block),
+        "thinking" => thinking_block(block),
+        "tool_use" => {
+            let id = deepagents.py.str_or(block, "id", "")
+            let known = if m.tool_calls.len() == 1 { Option.Some(m.tool_calls[0].to_value()) } else { call_block(m, id) }
+            if known is .Some(found) { return found.clone() }
+            let o = typed("tool_call")
+            o.push("name", deepagents.py.text(deepagents.py.str_or(block, "name", "")))
+            o.push("args", deepagents.py.field(block, "input"))
+            o.push("id", deepagents.py.text(id))
+            o.finish()
+        },
+        "server_tool_use" => {
+            let name = deepagents.py.str_or(block, "name", "")
+            let o = typed("server_tool_call")
+            o.push("name", deepagents.py.text(if name == "code_execution" { "code_interpreter" } else { name }))
+            o.push("args", deepagents.py.field(block, "input"))
+            o.push("id", deepagents.py.text(deepagents.py.str_or(block, "id", "")))
+            with_extras(move o, block, ["type", "name", "input", "partial_json", "id", "index"])
+        },
+        _ => {
+            if !kind.ends_with("_tool_result") { return non_standard(block) }
+            let o = typed("server_tool_result")
+            o.push("tool_call_id", deepagents.py.text(deepagents.py.str_or(block, "tool_use_id", "")))
+            let failed = deepagents.py.truthy(deepagents.py.field(block, "is_error"))
+            o.push("status", .Str(if failed { "error" } else { "success" }))
+            let output = deepagents.py.field(block, "content")
+            if deepagents.py.truthy(output) { o.push("output", output) }
+            let extras = std.json.object()
+            extras.push("block_type", deepagents.py.text(kind))
+            push_others(mut extras, block, ["type", "tool_use_id", "content", "is_error", "index"], "")
+            o.push("extras", extras.finish())
+            o.finish()
+        },
+    }
+}
+
+/// Whether `types.KNOWN_BLOCK_TYPES` has the type.
+fn known_type(kind: str) -> bool {
+    match kind {
+        "text" | "invalid_tool_call" | "reasoning" | "non_standard" | "image" | "audio" | "file" | "text-plain" | "video"
+        | "tool_call" | "tool_call_chunk" | "server_tool_call" | "server_tool_call_chunk" | "server_tool_result" => true,
+        _ => false,
+    }
+}
+
+/// `block_translators.openai`, for list content: one block can become several or none.
+fn from_openai(m: Message, block: std.json.Value) -> Vec<std.json.Value> {
+    let kind = deepagents.py.str_or(block, "type", "")
+    match kind {
+        "refusal" => [refusal_block(block)],
+        "function_call" => match call_block(m, deepagents.py.str_or(block, "call_id", "")) {
+            .Some(found) => [found.clone()],
+            .None => [],
+        },
+        "reasoning" => {
+            let summary = deepagents.py.field(block, "summary")
+            if block.get_view("summary").is_none() { return [block.clone()] }
+            if summary.len() == 0 { return [others(block, ["summary"]).finish()] }
+            let out: Vec<std.json.Value> = []
+            if summary is .List(parts) {
+                for i in 0..parts.len() {
+                    let o = typed("reasoning")
+                    o.push("reasoning", deepagents.py.text(deepagents.py.str_or(parts[i], "text", "")))
+                    copy_key(mut o, block, "id")
+                    out.push(o.finish())
+                }
+            }
+            out
+        },
+        "image_generation_call" => {
+            let result = deepagents.py.field(block, "result")
+            if !deepagents.py.truthy(result) { return [non_standard(block)] }
+            let o = typed("image")
+            o.push("base64", result)
+            if deepagents.py.opt_str(block, "output_format") is .Some(format) { o.push("mime_type", deepagents.py.text("image/$format")) }
+            copy_key(mut o, block, "id")
+            [o.finish()]
+        },
+        _ => [if known_type(kind) { block.clone() } else { non_standard(block) }],
+    }
+}
+
+/// The blocks of an AI message whose provider has a translator of its own; `.None` for any other message.
+fn translated(m: Message) -> Option<Vec<std.json.Value>> {
+    if m.kind != .Ai { return .None }
+    let provider = deepagents.py.str_or(deepagents.py.field(m.rest, "response_metadata"), "model_provider", "")
+    if provider != "anthropic" && provider != "openai" { return .None }
+    let out: Vec<std.json.Value> = []
+    match m.content {
+        .Str(s) => {
+            if provider == "anthropic" || s != "" { out.push(text_block(s)) }
+            if provider == "openai" {
+                for c in m.tool_calls { out.push(c.to_value()) }
+            }
+        },
+        .List(items) => for i in 0..items.len() {
+            let item = items[i]
+            if item is .Str(_) { continue }
+            if provider == "anthropic" { out.push(from_anthropic(m, item)) }
+            else { for block in from_openai(m, item) { out.push(block.clone()) } }
+        },
+        _ => (),
+    }
+    .Some(out)
+}
+
+/// Content that says it is already standard blocks, and is taken at its word.
+fn declared_v1(m: Message) -> Option<Vec<std.json.Value>> {
+    if m.kind != .Ai { return .None }
+    let metadata = deepagents.py.field(m.rest, "response_metadata")
+    if deepagents.py.str_or(metadata, "output_version", "") != "v1" { return .None }
+    let .List(items) = m.content else { return .None }
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.len() { out.push(items[i].clone()) }
+    .Some(out)
+}
+
+/// An AI message's blocks: its own reading when the provider or `output_version` has one, else the input blocks
+/// with the tool calls and `reasoning_content` added.
+fn Message.ai_blocks(m: Message, input: Vec<std.json.Value>) -> Vec<std.json.Value> {
+    if declared_v1(m) is .Some(blocks) { return blocks.clone() }
+    if translated(m) is .Some(blocks) { return blocks.clone() }
+    let out: Vec<std.json.Value> = []
+    let called: Set<str> = Set.new()
+    for block in input {
+        if deepagents.py.str_or(block, "type", "") == "tool_call" { let _ = called.insert(deepagents.py.str_or(block, "id", "")) }
+        out.push(block.clone())
+    }
+    for c in m.tool_calls {
+        if !called.contains(c.id.clone() ?? "") { out.push(c.to_value()) }
+    }
+    let thought = deepagents.py.str_or(deepagents.py.field(m.rest, "additional_kwargs"), "reasoning_content", "")
+    if thought != "" && !out.any({ b => deepagents.py.str_or(b, "type", "") == "reasoning" }) {
+        let o = typed("reasoning")
+        o.push("reasoning", deepagents.py.text(thought))
+        let all: Vec<std.json.Value> = [o.finish()]
+        for block in out { all.push(block.clone()) }
+        return all
+    }
+    out
+}
+
+/// `message.text`: the text blocks joined.
+pub fn message_text(m: Message) -> str {
+    if m.content is .Str(s) { return s.clone() }
+    let out = std.text.Builder.with_capacity(64)
+    for i in 0..m.content.len() {
+        let .Some(block) = m.content.at_view(i) else { continue }
+        if block.as_str() is .Some(s) { out.push_str(s) }
+        else if deepagents.py.str_or(block, "type", "") == "text" { out.push_str(deepagents.py.str_or(block, "text", "")) }
+    }
+    out.finish()
+}
+
+priv fn said(content: str, provider: str) -> str {
+    let rest = std.json.Value.parse("{\"response_metadata\":{\"model_provider\":\"$provider\"}}") ?? .Null
+    let m = Message { kind: .Ai, content: std.json.Value.parse(content) ?? .Null, rest }
+    std.text.join(m.blocks_without_ids().map({ b => deepagents.py.str_or(b, "type", "") }), " ")
+}
+
+test "a provider's translator skips bare strings and keeps what it does not know as non_standard" {
+    let content = "[\"bare\",{\"type\":\"video\",\"base64\":\"x\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,aA==\"}}]"
+    assert said(content, "openai") == "video non_standard"
+    assert said(content, "anthropic") == "non_standard non_standard"
+    assert said(content, "test") == "text video image"
+}
+
+test "a block translated from OpenAI's shape is left an id to be given" {
+    let m = Message { kind: .Human, content: std.json.Value.parse("[{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://a/b.png\",\"detail\":\"low\"}}]") ?? .Null }
+    assert m.blocks_without_ids()[0].encode() == "{\"type\":\"image\",\"id\":null,\"url\":\"https://a/b.png\",\"extras\":{\"detail\":\"low\"}}"
+}

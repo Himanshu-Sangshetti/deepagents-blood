@@ -279,6 +279,7 @@ pub fn ChatRequest.to_value(r: ChatRequest) -> std.json.Value {
     let o = std.json.object()
     o.push("model", r.model)
     o.push("model_facts", r.model_facts)
+    if r.summary { o.push("summary", .Bool(true)) }
     o.push("system", opt_message(r.system))
     o.push("messages", messages_value(r.messages))
     o.push("tools", tools_value(r.tools))
@@ -292,6 +293,7 @@ pub fn ChatRequest.to_value(r: ChatRequest) -> std.json.Value {
 pub fn ChatRequest.from_value(v: std.json.Value) -> ChatRequest fails { deepagents.py.Raise } {
     ChatRequest {
         model: deepagents.py.field(v, "model"),
+        summary: deepagents.py.bool_or(v, "summary", false),
         model_facts: deepagents.py.field(v, "model_facts"),
         system: message_of(deepagents.py.field(v, "system"))?,
         messages: coerce_messages(deepagents.py.field(v, "messages"))?,

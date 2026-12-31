@@ -53,6 +53,8 @@ pub struct ChatRequest {
     pub state: Option<std.json.Value> = .None
     /// What the client says about the model object: provider flags, profile and endpoint facts.
     pub model_facts: std.json.Value = .Null
+    /// The call writes a middleware's summary: the client tags it so that it is not read as part of the conversation.
+    pub summary: bool = false
 }
 
 /// `langgraph.types.Command`.

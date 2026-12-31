@@ -1,0 +1,386 @@
+/// The parts of `langchain.agents.middleware.summarization` that deepagents' summarization delegates to: the trigger
+/// and keep settings, the choice of where to cut, and the summary call.
+namespace deepagents.langchain
+
+/// Counts tokens. A custom counter is one layer; `count_tokens_approximately` is another.
+pub shareable service TokenCounter {
+    /// The configured counter. `tools` is `.None` when the call passes none.
+    fn count(messages: Vec<Message>, tools: Option<Vec<std.json.Value>>) -> u64 fails { deepagents.py.Raise }
+    /// The counter used on parts of a conversation: no scaling by the usage a model reported.
+    fn partial(messages: Vec<Message>) -> u64 fails { deepagents.py.Raise }
+}
+
+pub layer TokenCounter.Approximate(chars_per_token: f64): TokenCounter {
+    fn count(messages: Vec<Message>, tools: Option<Vec<std.json.Value>>) -> u64 {
+        count_tokens_approximately(messages, tools ?? [], chars_per_token, true)
+    }
+    fn partial(messages: Vec<Message>) -> u64 { count_tokens_approximately(messages, [], chars_per_token, false) }
+}
+
+/// What writes a summary.
+pub shareable service SummaryModel {
+    /// One attempt at the reply to `prompt`. An error whose cause says `no_retry` is not attempted again.
+    fn generate(prompt: str) -> str fails { deepagents.py.Raise }
+    /// A caller's own `summarizer`, given the messages.
+    fn custom(messages: Vec<Message>) -> std.json.Value fails { deepagents.py.Raise } {
+        fail deepagents.py.Raise.not_ported("a summarizer")
+    }
+}
+
+fn whole_reply(request: ChatRequest) -> str needs { ChatModel } fails { deepagents.py.Raise } {
+    message_text(ChatModel.invoke(request, |_| true)?)
+}
+
+/// Summarizes with a chat model; `model` is what `ChatModel` needs to pick it.
+pub layer SummaryModel.FromChat(model: std.json.Value): SummaryModel needs { ChatModel } {
+    fn generate(prompt: str) -> str fails { deepagents.py.Raise } {
+        let request = ChatRequest { summary: true, model: model.clone(), messages: [Message { kind: .Human, content: .Str(prompt.clone()) }] }
+        whole_reply(request)?
+    }
+}
+
+/// A validated trigger: every threshold of one clause must be met.
+pub struct Clause { pub items: Vec<(str, f64)> }
+
+pub fn Clause.to_value(c: Clause) -> std.json.Value {
+    let o = std.json.object()
+    for item in c.items {
+        let whole = item.0 != "fraction"
+        o.push(item.0, if whole { deepagents.py.int(std.f64.to_i64(item.1)) } else { std.json.Value.parse("${item.1}") ?? .Null })
+    }
+    o.finish()
+}
+
+pub fn Clause.from_value(v: std.json.Value) -> Clause {
+    let items: Vec<(str, f64)> = []
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { items.push((keys[i].clone(), values[i].as_f64() ?? 0.0)) }
+    }
+    Clause { items: move items }
+}
+
+pub struct ContextSize { pub kind: str, pub value: f64 }
+
+pub fn ContextSize.from_value(v: std.json.Value) -> ContextSize {
+    ContextSize {
+        kind: v.at_view(0).map({ move k => k.to_owned().as_str() ?? "" }) ?? "",
+        value: v.at_view(1).map({ move n => n.to_owned().as_f64() ?? 0.0 }) ?? 0.0,
+    }
+}
+
+fn number_of(v: std.json.Value) -> f64 {
+    match v {
+        .Bool(b) => if b { 1.0 } else { 0.0 },
+        _ => v.as_f64() ?? 0.0,
+    }
+}
+
+/// `_validate_context_size`.
+pub fn check_context_size(kind: str, value: std.json.Value, name: str) fails { deepagents.py.Raise } {
+    let n = number_of(value)
+    let shown = deepagents.py.display(value)
+    match kind {
+        "fraction" => if !(n > 0.0 && n <= 1.0) {
+            fail deepagents.py.Raise.value_error("Fractional $name values must be between 0 and 1, got $shown.")
+        },
+        "tokens" | "messages" => if n <= 0.0 {
+            fail deepagents.py.Raise.value_error("$name thresholds must be greater than 0, got $shown.")
+        },
+        _ => fail deepagents.py.Raise.value_error("Unsupported context size type $kind for $name."),
+    }
+}
+
+fn is_whole(v: std.json.Value) -> bool {
+    v is .Number(n) && !n.text.contains(".") && !n.text.contains("e") && !n.text.contains("E")
+}
+
+fn mapping_clause(m: std.json.Value) -> Clause fails { deepagents.py.Raise } {
+    if m.len() == 0 {
+        fail deepagents.py.Raise.value_error("trigger clause must specify at least one of 'tokens', 'messages', 'fraction'")
+    }
+    let items: Vec<(str, f64)> = []
+    if m is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys[i].clone()
+            let v = values[i].clone()
+            if k != "tokens" && k != "messages" && k != "fraction" {
+                fail deepagents.py.Raise.value_error("Unsupported trigger metric: ${deepagents.py.repr(k)}")
+            }
+            let shown = deepagents.py.repr_value(v)
+            if v is .Bool(_) { fail deepagents.py.Raise.value_error("$k trigger value must be numeric, got $shown") }
+            if k == "fraction" {
+                if !v.is_number() { fail deepagents.py.Raise.value_error("Fraction trigger values must be numeric, got $shown") }
+            } else if !is_whole(v) {
+                fail deepagents.py.Raise.value_error("$k trigger values must be integers, got $shown")
+            }
+            check_context_size(k, v, "trigger")?
+            items.push((move k, number_of(v)))
+        }
+    }
+    Clause { items: move items }
+}
+
+/// One trigger as the caller wrote it: `{"tuple": [kind, value]}`, `{"map": {...}}`, or `{"other": type}`.
+fn one_clause(v: std.json.Value) -> Option<Clause> fails { deepagents.py.Raise } {
+    if v.get_view("map") is .Some(m) { return .Some(mapping_clause(m.to_owned())?) }
+    let .Some(pair) = v.get_view("tuple") else { return .None }
+    let size = ContextSize.from_value(pair.to_owned())
+    let value = pair.to_owned().at_view(1).map({ move n => n.to_owned() }) ?? .Null
+    check_context_size(size.kind, value, "trigger")?
+    .Some(Clause { items: [(size.kind.clone(), size.value)] })
+}
+
+/// `_normalize_trigger`, of `.Null`, one trigger, or `{"list": [...]}`.
+pub fn normalize_trigger(trigger: std.json.Value) -> Vec<Clause> fails { deepagents.py.Raise } {
+    if trigger.is_null() { return [] }
+    if trigger.get_view("list") is .Some(list) {
+        let out: Vec<Clause> = []
+        for i in 0..list.len() {
+            let item = list.at_view(i).map({ move x => x.to_owned() }) ?? .Null
+            let .Some(clause) = one_clause(item)? else {
+                fail deepagents.py.Raise.type_error("Unsupported trigger item type: ${deepagents.py.str_or(item, "other", "")}")
+            }
+            out.push(move clause)
+        }
+        return out
+    }
+    let .Some(clause) = one_clause(trigger)? else {
+        fail deepagents.py.Raise.type_error("Unsupported trigger type: ${deepagents.py.str_or(trigger, "other", "")}")
+    }
+    [move clause]
+}
+
+/// What a model's profile and integration say about it.
+pub struct ModelFacts {
+    /// `profile["max_input_tokens"]` as it is, or `.Null`.
+    pub max_input_tokens: std.json.Value = .Null
+    pub ls_provider: Option<str> = .None
+}
+
+/// `_get_profile_limits`. Python counts a `bool` as an `int`.
+pub fn profile_limit(v: std.json.Value) -> Option<i64> {
+    match v {
+        .Bool(b) => .Some(if b { 1 } else { 0 }),
+        _ => if is_whole(v) { v.as_i64() } else { .None },
+    }
+}
+
+fn provider_matches(message: str, ls: Option<str>) -> bool {
+    let .Some(provider) = ls else { return false }
+    if message == provider { return true }
+    match provider {
+        "amazon_bedrock" => message == "bedrock" || message == "bedrock_converse",
+        "openai-mantle" => message == "openai",
+        "anthropic-mantle" => message == "anthropic",
+        _ => false,
+    }
+}
+
+/// Whether the usage the last AI reply reported, from the summary model's provider, reaches `threshold`.
+pub fn reported_over(messages: Vec<Message>, threshold: f64, facts: ModelFacts) -> bool {
+    let i = messages.len()
+    while i > 0 {
+        i -= 1
+        if messages[i].kind != .Ai { continue }
+        let usage = deepagents.py.field(messages[i].rest, "usage_metadata")
+        let total = deepagents.py.i64_or(usage, "total_tokens", 0)
+        if total == 0 || std.i64.to_f64(total) < threshold { return false }
+        let metadata = deepagents.py.field(messages[i].rest, "response_metadata")
+        let .Some(provider) = deepagents.py.opt_str(metadata, "model_provider") else { return false }
+        return provider != "" && provider_matches(provider, facts.ls_provider)
+    }
+    false
+}
+
+/// `int(max * fraction)`, at least one.
+pub fn fraction_of(max: i64, fraction: f64) -> i64 {
+    let n = std.f64.to_i64(std.i64.to_f64(max) * fraction)
+    if n <= 0 { 1 } else { n }
+}
+
+pub fn should_summarize(clauses: Vec<Clause>, messages: Vec<Message>, total: u64, facts: ModelFacts) -> bool {
+    for clause in clauses {
+        let met = true
+        for item in clause.items {
+            let value = item.1
+            match item.0 {
+                "messages" => if std.u64.to_f64(messages.len()) < value { met = false },
+                "tokens" => if std.u64.to_f64(total) < value && !reported_over(messages, value, facts) { met = false },
+                "fraction" => match profile_limit(facts.max_input_tokens) {
+                    .None => met = false,
+                    .Some(max) => {
+                        let threshold = std.i64.to_f64(fraction_of(max, value))
+                        if std.u64.to_f64(total) < threshold && !reported_over(messages, threshold, facts) { met = false }
+                    },
+                },
+                _ => (),
+            }
+            if !met { break }
+        }
+        if met { return true }
+    }
+    false
+}
+
+/// Moves a cut that lands on tool results back to the AI message that asked for them.
+pub fn safe_cutoff_point(messages: Vec<Message>, cutoff: u64) -> u64 {
+    if cutoff >= messages.len() || messages[cutoff].kind != .Tool { return cutoff }
+    let ids: Set<str> = Set.new()
+    let idx = cutoff
+    while idx < messages.len() && messages[idx].kind == .Tool {
+        if messages[idx].tool_call_id is .Some(id) && id != "" { let _ = ids.insert(id.clone()) }
+        idx += 1
+    }
+    let i = cutoff
+    while i > 0 {
+        i -= 1
+        if messages[i].kind != .Ai { continue }
+        for c in messages[i].tool_calls {
+            if c.id is .Some(id) && id != "" && ids.contains(id) { return i }
+        }
+    }
+    idx
+}
+
+fn safe_cutoff(messages: Vec<Message>, keep: i64) -> u64 {
+    if messages.len().to_i64() <= keep { return 0 }
+    let target = messages.len().to_i64() - keep
+    safe_cutoff_point(messages, if target < 0 { messages.len() } else { target.to_u64() })
+}
+
+/// `_determine_cutoff_index`: how many of the oldest messages to summarize.
+pub fn determine_cutoff(messages: Vec<Message>, keep: ContextSize, facts: ModelFacts) -> u64
+    needs { TokenCounter } fails { deepagents.py.Raise } {
+    if keep.kind != "tokens" && keep.kind != "fraction" { return safe_cutoff(messages, std.f64.to_i64(keep.value)) }
+    if messages.len() == 0 { return 0 }
+    let target = if keep.kind == "tokens" {
+        std.f64.to_i64(keep.value)
+    } else {
+        let .Some(max) = profile_limit(facts.max_input_tokens) else { return safe_cutoff(messages, 20) }
+        std.f64.to_i64(std.i64.to_f64(max) * keep.value)
+    }
+    if target <= 0 { target = 1 }
+    if TokenCounter.count(messages, .None)?.to_i64() <= target { return 0 }
+    let left: u64 = 0
+    let right = messages.len()
+    let candidate = messages.len()
+    while left < right {
+        let mid = (left + right) / 2
+        if TokenCounter.partial(messages.slice(mid, messages.len()))?.to_i64() <= target {
+            candidate = mid
+            right = mid
+        } else {
+            left = mid + 1
+        }
+    }
+    if candidate == messages.len() { candidate = left }
+    if candidate >= messages.len() {
+        if messages.len() == 1 { return 0 }
+        candidate = messages.len() - 1
+    }
+    safe_cutoff_point(messages, candidate)
+}
+
+/// What the summary call needs besides the services.
+pub struct SummaryPlan {
+    pub prompt: str
+    /// `.None` summarizes everything.
+    pub trim_tokens: Option<i64>
+    pub has_summarizer: bool = false
+    /// The profile limit of the model that writes summaries.
+    pub max_input_tokens: std.json.Value = .Null
+}
+
+/// `str.format(messages=...)`: the only field a summary prompt may name.
+pub fn format_prompt(template: str, messages: str) -> str fails { deepagents.py.Raise } {
+    let parts = std.text.split(template.replace("{{", "\x01").replace("}}", "\x02"), "{")
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let part = parts[i].clone()
+        if i > 0 {
+            let .Some((field, rest)) = deepagents.py.partition(part, "}") else {
+                fail deepagents.py.Raise.value_error("Single '{' encountered in format string")
+            }
+            if field != "messages" { fail deepagents.py.Raise.of("KeyError", deepagents.py.repr(field)) }
+            part = rest
+        }
+        if part.contains("}") { fail deepagents.py.Raise.value_error("Single '}' encountered in format string") }
+        out.push(if i > 0 { "\x03$part" } else { part })
+    }
+    std.text.join(out, "").replace("\x01", "{").replace("\x02", "}").replace("\x03", messages)
+}
+
+/// `_trim_messages_for_summary`: the newest history that fits, or the last 15 messages if the counter fails.
+pub fn trim_for_summary(messages: Vec<Message>, trim_tokens: Option<i64>) -> Vec<Message> needs { TokenCounter } {
+    let .Some(max) = trim_tokens else { return messages.clone() }
+    match try trim_last(messages, max, |m| {
+        match try TokenCounter.count(m, .None) {
+            .Ok(n) => .Ok(n),
+            .Err(e) => .Err(e.clone()),
+        }
+    }) {
+        .Ok(kept) => kept.clone(),
+        .Err(_) => messages.slice(if messages.len() > 15 { messages.len() - 15 } else { 0 }, messages.len()),
+    }
+}
+
+/// The reply to `prompt`, tried up to three times with a growing pause between.
+fn generate_with_retry(prompt: str) -> str needs { SummaryModel, std.sys.Clock } fails { deepagents.py.Raise } {
+    let attempt: u64 = 1
+    let pause: u64 = 1000
+    while true {
+        match try SummaryModel.generate(prompt) {
+            .Ok(text) => return text.clone(),
+            .Err(e) => {
+                if attempt >= 3 || e.is_a("GraphBubbleUp") || deepagents.py.bool_or(e.cause, "no_retry", false) { fail e.clone() }
+            },
+        }
+        std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+        pause *= 2
+        attempt += 1
+    }
+    fail deepagents.py.Raise.of("RuntimeError", "unreachable")
+}
+
+/// A smaller prompt after the summary call overflowed: the start and the end of the history.
+fn overflow_prompt(messages: Vec<Message>, plan: SummaryPlan) -> Option<str>
+    needs { TokenCounter } fails { deepagents.py.Raise } {
+    let formatted = buffer_string_xml(messages)?
+    let tokens = TokenCounter.partial([Message { kind: .Human, content: .Str(formatted.clone()) }])?.to_i64()
+    let budget = tokens / 2
+    if profile_limit(plan.max_input_tokens) is .Some(max) { budget = std.num.min(budget, max * 2 / 5) }
+    let chars = deepagents.py.char_len(formatted)
+    let keep = chars.to_i64() * budget / std.num.max(tokens, 1i64)
+    if keep <= 0 { return .None }
+    let head = keep.to_u64() / 4
+    let tail = keep.to_u64() - head
+    let start = deepagents.py.char_prefix(formatted, head)
+    let end = deepagents.py.char_slice(formatted, if tail >= chars { 0 } else { chars - tail }, chars)
+    let cut = "$start\n\n[... middle of conversation omitted ...]\n\n$end"
+    .Some(rstripped(format_prompt(plan.prompt, cut)?))
+}
+
+fn rstripped(s: str) -> str { deepagents.py.rstrip_space(s) }
+
+/// `_create_summary`, given the history already trimmed by `trim_for_summary`.
+pub fn summarize_trimmed(trimmed: Vec<Message>, plan: SummaryPlan) -> str
+    needs { SummaryModel, TokenCounter, std.sys.Clock } fails { deepagents.py.Raise } {
+    if trimmed.len() == 0 { return "Previous conversation was too long to summarize." }
+    if plan.has_summarizer {
+        let summary = SummaryModel.custom(trimmed)?
+        let .Some(text) = summary.as_str() else {
+            fail deepagents.py.Raise.type_error("`summarizer` must return a str, got ${deepagents.py.type_name(summary)}.")
+        }
+        return deepagents.py.strip_space(text)
+    }
+    let prompt = rstripped(format_prompt(plan.prompt, buffer_string_xml(trimmed)?)?)
+    let reply = match try generate_with_retry(prompt) {
+        .Ok(text) => text.clone(),
+        .Err(e) => {
+            if !e.is_a("ContextOverflowError") { fail e.clone() }
+            let .Some(smaller) = overflow_prompt(trimmed, plan)? else { fail e.clone() }
+            generate_with_retry(smaller)?
+        },
+    }
+    deepagents.py.strip_space(reply)
+}

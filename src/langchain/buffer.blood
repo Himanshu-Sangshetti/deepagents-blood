@@ -1,0 +1,134 @@
+/// `langchain_core.messages.get_buffer_string(..., format="xml")`, the form deepagents saves and summarizes.
+namespace deepagents.langchain
+
+fn escape(s: str) -> str { s.replace("&", "&amp;").replace(">", "&gt;").replace("<", "&lt;") }
+
+/// `xml.sax.saxutils.quoteattr`.
+fn quoteattr(s: str) -> str {
+    let e = escape(s).replace("\n", "&#10;").replace("\r", "&#13;").replace("\t", "&#9;")
+    if !e.contains("\"") { return "\"$e\"" }
+    if !e.contains("'") { return "'$e'" }
+    "\"${e.replace("\"", "&quot;")}\""
+}
+
+/// Upstream cuts long document and server tool text.
+fn shorten(text: str) -> str {
+    if deepagents.py.char_len(text) <= 500 { return text.clone() }
+    "${deepagents.py.char_prefix(text, 500)}..."
+}
+
+/// The abbreviated form of a long tool call id.
+fn display_id(id: str) -> str {
+    if deepagents.py.char_len(id) <= 64 { return id.clone() }
+    "${deepagents.py.char_prefix(id, 64)}..."
+}
+
+fn has_base64(block: std.json.Value) -> bool {
+    if deepagents.py.truthy(deepagents.py.field(block, "base64")) { return true }
+    if deepagents.py.str_or(block, "url", "").starts_with("data:") { return true }
+    deepagents.py.str_or(deepagents.py.field(block, "image_url"), "url", "").starts_with("data:")
+}
+
+fn source_tag(tag: str, block: std.json.Value) -> Option<str> {
+    let url = deepagents.py.str_or(block, "url", "")
+    if url != "" { return .Some("<$tag url=${quoteattr(url)} />") }
+    let file_id = deepagents.py.str_or(block, "file_id", "")
+    if file_id != "" { return .Some("<$tag file_id=${quoteattr(file_id)} />") }
+    .None
+}
+
+fn wrapped_text(tag: str, block: std.json.Value, key: str) -> Option<str> {
+    let text = deepagents.py.str_or(block, key, "")
+    if text == "" { return .None }
+    .Some("<$tag>${escape(text)}</$tag>")
+}
+
+fn format_block(block: std.json.Value) -> Option<str> {
+    if has_base64(block) { return .None }
+    match deepagents.py.str_or(block, "type", "") {
+        "text" => {
+            let text = deepagents.py.str_or(block, "text", "")
+            if text == "" { .None } else { .Some(escape(text)) }
+        },
+        "reasoning" => wrapped_text("reasoning", block, "reasoning"),
+        "image" => source_tag("image", block),
+        "audio" => source_tag("audio", block),
+        "video" => source_tag("video", block),
+        "image_url" => {
+            let url = deepagents.py.str_or(deepagents.py.field(block, "image_url"), "url", "")
+            if url == "" { .None } else { .Some("<image url=${quoteattr(url)} />") }
+        },
+        "text-plain" => {
+            let text = deepagents.py.str_or(block, "text", "")
+            if text == "" { .None } else { .Some(escape(shorten(text))) }
+        },
+        "server_tool_call" => {
+            let id = quoteattr(deepagents.py.str_or(block, "id", ""))
+            let name = quoteattr(deepagents.py.str_or(block, "name", ""))
+            let args = if block.get_view("args").is_some() { deepagents.py.dumps_unicode(deepagents.py.field(block, "args")) } else { "{}" }
+            .Some("<server_tool_call id=$id name=$name>${escape(shorten(args))}</server_tool_call>")
+        },
+        "server_tool_result" => {
+            let id = quoteattr(deepagents.py.str_or(block, "tool_call_id", ""))
+            let status = quoteattr(deepagents.py.str_or(block, "status", ""))
+            let output = deepagents.py.field(block, "output")
+            let body = if deepagents.py.truthy(output) { escape(shorten(deepagents.py.dumps_unicode(output))) } else { "" }
+            .Some("<server_tool_result tool_call_id=$id status=$status>$body</server_tool_result>")
+        },
+        _ => .None,
+    }
+}
+
+fn role_of(m: Message) -> str fails { deepagents.py.Raise } {
+    match m.kind {
+        .Human => "human",
+        .Ai => "ai",
+        .System => "system",
+        .Function => "function",
+        .Tool => "tool",
+        .Remove => fail deepagents.py.Raise.value_error("Got unsupported message type: content='' id=${deepagents.py.repr(m.id.clone() ?? "")}"),
+    }
+}
+
+fn xml_message(m: Message) -> str fails { deepagents.py.Raise } {
+    let role = quoteattr(role_of(m)?)
+    let parts: Vec<str> = []
+    match m.content {
+        .Str(s) => if s != "" { parts.push(escape(s)) },
+        _ => for i in 0..m.content.len() {
+            let .Some(block) = m.content.at_view(i) else { continue }
+            if block.as_str() is .Some(s) {
+                if s != "" { parts.push(escape(s)) }
+            } else if format_block(block.to_owned()) is .Some(formatted) {
+                if formatted != "" { parts.push(move formatted) }
+            }
+        },
+    }
+    let function_call = deepagents.py.field(deepagents.py.field(m.rest, "additional_kwargs"), "function_call")
+    let legacy = m.kind == .Ai && m.tool_calls.len() == 0 && !function_call.is_null()
+    if !(m.kind == .Ai && m.tool_calls.len() > 0) && !legacy {
+        return "<message type=$role>${std.text.join(parts, " ")}</message>"
+    }
+    let lines: Vec<str> = ["<message type=$role>"]
+    if parts.len() > 0 { lines.push("  <content>${std.text.join(parts, " ")}</content>") }
+    if legacy {
+        let name = quoteattr(deepagents.py.str_or(function_call, "name", ""))
+        let arguments = deepagents.py.field(function_call, "arguments")
+        let args = if deepagents.py.truthy(arguments) { deepagents.py.display(arguments) } else { "{}" }
+        lines.push("  <function_call name=$name>${escape(args)}</function_call>")
+    } else {
+        for c in m.tool_calls {
+            let id = quoteattr(display_id(c.id.clone() ?? ""))
+            let args = escape(deepagents.py.dumps_unicode(c.args))
+            lines.push("  <tool_call id=$id name=${quoteattr(c.name)}>$args</tool_call>")
+        }
+    }
+    lines.push("</message>")
+    std.text.join(lines, "\n")
+}
+
+pub fn buffer_string_xml(messages: Vec<Message>) -> str fails { deepagents.py.Raise } {
+    let out: Vec<str> = []
+    for m in messages { out.push(xml_message(m)?) }
+    std.text.join(out, "\n")
+}

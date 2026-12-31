@@ -1,0 +1,126 @@
+/// `langchain_core.messages.trim_messages` as `SummarizationMiddleware` calls it: `strategy="last"`,
+/// `start_on="human"`, `allow_partial=True` and `include_system=True`.
+namespace deepagents.langchain
+
+fn split_lines(text: str) -> Vec<str> {
+    let parts = std.text.split(text, "\n")
+    let out: Vec<str> = []
+    for i in 0..parts.len() { out.push(if i + 1 < parts.len() { "${parts[i]}\n" } else { parts[i].clone() }) }
+    out
+}
+
+fn with_content(m: Message, content: std.json.Value) -> Message {
+    let out = m.clone()
+    out.content = content.clone()
+    out
+}
+
+fn reversed_items(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let i = v.len()
+    while i > 0 {
+        i -= 1
+        out.push(match v.at_view(i) { .Some(x) => x.to_owned(), .None => .Null })
+    }
+    out
+}
+
+fn plus(head: Vec<Message>, last: Message) -> Vec<Message> {
+    let out = head.clone()
+    out.push(last.clone())
+    out
+}
+
+fn first_text(content: std.json.Value) -> Option<str> {
+    if content is .Str(s) { return .Some(s.clone()) }
+    for i in 0..content.len() {
+        let .Some(block) = content.at_view(i) else { continue }
+        if block.as_str() is .Some(s) { return .Some(s.clone()) }
+        if deepagents.py.str_or(block.to_owned(), "type", "") == "text" { return deepagents.py.opt_str(block.to_owned(), "text") }
+    }
+    .None
+}
+
+/// The longest prefix of `messages`, which run newest first, that fits in `max_tokens`, ending on a human message.
+fn newest_that_fit(messages: Vec<Message>, max_tokens: i64,
+    count: Vec<Message> -> Result<u64, deepagents.py.Raise>) -> Vec<Message> fails { deepagents.py.Raise } {
+    let all = messages.clone()
+    if all.len() == 0 { return all }
+    if count(all)?.to_i64() <= max_tokens {
+        while all.len() > 0 && all[all.len() - 1].kind != .Human { all.truncate(all.len() - 1) }
+        return all
+    }
+    let left: u64 = 0
+    let right = all.len()
+    while left < right {
+        let mid = (left + right + 1) / 2
+        if count(all.slice(0, mid))?.to_i64() <= max_tokens { left = mid } else { right = mid - 1 }
+    }
+    let idx = left
+    if idx < all.len() {
+        let included = false
+        let head = all.slice(0, idx)
+        let excluded = all[idx].clone()
+        if excluded.content is .List(_) {
+            let blocks = reversed_items(excluded.content)
+            let n = blocks.len()
+            excluded = with_content(excluded, deepagents.py.list(blocks.clone()))
+            for _ in 1..n {
+                blocks.truncate(blocks.len() - 1)
+                excluded = with_content(excluded, deepagents.py.list(blocks.clone()))
+                if count(plus(head, excluded))?.to_i64() <= max_tokens {
+                    included = true
+                    break
+                }
+            }
+            if included {
+                excluded = with_content(excluded, deepagents.py.list(reversed_items(excluded.content)))
+                all = plus(head, excluded)
+                idx += 1
+            }
+        }
+        if !included && first_text(excluded.content) is .Some(text) && text != "" {
+            let splits = split_lines(text)
+            splits.reverse()
+            let base = count(head)?.to_i64()
+            let low: u64 = 0
+            let high = splits.len()
+            while low < high {
+                let mid = (low + high + 1) / 2
+                excluded = with_content(excluded, .Str(std.text.join(splits.slice(0, mid), "")))
+                if base + count([excluded.clone()])?.to_i64() <= max_tokens { low = mid } else { high = mid - 1 }
+            }
+            if low > 0 {
+                let kept = splits.slice(0, low)
+                kept.reverse()
+                excluded = with_content(excluded, .Str(std.text.join(kept, "")))
+                all = plus(head, excluded)
+                idx += 1
+            }
+        }
+    }
+    while idx > 0 && all[idx - 1].kind != .Human { idx -= 1 }
+    all.slice(0, idx)
+}
+
+pub fn trim_last(messages: Vec<Message>, max_tokens: i64,
+    count: Vec<Message> -> Result<u64, deepagents.py.Raise>) -> Vec<Message> fails { deepagents.py.Raise } {
+    if messages.len() == 0 { return [] }
+    let rest = messages.clone()
+    let system: Option<Message> = .None
+    let left = max_tokens
+    if rest[0].kind == .System {
+        system = .Some(rest[0].clone())
+        rest = rest.slice(1, rest.len())
+        left = std.num.max(0i64, max_tokens - count([messages[0].clone()])?.to_i64())
+    }
+    rest.reverse()
+    let out = newest_that_fit(rest, left, count)?
+    out.reverse()
+    if system is .Some(s) {
+        let whole: Vec<Message> = [s.clone()]
+        for m in move out { whole.push(move m) }
+        return whole
+    }
+    out
+}
