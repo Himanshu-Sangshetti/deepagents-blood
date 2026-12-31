@@ -155,8 +155,10 @@ pub layer deepagents.langchain.Tools.Task(subagents: Subagents): deepagents.lang
         let unknown = unknown_task_args(keys)
         let errors: Vec<str> = []
         for (key, message) in unknown { errors.push("$key: Value error, $message") }
-        for required in ["description", "subagent_type"] {
-            if deepagents.py.opt_str(call.args, required).is_none() { errors.push("$required: Field required") }
+        if errors.len() == 0 {
+            for required in ["description", "subagent_type"] {
+                if deepagents.py.opt_str(call.args, required).is_none() { errors.push("$required: Field required") }
+            }
         }
         if errors.len() > 0 { fail deepagents.py.Raise.of("ValidationError", std.text.join(errors, "\n")) }
         let wanted = deepagents.py.str_or(call.args, "subagent_type", "")

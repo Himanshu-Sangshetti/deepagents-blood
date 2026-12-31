@@ -265,6 +265,7 @@ fn build_subagent(s: SubAgent, options: Options, task: deepagents.langchain.Tool
         tools: .Some(s.tools.clone() ?? options.tools.clone()),
         system_prompt: move system,
         middleware: move custom,
+        channels: options.channels.clone(),
         deep: true,
         has_store: options.has_store,
     })?

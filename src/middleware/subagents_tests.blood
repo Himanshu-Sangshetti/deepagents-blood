@@ -163,3 +163,85 @@ test "parallel task calls run on Blood alone, and a fork cannot delegate again" 
         }
     }
 }
+
+/// The parent delegates twice, once with a made-up argument; the subagent looks at its state with `peek`.
+layer deepagents.langchain.ChatModel.Prying: deepagents.langchain.ChatModel {
+    fn invoke(request: deepagents.langchain.ChatRequest, on_chunk: std.json.Value -> bool)
+        -> deepagents.langchain.Message fails { deepagents.py.Raise } {
+        let last = request.messages[request.messages.len() - 1]
+        let said = if last.content is .Str(s) { s.clone() } else { "" }
+        let reply = deepagents.langchain.Message { kind: .Ai, content: .Str("") }
+        if request.lane.is_empty() {
+            if last.kind == .Tool {
+                reply.content = .Str("parent done")
+                return reply
+            }
+            let args = std.json.object()
+            args.push("prompt", .Str("x"))
+            args.push("subagent_type", .Str("plain"))
+            reply.tool_calls = [task_call("one", "plain"),
+                deepagents.langchain.ToolCall { id: .Some("bad"), name: "task", args: args.finish() }]
+            return reply
+        }
+        if last.kind == .Human {
+            reply.tool_calls = [deepagents.langchain.ToolCall { id: .Some("p"), name: "peek", args: std.json.object().finish() }]
+            return reply
+        }
+        reply.content = .Str(said)
+        reply
+    }
+}
+
+layer deepagents.langchain.Tools.Peek: deepagents.langchain.Tools {
+    fn call(request: deepagents.langchain.ToolRequest, state: deepagents.langchain.State)
+        -> deepagents.langchain.ToolReply fails { deepagents.py.Raise } {
+        let secret = state.get("secret").is_some()
+        let note = match state.get("note") { .Some(v) => v.to_owned().encode(), .None => "none" }
+        .Command(deepagents.langchain.Command { update: deepagents.langchain.Update {
+            messages: [deepagents.langchain.Message {
+                kind: .Tool, content: .Str("secret=$secret note=$note"), tool_call_id: request.call.id.clone(),
+            }],
+            values: [("secret", .Str("CHILD"))],
+        } })
+    }
+}
+
+test "private state stays with the parent, the caller's channels reach a subagent, and a bad key is the only error" {
+    let options = deepagents.graph.Options {
+        middleware: stand_ins(),
+        tools: [deepagents.langchain.ToolSpec { name: "peek" }],
+        channels: [deepagents.langchain.Channel { key: "secret", private: true }, deepagents.langchain.Channel { key: "note" }],
+    }
+    let .Ok((agent, subagents)) = try deepagents.graph.create_deep_agent_with(move options, [declared("plain", ""),
+        declared("general-purpose", "")]) else { assert false; return }
+    assert std.text.join(subagents.private_keys, " ") == "_blob_payloads secret"
+    let input = deepagents.langchain.Update {
+        messages: [deepagents.langchain.Message { kind: .Human, content: .Str("go") }],
+        values: [("secret", .Str("PARENT")), ("note", .Str("n"))],
+    }
+    let files = FsConfig.in_state()
+    provide { std.sys.Random.Live, std.sys.Clock.Live, std.tasks.Tasks.Deterministic, std.Log.Null } {
+        provide {
+            deepagents.backends.BackendProtocol.Bare, deepagents.backends.SandboxBackendProtocol.Bare,
+            deepagents.backends.SandboxLog.Logged, PermissionPaths.Plain, FsRunner.Native(false),
+        } {
+        provide {
+            deepagents.langchain.ChatModel.Prying, deepagents.langchain.Tools.Peek, deepagents.langchain.Middleware.None,
+            deepagents.langchain.Middleware.Filesystem(files.clone()), deepagents.langchain.Middleware.Deep, deepagents.langchain.Pace.Free,
+        } {
+            provide { deepagents.langchain.Tools.Task(subagents) } {
+                match try deepagents.langchain.invoke(agent, move input, deepagents.langchain.Run {}) {
+                    .Ok(state) => {
+                        let seen: Vec<str> = []
+                        for m in state.messages { if m.kind == .Tool && m.content is .Str(s) { seen.push(s.clone()) } }
+                        assert seen[0] == "secret=false note=\"n\""
+                        assert seen[1].contains("Unexpected argument 'prompt'") && !seen[1].contains("Field required")
+                        assert state.get("secret") is .Some(v) && v.to_owned().encode() == "\"PARENT\""
+                    },
+                    .Err(e) => assert e.message == "",
+                }
+            }
+        }
+        }
+    }
+}
